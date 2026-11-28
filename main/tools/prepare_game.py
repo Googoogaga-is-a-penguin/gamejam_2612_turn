@@ -303,7 +303,10 @@ def build():
                 for path in source_files(room_root, "main.tscn"):
                     sources[Path(room) / path.relative_to(room_root)] = path
         else:
-            project = (root / "project.godot").read_text(encoding="utf-8-sig")
+            module_config = root / "module.cfg"
+            if not module_config.is_file():
+                module_config = root / "project.godot"
+            project = module_config.read_text(encoding="utf-8-sig")
             entry = re.search(r'(?m)^run/main_scene="res://([^"]+)"', project)[1]
             autoloads = dict(AUTOLOADS.findall(project))
             sources = {path.relative_to(root): path for path in source_files(root, entry)}

@@ -1,6 +1,6 @@
 # TURN 工程目录
 
-正式游戏从 `main/project.godot` 启动。团队交付以 `main/content/` 为主，菜单图片和界面分别维护在 `main/assets/ui/` 和 `main/ui/menu/`。调整源文件后运行 `python main/tools/prepare_game.py` 生成运行资源。
+正式游戏从 `main/project.godot` 启动。团队交付以 `main/content/` 为主，菜单图片和界面分别维护在 `main/assets/ui/` 和 `main/ui/menu/`。调整源文件后运行 `python main/tools/run_turn.py --editor`，它会自动生成和导入运行资源。货舱 02 和坠击中庭的 `module.cfg` 给统一工程提供关卡配置，关卡从统一选关菜单进入。
 
 ## main 第一层
 
@@ -13,7 +13,7 @@
 | `assets/ui/level_previews/` | 正式关卡卡片的缩略图，文件名与关卡目录表中的图片名一致 |
 | `ui/menu/` | 主菜单、选关界面、布局和交互 |
 | `core/` | `level_catalog.gd` 管理正式关卡入口、顺序、标题和缩略图，`session.gd` 管理切关、返回选关和全屏切换 |
-| `tools/` | `prepare_game.py` 收集素材并重写运行路径，`encounter_roster.py` 管理正式关卡使用的敌人依赖，`__pycache__/` 是 Python 缓存 |
+| `tools/` | `run_turn.py` 准备并启动统一工程，`prepare_game.py` 收集素材并重写运行路径，`encounter_roster.py` 管理正式关卡使用的敌人依赖 |
 | `docs/` | 项目目录说明和 [敌人动作与模型说明](enemy_design.md) |
 | `runtime/` | 构建工具生成的 Godot 运行资源 |
 | `build/` | 本地导出的试玩程序 |

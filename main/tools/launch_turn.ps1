@@ -2,7 +2,6 @@
 Add-Type -AssemblyName PresentationFramework
 
 $root = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
-$godot = Join-Path $env:LOCALAPPDATA 'TurnGameJam\Godot-4.7.2\Godot_v4.7.2-stable_win64'
 $xaml = Join-Path $root 'main\ui\loading\startup_window.xaml'
 $window = [Windows.Markup.XamlReader]::Parse([IO.File]::ReadAllText($xaml))
 $status = $window.FindName('StatusText')
@@ -28,6 +27,8 @@ $script:child = $null
 $script:stage = 'prepare'
 $script:failed = $false
 $script:handedOff = $false
+$script:gameEngine = $null
+$script:importEngine = $null
 
 function Start-LoadingStep([string]$file, [string]$arguments) {
     $processOptions = @{
@@ -59,22 +60,44 @@ function Show-StartupError([string]$message) {
 
 $window.Add_ContentRendered({
     try {
-        if (-not (Test-Path -LiteralPath ($godot + '.exe')) -or -not (Test-Path -LiteralPath ($godot + '_console.exe'))) {
-            Show-StartupError '找不到 Godot 4.7.2'
-            return
-        }
         $python = Get-Command py.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
-        $pythonArgs = '-3 -X utf8 main\tools\prepare_game.py'
+        $prefix = @('-3', '-X', 'utf8')
         if ($null -eq $python) {
             $python = Get-Command python.exe -CommandType Application -ErrorAction SilentlyContinue |
                 Where-Object Source -NotMatch '\\Microsoft\\WindowsApps\\' | Select-Object -First 1
-            $pythonArgs = '-X utf8 main\tools\prepare_game.py'
+            $prefix = @('-X', 'utf8')
         }
         if ($null -eq $python) {
             Show-StartupError '找不到 Python 3'
             return
         }
-        Start-LoadingStep $python.Source $pythonArgs
+        $finder = Join-Path $root 'main\tools\run_turn.py'
+        $selection = & $python.Source @prefix $finder '--find-godot'
+        if ($LASTEXITCODE -ne 0) { throw 'Python could not run the TURN launcher.' }
+        $engine = if ($selection) { ($selection | ConvertFrom-Json).path } else { $null }
+        if (-not $engine) {
+            $dialog = New-Object Microsoft.Win32.OpenFileDialog
+            $dialog.Title = '请选择已安装的 Godot 4.7.2 可执行文件'
+            $dialog.Filter = 'Godot 可执行文件 (*.exe)|*.exe'
+            if (-not $dialog.ShowDialog($window)) {
+                Show-StartupError '请安装 Godot 4.7.2，然后重新启动并选择 Godot'
+                return
+            }
+            $engine = $dialog.FileName
+            $preferences = Join-Path $env:LOCALAPPDATA 'TurnGameJam'
+            [void][IO.Directory]::CreateDirectory($preferences)
+            Set-Content -LiteralPath (Join-Path $preferences 'godot-path.txt') -Value $engine -Encoding UTF8
+        }
+        $script:gameEngine = $engine
+        $script:importEngine = $engine
+        if ($engine -match '_console\.exe$') {
+            $gui = $engine -replace '_console\.exe$', '.exe'
+            if (Test-Path -LiteralPath $gui -PathType Leaf) { $script:gameEngine = $gui }
+        } else {
+            $console = $engine -replace '\.exe$', '_console.exe'
+            if (Test-Path -LiteralPath $console -PathType Leaf) { $script:importEngine = $console }
+        }
+        Start-LoadingStep $python.Source (($prefix -join ' ') + ' main\tools\prepare_game.py')
         $timer.Start()
     } catch {
         Set-Content -LiteralPath (Join-Path $work 'startup.err') -Value $_.ToString() -Encoding UTF8
@@ -103,7 +126,13 @@ $timer.Add_Tick({
         if ($script:stage -eq 'prepare') {
             $script:stage = 'import'
             $status.Text = '正在导入游戏资源'
-            Start-LoadingStep ($godot + '_console.exe') '--headless --path main --editor --import'
+            Start-LoadingStep $script:importEngine '--headless --path main --editor --import'
+            return
+        }
+
+        $importLogs = @((Join-Path $work 'import.log'), (Join-Path $work 'import.err'))
+        if (Select-String -LiteralPath $importLogs -Pattern '^(SCRIPT ERROR:|ERROR: Failed to load)' -Quiet) {
+            Show-StartupError '游戏脚本导入失败'
             return
         }
 
@@ -111,7 +140,7 @@ $timer.Add_Tick({
         $status.Text = '正在进入主菜单'
         $env:TURN_STARTUP_READY_FILE = $ready
         try {
-            $script:game = Start-Process -FilePath ($godot + '.exe') -ArgumentList $gameArgs -WorkingDirectory $root -PassThru
+            $script:game = Start-Process -FilePath $script:gameEngine -ArgumentList $gameArgs -WorkingDirectory $root -PassThru
         } finally {
             Remove-Item Env:TURN_STARTUP_READY_FILE -ErrorAction SilentlyContinue
         }

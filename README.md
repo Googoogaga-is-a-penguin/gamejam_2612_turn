@@ -2,6 +2,8 @@
 
 团队交付统一放在 `main/content/`，按关卡、敌人、主角、武器、地图和模板归档。每份交付和它的模型、动作、材质、说明及验证场景放在一起。未接入正式关卡的敌人也收在敌人分类下。
 
+从 GitHub 下载源码后，请先看[首次启动](#首次启动)。正式游戏的 Godot 工程入口是 `main/project.godot`。
+
 ## 文件结构
 
 [查看 main 的分层目录说明](main/docs/project_layout.md)。
@@ -86,18 +88,24 @@ Leviathan 的素材在敌人目录中供后续关卡使用。构建工具提取�
 替换完成后关闭游戏，双击「启动试玩」，启动器会更新运行资源并导入新音频。已经导出的游戏需要重新导出才能带上这些素材。
 源音频提交到对应敌人的目录，构建输出留在本机。
 
-## 运行和导出
+## 首次启动
 
-Windows 双击 `main/build/Turn.exe`。游戏默认全屏，按 **F11** 切换全屏与窗口，关卡内按 **F1** 返回选关。
+下载并完整解压仓库，或克隆整个仓库。安装 Python 3 和 Godot 4.7.2。
 
-从仓库根目录运行下列命令。需要 Python 3、Godot 4.7.2 和同版本的 Windows 导出模板。
+- **Windows**　双击仓库根目录的 `启动试玩.cmd`。首次找不到 Godot 时，在弹窗里选择已安装的 Godot `.exe`。启动器会自动生成并导入运行资源。
+- **macOS / Linux**　在仓库根目录运行 `python3 main/tools/run_turn.py`。可以用 `--godot /路径/Godot` 指定引擎，macOS 也支持传入 `Godot.app`。
+- **Godot 编辑器**　运行 `python main/tools/run_turn.py --editor`。也可以先用 `--import-only` 准备资源，再导入 `main/project.godot`。Windows 上可将 `python` 写成 `py -3`，macOS / Linux 可用 `python3`。
+
+货舱 02 和坠击中庭的目录是正式关卡源码，统一从游戏选关进入。`res://core/interaction_bindings.gd` 对应仓库的 `main/core/interaction_bindings.gd`。Godot 项目管理器里有旧关卡入口时，重新导入 `main/project.godot`。
+
+游戏默认全屏，按 **F11** 切换全屏与窗口，关卡内按 **F1** 返回选关。
+
+## 导出 Windows 试玩版
+
+导出需要与 Godot 版本匹配的 Windows 导出模板。在仓库根目录运行以下命令。
 
 ```powershell
-python main/tools/prepare_game.py
-godot --headless --path main --import
-godot --path main
-
-# 导出时执行以下两行
+python main/tools/run_turn.py --import-only
 New-Item -ItemType Directory -Force main/build
 godot --headless --path main --export-release Windows build/Turn.exe
 ```

@@ -1,0 +1,75 @@
+"""Prepare, import, and run the unified TURN project from a source checkout."""
+
+import argparse
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+
+from prepare_game import MAIN, build
+
+
+def find_godot(explicit=None):
+    local = Path(os.environ.get("LOCALAPPDATA", Path.home()))
+    turn_home = local / "TurnGameJam"
+    saved = turn_home / "godot-path.txt"
+    configured = explicit or os.environ.get("GODOT_BIN")
+    if configured:
+        candidates = [configured]
+    else:
+        candidates = []
+        if os.name == "nt":
+            if saved.is_file():
+                candidates.append(saved.read_text(encoding="utf-8-sig").strip())
+            candidates.append(turn_home / "Godot-4.7.2" / "Godot_v4.7.2-stable_win64.exe")
+        candidates.extend(("godot4", "godot"))
+        if sys.platform == "darwin":
+            candidates.extend(("/Applications/Godot.app", Path.home() / "Applications/Godot.app"))
+
+    for candidate in candidates:
+        value = os.path.expandvars(str(candidate)).strip('"')
+        if not value:
+            continue
+        command = shutil.which(value)
+        path = Path(command or value).expanduser()
+        if path.suffix == ".app":
+            path /= "Contents/MacOS/Godot"
+        if path.is_file():
+            return path.resolve()
+    return None
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--godot", help="Path to the Godot executable or the macOS Godot.app")
+    parser.add_argument("--editor", action="store_true", help="Open the unified Godot editor after import")
+    parser.add_argument("--import-only", action="store_true", help="Prepare and import without opening a window")
+    parser.add_argument("--find-godot", action="store_true", help=argparse.SUPPRESS)
+    options, launch_args = parser.parse_known_args()
+    godot = find_godot(options.godot)
+    if options.find_godot:
+        if godot:
+            print(json.dumps({"path": str(godot)}))
+        return 0
+    if not godot:
+        parser.error("Godot was not found. Set GODOT_BIN or pass --godot /path/to/Godot.")
+
+    build()
+    base = [str(godot), "--path", str(MAIN)]
+    result = subprocess.run([*base, "--headless", "--editor", "--import"],
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                            encoding="utf-8", errors="replace")
+    print(result.stdout, end="")
+    import_error = result.returncode or any(line.startswith(("SCRIPT ERROR:", "ERROR: Failed to load"))
+                                            for line in result.stdout.splitlines())
+    if import_error or options.import_only:
+        return int(import_error)
+    if options.editor:
+        base.append("--editor")
+    return subprocess.run([*base, *launch_args]).returncode
+
+
+if __name__ == "__main__":
+    sys.exit(main())
