@@ -2,11 +2,15 @@ extends "res://src/game/level.gd"
 
 const Phantom = preload("res://src/game/shard_encounter.gd")
 const Ending = preload("res://panopticon/src/arena/panopticon_ending.gd")
+const Archive = preload("res://panopticon/src/arena/panopticon_archive.gd")
+const SceneArena = preload("res://panopticon/src/arena/panopticon_arena.gd")
 const MoveSolver = preload("res://core/move_solver.gd")
 const BODY_RADIUS := 1.10
 const BODY_HEIGHT := 3.80
 
 var _ending := Ending.new()
+var _reader := Archive.new()
+var _reader_hud_visible := false
 var _scan_inside := false
 var _scan_clock := -1.0
 var _armed := false
@@ -14,27 +18,54 @@ var _rng := RandomNumberGenerator.new()
 
 
 func start_level() -> void:
+	if _reader.visible and _reader.get_parent() != null:
+		var hud: CanvasLayer = get_parent().get("hud")
+		hud.visible = _reader_hud_visible
 	super.start_level()
 	# The room resolves ledges against solids after the shared controller advances.
 	player.rig.follow_platform_height = false
 	projectiles.clear_all()
 	_armed = false
 	arena["camera_geometry"] = geometry
-	var control: Dictionary = arena["control"]
-	control["indicator"].material_override = control["ready_material"]
-	control["alarm"].hide()
-	control["prompt_label"].hide()
-	for station: Dictionary in arena["archives"]:
-		station["panel"].get_node("Schematic").hide()
-		station["prompt_label"].hide()
+	arena["control"]["archive_prompt"].hide()
+	set_airlock_doors(0.0, 0.0)
 	arena["scan"]["beam"].hide()
 	_scan_inside = false
 	_scan_clock = -1.0
 	if _ending.get_parent() == null:
 		add_child(_ending)
-	_ending.reset(control)
+	if _reader.get_parent() == null:
+		add_child(_reader)
+	_reader.hide()
+	_ending.reset(arena)
 	arena["experiment_panel"]["prompt_label"].hide()
 	arena["experiment_panel"]["experiment"].reset_experiment()
+	if "--panopticon-after-flashback" in TurnSession.level_arguments():
+		_start_after_flashback()
+
+
+func _start_after_flashback() -> void:
+	for enemy in enemies:
+		enemy.alive = false
+		enemy.hide()
+	_armed = true
+	state = "return_console"
+	var control: Dictionary = arena["control"]
+	var station_basis: Basis = control["station_basis"]
+	var stand: Vector3 = control["stand"]
+	var entry := stand + station_basis * Vector3(-1.04, 0, 0.56)
+	player.reset(Transform3D(Basis(Vector3.UP, control["facing_yaw"] - 0.58), entry))
+	cam.snap(arena)
+	_ending.start_after_flashback(self, cam.fp_transform(), cam.camera, get_parent().get("hud"), player.rig)
+
+
+func set_airlock_doors(inner: float, outer: float) -> void:
+	var changed: Vector2i = arena["airlock"].set_doors(inner, outer, geometry)
+	if changed.x != 0:
+		geometry = LevelGeometry.build(arena)
+		arena["camera_geometry"] = geometry
+	if changed.y != 0:
+		nav = NavField.build(arena, SceneArena.nav_spec(arena))
 
 
 func _spawn_enemies() -> void:
@@ -113,19 +144,18 @@ func step(dt: float, ctx: Dictionary) -> void:
 	_step_checkpoint(dt)
 	var experiment_panel: Dictionary = arena["experiment_panel"]
 	experiment_panel["prompt_label"].hide()
-	arena["control"]["prompt_label"].hide()
-	for station: Dictionary in arena["archives"]:
-		station["prompt_label"].hide()
+	var control: Dictionary = arena["control"]
+	var archive_prompt: Label3D = control["archive_prompt"]
+	archive_prompt.hide()
 	if not player.alive or _armed:
 		return
 	var eye := cam.fp_transform()
 	var facing := -eye.basis.z
 	var nearest: Dictionary = {}
 	var distance := INF
-	var devices: Array = arena["archives"].duplicate()
-	devices.append(experiment_panel)
+	var devices := [experiment_panel]
 	if state == "explore":
-		devices.append(arena["control"])
+		devices.append({"prompt_label": archive_prompt, "stand": control["stand"]})
 	for device: Dictionary in devices:
 		var target: Vector3 = device["prompt_label"].global_position
 		var offset := target - eye.origin
@@ -150,18 +180,24 @@ func step(dt: float, ctx: Dictionary) -> void:
 		Snd.play_at("clang", prompt.global_position, {"gain": 0.23})
 		return
 	Snd.play_at("ping", prompt.global_position, {"gain": 0.47})
-	if nearest.has("panel"):
-		var art: Node3D = nearest["panel"].get_node("Schematic")
-		art.visible = not art.visible
-		return
-	_armed = true
-	state = "memory"
-	state_t = 0.0
 	prompt.hide()
-	_ending.start(eye, cam.camera, get_parent().get("hud"), nearest)
+	var hud: CanvasLayer = get_parent().get("hud")
+	_reader_hud_visible = hud.visible
+	hud.hide()
+	_reader.open()
 
 
 func step_cinematic(real_dt: float) -> bool:
+	if _reader.visible:
+		_reader.step(real_dt)
+		if B.just("interact") and _reader.next():
+			var hud: CanvasLayer = get_parent().get("hud")
+			hud.visible = _reader_hud_visible
+			_armed = true
+			state = "memory"
+			state_t = 0.0
+			_ending.start_recall(cam.fp_transform(), cam.camera, hud, player.rig)
+		return true
 	if not _ending.running:
 		return false
 	if _ending.step(real_dt):
@@ -219,29 +255,3 @@ func constrain_player(previous: Vector3) -> void:
 	rig.global_position = resolved
 	rig.weapon_xf.origin += delta
 	player._swing_cur_xf.origin += delta
-
-
-func _body_clear(at: Vector3) -> bool:
-	var tank: Vector2 = arena["blade_center_cylinder"]
-	if at.y < tank.y and Vector2(at.x, at.z).length_squared() < pow(tank.x + BODY_RADIUS, 2):
-		return false
-	for box: AABB in arena["solids"]:
-		if at.y + BODY_HEIGHT <= box.position.y + 0.02 or at.y >= box.end.y - 0.025:
-			continue
-		if _touches_box(at, box, BODY_RADIUS):
-			return false
-	return true
-
-
-func _support_height(at: Vector3, ceiling: float) -> float:
-	var support := 0.0
-	for box: AABB in arena["solids"]:
-		if box.end.y <= ceiling and box.end.y > support and _touches_box(at, box, 0.01):
-			support = box.end.y
-	return support
-
-
-func _touches_box(at: Vector3, box: AABB, radius: float) -> bool:
-	var nearest := Vector2(clampf(at.x, box.position.x, box.end.x),
-		clampf(at.z, box.position.z, box.end.z))
-	return nearest.distance_squared_to(Vector2(at.x, at.z)) < radius * radius

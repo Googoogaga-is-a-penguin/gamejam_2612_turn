@@ -283,6 +283,18 @@ func advance_level() -> void:
 	var player: Node = current.get("player")
 	if level.get("state") in ["clear", "finished"] or (level.get("total_enemies") == 0 and player.get("alive")):
 		record_level_clear()
+	var id := Catalog.level_id(_active)
+	if level.get("state") == "finished":
+		if id == "panopticon":
+			if progress.panopticon_story == "airlock":
+				_update_save_status(progress.set_panopticon_story(""))
+				open_level(Catalog.index_for_id("hangar"))
+				return
+			_update_save_status(progress.set_panopticon_story("flashback"))
+		elif id == "shadow_chamber" and progress.panopticon_story == "flashback":
+			_update_save_status(progress.set_panopticon_story("airlock"))
+			open_level(Catalog.index_for_id("panopticon"))
+			return
 	if _active == Catalog.level_count() - 1:
 		return_to_menu()
 	else:
@@ -632,6 +644,8 @@ func _switch(index: int) -> void:
 		menu_page = MenuPage.LEVELS
 		selected_level_index = index
 		_arguments = PackedStringArray(Catalog.get_entry(index)[4])
+		if Catalog.level_id(index) == "panopticon" and progress.panopticon_story == "airlock":
+			_arguments.append("--panopticon-after-flashback")
 		if DisplayServer.get_name() == "headless":
 			_arguments.append("--no-mouse-capture")
 		_services.call("start", tree.root)

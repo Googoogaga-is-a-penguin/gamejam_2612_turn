@@ -179,12 +179,13 @@ func _process(delta: float) -> void:
 			hud.set_hud_visible(not hud.visible)
 
 	_block_banner_cd = maxf(0.0, _block_banner_cd - delta)
-	if _menus_open() or (_mouse_capture_enabled and not _owns_mouse_capture):
+	if _menus_open():
 		return
-
 	if level.step_cinematic(minf(delta, 0.05)):
 		if level.state == "finished" and advance_on_finish:
 			next_level()
+		return
+	if _mouse_capture_enabled and not _owns_mouse_capture:
 		return
 
 	Snd.sync_params()

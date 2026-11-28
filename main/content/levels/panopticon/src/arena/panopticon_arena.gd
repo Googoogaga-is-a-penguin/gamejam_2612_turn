@@ -3,16 +3,16 @@ extends RefCounted
 
 const Kit = preload("res://src/arena/kit.gd")
 const PhaseExperiment = preload("res://panopticon/src/arena/phase_experiment.gd")
+const EnergyEye = preload("res://panopticon/src/arena/energy_eye.gd")
+const Console = preload("res://panopticon/src/arena/panopticon_console.gd")
 const TANK_BASE_RADIUS := 8.9
 const TANK_SCALE := Vector3(2.84, 1.95, 2.84)
 const TANK_RADIUS := TANK_BASE_RADIUS * TANK_SCALE.x
 const TANK_HEIGHT := 13.45 * TANK_SCALE.y
-const CONTROL_SHIFT := Vector3(0, 0, -36.0)
-const ARCHIVE_ART: Array[Texture2D] = [
-	preload("res://panopticon/assets/archive/reconstruction.svg"),
-	preload("res://panopticon/assets/archive/interrupted_transfer.svg"),
-	preload("res://panopticon/assets/archive/eye_briefing.svg"),
-]
+const AIRLOCK_X := 7.27
+const AIRLOCK_ACCESS_WIDTH := 7.28
+const Airlock = preload("res://panopticon/src/arena/panopticon_airlock.gd")
+
 
 var root := Node3D.new()
 var solids: Array[AABB] = []
@@ -34,12 +34,12 @@ static func build(origin := Vector3.ZERO) -> Dictionary:
 	room._work_zones()
 	room._service_links()
 	room._utilities()
-	var archives := room._archives()
-	var control := room._control_room()
+	var control := room._control_station()
+	var airlock := room._airlock()
 	room._lighting()
 	return {
 		"node": room.root, "kind": "panopticon", "name_cn": "回廊实验舱", "hint": "",
-		"bounds": AABB(Vector3(-64, 0, -76), Vector3(128, 28, 154)),
+		"bounds": AABB(Vector3(-64, 0, -86), Vector3(128, 28, 164)),
 		"inner_hall": Vector3(120, 27.10, 120),
 		"floor_y": 0.0, "solids": room.solids, "walls": [],
 		"cover": [{"c": Vector3.ZERO, "r": TANK_RADIUS, "h": TANK_HEIGHT, "cam": false}],
@@ -53,7 +53,8 @@ static func build(origin := Vector3.ZERO) -> Dictionary:
 			Vector3(-23, 0, 27), Vector3(27, 0, -43), Vector3(-32, 0, -42),
 			Vector3(22, 0, 45), Vector3(-25, 0, 45),
 		],
-		"archives": archives, "control": control, "scan": room.checkpoint, "experiment_panel": experiment_panel,
+		"control": control, "scan": room.checkpoint, "experiment_panel": experiment_panel,
+		"energy_eye": experiment.energy_eye, "airlock": airlock,
 	}
 
 
@@ -131,7 +132,7 @@ func _sill(at: Vector3, width: float) -> void:
 func _shell() -> void:
 	_box("floor", Vector3(120, 0.52, 120), Vector3(0, -0.26, 0))
 	_box("floor", Vector3(10.2, 0.52, 14), Vector3(0, -0.26, 67.0))
-	_box("floor", Vector3(22, 0.52, 12.5), Vector3(0, -0.26, -66.25))
+	_airlock_access()
 	_box("frame", Vector3(121.0, 0.64, 121.0), Vector3(0, 27.42, 0), true)
 	for side in [-1.0, 1.0]:
 		var x: float = side * 60.40
@@ -145,7 +146,6 @@ func _shell() -> void:
 		_box("dark", Vector3(0.46, 0.53, 120), Vector3(x + inward * 0.48, 0.27, 0))
 		_box("metal", Vector3(0.12, 0.16, 120), Vector3(x + inward * 0.76, 0.57, 0))
 		_box("pale", Vector3(55, 27.1, 0.72), Vector3(side * 32.5, 13.55, 60.36), true)
-		_box("teal", Vector3(53, 27.1, 0.72), Vector3(side * 33.5, 13.55, -60.36), true)
 		_box("frame", Vector3(0.50, 8.0, 14.4), Vector3(side * 5.15, 4, 67.0), true)
 		_box("teal", Vector3(0.18, 7.70, 14.24), Vector3(side * 4.97, 3.93, 67.0))
 		for z in [60.7, 64.8, 69.05, 73.0]:
@@ -161,10 +161,31 @@ func _shell() -> void:
 	_box("teal", Vector3(10.6, 0.64, 14.35), Vector3(0, 8.32, 67.15), true)
 	_box("dark", Vector3(10.6, 8.1, 0.60), Vector3(0, 4.05, 74.22), true)
 	_box("frame", Vector3(10.75, 19.10, 0.74), Vector3(0, 17.58, 60.36), true)
-	_box("frame", Vector3(14.05, 12.5, 0.74), Vector3(0, 20.88, -60.36), true)
 	for z in [60.7, 64.8, 69.05, 73.0]:
 		_fixture(Vector3(0, 7.63, z), 6.24)
 		_sill(Vector3(0, 0.015, z), 9.06)
+
+
+func _airlock_access() -> void:
+	var half := AIRLOCK_ACCESS_WIDTH * 0.5
+	var opening_left := AIRLOCK_X - half
+	var opening_right := AIRLOCK_X + half
+	var left_width := opening_left + 60.0
+	var right_width := 60.0 - opening_right
+	_box("teal", Vector3(left_width, 27.1, 0.72), Vector3(-60.0 + left_width * 0.5, 13.55, -60.36), true)
+	_box("teal", Vector3(right_width, 27.1, 0.72), Vector3(opening_right + right_width * 0.5, 13.55, -60.36), true)
+	_box("frame", Vector3(AIRLOCK_ACCESS_WIDTH, 20.55, 0.74), Vector3(AIRLOCK_X, 16.825, -60.36), true)
+	_box("floor", Vector3(AIRLOCK_ACCESS_WIDTH + 0.74, 0.52, 13.0), Vector3(AIRLOCK_X, -0.26, -66.25), true)
+	_box("frame", Vector3(AIRLOCK_ACCESS_WIDTH + 0.74, 0.52, 13.0), Vector3(AIRLOCK_X, 6.65, -66.25), true)
+	for side in [-1.0, 1.0]:
+		var side_x: float = AIRLOCK_X + side * (half + 0.24)
+		_box("teal", Vector3(0.48, 6.39, 13.0), Vector3(side_x, 3.195, -66.25), true)
+		for z in [-61.0, -64.7, -68.46, -71.70]:
+			_box("metal", Vector3(0.17, 5.94, 0.27), Vector3(side_x - side * 0.30, 3.08, z))
+	for z in [-61.4, -65.3, -69.2]:
+		_fixture(Vector3(AIRLOCK_X, 6.22, z), 3.40)
+	_sill(Vector3(AIRLOCK_X, 0.018, -60.44), AIRLOCK_ACCESS_WIDTH - 0.50)
+	_light(Vector3(AIRLOCK_X, 5.3, -65.2), Color("9ccfdb"), 2.55, 12.0)
 
 
 func _containment() -> PhaseExperiment:
@@ -199,13 +220,38 @@ func _containment() -> PhaseExperiment:
 		var part: Node3D = root.get_child(i)
 		part.transform = scale * part.transform
 
+	var eye := EnergyEye.new()
+	eye.name = "EnergyEye"
+	eye.position = Vector3(0, 11.84, -1.5)
+	root.add_child(eye)
+	_eye_field_mounts(eye.position)
 	var lab := PhaseExperiment.new()
 	lab.name = "PhaseExperiment"
 	lab.palette = materials
-	lab.position = Vector3(0, 3.29, 10.65)
-	lab.rotation.y = deg_to_rad(-28.0)
+	lab.energy_eye = eye
+	lab.rotation.y = -0.70
+	var optic := eye.position + EnergyEye.AXIS.normalized() * (EnergyEye.RADIUS + 0.04)
+	lab.position = optic + lab.basis.x * 5.85
+	lab.position.y = 3.29
 	root.add_child(lab)
 	return lab
+
+
+func _eye_field_mounts(center: Vector3) -> void:
+	for y in [-7.50, 7.30]:
+		var ring_at: Vector3 = center + Vector3.UP * float(y)
+		Kit.torus(root, 7.42, 0.36, ring_at, materials["frame"], 64)
+		Kit.torus(root, 7.06, 0.075, ring_at + Vector3.UP * 0.12, materials["cyan"], 64)
+		for i in 8:
+			var angle := float(i) * TAU / 8.0 + PI * 0.125
+			var radial := Vector3(sin(angle), 0, cos(angle))
+			var foot: Vector3 = ring_at + radial * 7.44
+			_box("metal", Vector3(1.06, 0.64, 2.45), foot, false, angle)
+			_box("dark", Vector3(0.91, 0.50, 1.44), foot + radial * 1.15, false, angle)
+			_box("amber", Vector3(0.53, 0.055, 0.10), foot + Vector3.UP * 0.327, false, angle)
+			var manifold_y := 21.56 if y > 0.0 else 3.96
+			_pipe("metal", [foot + radial * 2.01, Vector3(0, manifold_y, center.z) + radial * 10.11,
+				Vector3(0, manifold_y, center.z) + radial * 13.20], 0.11)
 
 
 func _experiment_console(lab: PhaseExperiment) -> Dictionary:
@@ -540,32 +586,22 @@ func _archive_bench(at: Vector3) -> void:
 
 
 func _phase_calibration(at: Vector3) -> void:
-	_bay_floor(at, 16.6, 17.5, false)
-	_plinth(at, Vector2(7.50, 7.48), 1.26)
-	_cylinder("frame", 2.48, 0.78, at + Vector3.UP * 1.65)
-	_cylinder("metal", 1.73, 2.18, at + Vector3.UP * 2.68)
-	_cylinder("dark", 1.89, 0.38, at + Vector3.UP * 3.89)
-	Kit.torus(root, 3.03, 0.21, at + Vector3.UP * 4.82, materials["metal"], 40)
-	Kit.torus(root, 2.64, 0.097, at + Vector3.UP * 4.74, materials["cyan"], 40)
-	for side in [-1.0, 1.0]:
-		var feed := at + Vector3(side * 2.98, 0, 0)
-		_box("frame", Vector3(1.30, 3.84, 1.36), feed + Vector3.UP * 3.17, true)
-		_box("metal", Vector3(1.72, 0.41, 1.47), feed + Vector3.UP * 4.70, true)
-		_box("dark", Vector3(0.61, 3.00, 0.27), feed + Vector3(0, 3.17, 0.74))
-		_box("cyan", Vector3(0.14, 2.03, 0.055), feed + Vector3(0, 3.18, 0.89))
-		_pipe("metal", [feed + Vector3(0, 1.40, 1.06), feed + Vector3(0, 2.72, 1.06),
-			feed + Vector3(-side * 0.69, 3.13, 1.06)], 0.16)
-		_box("dark", Vector3(0.59, 0.37, 0.71), feed + Vector3(0, 2.01, 1.03))
-	_box("frame", Vector3(3.7, 1.90, 3.7), at + Vector3.UP * 2.20, true)
-	_box("metal", Vector3(3.65, 0.19, 0.18), at + Vector3(0, 3.27, 1.89))
-	_box("cyan", Vector3(2.78, 0.057, 0.09), at + Vector3(0, 3.29, 2.01))
-	_light(at + Vector3(0, 5.13, 1.24), Color("9fcecc"), 3.25, 13.0)
-	var meter := at + Vector3(1.7, 0, 6.15)
-	_plinth(meter, Vector2(4.07, 2.29), 1.40, "teal")
-	_box("frame", Vector3(3.38, 0.48, 0.71), meter + Vector3(0, 1.60, -0.44), true)
-	for i in 6:
-		_box("cyan" if i < 4 else "amber", Vector3(0.23, 0.075, 0.045),
-			meter + Vector3(-1.28 + i * 0.46, 1.62, -0.05))
+	# A closed detector rack leaves the former plinth and the walking line clear.
+	var rack := at + Vector3(9.20, 0, 0)
+	_bay_floor(rack, 7.72, 11.55, false)
+	_box("dark", Vector3(2.86, 2.61, 8.30), rack + Vector3(0, 1.305, 0), true)
+	_box("metal", Vector3(2.71, 0.11, 8.16), rack + Vector3(0, 2.57, 0))
+	for z in [-2.69, 0.0, 2.69]:
+		var module: Vector3 = rack + Vector3(-1.43, 1.33, z)
+		_box("frame", Vector3(0.09, 1.94, 2.33), module)
+		_box("teal", Vector3(0.04, 1.55, 2.02), module + Vector3(-0.055, 0.13, 0))
+		for slot in 6:
+			_box("dark", Vector3(0.03, 0.057, 1.24), module + Vector3(-0.086, -0.47 + slot * 0.14, -0.18))
+		_box("cyan", Vector3(0.04, 0.092, 0.34), module + Vector3(-0.088, 0.59, 0.62))
+		_box("metal", Vector3(0.06, 0.111, 0.24), module + Vector3(-0.09, -0.29, 0.83))
+		_cylinder("frame", 0.29, 0.115, rack + Vector3(0.63, 2.62, z))
+		_pipe("metal", [rack + Vector3(0.63, 2.66, z), rack + Vector3(0.63, 3.08, z),
+			rack + Vector3(7.55, 3.08, z), rack + Vector3(7.55, 7.58, z)], 0.085)
 
 
 func _repair_bay(at: Vector3) -> void:
@@ -680,133 +716,23 @@ func _utilities() -> void:
 		_box("metal", Vector3(1.74, 0.35, 1.32), Vector3(57.55, 0.175, z), true)
 
 
-func _archives() -> Array:
-	# Three independent readers along the outside of the circulation loop.
-	_box("dark", Vector3(9.9, 0.043, 49.50), Vector3(-51.20, 0.013, 0))
-	_box("frame", Vector3(0.71, 0.69, 49.60), Vector3(-54.1, 6.7, 0.0), true)
-	var stations: Array = []
-	for i in 3:
-		var z := 17.70 - i * 17.70
-		var at := Vector3(-53.11, 0, z)
-		_box("frame", Vector3(2.34, 4.72, 5.60), at + Vector3(0, 2.36, 0), true)
-		_box("pale", Vector3(0.27, 4.22, 5.32), at + Vector3(1.24, 2.48, 0))
-		_box("dark", Vector3(0.17, 2.28, 3.84), at + Vector3(1.42, 3.02, 0))
-		_box("metal", Vector3(0.93, 0.24, 5.52), at + Vector3(1.34, 1.63, 0), true)
-		_box("frame", Vector3(0.66, 0.27, 0.70), at + Vector3(1.57, 1.83, 1.80), true)
-		_box("archive", Vector3(0.22, 0.037, 0.23), at + Vector3(1.60, 1.98, 1.80))
-		_box("frame", Vector3(1.85, 0.39, 5.84), at + Vector3(0.57, 5.22, 0), true)
-		_box("archive", Vector3(0.37, 0.06, 5.41), at + Vector3(1.36, 4.99, 0))
-		_box("dark", Vector3(0.31, 0.54, 0.63), at + Vector3(-1.35, 6.67, 0))
-		_pipe("metal", [at + Vector3(-0.27, 5.41, 0), at + Vector3(-0.27, 6.13, 0),
-			at + Vector3(-0.79, 6.45, 0)], 0.12)
-		var display := _display(at + Vector3(1.52, 3.06, 0), PI / 2.0, i)
-		_box("frame", Vector3(0.071, 0.52, 0.76), at + Vector3(1.397, 4.33, 2.08))
-		var label := _label(at + Vector3(1.438, 4.33, 2.08), PI / 2.0, "%02d" % (i + 1), 0.0074)
-		label.modulate = Color("b7d3d1")
-		var key := _key_plate(at + Vector3(1.907, 1.81, 1.80), PI / 2.0)
-		stations.append({"panel": display, "prompt_label": key,
-			"stand": at + Vector3(2.45, 0, 0)})
-		_light(Vector3(-50.0, 5.57, z), Color("d2ddeb"), 1.0, 8.2)
-	for z in [-24.35, -9.0, 9.0, 24.35]:
-		_box("frame", Vector3(0.95, 6.88, 0.85), Vector3(-54.1, 3.44, z), true)
-		_box("metal", Vector3(1.45, 0.24, 1.28), Vector3(-54.1, 0.12, z), true)
-	return stations
+func _control_station() -> Dictionary:
+	var station := Console.new()
+	station.name = "ContainmentControlStation"
+	station.position = Vector3(0.0, 0.0, -43.80)
+	station.rotation.y = PI
+	root.add_child(station)
+	_light(station.position + Vector3(0, 5.5, -2.0), Color("a1dce5"), 2.0, 10.5)
+	return station.build(materials, solids)
 
 
-func _control_room() -> Dictionary:
-	var first_part := root.get_child_count()
-	var first_solid := solids.size()
-	_box("floor", Vector3(21.45, 0.039, 11.2), Vector3(0, 0.011, -30.0))
-	_box("dark", Vector3(22.85, 0.65, 12.7), Vector3(0, 8.64, -30.25), true)
-	_box("teal", Vector3(22.75, 8.35, 0.60), Vector3(0, 4.17, -36.3), true)
-	for side in [-1.0, 1.0]:
-		_box("frame", Vector3(0.74, 8.35, 12.25), Vector3(side * 11.17, 4.17, -30.22), true)
-		_box("dark", Vector3(3.08, 8.35, 0.88), Vector3(side * 9.49, 4.17, -24.08), true)
-		_box("metal", Vector3(0.42, 7.65, 0.96), Vector3(side * 7.75, 3.99, -24.02), true)
-		_box("amber", Vector3(0.07, 1.42, 0.06), Vector3(side * 7.48, 4.30, -23.49))
-		_box("frame", Vector3(3.51, 5.46, 2.33), Vector3(side * 6.87, 2.74, -34.64), true)
-		_box("pale", Vector3(3.19, 5.0, 0.17), Vector3(side * 6.87, 2.72, -33.39))
-		for i in 7:
-			_box("dark", Vector3(2.53, 0.09, 0.06), Vector3(side * 6.87, 3.69 + i * 0.17, -33.28))
-		_pipe("metal", [Vector3(side * 6.87, 5.47, -34.60), Vector3(side * 6.87, 6.99, -34.60),
-			Vector3(side * 3.08, 7.66, -34.60)], 0.22)
-	_box("dark", Vector3(6.62, 0.62, 0.62), Vector3(0, 7.67, -34.6), true)
-	_box("metal", Vector3(1.36, 0.43, 1.33), Vector3(0, 7.72, -35.04))
-	_box("frame", Vector3(15.15, 6.5, 0.88), Vector3(0, 11.6, -24.08), true)
-	_box("metal", Vector3(15.4, 0.40, 1.0), Vector3(0, 8.12, -24.02), true)
-	_box("dark", Vector3(7.12, 3.98, 1.05), Vector3(0, 5.64, -35.49), true)
-	_box("frame", Vector3(6.67, 3.51, 0.22), Vector3(0, 5.63, -34.86))
-	var status := _control_display(Vector3(0, 5.61, -34.72))
-	_box("frame", Vector3(5.10, 1.76, 1.75), Vector3(0, 0.88, -31.67), true)
-	_box("metal", Vector3(5.26, 0.24, 1.87), Vector3(0, 1.87, -31.67), true)
-	_box("dark", Vector3(1.17, 0.32, 0.79), Vector3(0, 2.12, -31.13), true)
-	for side in [-1.0, 1.0]:
-		_box("frame", Vector3(0.73, 1.69, 1.85), Vector3(side * 2.17, 0.86, -31.64), true)
-		_box("metal", Vector3(0.47, 1.39, 0.10), Vector3(side * 2.17, 0.86, -30.65))
-		_box("dark", Vector3(0.77, 0.18, 0.16), Vector3(side * 1.92, 1.99, -31.24))
-		_box("amber_paint", Vector3(0.12, 0.16, 0.65), Vector3(side * 0.66, 2.19, -31.10))
-	_box("frame", Vector3(2.68, 0.39, 0.14), Vector3(0, 1.04, -30.72))
-	_box("amber_paint", Vector3(0.57, 0.12, 0.53), Vector3(0, 2.33, -31.10))
-	var indicator := _box("amber", Vector3(0.12, 0.085, 0.30), Vector3(0, 2.43, -31.10))
-	indicator.name = "ControlStatusLight"
-	var animation := Node3D.new()
-	animation.name = "ControlAnimation"
-	root.add_child(animation)
-	indicator.reparent(animation, false)
-	for z in [-26.4, -30.0, -34.25]:
-		_fixture(Vector3(0, 8.07, z), 6.9)
-	_sill(Vector3(0, 0.052, -24.52), 14.56)
-	for i in 8:
-		_box("amber_paint", Vector3(0.41, 0.015, 0.14),
-			Vector3(-6.32 + i * 1.81, 0.074, -24.52))
-	_box("frame", Vector3(3.48, 0.68, 0.31), Vector3(0, 7.75, -23.63), true)
-	_label(Vector3(0, 7.73, -23.468), 0.0, "应急控制", 0.0104)
-	var key := _key_plate(Vector3(0, 2.11, -30.718), 0)
-	for i in range(first_part, root.get_child_count()):
-		var part: Node3D = root.get_child(i)
-		part.position += CONTROL_SHIFT
-	for i in range(first_solid, solids.size()):
-		var bounds := solids[i]
-		bounds.position += CONTROL_SHIFT
-		solids[i] = bounds
-	status.merge({"stand": Vector3(0, 0, -29.94) + CONTROL_SHIFT,
-		"prompt_label": key, "indicator": indicator,
-		"ready_material": materials["amber"], "active_material": materials["red"],
-		"film_camera": Vector3(-0.26, 3.98, -27.98) + CONTROL_SHIFT,
-		"switch_aim": Vector3(0, 2.25, -31.09) + CONTROL_SHIFT,
-		"screen_aim": Vector3(0.86, 5.4, -34.72) + CONTROL_SHIFT})
-	return status
-
-
-func _control_display(at: Vector3) -> Dictionary:
-	var display := Node3D.new()
-	display.name = "ControlScreenAnimation"
-	display.position = at
-	root.add_child(display)
-	_box("dark", Vector3(6.10, 2.63, 0.07), Vector3.ZERO, false, 0, display)
-	_box("teal", Vector3(2.82, 1.84, 0.025), Vector3(-1.47, -0.10, 0.053), false, 0, display)
-	_box("teal", Vector3(2.82, 1.84, 0.025), Vector3(1.47, -0.10, 0.053), false, 0, display)
-	_box("frame", Vector3(0.052, 1.83, 0.031), Vector3(0, -0.10, 0.061), false, 0, display)
-	_box("metal", Vector3(5.55, 0.033, 0.031), Vector3(0, 1.08, 0.056), false, 0, display)
-	var heading := _label(Vector3(-1.47, 0.51, 0.081), 0, "飞船自爆", 0.0067, display)
-	heading.modulate = Color("dcc9b8")
-	var recovery := _label(Vector3(1.47, 0.51, 0.081), 0, "技术简报", 0.0067, display)
-	recovery.modulate = Color("a7d8dc")
-	var arming := _label(Vector3(-1.47, -0.16, 0.081), 0, "待设定", 0.0093, display)
-	arming.modulate = Color("ebba8a")
-	var trace := _label(Vector3(1.47, -0.16, 0.081), 0, "资料索引", 0.0093, display)
-	trace.modulate = Color("c2e6e7")
-	var slots: Array[MeshInstance3D] = []
-	for i in 5:
-		_box("frame", Vector3(0.40, 0.112, 0.039),
-			Vector3(-2.48 + i * 0.50, -0.69, 0.079), false, 0, display)
-		slots.append(_box("frame", Vector3(0.40, 0.112, 0.039),
-			Vector3(0.47 + i * 0.50, -0.69, 0.079), false, 0, display))
-	var alarm := _box("red", Vector3(2.58, 0.042, 0.031),
-		Vector3(-1.47, 0.94, 0.078), false, 0, display)
-	alarm.hide()
-	return {"alarm": alarm, "arming": arming, "memory_label": trace, "memory_slots": slots,
-		"slot_off": materials["frame"], "slot_on": materials["cyan"]}
+func _airlock() -> Node3D:
+	var airlock := Airlock.new()
+	airlock.name = "ServiceAirlock"
+	airlock.position = Vector3(AIRLOCK_X, 0, -72.20)
+	root.add_child(airlock)
+	airlock.build(materials, solids)
+	return airlock
 
 
 func _key_plate(at: Vector3, yaw: float) -> Label3D:
@@ -816,70 +742,6 @@ func _key_plate(at: Vector3, yaw: float) -> Label3D:
 	key.modulate = Color("e2eeef")
 	key.hide()
 	return key
-
-
-func _display(at: Vector3, yaw: float, variant: int) -> Node3D:
-	var display := Node3D.new()
-	display.position = at
-	display.rotation.y = yaw
-	display.name = "PanelAnimation_%d" % root.get_child_count()
-	root.add_child(display)
-	_box("teal", Vector3(3.64, 2.00, 0.04), Vector3.ZERO, false, 0, display)
-	for x in [-1.57, 1.57]:
-		_box("frame", Vector3(0.035, 1.64, 0.052), Vector3(x, 0, 0.035), false, 0, display)
-	for side in [-1.0, 1.0]:
-		_box("frame", Vector3(0.36, 0.049, 0.04), Vector3(side * 1.30, 0.72, 0.005), false, 0, display)
-	_box("archive", Vector3(0.10, 0.030, 0.028), Vector3(1.38, -0.68, 0.008), false, 0, display)
-	var diagram := Node3D.new()
-	diagram.name = "Schematic"
-	display.add_child(diagram)
-	_archive_diagram(diagram, variant)
-	diagram.hide()
-	return display
-
-
-func _archive_diagram(diagram: Node3D, variant: int) -> void:
-	var screen := QuadMesh.new()
-	screen.size = Vector2(3.60, 1.95)
-	var ink := StandardMaterial3D.new()
-	ink.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	ink.albedo_texture = ARCHIVE_ART[variant]
-	ink.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
-	var quad := MeshInstance3D.new()
-	quad.mesh = screen
-	quad.material_override = ink
-	quad.position.z = 0.037
-	quad.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	diagram.add_child(quad)
-	match variant:
-		0:
-			_archive_caption(diagram, "躯壳重建", Vector2(-0.93, 0.69), 55)
-			_archive_caption(diagram, "流程图", Vector2(1.10, 0.69), 31, Color("a7c4c9"))
-			_archive_caption(diagram, "地面扫描", Vector2(-0.91, -0.74), 42)
-			_archive_caption(diagram, "舱内打印", Vector2(0.91, -0.74), 42)
-		1:
-			_archive_caption(diagram, "意识独立上传", Vector2(-0.76, 0.69), 51)
-			_archive_caption(diagram, "断线示意", Vector2(1.10, 0.69), 31, Color("d4bab3"))
-			_archive_caption(diagram, "意识数据", Vector2(-1.00, -0.74), 40)
-			_archive_caption(diagram, "传输断线", Vector2(0.04, -0.74), 37, Color("f2b39a"))
-			_archive_caption(diagram, "可能缺失", Vector2(1.05, -0.74), 39)
-		2:
-			_archive_caption(diagram, "企业技术简报", Vector2(-0.76, 0.69), 51)
-			_archive_caption(diagram, "麦克斯韦之瞳", Vector2(1.02, 0.69), 31, Color("d4bab3"))
-			_archive_caption(diagram, "脱敏题解", Vector2(-0.87, -0.74), 42)
-			_archive_caption(diagram, "红眼列装", Vector2(0.87, -0.74), 42, Color("eec49c"))
-
-
-func _archive_caption(parent: Node3D, caption: String, point: Vector2, size: int,
-		tint := Color("dce9ef")) -> void:
-	var label := Label3D.new()
-	label.text = caption
-	label.font_size = size
-	label.pixel_size = 0.00465
-	label.outline_size = 0
-	label.modulate = tint
-	label.position = Vector3(point.x, point.y, 0.048)
-	parent.add_child(label)
 
 
 func _label(at: Vector3, yaw: float, caption: String, pixels: float,
@@ -997,6 +859,4 @@ func _lighting() -> void:
 			_light(Vector3(x, 16.8, z), Color("e4eeeb"), 3.75, 36.0, absf(x) == 23 and z == 24)
 	_light(Vector3(0, 5.6, 67.0), Color("d7e8e6"), 2.4, 12)
 	_light(Vector3(0, 8.0, 55.5), Color("d5e5e5"), 2.28, 22)
-	_light(Vector3(0, 7.25, -65.2), Color("e5cfb5"), 3.40, 17, true)
-	_light(Vector3(-6.0, 6.9, -67.6), Color("e0b88d"), 1.05, 10.0)
 	_light(Vector3(0, 12.0, 0), Color("b8cbd1"), 2.10, 29)

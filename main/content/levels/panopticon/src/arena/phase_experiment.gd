@@ -1,8 +1,7 @@
 extends Node3D
-## A shielded test fixture. The beam, armor response and both scopes share the shutter's occlusion result.
+## The shutter controls the observation beam and the core response on both scopes.
 
 const Kit = preload("res://src/arena/kit.gd")
-const PhantomModel = preload("res://team/shard/scripts/character.gd")
 const SHUTTER_X := 1.55
 const SHUTTER_HALF_HEIGHT := 1.96
 const SHUTTER_DEPTH := 4.55
@@ -13,6 +12,7 @@ const SAMPLE_STEP := 0.05
 const SAMPLE_COUNT := 83
 
 var palette: Dictionary
+var energy_eye: Node3D
 var scope_mesh := ImmediateMesh.new()
 var _requested_open := false
 var _open_fraction := 0.0
@@ -20,10 +20,6 @@ var _spread := 0.0
 var _lever: Node3D
 var _open_lamp: MeshInstance3D
 var _closed_lamp: MeshInstance3D
-var _plates: Array[MeshInstance3D] = []
-var _plate_rest: Array[Transform3D] = []
-var _plate_push: Array[Vector3] = []
-var _plate_turn: PackedFloat32Array = []
 var _clock := 0.0
 var _sample_elapsed := 0.0
 var _write_index := 0
@@ -34,8 +30,6 @@ var _source := Vector3.ZERO
 var _shutter: Node3D
 var _beam: MeshInstance3D
 var _stop_hit: MeshInstance3D
-var _eye_light: OmniLight3D
-var _red_eye: ShaderMaterial
 var _cyan: StandardMaterial3D
 var _scope_red: StandardMaterial3D
 var _contact := false
@@ -44,7 +38,7 @@ var _contact := false
 func _ready() -> void:
 	_cyan = _trace_material(Color("9af8ff"))
 	_scope_red = _trace_material(Color("ffc27e"))
-	_build_specimen()
+	_optic = to_local(energy_eye.observation_surface())
 	_build_observer()
 	_build_shutter()
 	_build_monitor()
@@ -62,7 +56,7 @@ func _process(dt: float) -> void:
 	var response_target := 1.0 if _contact else 0.0
 	_spread = move_toward(_spread, response_target, dt / (0.50 if _contact else 0.64))
 	if before != _spread:
-		_update_armor()
+		energy_eye.set_observation(_spread)
 	_update_controls()
 	_sample_elapsed += dt
 	if _sample_elapsed < SAMPLE_STEP:
@@ -95,7 +89,7 @@ func reset_experiment() -> void:
 	_observation.fill(0.0)
 	_response.fill(0.11)
 	_update_optics()
-	_update_armor()
+	energy_eye.set_observation(0.0)
 	_update_controls()
 	_update_scope()
 
@@ -108,77 +102,9 @@ func _update_controls() -> void:
 	_closed_lamp.material_override = palette["amber_paint"] if _contact else palette["amber"]
 
 
-func _update_armor() -> void:
-	var clearance := smoothstep(0.0, 1.0, _spread)
-	for i in _plates.size():
-		var rest := _plate_rest[i]
-		var axis := rest.basis.x.normalized()
-		var leaned := Basis(axis, _plate_turn[i] * clearance) * rest.basis
-		_plates[i].global_transform = Transform3D(leaned, rest.origin + _plate_push[i] * clearance)
-		_plates[i].set_instance_shader_parameter("fx_phase", clearance * 0.19)
-
-
-func _build_specimen() -> void:
-	var mount := Vector3(-7.1, 0, 0.0)
-	_box("dark", Vector3(6.05, 0.48, 5.20), mount + Vector3.UP * 0.24)
-	_box("frame", Vector3(5.34, 0.49, 4.61), mount + Vector3.UP * 0.71)
-	_box("metal", Vector3(4.90, 0.16, 4.31), mount + Vector3.UP * 1.04)
-	for side in [-1.0, 1.0]:
-		var carrier: Vector3 = mount + Vector3(-2.0, 0, side * 1.72)
-		_box("frame", Vector3(0.53, 5.33, 0.67), carrier + Vector3.UP * 3.48)
-		_box("metal", Vector3(0.17, 3.89, 0.32), carrier + Vector3(-0.28, 3.57, 0))
-		_box("frame", Vector3(1.75, 0.63, 0.73), carrier + Vector3(0.58, 4.65, 0))
-		_box("amber_paint", Vector3(0.32, 0.51, 0.70), carrier + Vector3(1.49, 4.65, 0))
-		_box("rubber", Vector3(0.22, 0.49, 0.69), carrier + Vector3(1.70, 4.65, 0))
-		_box("cyan", Vector3(0.49, 0.065, 0.056), mount + Vector3(1.64, 0.85, side * 2.36))
-		Kit.tube(self, carrier + Vector3(0, 1.05, 0.0), carrier + Vector3(-0.13, 3.74, 0), 0.12, palette["metal"])
-	var model := PhantomModel.new()
-	model.name = "PhantomTestArticle"
-	model.encounter_projectile = true
-	model.scale = Vector3.ONE * 4.44
-	model.rotation.y = PI * 0.50
-	model.position = mount + Vector3.UP * 1.14
-	add_child(model)
-	model.set_process(false)
-	model.rig.set_frame_visibility(1.0)
-	model.shadow.hide()
-	model.ring_node.hide()
-	model.glow_node.hide()
-	model.field.set_thruster_intensity(0.0)
-	model.rig.set_thruster_intensity(0.0)
-	# Cache the actual assembled transforms. Only the removable modules move on this fixture.
-	for module: Dictionary in model.field.mods:
-		var slot: Dictionary = module["slot"]
-		var plate: MeshInstance3D = module["node"]
-		var rest := plate.global_transform
-		# ModuleField places its detached meshes in world space. Match the fixture's enlarged body.
-		rest.basis = rest.basis.scaled(Vector3.ONE * model.scale.x)
-		plate.global_transform = rest
-		if slot["joint"] == "Head":
-			continue
-		var variation := 0.5 + 0.5 * sin(float(module["seed"]) * 7.3)
-		_plates.append(plate)
-		_plate_rest.append(rest)
-		_plate_push.append(rest.basis.z.normalized() * (0.32 + 0.34 * variation))
-		_plate_turn.append(lerpf(-0.19, 0.19, variation))
-	var head: Node3D = model.rig.joints["Head"]
-	model.rig.set_joint("head_yaw", -19.0)
-	_red_eye = model.rig.optic_glass.material_override
-	# The stock iris sits recessed in its barrel, with an illuminated front lip on this fixture.
-	var rim: MeshInstance3D = model.rig.optic_glass.duplicate()
-	rim.name = "DiagnosticIris"
-	rim.position.z += 0.035
-	rim.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	head.add_child(rim)
-	_optic = to_local(rim.global_position)
-	_eye_light = _lamp(_optic + Vector3(0.42, 0.03, 0.26), Color("ff734e"), 0.30, 3.3)
-	_lamp(mount + Vector3(2.05, 7.46, 3.55), Color("f6e5db"), 7.70, 12.6)
-	_lamp(mount + Vector3(-1.3, 5.40, -3.3), Color("afcfdf"), 3.70, 10.9)
-
-
 func _build_observer() -> void:
-	_source = Vector3(9.38, _optic.y, _optic.z)
-	var pedestal := Vector3(11.16, 0, _optic.z)
+	_source = Vector3(8.25, _optic.y, _optic.z)
+	var pedestal := Vector3(10.05, 0, _optic.z)
 	_box("dark", Vector3(4.46, 0.48, 4.18), pedestal + Vector3.UP * 0.24)
 	_box("frame", Vector3(3.93, 0.42, 3.75), pedestal + Vector3.UP * 0.64)
 	for side in [-1.0, 1.0]:
@@ -281,8 +207,6 @@ func _update_optics() -> void:
 	_beam.scale.y = delta.length()
 	_stop_hit.position = target
 	_stop_hit.visible = blocked
-	_eye_light.light_energy = 1.48 if _contact else 0.32
-	_red_eye.set_shader_parameter("alert", 1.0 if _contact else 0.36)
 
 
 func _update_scope() -> void:
@@ -310,16 +234,6 @@ func _box(key: String, size: Vector3, at: Vector3, parent: Node3D = null) -> Mes
 func _cylinder(key: String, radius: float, height: float, at: Vector3,
 		rotation := Vector3.ZERO) -> MeshInstance3D:
 	return Kit.cylinder(self, radius, height, at, palette[key], rotation)
-
-
-func _lamp(at: Vector3, tint: Color, energy: float, reach: float) -> OmniLight3D:
-	var light := OmniLight3D.new()
-	light.position = at
-	light.light_color = tint
-	light.light_energy = energy
-	light.omni_range = reach
-	add_child(light)
-	return light
 
 
 func _trace_material(color: Color) -> StandardMaterial3D:

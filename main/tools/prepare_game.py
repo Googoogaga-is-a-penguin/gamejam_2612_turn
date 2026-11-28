@@ -28,7 +28,7 @@ ROOM_AUTOLOADS = {
     "Snd": "src/audio/audio.gd",
 }
 TEXT = {".gd", ".tscn", ".tres", ".gdshader", ".gdshaderinc"}
-ASSETS = {".ttf", ".otf", ".wav", ".ogg", ".png", ".jpg", ".webp", ".svg", ".obj", ".glb"}
+ASSETS = {".ttf", ".otf", ".wav", ".ogg", ".png", ".jpg", ".webp", ".svg", ".obj", ".glb", ".json"}
 FOLDERS = ("src", "assets", "gfx", "scripts", "shaders")
 ENEMY_PACKAGES = {
     "encounter_unit.gd": "shared",

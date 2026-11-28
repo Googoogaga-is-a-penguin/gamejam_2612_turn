@@ -7,12 +7,20 @@ const SECTION := "levels"
 var _cleared := PackedStringArray()
 var _resume_id := ""
 var _dirty := false
+var panopticon_story := ""
+var _flashback_resume_id := ""
 
 
 func load_progress() -> void:
 	var save := ConfigFile.new()
 	if save.load(SAVE_PATH) != OK:
 		return
+	var story: Variant = save.get_value(SECTION, "panopticon_story", "")
+	if story in ["flashback", "airlock"]:
+		panopticon_story = story
+	if panopticon_story == "flashback":
+		var chapter := str(save.get_value(SECTION, "flashback_resume", "warehouse"))
+		_flashback_resume_id = chapter if _is_flashback_level(Catalog.index_for_id(chapter)) else "warehouse"
 	var cleared: Variant = save.get_value(SECTION, "cleared", PackedStringArray())
 	if cleared is PackedStringArray:
 		for id: String in cleared:
@@ -26,6 +34,10 @@ func load_progress() -> void:
 
 
 func resume_index() -> int:
+	if panopticon_story == "airlock":
+		return Catalog.index_for_id("panopticon")
+	if panopticon_story == "flashback":
+		return Catalog.index_for_id(_flashback_resume_id)
 	return Catalog.index_for_id(_resume_id)
 
 
@@ -39,6 +51,9 @@ func cleared_count() -> int:
 
 func visit(index: int) -> Error:
 	var id := Catalog.level_id(index)
+	if panopticon_story == "flashback" and _is_flashback_level(index) and id != _flashback_resume_id:
+		_flashback_resume_id = id
+		_dirty = true
 	if id != _resume_id and not _cleared.has(id):
 		_resume_id = id
 		_dirty = true
@@ -55,12 +70,23 @@ func complete(index: int) -> Error:
 	return flush()
 
 
+func set_panopticon_story(phase: String) -> Error:
+	if phase != panopticon_story:
+		panopticon_story = phase
+		_flashback_resume_id = "warehouse" if phase == "flashback" else ""
+		_dirty = true
+	return flush()
+
+
 func flush() -> Error:
 	if not _dirty:
 		return OK
 	var save := ConfigFile.new()
 	save.set_value(SECTION, "resume", _resume_id)
 	save.set_value(SECTION, "cleared", _cleared)
+	save.set_value(SECTION, "panopticon_story", panopticon_story)
+	if panopticon_story == "flashback":
+		save.set_value(SECTION, "flashback_resume", _flashback_resume_id)
 	var temporary := "%s.%d.tmp" % [SAVE_PATH, OS.get_process_id()]
 	var result := save.save(temporary)
 	if result == OK:
@@ -69,6 +95,10 @@ func flush() -> Error:
 		DirAccess.remove_absolute(temporary)
 	_dirty = result != OK
 	return result
+
+
+func _is_flashback_level(index: int) -> bool:
+	return index >= Catalog.index_for_id("warehouse") and index <= Catalog.index_for_id("shadow_chamber")
 
 
 func _next_unfinished_id(after: int) -> String:
