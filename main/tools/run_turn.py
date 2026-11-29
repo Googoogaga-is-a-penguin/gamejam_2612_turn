@@ -8,14 +8,14 @@ import shutil
 import subprocess
 import sys
 
-from prepare_game import MAIN, build
+from prepare_game import MAIN, OUTPUT, build
 
 
 def find_godot(explicit=None):
     local = Path(os.environ.get("LOCALAPPDATA", Path.home()))
     turn_home = local / "TurnGameJam"
     saved = turn_home / "godot-path.txt"
-    configured = explicit or os.environ.get("GODOT_BIN")
+    configured = explicit or os.environ.get("GODOT_BIN") or os.environ.get("GODOT")
     if configured:
         candidates = [configured]
     else:
@@ -46,6 +46,7 @@ def main():
     parser.add_argument("--godot", help="Path to the Godot executable or the macOS Godot.app")
     parser.add_argument("--editor", action="store_true", help="Open the unified Godot editor after import")
     parser.add_argument("--import-only", action="store_true", help="Prepare and import without opening a window")
+    parser.add_argument("--cook", action="store_true", help="Force re-cooking all 3D scenes, characters, enemies & audio")
     parser.add_argument("--find-godot", action="store_true", help=argparse.SUPPRESS)
     options, launch_args = parser.parse_known_args()
     godot = find_godot(options.godot)
@@ -64,8 +65,15 @@ def main():
     print(result.stdout, end="")
     import_error = result.returncode or any(line.startswith(("SCRIPT ERROR:", "ERROR: Failed to load"))
                                             for line in result.stdout.splitlines())
-    if import_error or options.import_only:
+    if import_error:
         return int(import_error)
+    cooked_manifest = OUTPUT / "cooked" / "manifest.json"
+    if options.cook or not cooked_manifest.is_file():
+        cook_proc = subprocess.run([*base, "--headless", "--script", "res://tools/cook_assets.gd", "--", "--no-cooked"])
+        if cook_proc.returncode != 0:
+            return cook_proc.returncode
+    if options.import_only:
+        return 0
     if options.editor:
         base.append("--editor")
     return subprocess.run([*base, *launch_args]).returncode

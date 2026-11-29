@@ -6,6 +6,7 @@ const LevelProgress = preload("res://core/level_progress.gd")
 const LevelLoading = preload("res://ui/loading/level_loading.gd")
 const PauseMenu = preload("res://ui/pause/pause_menu.gd")
 const NavDebugView = preload("res://core/nav_debug_view.gd")
+const ShaderPrewarmer = preload("res://core/shader_prewarmer.gd")
 const OPTIONS_PATH := "user://turn_options.cfg"
 
 enum MenuPage { HOME, LEVELS }
@@ -26,6 +27,7 @@ var _mode_before_minimize := Window.MODE_MINIMIZED
 var _home_settings: PauseMenu
 var _home_focus: Control
 var _loading: LevelLoading
+var shader_prewarmer: TurnShaderPrewarmer
 var _debug_hud: CanvasLayer
 var _debug_panel: PanelContainer
 var _debug_label: Label
@@ -54,6 +56,11 @@ func _ready() -> void:
 	_set_vsync(bool(get_option("display.vsync", false)))
 	_apply_render_options()
 	_build_debug_hud()
+	shader_prewarmer = ShaderPrewarmer.new()
+	shader_prewarmer.name = "ShaderPrewarmer"
+	shader_prewarmer.process_mode = Node.PROCESS_MODE_ALWAYS
+	add_child(shader_prewarmer)
+	shader_prewarmer.start_startup_precompile.call_deferred()
 	get_window().focus_exited.connect(_pause_on_focus_loss)
 	get_window().focus_entered.connect(_restore_minimized_mode, CONNECT_DEFERRED)
 
@@ -599,6 +606,8 @@ func _switch(index: int) -> void:
 	var old := tree.current_scene
 	var old_mode := Node.PROCESS_MODE_INHERIT if old == null else old.process_mode
 	var recapture := false
+	if shader_prewarmer != null and index >= 0:
+		shader_prewarmer.pause_startup()
 	if index >= 0:
 		var entry := Catalog.get_entry(index)
 		var episode := String(entry[2])
@@ -614,9 +623,15 @@ func _switch(index: int) -> void:
 			_loading = LevelLoading.new()
 			_loading.level_title = entry[0]
 			add_child(_loading)
+			_loading.set_stage("正在载入关卡场景", 0.08)
 			await RenderingServer.frame_post_draw
 
+	var _tp0 := Time.get_ticks_usec()
 	var packed := await _load_scene(scene_path)
+	var _tp1 := Time.get_ticks_usec()
+	if is_instance_valid(_loading):
+		_loading.set_stage("正在载入烘焙音频与系统", 0.50)
+		await get_tree().process_frame
 	var next_services := load(services_path) as Script if not services_path.is_empty() else null
 	if packed == null or (index >= 0 and next_services == null):
 		_end_loading()
@@ -650,87 +665,114 @@ func _switch(index: int) -> void:
 			_arguments.append("--no-mouse-capture")
 		_services.call("start", tree.root)
 		_apply_level_options()
+	var _tp2 := Time.get_ticks_usec()
+	if is_instance_valid(_loading):
+		_loading.set_stage("正在装配场景与角色", 0.65)
+		await get_tree().process_frame
 	var current := packed.instantiate()
+	var _tp3 := Time.get_ticks_usec()
 	_update_save_status(progress.visit(index) if index >= 0 else progress.flush())
 	var current_mode := current.process_mode
 	if is_instance_valid(_loading):
 		current.process_mode = Node.PROCESS_MODE_DISABLED
 	tree.root.add_child(current)
 	tree.current_scene = current
+	var _tp4 := Time.get_ticks_usec()
 	_apply_render_options()
 	if index < 0:
 		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+		if shader_prewarmer != null:
+			shader_prewarmer.resume_startup()
 	tree.root.title = "TURN" if index < 0 else "TURN · " + String(Catalog.get_entry(index)[0])
 	if is_instance_valid(_loading):
 		var snd_node: Node = _services.get("snd") if _services != null else null
 		if snd_node != null and snd_node.has_method("is_prewarming"):
 			while bool(snd_node.call("is_prewarming")):
+				_loading.set_stage("正在合成音频波形", 0.78)
 				await get_tree().process_frame
 			if snd_node.has_method("finish_prewarm"):
 				snd_node.call("finish_prewarm")
-		var warmup_root := _warmup_shaders(current)
-		await RenderingServer.frame_post_draw
-		await RenderingServer.frame_post_draw
-		if warmup_root != null and is_instance_valid(warmup_root):
-			warmup_root.queue_free()
+		await _warmup_shaders_sliced(current)
+		_loading.set_stage("准备就绪", 1.0)
 		await RenderingServer.frame_post_draw
 		_end_loading()
 		current.process_mode = current_mode
+	if index >= 0 and "--load-bench" in OS.get_cmdline_user_args():
+		var _tp5 := Time.get_ticks_usec()
+		print("[load_prof] #%02d load_scn=%.0fms svc=%.0fms inst=%.0fms add_child=%.0fms warmup=%.0fms" % [
+			index, (_tp1-_tp0)/1000.0, (_tp2-_tp1)/1000.0, (_tp3-_tp2)/1000.0, (_tp4-_tp3)/1000.0, (_tp5-_tp4)/1000.0])
 	_changing = false
 
 
-## 关卡加载遮罩期间预热全部 Shader / Vulkan 管线，避免进入战斗后前 10 秒首次出现某特效/材质时卡顿。
-func _warmup_shaders(scene: Node) -> Node3D:
+## 仅对启动阶段尚未预编译的材质做分帧预热（每帧 2 个），避免加载界面卡死。
+func _warmup_shaders_sliced(scene: Node) -> void:
 	if DisplayServer.get_name() == "headless" or scene == null:
-		return null
+		return
 	var cam := get_viewport().get_camera_3d()
 	if cam == null:
-		return null
+		return
 	var mats := {}
+	var add_if_cold := func(mat: Material) -> void:
+		if mat == null:
+			return
+		if shader_prewarmer != null and shader_prewarmer.is_material_warm(mat):
+			return
+		var k := ShaderPrewarmer.material_key(mat)
+		if not k.is_empty() and not mats.has(k):
+			mats[k] = mat
 	var collect := func(root: Node) -> void:
 		if root == null:
 			return
 		for mi in root.find_children("*", "MeshInstance3D", true, false):
 			var m3 := mi as MeshInstance3D
-			if m3.material_override != null:
-				mats[m3.material_override.get_instance_id()] = m3.material_override
+			add_if_cold.call(m3.material_override)
 			if m3.mesh != null:
 				for si in m3.mesh.get_surface_count():
-					var sm := m3.mesh.surface_get_material(si)
-					if sm != null:
-						mats[sm.get_instance_id()] = sm
+					add_if_cold.call(m3.mesh.surface_get_material(si))
 		for mmi in root.find_children("*", "MultiMeshInstance3D", true, false):
-			var mm3 := mmi as MultiMeshInstance3D
-			if mm3.material_override != null:
-				mats[mm3.material_override.get_instance_id()] = mm3.material_override
+			add_if_cold.call((mmi as MultiMeshInstance3D).material_override)
 	collect.call(scene)
 	var fx_node: Node = _services.get("fx") if _services != null else null
 	collect.call(fx_node)
 	var df_script = load("res://core/death_fracture.gd")
 	if df_script != null:
-		var cm: Material = df_script.call("_cap_material")
-		if cm != null:
-			mats[cm.get_instance_id()] = cm
+		add_if_cold.call(df_script.call("_cap_material"))
 	var bs_script = load("res://core/blade_scorch.gd")
 	if bs_script != null:
-		var smat: Material = bs_script.call("ensure_material")
-		if smat != null:
-			mats[smat.get_instance_id()] = smat
+		add_if_cold.call(bs_script.call("ensure_material"))
 	if mats.is_empty():
-		return null
+		return
+
+	var cold_list: Array = mats.values()
+	var total := cold_list.size()
 	var holder := Node3D.new()
 	holder.name = "ShaderWarmup"
 	holder.position = Vector3(0.0, 0.0, -2.5)
+	cam.add_child(holder)
 	var quad := QuadMesh.new()
 	quad.size = Vector2(0.02, 0.02)
-	for k in mats:
-		var mi := MeshInstance3D.new()
-		mi.mesh = quad
-		mi.material_override = mats[k]
-		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		holder.add_child(mi)
-	cam.add_child(holder)
-	return holder
+	const SLICE := 2
+	var idx := 0
+	while idx < total:
+		for c in holder.get_children():
+			c.queue_free()
+		var end := mini(idx + SLICE, total)
+		for j in range(idx, end):
+			var m: Material = cold_list[j]
+			var mi := MeshInstance3D.new()
+			mi.mesh = quad
+			mi.material_override = m
+			mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			holder.add_child(mi)
+			if shader_prewarmer != null:
+				shader_prewarmer.mark_material_warm(m)
+		idx = end
+		if is_instance_valid(_loading):
+			_loading.set_stage("正在编译着色器 %d/%d" % [idx, total], 0.80 + 0.18 * (float(idx) / float(total)))
+		await RenderingServer.frame_post_draw
+	if is_instance_valid(holder):
+		holder.queue_free()
+	await RenderingServer.frame_post_draw
 
 
 func _load_scene(path: String) -> PackedScene:
@@ -738,10 +780,13 @@ func _load_scene(path: String) -> PackedScene:
 		return load(path) as PackedScene
 	if ResourceLoader.load_threaded_request(path, "PackedScene") != OK:
 		return null
-	var status := ResourceLoader.load_threaded_get_status(path)
+	var progress := []
+	var status := ResourceLoader.load_threaded_get_status(path, progress)
 	while status == ResourceLoader.THREAD_LOAD_IN_PROGRESS:
+		var p_val := float(progress[0]) if not progress.is_empty() else 0.0
+		_loading.set_stage("正在载入关卡场景", 0.08 + 0.38 * p_val)
 		await get_tree().process_frame
-		status = ResourceLoader.load_threaded_get_status(path)
+		status = ResourceLoader.load_threaded_get_status(path, progress)
 	if status != ResourceLoader.THREAD_LOAD_LOADED:
 		return null
 	return ResourceLoader.load_threaded_get(path) as PackedScene

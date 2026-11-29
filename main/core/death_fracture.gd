@@ -40,6 +40,7 @@ const GRAVITY_SCALE := 1.9          # 视觉重力 ≈ 游戏手感（1u ≈ 0.5
 
 static var _templates := {}
 static var _geo := {}               # sig -> [重几何 parts]：同型敌人共享，跨实例复用
+static var _cooked_geo_loaded := false
 static var _cap_mat: StandardMaterial3D
 static var _phys: PhysicsMaterial
 
@@ -317,6 +318,15 @@ static func _build_template(rig: Node3D, sig := "") -> Dictionary:
 	# 同型敌人第二只起只做树遍历建轻绑定（node/parent/is_weapon），
 	# 不再有 ~140ms 的逐实例 _build_part_data。几何键 = 各部位网格资源 id，
 	# 不一致（同 sig 不同网格）会整体重建 geo，保证正确性。
+	if not _cooked_geo_loaded:
+		_cooked_geo_loaded = true
+		if TurnCookedAssets.enabled():
+			var _cb := TurnCookedAssets.load_cached("res://runtime/cooked/enemies/death_fracture_geo.res")
+			if _cb != null and _cb.get("data") is Dictionary:
+				var _cg: Dictionary = _cb.get("data").get("geo", {})
+				for _sk in _cg.keys():
+					if not _geo.has(_sk):
+						_geo[_sk] = _cg[_sk]
 	var geo_parts: Array = _geo.get(sig, []) if sig != "" else []
 	var geo_ok := geo_parts.size() == parts.size()
 	var rebind := false
@@ -347,6 +357,8 @@ static func _build_template(rig: Node3D, sig := "") -> Dictionary:
 
 ## 部位几何键：所属网格的类/面数/包围尺寸拼串（程序化网格每实例独立 RID，按结构几何复用）。
 static func _geo_key(p: Dictionary) -> String:
+	if p.has("_gkey"):
+		return String(p["_gkey"])
 	var ids := PackedStringArray()
 	for mi in p.get("meshes", []):
 		var m: Mesh = (mi as MeshInstance3D).mesh if is_instance_valid(mi) else null

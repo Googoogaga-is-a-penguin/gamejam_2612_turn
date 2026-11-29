@@ -45,12 +45,22 @@ func _ready() -> void:
 	super._ready()
 	for arm in arms:
 		_shoulder_rest.append(arm["shoulder"].position)
-	blade_discs = _measure_blade()
-	blade_proxy = _build_blade_proxy()
+	var _cooked_extra := TurnCookedAssets.load_bundle_extra(
+		TurnCookedAssets.character_meta_path("vesper"))
+	if _cooked_extra.has("blade_proxy") and _cooked_extra["blade_proxy"] is BladeProxy:
+		blade_proxy = _cooked_extra["blade_proxy"]
+		blade_discs = _cooked_extra.get("blade_discs", [])
+		var _fcc: Dictionary = _cooked_extra.get("front_clip_cache", {})
+		if not _fcc.is_empty():
+			for _ck in _fcc:
+				_front_clip_cache[_ck] = _fcc[_ck]
+	else:
+		blade_discs = _measure_blade()
+		blade_proxy = _build_blade_proxy()
+		for clip_n in ["FRONT_R", "FRONT_L", "RISE_R", "RISE_L"]:
+			_ensure_front_clip_samples(clip_n)
 	_record_blade()
 	weapon_prev_xf = weapon_xf
-	for clip_n in ["FRONT_R", "FRONT_L", "RISE_R", "RISE_L"]:
-		_ensure_front_clip_samples(clip_n)
 
 
 func advance(dt: float) -> void:

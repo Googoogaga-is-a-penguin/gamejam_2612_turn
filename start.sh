@@ -40,6 +40,12 @@ echo '正在导入游戏资源'
 "$GODOT" --headless --path main --editor --import >"$WORK/import.log" 2>"$WORK/import.err" \
     || { tail -20 "$WORK/import.err" >&2; fail "游戏资源导入失败（日志：$WORK）"; }
 
+if [ ! -f main/runtime/cooked/manifest.json ]; then
+    echo '正在烘焙离线场景、角色与音频资源'
+    "$GODOT" --headless --path main --script res://tools/cook_assets.gd -- --no-cooked >"$WORK/cook.log" 2>"$WORK/cook.err" \
+        || { tail -20 "$WORK/cook.err" >&2; fail "离线资源烘焙失败（日志：$WORK）"; }
+fi
+
 echo '正在进入主菜单'
 export TURN_STARTUP_READY_FILE="$READY"
 "$GODOT" --path main --log-file "$GAME_LOG" "$@" &

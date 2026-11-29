@@ -22,14 +22,18 @@ const IMMUTABLE_FLAGS := Mesh.ARRAY_FORMAT_CUSTOM0 | Mesh.ARRAY_FORMAT_CUSTOM1 \
 	| Mesh.ARRAY_FORMAT_CUSTOM2 | Mesh.ARRAY_FORMAT_CUSTOM3
 
 static var _dbg := {}
+static var _protected := {}
 
 
-static func apply(root: Node3D, verbose := false) -> Dictionary:
+static func apply(root: Node3D, verbose := false, protected := {}, immediate_free := false) -> Dictionary:
 	if "--no-batch" in OS.get_cmdline_user_args():
 		return {}
+	if root.has_meta(&"turn_already_batched"):
+		return {"skipped_already_batched": true}
 	var t0 := Time.get_ticks_usec()
 	var list: Array[MeshInstance3D] = []
 	_dbg = {}
+	_protected = protected
 	_collect(root, list)
 	var stats := {"instances": list.size()}
 	print("[batch] %s: %d candidates, skipped=%s" % [root.name, list.size(), str(_dbg)])
@@ -155,15 +159,22 @@ static func apply(root: Node3D, verbose := false) -> Dictionary:
 	var giant: Array[MeshInstance3D] = []
 	_collect_giants(root, giant)
 	for gi in giant:
-		split_chunks += _split_instance(gi, root)
+		split_chunks += _split_instance(gi, root, immediate_free)
 	stats["split_chunks"] = split_chunks
 
 	# ---------- drop originals
 	var removed := 0
 	for mi in used.keys():
 		if is_instance_valid(mi):
-			mi.queue_free()
+			if immediate_free:
+				if mi.get_parent() != null:
+					mi.get_parent().remove_child(mi)
+				mi.free()
+			else:
+				mi.queue_free()
 			removed += 1
+	_protected = {}
+	root.set_meta(&"turn_already_batched", true)
 	stats["batched_nodes"] = removed
 	stats["usec"] = Time.get_ticks_usec() - t0
 	if verbose or true:
@@ -180,6 +191,8 @@ const SPLIT_CELL := 10.0
 static func _collect_giants(node: Node, out: Array[MeshInstance3D]) -> void:
 	for child in node.get_children():
 		if child is MeshInstance3D:
+			if _protected.has(child):
+				continue
 			var mi: MeshInstance3D = child
 			var tris := 0
 			if mi.mesh != null:
@@ -197,7 +210,7 @@ static func _collect_giants(node: Node, out: Array[MeshInstance3D]) -> void:
 		_collect_giants(child, out)
 
 
-static func _split_instance(mi: MeshInstance3D, root: Node3D) -> int:
+static func _split_instance(mi: MeshInstance3D, root: Node3D, immediate_free := false) -> int:
 	var mesh: Mesh = mi.mesh
 	var out_chunks := 0
 	var root_inv := root.global_transform.affine_inverse()
@@ -268,7 +281,12 @@ static func _split_instance(mi: MeshInstance3D, root: Node3D) -> int:
 				run_start = r
 				prev_ck = ck
 	if out_chunks > 0:
-		mi.queue_free()
+		if immediate_free:
+			if mi.get_parent() != null:
+				mi.get_parent().remove_child(mi)
+			mi.free()
+		else:
+			mi.queue_free()
 	return out_chunks
 
 
@@ -372,7 +390,9 @@ static func _collect(node: Node, out: Array[MeshInstance3D]) -> void:
 
 static func _skip_subtree(n: Node) -> bool:
 	var why := ""
-	if n is Light3D or n is Camera3D or n is GPUParticles3D or n is CPUParticles3D \
+	if _protected.has(n):
+		why = "protected"
+	elif n is Light3D or n is Camera3D or n is GPUParticles3D or n is CPUParticles3D \
 			or n is SubViewport or n is NavigationRegion3D:
 		why = "type:" + n.get_class()
 	elif n.get_script() != null:
@@ -393,7 +413,9 @@ static func _skip_subtree(n: Node) -> bool:
 
 static func _mesh_instance_ok(mi: MeshInstance3D) -> bool:
 	var why := ""
-	if not mi.visible or mi.mesh == null:
+	if _protected.has(mi):
+		why = "mi:protected"
+	elif not mi.visible or mi.mesh == null:
 		why = "mi:invisible_or_null"
 	elif mi.mesh is ImmediateMesh:
 		why = "mi:immediate"

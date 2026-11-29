@@ -190,7 +190,11 @@ func _ready() -> void:
 	_fx.global_transform = Transform3D.IDENTITY
 	vfx_root = _fx
 	_clips = _load_clips()
-	BB.build(self)
+	var _cooked_vesper := TurnCookedAssets.instantiate_cooked_subtree(
+		TurnCookedAssets.character_scene_path("vesper"),
+		TurnCookedAssets.character_meta_path("vesper"), self)
+	if not bool(_cooked_vesper.get("__ok__", false)):
+		BB.build(self)
 	_build_hair()
 	blade_trail = Trail.new()
 	blade_trail.name = "GreatswordTrail"
