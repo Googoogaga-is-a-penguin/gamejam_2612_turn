@@ -65,6 +65,9 @@ var target_ground := Vector3(0.0, 0.0, 14.0)
 var target_node: Node3D
 var body_center := Vector3(0.0, 6.00, 0.0)
 var body_h := 6.00
+var body_yaw := 0.0
+var idle_keepout_r := 2.0
+var _step_turn_cd := 0.0
 var shell_t := 0.30
 var phase2_t := 0.0
 var duck := 0.0
@@ -470,6 +473,7 @@ func sim_step(dt: float) -> void:
 		"stand_height": float(P["stand_height"]),
 		"support_min": float(P["support_min"]),
 		"boss": self,
+		"idle_keepout_r": idle_keepout_r,
 	}
 	if not debug_no_tent:
 		for i in N_TENT:
@@ -517,9 +521,37 @@ func _update_body(dt: float) -> void:
 		px = _circle_r * cos(w * tt)
 		pz = _circle_r * sin(w * tt)
 		py = body_h + 0.12 * sin(2.0 * w * tt)
+	# Always face the player: Phase 1 turns via support-leg stepping; Phase 2 turns directly.
+	var to_p := Vector2(target_ground.x - px, target_ground.z - pz)
+	if to_p.length_squared() > 0.04:
+		var desired_yaw := atan2(to_p.x, to_p.y)
+		var yaw_err := wrapf(desired_yaw - body_yaw, -PI, PI)
+		var turn_rate := 2.4 if phase == 2 else 0.85
+		body_yaw = wrapf(body_yaw + clampf(yaw_err, -turn_rate * dt, turn_rate * dt), -PI, PI)
+		_step_turn_cd = maxf(0.0, _step_turn_cd - dt)
+		if phase == 1 and absf(yaw_err) > 0.24 and _step_turn_cd <= 0.0:
+			# Lift and re-plant the support leg most drifted from its rotated sector
+			var worst_i := -1
+			var worst_ang := 0.30
+			for i in N_TENT:
+				var tn = tents[i]
+				if not tn.alive or tn.role != "support" or not tn.planted:
+					continue
+				var f_rel: Vector3 = tn.foot - body_center
+				f_rel.y = 0.0
+				var s_dir: Vector3 = Basis(Vector3.UP, body_yaw) * tn.dir_local
+				s_dir.y = 0.0
+				if f_rel.length_squared() > 0.1 and s_dir.length_squared() > 0.01:
+					var ang := absf(atan2(s_dir.normalized().cross(f_rel.normalized()).y, s_dir.normalized().dot(f_rel.normalized())))
+					if ang > worst_ang:
+						worst_ang = ang
+						worst_i = i
+			if worst_i >= 0:
+				tents[worst_i].set_support(body_center, 7.4)
+				_step_turn_cd = 0.42
 	var roll := 0.024 * sin(tt * 0.21 + 1.0)
 	var pitch := 0.018 * sin(tt * 0.27 + 2.4)
-	var yaw := 0.030 * sin(tt * 0.11 + 0.2)
+	var yaw := body_yaw + 0.022 * sin(tt * 0.11 + 0.2)
 	var b := Basis.from_euler(Vector3(pitch, yaw, roll)).scaled(Vector3.ONE * BODY_SCALE)
 	rig.body.transform = Transform3D(b, Vector3(px, py, pz))
 	body_center = rig.body.position
@@ -576,8 +608,12 @@ func _update_phase(dt: float) -> void:
 		_charge_set = laser_charge
 		rig.set_phase2(phase2_t)
 		if rig.orb_mat:
-			rig.orb_mat.set_shader_parameter("charge", laser_charge)
-			rig.core_mat.set_shader_parameter("charge", laser_charge * 0.8)
+			rig.orb_mat.set_shader_parameter("charge", maxf(laser_charge, phase2_t * 0.45))
+			rig.core_mat.set_shader_parameter("charge", maxf(laser_charge * 0.85, phase2_t * 0.55))
+		if rig.core_light != null:
+			rig.core_light.light_color = Color(1.0, 0.10, 0.03)
+			rig.core_light.light_energy = lerpf(2.2, 22.0, phase2_t) * (1.0 + 0.65 * laser_charge)
+			rig.core_light.omni_range = lerpf(10.0, 38.0, phase2_t)
 	# attack 3 is independent of the other limbs: no ducking or retracting
 	duck = move_toward(duck, 0.0, dt * 3.0)
 
@@ -1126,6 +1162,8 @@ func reset_boss() -> void:
 	laser_charge = 0.0
 	_hide_beam()
 	body_h = _stand_h
+	body_yaw = 0.0
+	_step_turn_cd = 0.0
 	body_center = Vector3(0, _stand_h, 0)
 	rig.body.transform = Transform3D(Basis.IDENTITY, body_center)
 	phase = 1

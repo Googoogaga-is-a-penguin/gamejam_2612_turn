@@ -394,7 +394,13 @@ func start_attack(kind: int, target: Vector3, world_center: Vector3) -> void:
 	attack_dir = attack_dir.normalized()
 	attack_sweep_dir = 1.0 if (idx % 2 == 0) else -1.0
 	var c_az := atan2(attack_start_tip.x - world_center.x, attack_start_tip.z - world_center.z)
-	attack_az0 = c_az
+	if kind == 3:
+		var p_az := atan2(target.x - world_center.x, target.z - world_center.z)
+		# Start 70 deg before player and sweep directly through player azimuth
+		attack_az0 = p_az - attack_sweep_dir * 1.22
+		attack3_height = clampf(target.y, 0.72, 1.35)
+	else:
+		attack_az0 = c_az
 	attack_over = target + Vector3(0.0, 5.4, 0.0)
 	attack_arc_end = Vector3.ZERO
 	planted = false
@@ -565,8 +571,19 @@ func update(dt: float, ctx: Dictionary) -> void:
 	var tgt_approach := approach
 	var tgt_bow := bow_dir
 	var tgt_wave := 0.0
+	var keepout_r: float = float(ctx.get("idle_keepout_r", 2.0))
 	if role == "idle":
 		var idle := _idle_plan(center, u_base, lat_h, time, idle_scale)
+		# Keep idle waving tip strictly outside 3m real-space radius around player
+		var tip_i: Vector3 = idle["tip"]
+		var diff_i := tip_i - target
+		var diff_xz := Vector3(diff_i.x, 0.0, diff_i.z)
+		if diff_xz.length() < keepout_r:
+			var away := diff_xz.normalized() if diff_xz.length_squared() > 0.001 else u_base
+			tip_i.x = target.x + away.x * (keepout_r + 0.45)
+			tip_i.z = target.z + away.z * (keepout_r + 0.45)
+			tip_i.y = maxf(tip_i.y, target.y + 2.2)
+			idle["tip"] = tip_i
 		tgt_tip = idle["tip"]
 		tgt_L = idle["L"]
 		tgt_approach = idle["approach"]
@@ -659,6 +676,17 @@ func update(dt: float, ctx: Dictionary) -> void:
 		radii.resize(N)
 		for i in N:
 			radii[i] = _radius_at(actual_len * float(i) / float(N - 1), actual_len)
+	# Also push idle spine points away from player 3m keepout zone
+	if role == "idle" and alive and keepout_r > 0.1:
+		for ki in range(2, N):
+			var d_pl := pts[ki] - target
+			var d_xz := Vector3(d_pl.x, 0.0, d_pl.z)
+			var dl := d_xz.length()
+			if dl < keepout_r and absf(d_pl.y) < keepout_r:
+				var aw := d_xz / maxf(dl, 0.001) if dl > 0.01 else u_base
+				pts[ki].x = target.x + aw.x * (keepout_r + 0.25)
+				pts[ki].z = target.z + aw.z * (keepout_r + 0.25)
+				pts[ki].y = maxf(pts[ki].y, target.y + 1.8)
 	_snap_socket()
 	# ------------------------------------------------------------- joint glow
 	if ring_mat != null:

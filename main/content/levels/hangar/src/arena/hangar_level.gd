@@ -1,65 +1,69 @@
 extends "res://src/game/level.gd"
-## 三号船坞（最终关）关卡流程：
-##   1. 开场企业高层广播（《gamejam故事剧情设定》飞船-船坞）；
-##   2. 中央转盘 Leviathan (Nova-05) 最终 Boss 战（一阶段格挡触手反击 / 二阶段 0.5s 直视警报 + 致死激光）；
-##   3. 击败 Leviathan 后，东侧发射架上的企业高层逃生飞行器紧急点火试图升空，玩家斩爆或过载引爆；
-##   4. 警报响起并骤停，与 Nova0 最终对话，随后与飞船一同引爆收束。
+## 三号船坞（最终关）关卡流程控制器：
+##   - 开场自动播放外太空飞入 + 插剑滑行刹车 CG（hangar_cg.gd）；
+##   - 战斗开始播企业董事局广播，迎战 1.5x Leviathan (Nova-05)；
+##   - 一阶段亮度适中；进入二阶段后所有常规灯熄灭，只留单向聚光灯 + 红色警报灯 +
+##     Boss 中央强烈红光，并开启 WallShadow 将 Boss 与主角的清晰影子投射到对侧巨墙；
+##   - 击败 Boss 后能量屏障解除，播蓄力（头灯变暗 + 剑刃变长变粗）→ 旋转扔剑 + 巨型剑气 →
+##     100m 逃生飞船爆炸 → Nova0 对话 → 整船引爆完整 CG。
 
 const LeviathanEncounter := preload("res://src/game/leviathan_encounter.gd")
+const HangarCG := preload("res://hangar/src/arena/hangar_cg.gd")
 const Style := preload("res://ui/turn_style.gd")
 const U := 1.0 / 0.547
 
 const INTRO_LINES := [
-	{"speaker": "AETHEL 董事局 · 逃生艇广播", "text": "Sivi，这艘飞船真的要爆炸了。", "dur": 2.8},
-	{"speaker": "AETHEL 董事局 · 逃生艇广播", "text": "拜你所赐，明年人类的单休取消了，额外的 52 天工作日会补偿我们损失的资产。", "dur": 4.2},
-	{"speaker": "AETHEL 董事局 · 逃生艇广播", "text": "你会死在这里，在爆炸的飞船上，而我们安全撤离，在下个月登上新飞船。", "dur": 4.0},
-	{"speaker": "AETHEL 董事局 · 逃生艇广播", "text": "而在此之前，你可以和你的心上人告别，或者更准确地说——Nova-05 型战斗机器人。", "dur": 4.4},
-]
-
-const ESCAPE_LINES := [
-	{"speaker": "AETHEL 董事局 · 逃生艇频道", "text": "飞船怎么还没启动？！", "dur": 2.0},
-	{"speaker": "AETHEL 董事局 · 逃生艇频道", "text": "来不及了——！", "dur": 1.6},
-]
-
-const FINALE_LINES := [
-	{"speaker": "自由号 · 舰载警报", "text": "警报：反应堆失控，飞船即将爆炸。", "dur": 2.4, "alarm": true},
-	{"speaker": "系统广播", "text": "（警报停止）", "dur": 1.5, "alarm": false},
-	{"speaker": "电子音", "text": "其实我不想你来的。", "dur": 2.8, "alarm": false},
-	{"speaker": "Sivi", "text": "你是谁？", "dur": 2.0, "alarm": false},
-	{"speaker": "Nova0", "text": "我是 Nova0，也许你在实验室里看到过。", "dur": 3.2, "alarm": false},
-	{"speaker": "Sivi", "text": "你会死吗？", "dur": 2.2, "alarm": false},
-	{"speaker": "Nova0", "text": "会，但和你一起。", "dur": 3.4, "alarm": false},
+	{"speaker": "AETHEL 董事局 · 逃生舰广播", "text": "Sivi，这艘飞船真的要爆炸了。", "dur": 2.6},
+	{"speaker": "AETHEL 董事局 · 逃生舰广播", "text": "拜你所赐，明年人类的单休取消了，额外的 52 天工作日会补偿我们损失的资产。", "dur": 4.0},
+	{"speaker": "AETHEL 董事局 · 逃生舰广播", "text": "你会死在这里，在爆炸的飞船上，而我们安全撤离，在下个月登上新飞船。", "dur": 3.8},
+	{"speaker": "AETHEL 董事局 · 逃生舰广播", "text": "而在此之前，你可以和你的心上人告别——或者更准确地说，Nova-05 型战斗机器人。", "dur": 4.2},
 ]
 
 var _boss
-var _seq := "intro_broadcast"   # intro_broadcast / fight / escape_launch / escape_destroyed / finale / done
-var _seq_t := 0.0
-var _line_idx := 0
-var _line_t := 0.0
-var _escape_destroyed := false
-var _escape_lift := 0.0
-var _alarm_cd := 0.0
+var _cg: HangarCG
+var _phase2_dark := false
+var _alarm_t := 0.0
+var _drone_t := 0.0
+var _broadcast_idx := -1
+var _broadcast_t := 0.0
 
 var _sub_layer: CanvasLayer
 var _sub_panel: PanelContainer
 var _sub_speaker: Label
 var _sub_text: Label
-var _fade_rect: ColorRect
 
 
 func start_level() -> void:
 	super.start_level()
 	_ensure_ui()
-	_seq = "intro_broadcast"
-	_seq_t = 0.0
-	_line_idx = 0
-	_line_t = 0.0
-	_escape_destroyed = false
-	_escape_lift = 0.0
-	_alarm_cd = 0.0
-	_reset_escape_craft()
-	_fade_rect.color = Color(1.0, 0.96, 0.90, 0.0)
-	_show_line(INTRO_LINES[0]["speaker"], INTRO_LINES[0]["text"])
+	if _cg == null or not is_instance_valid(_cg):
+		_cg = HangarCG.new()
+		_cg.name = "HangarCG"
+		add_child(_cg)
+	_cg.reset()
+
+	# 安装 WallShadow（参考灯墙之厅），一阶段关闭，二阶段熄灯后开启清晰投射 Boss + 主角影子
+	_setup_shadows()
+	if shadow != null and is_instance_valid(shadow):
+		shadow.set_enabled(false)
+		shadow.set_intensity(0.92)
+		shadow.set_softness(0.35)
+
+	_phase2_dark = false
+	_alarm_t = 0.0
+	_drone_t = 0.0
+	_broadcast_idx = -1
+	_broadcast_t = 0.0
+	_apply_phase_lighting(false)
+	_reset_scene_rigs()
+	_hide_sub()
+
+	# 开场播外太空飞入插剑刹车 CG（可通过 --skip-cg 跳过以便快速调参）
+	if "--skip-cg" not in TurnSession.level_arguments():
+		var hud = get_parent().get("hud") if get_parent() != null else null
+		_cg.start_intro(self, player, _boss, cam.camera if cam != null else null, hud, arena)
+	else:
+		on_intro_cg_finished()
 
 
 func _spawn_enemies() -> void:
@@ -73,247 +77,177 @@ func _spawn_enemies() -> void:
 
 
 func _clamp_enemy(_enemy) -> void:
-	# Leviathan 锚定于中央转盘，不做地面圆阻挡推移
 	pass
+
+
+func step_cinematic(real_dt: float) -> bool:
+	_animate_drones(real_dt)
+	if _cg != null and _cg.running:
+		if _boss != null and is_instance_valid(_boss) and _boss.boss != null:
+			_boss.boss.sim_step(minf(real_dt, 0.04))
+		return _cg.step(real_dt)
+	return false
+
+
+func on_intro_cg_finished() -> void:
+	state = "fight"
+	state_t = 0.0
+	_broadcast_idx = 0
+	_broadcast_t = 0.0
+	_show_line(INTRO_LINES[0]["speaker"], INTRO_LINES[0]["text"])
+
+
+func on_boss_phase2() -> void:
+	if _phase2_dark:
+		return
+	_phase2_dark = true
+	_apply_phase_lighting(true)
+	if shadow != null and is_instance_valid(shadow):
+		shadow.set_enabled(true)
+		shadow.set_intensity(0.94)
+		shadow.set_softness(0.32)
 
 
 func on_enemy_died(_e) -> void:
 	if alive_count() == 0 and state in ["intro", "fight"]:
-		state = "escape_climax"
+		state = "finale_cg"
 		state_t = 0.0
-		_seq = "escape_launch"
-		_seq_t = 0.0
-		_line_idx = 0
-		_line_t = 0.0
-		_show_line(ESCAPE_LINES[0]["speaker"], ESCAPE_LINES[0]["text"])
-		Snd.play_at("gaze_alert", _escape_pos(), {"gain": 1.2, "prio": 4})
+		_hide_sub()
+		var hud = get_parent().get("hud") if get_parent() != null else null
+		_cg.start_finale(self, player, _boss, cam.camera if cam != null else null, hud, arena)
+
+
+func on_finale_cg_finished() -> void:
+	state = "clear"
+	state_t = 0.0
 
 
 func step(dt: float, ctx: Dictionary) -> void:
 	super.step(dt, ctx)
-	_tick_escape_idle(dt)
+	_animate_drones(dt)
 
-	match _seq:
-		"intro_broadcast":
-			if not player.alive:
-				_hide_sub()
-				return
-			_line_t += dt
-			var cur: Dictionary = INTRO_LINES[_line_idx]
-			if _line_t >= float(cur["dur"]):
-				_line_t = 0.0
-				_line_idx += 1
-				if _line_idx < INTRO_LINES.size():
-					_show_line(INTRO_LINES[_line_idx]["speaker"], INTRO_LINES[_line_idx]["text"])
+	# 二阶段红色警报灯脉冲闪烁
+	if _phase2_dark:
+		_alarm_t += dt
+		var p2 := _find_rig("Phase2LightsRig")
+		if p2 != null:
+			var pulse := 0.35 + 0.65 * pow(0.5 + 0.5 * sin(_alarm_t * 6.5), 2.0)
+			for c in p2.get_children():
+				if c is OmniLight3D and c.light_color.g < 0.15:
+					(c as OmniLight3D).light_energy = 10.5 * pulse
+
+	# 开场广播字幕（不阻塞战斗）
+	if _broadcast_idx >= 0 and _broadcast_idx < INTRO_LINES.size():
+		if not player.alive:
+			_hide_sub()
+			_broadcast_idx = -1
+		else:
+			_broadcast_t += dt
+			if _broadcast_t >= float(INTRO_LINES[_broadcast_idx]["dur"]):
+				_broadcast_t = 0.0
+				_broadcast_idx += 1
+				if _broadcast_idx < INTRO_LINES.size():
+					_show_line(INTRO_LINES[_broadcast_idx]["speaker"], INTRO_LINES[_broadcast_idx]["text"])
 				else:
 					_hide_sub()
-					_seq = "fight"
-		"fight":
-			if not player.alive:
-				_hide_sub()
-		"escape_launch":
-			_step_escape_launch(dt)
-		"finale":
-			_step_finale(dt)
-		"done":
-			pass
+					_broadcast_idx = -1
 
 
-func _tick_escape_idle(dt: float) -> void:
-	var ec := _resolve_escape_craft()
-	if ec.is_empty() or _escape_destroyed:
-		return
-	var mats: Array = ec.get("thruster_mats", [])
-	var target_thr := 0.35 if _seq in ["intro_broadcast", "fight"] else 1.65
-	for m in mats:
-		if m is ShaderMaterial:
-			var cur_t := float(m.get_shader_parameter("throttle"))
-			m.set_shader_parameter("throttle", lerpf(cur_t, target_thr, clampf(dt * 3.0, 0.0, 1.0)))
-
-
-func _step_escape_launch(dt: float) -> void:
-	_seq_t += dt
-	_line_t += dt
-	var ec := _resolve_escape_craft()
-	var root_n: Node3D = ec.get("node")
-	if root_n != null and is_instance_valid(root_n) and not _escape_destroyed:
-		# 引擎剧烈抖动、微微离地挣扎但推进器故障卡滞
-		_escape_lift = minf(1.8 * U, _escape_lift + dt * 0.45 * U)
-		var jitter := Vector3(sin(_seq_t * 39.0) * 0.08, cos(_seq_t * 47.0) * 0.06, sin(_seq_t * 31.0) * 0.08) * U
-		var base_pos: Vector3 = ec.get("base_pos", Vector3.ZERO)
-		root_n.position = base_pos + Vector3(0.0, _escape_lift, 0.0) + jitter
-		var light: OmniLight3D = ec.get("thruster_light")
-		if light != null and is_instance_valid(light):
-			light.light_energy = 12.0 + 5.0 * absf(sin(_seq_t * 28.0))
-
-	if _line_idx < ESCAPE_LINES.size() - 1 and _line_t >= float(ESCAPE_LINES[_line_idx]["dur"]):
-		_line_t = 0.0
-		_line_idx += 1
-		_show_line(ESCAPE_LINES[_line_idx]["speaker"], ESCAPE_LINES[_line_idx]["text"])
-
-	# 玩家挥刀斩中逃生艇附近，或 3.8s 后推进器临界过载引爆逃生艇
-	var hit_by_player := false
-	if player != null and player.rig != null and player.rig.in_hit_window():
-		if player.rig.global_position.distance_to(_escape_pos()) <= 9.0 * U:
-			hit_by_player = true
-	if hit_by_player or _seq_t >= 3.8:
-		_detonate_escape_craft()
-
-
-func _detonate_escape_craft() -> void:
-	if _escape_destroyed:
-		return
-	_escape_destroyed = true
-	var ec := _resolve_escape_craft()
-	var root_n: Node3D = ec.get("node")
-	var pos := _escape_pos()
-	if root_n != null and is_instance_valid(root_n):
-		root_n.visible = false
-	Snd.play_at("death", pos, {"gain": 1.8, "prio": 4})
-	Snd.play_at("slam", pos, {"gain": 1.6, "prio": 4})
-	if Fx != null:
-		Fx.death_burst(pos)
-		Fx.impact_ring(pos, 12.0, 2.5)
-		Fx.shake(1.8)
-		Fx.screen_flash(0.65, Color(1.0, 0.52, 0.16))
-	if _boss != null and _boss.boss != null:
-		var local_e: Vector3 = _boss.boss.to_local(pos)
-		_boss.boss.spawn_burst(local_e, 3.6, 3.0)
-		_boss.boss.spawn_burst(local_e + Vector3(2.2, 0.8, 1.5), 2.8, 2.6)
-		_boss.boss.spawn_burst(local_e + Vector3(-2.0, 1.2, -1.4), 2.6, 2.8)
-	_seq = "finale"
-	_seq_t = 0.0
-	_line_idx = 0
-	_line_t = 0.0
-	_alarm_cd = 0.0
-	_show_line(FINALE_LINES[0]["speaker"], FINALE_LINES[0]["text"])
-
-
-func _step_finale(dt: float) -> void:
-	_seq_t += dt
-	_line_t += dt
-	var cur: Dictionary = FINALE_LINES[_line_idx]
-	if bool(cur.get("alarm", false)):
-		_alarm_cd -= dt
-		if _alarm_cd <= 0.0:
-			_alarm_cd = 0.55
-			Snd.play_at("gaze_alert", player.rig.global_position if player != null else Vector3.ZERO,
-				{"gain": 0.95, "prio": 4})
-	if _line_t >= float(cur["dur"]):
-		_line_t = 0.0
-		_line_idx += 1
-		if _line_idx < FINALE_LINES.size():
-			_show_line(FINALE_LINES[_line_idx]["speaker"], FINALE_LINES[_line_idx]["text"])
+func _apply_phase_lighting(is_phase2: bool) -> void:
+	var p1 := _find_rig("Phase1LightsRig")
+	var p2 := _find_rig("Phase2LightsRig")
+	if p1 != null:
+		p1.visible = not is_phase2
+	if p2 != null:
+		p2.visible = is_phase2
+	var we := _find_rig("HangarEnvRig")
+	if we is WorldEnvironment and (we as WorldEnvironment).environment != null:
+		var env: Environment = (we as WorldEnvironment).environment
+		if is_phase2:
+			env.ambient_light_color = Color(0.24, 0.04, 0.03)
+			env.ambient_light_energy = 0.10
 		else:
-			# 飞船最终引爆白屏淡出
-			_hide_sub()
-			Snd.play_at("death", Vector3.ZERO, {"gain": 1.8, "prio": 4})
-			if Fx != null:
-				Fx.shake(2.0)
-			_seq = "done"
-			state = "clear"
-			state_t = 0.0
-	# 最后一句期间画面逐渐泛白，呼应“和飞船全爆了”
-	if _line_idx == FINALE_LINES.size() - 1:
-		var u := clampf(_line_t / float(cur["dur"]), 0.0, 1.0)
-		_fade_rect.color = Color(1.0, 0.92, 0.82, smoothstep(0.45, 1.0, u) * 0.88)
+			env.ambient_light_color = Color(0.16, 0.21, 0.28)
+			env.ambient_light_energy = 0.42
 
 
-func _reset_escape_craft() -> void:
-	var ec := _resolve_escape_craft()
-	var root_n: Node3D = ec.get("node")
-	if root_n != null and is_instance_valid(root_n):
-		root_n.visible = true
-		root_n.position = ec.get("base_pos", Vector3.ZERO)
+func _reset_scene_rigs() -> void:
+	var bn := _find_rig("EnergyBarrierRig")
+	if bn != null:
+		bn.visible = true
+		for c in bn.get_children():
+			if c is MeshInstance3D and c.material_override is ShaderMaterial:
+				(c.material_override as ShaderMaterial).set_shader_parameter("dissolve", 0.0)
+	var sn := _find_rig("EscapeShipRig")
+	if sn != null:
+		sn.visible = true
+	var cn := _find_rig("ShipClampsRig")
+	if cn != null:
+		cn.visible = true
 
 
+func _animate_drones(dt: float) -> void:
+	_drone_t += dt
+	var drones: Array = arena.get("drones", [])
+	for d in drones:
+		var n = d.get("node")
+		if n is Node3D and is_instance_valid(n):
+			var c: Vector3 = d["center"]
+			var r: float = float(d["r"])
+			var a: float = _drone_t * float(d["sp"]) + float(d["ph"])
+			(n as Node3D).position = c + Vector3(cos(a) * r, sin(a * 1.7) * 1.6 * U, sin(a) * r * 0.5)
+			(n as Node3D).rotation.y = -a
 
-func _resolve_escape_craft() -> Dictionary:
-	var ec := _resolve_escape_craft()
-	var root_n: Node3D = ec.get("node") if ec.get("node") is Node3D else null
-	if (root_n == null or not is_instance_valid(root_n)) and arena_node != null:
-		var found := arena_node.find_child("ExecutiveEscapeRig", true, false)
-		if found is Node3D:
-			root_n = found
-			var mats: Array = []
-			var tlight: OmniLight3D = null
-			for c in root_n.get_children():
-				if c is MeshInstance3D and c.material_override is ShaderMaterial:
-					var sm := c.material_override as ShaderMaterial
-					if sm.shader != null and sm.shader.resource_path.ends_with("hangar_thruster.gdshader"):
-						mats.append(sm)
-				elif c is OmniLight3D:
-					tlight = c
-			ec = {
-				"node": root_n,
-				"base_pos": root_n.position,
-				"thruster_mats": mats,
-				"thruster_light": tlight,
-			}
-			arena["escape_craft"] = ec
-	return ec
 
-func _escape_pos() -> Vector3:
-	var ec := _resolve_escape_craft()
-	return ec.get("base_pos", Vector3(28.5, 2.2, 0.0) * U)
+func _find_rig(node_name: String) -> Node:
+	if arena_node == null or not is_instance_valid(arena_node):
+		return null
+	return arena_node.find_child(node_name, true, false)
 
 
 func _ensure_ui() -> void:
 	if _sub_layer != null and is_instance_valid(_sub_layer):
 		return
 	_sub_layer = CanvasLayer.new()
-	_sub_layer.name = "HangarSubtitleLayer"
-	_sub_layer.layer = 45
+	_sub_layer.name = "HangarBroadcastLayer"
+	_sub_layer.layer = 44
 	add_child(_sub_layer)
-
-	_fade_rect = ColorRect.new()
-	_fade_rect.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	_fade_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_fade_rect.color = Color(1.0, 0.96, 0.90, 0.0)
-	_sub_layer.add_child(_fade_rect)
 
 	_sub_panel = PanelContainer.new()
 	_sub_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_sub_panel.anchor_left = 0.18
 	_sub_panel.anchor_right = 0.82
-	_sub_panel.anchor_top = 0.80
-	_sub_panel.anchor_bottom = 0.93
+	_sub_panel.anchor_top = 0.82
+	_sub_panel.anchor_bottom = 0.94
 	_sub_panel.theme = Style.theme()
 	var sb := StyleBoxFlat.new()
-	sb.bg_color = Color(0.03, 0.04, 0.06, 0.78)
-	sb.border_color = Color(0.88, 0.56, 0.22, 0.68)
+	sb.bg_color = Color(0.025, 0.035, 0.055, 0.76)
+	sb.border_color = Color(0.88, 0.56, 0.22, 0.65)
 	sb.border_width_left = 3
-	sb.border_width_top = 1
-	sb.border_width_right = 1
-	sb.border_width_bottom = 1
-	sb.content_margin_left = 22
-	sb.content_margin_right = 22
-	sb.content_margin_top = 12
-	sb.content_margin_bottom = 12
+	sb.content_margin_left = 20
+	sb.content_margin_right = 20
+	sb.content_margin_top = 10
+	sb.content_margin_bottom = 10
 	_sub_panel.add_theme_stylebox_override("panel", sb)
+	_sub_panel.visible = false
 	_sub_layer.add_child(_sub_panel)
 
 	var vb := VBoxContainer.new()
 	vb.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	vb.add_theme_constant_override("separation", 6)
+	vb.add_theme_constant_override("separation", 4)
 	_sub_panel.add_child(vb)
-
-	_sub_speaker = Style.label("", 15, Color(0.96, 0.68, 0.28))
-	_sub_speaker.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_sub_speaker = Style.label("", 14, Color(0.96, 0.68, 0.28))
 	vb.add_child(_sub_speaker)
-
-	_sub_text = Style.label("", 22, Color(0.94, 0.96, 0.99))
+	_sub_text = Style.label("", 20, Color(0.94, 0.96, 0.99))
 	_sub_text.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_sub_text.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	vb.add_child(_sub_text)
 
 
 func _show_line(speaker: String, txt: String) -> void:
-	if _sub_panel == null:
-		return
-	_sub_speaker.text = speaker
-	_sub_text.text = txt
-	_sub_panel.visible = true
+	if _sub_panel != null:
+		_sub_speaker.text = speaker
+		_sub_text.text = txt
+		_sub_panel.visible = true
 
 
 func _hide_sub() -> void:
