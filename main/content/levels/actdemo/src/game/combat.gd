@@ -131,7 +131,10 @@ static func enemy_swing(enemy, player: PlayerUnit, terrain_clear := Callable()) 
 		serials[eid] = enemy.swung_serial
 	player.hurt_serial = enemy.swung_serial
 	var dmg: float = float(enemy.damage)
-	player.hurt(dmg, res.get("normal", Vector3.UP))
+	var unit_name: String = String(enemy.get("display_name")) if enemy.get("display_name") != null else "敌方单位"
+	var unit_weapon: String = String(enemy.get("weapon_name")) if enemy.get("weapon_name") != null else ""
+	var kill_text := "死于 " + unit_name if unit_weapon == "" else "死于 " + unit_name + " 的" + unit_weapon
+	player.hurt(dmg, res.get("normal", Vector3.UP), kill_text)
 	return {"hit": true, "pos": res.get("point", Vector3.ZERO),
 		"normal": res.get("normal", Vector3.UP)}
 

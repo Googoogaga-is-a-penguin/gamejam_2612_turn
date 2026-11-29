@@ -137,7 +137,7 @@ func hurt(amount: float, _normal := Vector3.UP, _knock := 0.0) -> float:
 
 func status_text() -> String:
 	if controller.action == "wake_intro":
-		return "折相 · " + controller.activity_label()
+		return "Nova-04 · " + controller.activity_label()
 	var state := "实体"
 	match controller.phase.stage:
 		State.Stage.ENTERING:
@@ -146,7 +146,7 @@ func status_text() -> String:
 			state = "虚化"
 		State.Stage.RETURNING:
 			state = "复实"
-	return "折相 · %s · %s" % [state, controller.activity_label()]
+	return "Nova-04 · %s · %s" % [state, controller.activity_label()]
 
 
 func melee_threat(player: PlayerUnit, margin: float) -> Dictionary:
@@ -186,7 +186,7 @@ func resolve_fold_attack(player: PlayerUnit) -> Dictionary:
 			player.launch_impact(push, displacement)
 			return {"hit": false, "parried": true, "melee": true, "pos": source, "normal": -push, "push": push}
 	var old_hp := player.hp
-	player.hurt(attack["damage"], push, "被折相击中" if attack["blockable"] else "被折相的背炮击中")
+	player.hurt(attack["damage"], push, "死于 Nova-04 的爪击" if attack["blockable"] else "死于 Nova-04 的脊背激光炮")
 	var hit := not player.alive or player.hp < old_hp
 	if hit:
 		player.launch_impact(push, displacement)

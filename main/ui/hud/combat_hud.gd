@@ -32,6 +32,8 @@ var _phase_fill := 0.0
 var _phase_active := false
 var _death: Control
 var _threats := PackedVector2Array()
+var _guard_fill := 1.0
+var _dash_fill := 1.0
 
 func _ready() -> void:
 	layer = 40
@@ -139,8 +141,9 @@ func flash_death(cause: String) -> void:
 	column.add_theme_constant_override("separation", 13)
 	center.add_child(column)
 	column.add_child(Style.label("行动中断", 50))
-	if cause not in ["你死了", "你被击中", ""]:
-		column.add_child(Style.label(cause, 19, Style.MUTED))
+	if cause in ["你死了", "你被击中", ""]:
+		cause = "阵亡"
+	column.add_child(Style.label("在又一条时间线上, Sivi " + cause, 19, Style.MUTED))
 	var retry := Style.button("重试", _restart)
 	column.add_child(retry)
 	column.add_child(Style.button("返回关卡选择", TurnSession.return_to_menu))
@@ -156,8 +159,10 @@ func clear_death() -> void:
 		_death = null
 
 func update_threats(enemies: Array, shots: Array, camera: Camera3D, player: Node) -> void:
+	_guard_fill = player.guard_fill() if player != null and player.has_method("guard_fill") else 1.0
+	_dash_fill = player.dash_fill() if player != null and player.has_method("dash_fill") else 1.0
 	_threats.clear()
-	if not player.alive or camera == null:
+	if player == null or not player.alive or camera == null:
 		return
 	var capsule: Dictionary = player.capsule()
 	var a: Vector3 = capsule["a"]
@@ -223,9 +228,15 @@ func _draw_hud() -> void:
 	if _boss_max > 0.0 and _boss != "":
 		_draw_boss(size)
 	if _first_person:
-		_canvas.draw_circle(size * 0.5, 1.6, RETICLE_COLOR)
-		_canvas.draw_arc(size * 0.5, 5.0, -0.4, 0.4, 6, RETICLE_COLOR, 1.0, true)
-		_canvas.draw_arc(size * 0.5, 5.0, PI - 0.4, PI + 0.4, 6, RETICLE_COLOR, 1.0, true)
+		var c := size * 0.5
+		_canvas.draw_circle(c, 1.6, RETICLE_COLOR)
+		_canvas.draw_arc(c, 5.0, -0.4, 0.4, 6, RETICLE_COLOR, 1.0, true)
+		_canvas.draw_arc(c, 5.0, PI - 0.4, PI + 0.4, 6, RETICLE_COLOR, 1.0, true)
+		# 准星两侧分段能量弧：左=格挡剩余（青），右=冲刺剩余（蓝），统一冷色玻璃质感。
+		# 圆心放在准星正上方一段，让两条弧正对玩家视线而不被刀身下缘截断。
+		var arc_center := c + Vector2(0, -26)
+		_meter_arc(arc_center, PI, _guard_fill, Color("#59e8ff"))
+		_meter_arc(arc_center, 0.0, _dash_fill, Color("#5f9dff"))
 	if _mask:
 		var key := TurnSession.binding_label("fp_mask")
 		var caption := "视野遮罩" if key == "—" else "视野遮罩  ·  " + key
@@ -257,6 +268,50 @@ func _draw_boss(size: Vector2) -> void:
 		var tint := Style.PHASE if _phase_active else Style.BATTLE_CUE
 		_meter(Rect2(edge, 76, width, 3), _phase_fill, tint)
 		_chip(_phase, Vector2(center, 99), 13, tint)
+
+## 分段能量弧：side=0 画在准星右侧、side=PI 画在左侧，都从 12 点位起向下转。
+## 每层段槽 = 外发光 + 半透明中圈 + 亮芯，灭掉的段位压暗，形成玻璃发光仪表感。
+func _meter_arc(center: Vector2, side: float, fill: float, color: Color) -> void:
+	const SEGS := 16
+	const SEG_SPAN := 0.150          # 每段弧长 ≈ 8.6°，总约 137°
+	const SEG_GAP := 0.055
+	const RADIUS := 84.0
+	const WIDTH := 5.6
+	var dir := 1.0 if side < 0.1 else -1.0          # 右侧顺时针、左侧逆时针，保持对称
+	var start := side - dir * PI * 0.5              # 从正上方起
+	var lit := clampf(fill, 0.0, 1.0) * float(SEGS)
+	var total := float(SEGS) * (SEG_SPAN + SEG_GAP)
+	# 外侧细轨：满槽轮廓 + 0/50/100% 三档刻度线
+	_canvas.draw_arc(center, RADIUS + WIDTH * 0.5 + 4.0,
+		start - dir * 0.05, start + dir * total + dir * 0.05,
+		56, Color(color, 0.22), 1.4, true)
+	for q in 3:
+		var a := start + dir * total * float(q) * 0.5
+		var u := Vector2(cos(a), sin(a))
+		_canvas.draw_line(center + u * (RADIUS + WIDTH * 0.5 + 7.0),
+			center + u * (RADIUS + WIDTH * 0.5 + (13.0 if q != 1 else 10.5)),
+			Color(color, 0.55), 1.8, true)
+	for i in SEGS:
+		var a0 := start + dir * float(i) * (SEG_SPAN + SEG_GAP)
+		var a1 := a0 + dir * SEG_SPAN
+		var lo := minf(a0, a1)
+		var hi := maxf(a0, a1)
+		var on := float(i) + 0.001 < lit
+		if on:
+			# 发光三层：宽半透明光晕 → 半透中圈 → 亮芯
+			_canvas.draw_arc(center, RADIUS, lo, hi, 6, Color(color, 0.16), WIDTH + 8.0, true)
+			_canvas.draw_arc(center, RADIUS, lo, hi, 6, Color(color, 0.45), WIDTH + 2.4, true)
+			_canvas.draw_arc(center, RADIUS, lo, hi, 6, color, WIDTH, true)
+		else:
+			_canvas.draw_arc(center, RADIUS, lo, hi, 6, Color(TRACK, 0.42), WIDTH - 2.0, true)
+	# 末端发光端帽
+	var end_a := start + dir * lit * (SEG_SPAN + SEG_GAP)
+	if lit > 0.05:
+		var cap := center + Vector2(cos(end_a), sin(end_a)) * RADIUS
+		_canvas.draw_circle(cap, WIDTH * 1.05, Color(color, 0.35))
+		_canvas.draw_circle(cap, WIDTH * 0.62, color)
+		_canvas.draw_circle(cap, WIDTH * 0.26, Color.WHITE)
+
 
 func _meter(track: Rect2, fraction: float, color: Color) -> void:
 	_canvas.draw_rect(track.grow(1.0), Color(Style.INK, 0.85))

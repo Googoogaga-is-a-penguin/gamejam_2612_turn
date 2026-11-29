@@ -111,7 +111,7 @@ func choose_phase_point(enemy) -> int:
 	for i in arena["anchors"].size():
 		var at: Vector3 = arena["anchors"][i]
 		var distance: float = at.distance_to(close)
-		if i == enemy.anchor_index or distance < 4.2 or distance > 24.0:
+		if i == enemy.anchor_index or distance < 4.2 or distance > 48.0:
 			continue
 		if not nav.can_stand(at, BODY_RADIUS) or not geometry.segment_clear(start, at + Vector3.UP * 2.25, 0.85):
 			continue

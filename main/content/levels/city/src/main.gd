@@ -90,7 +90,7 @@ func _ready() -> void:
 	Snd.set_arena(level.arena)
 	get_window().focus_exited.connect(_release_mouse)
 	if _mouse_capture_enabled:
-		hud.set_hint("点击游戏画面控制视角 · Esc 暂停")
+		hud.set_hint("")
 
 
 func _notification(what: int) -> void:
@@ -106,7 +106,7 @@ func _release_mouse() -> void:
 	if _owns_mouse_capture:
 		_owns_mouse_capture = false
 		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
-		hud.set_hint("点击游戏画面控制视角 · Esc 暂停")
+		hud.set_hint("")
 
 
 func _menus_open() -> bool:

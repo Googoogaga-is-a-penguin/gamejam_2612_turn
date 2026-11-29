@@ -130,7 +130,7 @@ def adapt_host(episode, relative, text, enemies):
     if relative.as_posix() == "src/game/projectiles.gd" and episode in {"cargo", "city", "room_shared"}:
         text += """
 
-func spawn_shard(pos: Vector3, direction: Vector3, speed: float, damage: float) -> Dictionary:
+func spawn_shard(pos: Vector3, direction: Vector3, speed: float, damage: float, shooter = null) -> Dictionary:
     var node := MeshInstance3D.new()
     node.mesh = preload("res://team/shard/scripts/phantom/phantom_kit.gd").shuriken_mesh(4, 0.48, 0.21, 0.06)
     var material := StandardMaterial3D.new()
@@ -139,7 +139,11 @@ func spawn_shard(pos: Vector3, direction: Vector3, speed: float, damage: float) 
     material.emission_enabled = true
     material.emission_energy_multiplier = 3.0
     node.material_override = material
-    return _add(node, pos, direction * speed, 0.32, damage, "qi", "enemy")
+    var it := _add(node, pos, direction * speed, 0.32, damage, "qi", "enemy")
+    it["cause"] = "死于 MX-04 的能量手里剑"
+    it["shooter"] = shooter
+    it["snd"] = Snd.loop_on("shuriken_fly", node, {"gain": 0.85, "prio": 3})
+    return it
 """.replace("    ", "\t")
     if episode not in {"act", "city", "galleria"}:
         return text
@@ -177,7 +181,8 @@ func spawn_shard(pos: Vector3, direction: Vector3, speed: float, damage: float) 
         source = (wheel / relative).read_text(encoding="utf-8-sig")
         for name in ("spawn_arrow", "spawn_interceptor", "_reflect"):
             text = text.replace(function(text, name), function(source, name))
-        text = text.replace('"被箭射穿" if String(it["kind"]) == "arrow" else "被刀气切开"', '"被小激光束击中" if bool(it.get("beam_bolt", false)) else "被 Shard Phantom 击中"')
+        text = text.replace('"被箭射穿" if String(it["kind"]) == "arrow" else "被刀气切开"',
+            'String(it.get("cause", "死于敌方单位"))')
     return text
 
 

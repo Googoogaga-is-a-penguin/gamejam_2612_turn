@@ -368,7 +368,7 @@ static func _alley(origin: Vector3) -> Dictionary:
 	root.add_child(EnvKit.atmosphere(pal))
 	return {
 		"node": root, "kind": ALLEY, "name_cn": "第一关 · 霓虹窄巷",
-		"hint": "ARC Sentinel 会在待机和移动时架刀，留意它出刀时的空档", "floor_y": 0.0,
+		"hint": "MX-01 会在待机和移动时架刀，留意它出刀时的空档", "floor_y": 0.0,
 		"bounds": AABB(Vector3(-HX, -1.0, -HZ), Vector3(HX * 2.0, 14.0, HZ * 2.0)),
 		"walls": walls, "cover": cover, "wall_slots": slots, "lamps": lamps,
 		"spawns": [_spawn(Vector3(0, 0, -29.0))],

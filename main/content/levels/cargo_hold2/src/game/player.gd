@@ -975,6 +975,25 @@ func parry_progress() -> float:
 	return clampf(1.0 - parry_timer / w, 0.0, 1.0)
 
 
+## HUD 圆弧条：格挡条 = 窗口剩余 → 冷却回充；冲刺条 = 冲刺剩余 → 冷却回充。
+## 两条都画「剩余量」：用时见底，回复回满。
+func guard_fill() -> float:
+	if parry_timer > 0.0:
+		return clampf(parry_timer / maxf(P.getf("parry.window"), 0.001), 0.0, 1.0)
+	var cd := maxf(P.getf("parry.cooldown"), 0.001)
+	var cooling := clampf((parry_cd - parry_timer) / cd, 0.0, 1.0)
+	return 1.0 - cooling
+
+
+func dash_fill() -> float:
+	if rig == null:
+		return 0.0
+	if rig.dash_time > 0.0:
+		return clampf(rig.dash_time / maxf(rig.dash_duration, 0.001), 0.0, 1.0)
+	var cd := maxf(rig.dash_cd, 0.001)
+	return 1.0 - clampf(rig._dash_cooldown / cd, 0.0, 1.0)
+
+
 ## ⚠ Sólo cápsula de contorno para queries gruesas (cámara/distancia).
 ## Prohibido usarla para daño o bloqueo: eso va por rig.hit_parts()
 ## (multi-cilindro, requirement #2).
@@ -991,7 +1010,7 @@ func hurt(_amount: float, _from_dir := Vector3.FORWARD, cause := "") -> void:
 		return          # 0 伤害的攻击不该致死（一击必死模式也一样）
 	if invuln > 0.0:
 		return
-	last_cause = cause if cause != "" else "被斩中"
+	last_cause = cause if cause != "" else "死于敌方单位"
 	if not P.getb("rules.one_hit_kill"):
 		# 非一击必死：按最大血量比例扣血 + 无敌帧
 		var dmg: float = P.getf("rules.hit_damage_scale") * maxf(1.0, P.getf("rules.player_hp"))

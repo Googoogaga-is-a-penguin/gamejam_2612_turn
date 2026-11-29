@@ -169,8 +169,10 @@ def campaign_pause(text, binds):
 def campaign_hud(text, episode, binds):
     text = re.sub(r'(?m)^\thud\.set_hint\("左键攻击[^\n]*\)\n', '', text)
     text = re.sub(r'(?m)^(\s*)hud\.set_hint\("左键攻击[^\n]*\)', r'\1hud.set_hint("")', text)
-    text = text.replace('点击游戏画面控制视角 · Esc 暂停', '点击画面控制视角')
-    text = text.replace('点击游戏画面继续 · Esc 暂停', '点击画面控制视角')
+    # 残余的「点击…控制视角」文案统一清空（source 里已删，这里兜底）。
+    text = text.replace('点击游戏画面控制视角 · Esc 暂停', '')
+    text = text.replace('点击游戏画面继续 · Esc 暂停', '')
+    text = text.replace('点击画面控制视角', '')
     text = text.replace('hud.set_hint(_level_hint)', 'hud.set_hint("")')
     text, count = re.subn(
         r'(?m)^\tlevel\.on_level_changed = func\([^\n]*\) -> void:\n'

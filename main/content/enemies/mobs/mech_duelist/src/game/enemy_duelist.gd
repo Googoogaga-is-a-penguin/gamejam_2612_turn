@@ -49,6 +49,8 @@ var _terrain_blocked_serial := -1
 func setup_duelist(p_player: PlayerUnit, cover: Array, bounds := AABB(), spawn := Vector3.INF, health := 3.0) -> void:
 	player = p_player
 	kind = "duelist"
+	display_name = "MX-03"
+	weapon_name = "机甲格斗刀"
 	max_hp = health
 	hp = max_hp
 	damage = 35.0

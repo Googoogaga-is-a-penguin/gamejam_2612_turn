@@ -166,7 +166,7 @@ func _step_opening() -> void:
 		var warning: OmniLight3D = arena["security"]["warning"]
 		Snd.play_at("cargo_alarm", warning.global_position, {"gain": 0.64, "prio": 4})
 		radio_line.emit("这么老旧的型号 看来他们觉得这里很安全?", 4.1, false)
-		instruction_changed.emit("击倒 ARC Sentinel")
+		instruction_changed.emit("击倒 MX-01")
 
 
 func _step_patrol_alert(dt: float, ctx: Dictionary) -> void:

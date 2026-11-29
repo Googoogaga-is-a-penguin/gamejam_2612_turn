@@ -63,6 +63,8 @@ var _spawn_model_pose := Transform3D.IDENTITY
 
 func setup_sentry(yaw: float, first_shot_delay := 0.95) -> void:
 	kind = "archer"
+	display_name = "MX-02"
+	weapon_name = "哨卫光束"
 	_spawn_yaw = yaw
 	_spawn_delay = first_shot_delay
 	_recorded_audio = get_node_or_null("/root/TurnEnemyAudio")
@@ -514,7 +516,7 @@ func _fire_beam() -> void:
 	if distance < 0.0 or distance > limit:
 		return
 	_beam_hit = true
-	player.hurt(P.getf("archer.arrow_damage"), impact.get("normal", Vector3.UP), "被长激光束击中")
+	player.hurt(P.getf("archer.arrow_damage"), impact.get("normal", Vector3.UP), "死于 MX-02 的约束光束")
 
 
 func _hold_beam_pose() -> void:

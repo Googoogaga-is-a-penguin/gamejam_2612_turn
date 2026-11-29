@@ -24,6 +24,10 @@ func _ready() -> void:
 		var play_bench := preload("res://tools/play_bench.gd").new()
 		play_bench.name = "PlayBenchDriver"
 		get_tree().root.add_child.call_deferred(play_bench)
+	if "--hud-smoke" in OS.get_cmdline_user_args():
+		var smoke := preload("res://tools/hud_smoke.gd").new()
+		smoke.name = "HudSmokeDriver"
+		get_tree().root.add_child.call_deferred(smoke)
 	if "--blade-terrain-check" in OS.get_cmdline_user_args():
 		var btc := preload("res://tools/blade_terrain_check.gd").new()
 		btc.name = "BladeTerrainCheckDriver"

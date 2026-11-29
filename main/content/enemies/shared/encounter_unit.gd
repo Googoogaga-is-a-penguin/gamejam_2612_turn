@@ -3,6 +3,9 @@ extends Node3D
 var rig
 var kind := "mob"
 var enemy_id := ""
+## 玩家可见的型号名 / 武器名（死亡行、提示文案用，不再是开发代号）
+var display_name := ""
+var weapon_name := ""
 var hp := 100.0
 var max_hp := 100.0
 var alive := true
@@ -36,6 +39,12 @@ func center() -> Vector3:
 
 func mark_radius() -> float:
 	return 1.65
+
+
+## 「死于 X 的Y」死亡行；没有武器名时只报型号。
+func kill_phrase() -> String:
+	var unit := display_name if display_name != "" else "敌方单位"
+	return "死于 " + unit if weapon_name == "" else "死于 " + unit + " 的" + weapon_name
 
 
 func hit_parts() -> Array:

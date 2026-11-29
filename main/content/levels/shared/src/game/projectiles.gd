@@ -54,6 +54,7 @@ func spawn_arrow(pos: Vector3, dir: Vector3, speed: float, damage: float,
 	node.material_override = mat
 	node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	var it := _add(node, pos, dir.normalized() * speed, 0.16, damage, "arrow", owner_tag)
+	it["cause"] = "死于 MX-02 的哨卫光束"
 	it["snd"] = Snd.loop_on("arrow_whistle", node, {"gain": 0.85, "prio": 3})
 	return it
 
@@ -143,7 +144,7 @@ func step(dt: float, ctx: Dictionary) -> Array:
 				player.rig.hit_parts() if player.rig != null and player.rig.has_method("hit_parts") else [])
 			if bool(res.get("hit", false)):
 				player.hurt(float(it["damage"]), res.get("normal", Vector3.UP),
-					"被箭射穿" if String(it["kind"]) == "arrow" else "被刀气切开")
+					String(it.get("cause", "死于敌方单位")))
 				events.append({"kind": "player_hit", "pos": pos, "it": it})
 				_kill(it)
 				continue
@@ -233,6 +234,16 @@ func _reflect(it: Dictionary, player: PlayerUnit, events: Array) -> void:
 	if Fx != null:
 		Fx.clang(it["pos"], -v.normalized())
 		Fx.screen_flash(0.10, Color(0.6, 0.95, 1.0))
+	# 位移怪：弹反出手瞬间若它仍在视野内 → 直接散开瞬移，弹丸消毁；
+	# 视野内它不吃远程伤害，想打中它必须等它脱离画面。
+	var shooter = it.get("shooter")
+	if shooter != null and is_instance_valid(shooter) and shooter.has_method("phase_evade") \
+			and shooter.phase_evade():
+		if Fx != null:
+			Fx.spark(it["pos"], v.normalized(), 0.8)
+		events.append({"kind": "phase_evade", "pos": it["pos"], "enemy": shooter})
+		_kill(it)
+		return
 	# 拦截箭自己不能被弹反，也不该再引发补射（否则就是「箭生箭」的死循环）
 	if bool(it.get("interceptor", false)) or bool(it["spent"]):
 		return

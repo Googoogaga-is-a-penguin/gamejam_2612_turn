@@ -27,7 +27,7 @@ const UNIT_DIST := 4.0
 const SOUND_SPEED := 343.0
 const ITD_MAX_SMP := 8.0
 
-const PRIO := {"step": 1, "hit": 2, "swing": 2, "arrow": 3, "clang": 3, "qi": 2, "laser": 3,
+const PRIO := {"step": 1, "hit": 2, "swing": 2, "arrow": 3, "clang": 3, "qi": 2, "laser": 3, "shuriken": 3,
 	"slam": 3, "death": 2, "player_death": 4, "parry": 3, "chime": 2, "ping": 3}
 
 
@@ -136,7 +136,7 @@ func _ready() -> void:
 var _prewarm_thread: Thread = null
 var _prewarm_result: Dictionary = {}
 var _prewarm_kinds: Array = ["step", "swing_light", "swing_heavy", "arrow_whistle",
-	"arrow_hit", "clang", "parry", "hit", "qi", "qi_loop", "sentry_charge",
+	"arrow_hit", "clang", "parry", "hit", "qi", "qi_loop", "shuriken_fly", "sentry_charge",
 	"laser", "slam", "death", "player_death", "chime", "ping",
 	"fabricator_servo", "fabricator_contact", "fabricator_transfer", "cargo_radio", "cargo_alarm"]
 
@@ -500,6 +500,10 @@ func _update_spatial(v: V, dt: float) -> void:
 			var f: float = SOUND_SPEED / denom
 			if is_finite(f):
 				v.rate = clampf(lerpf(1.0, f, clampf(doppler_scale, 0.0, 1.0)), 0.5, 2.0)
+	# 远处持续音（飞行物呼啸等）音高随距离下降：越远越低闷，配合气吸低通。
+	# 只在循环音上叠加，单发音（爆炸/脚步）保持原样。
+	if v.loop:
+		v.rate *= clampf(1.0 - d / (d + 30.0) * 0.22, 0.86, 1.0)
 
 
 ## 把播放位置绕回 [0, n)。循环音长期「听不到」时 idx 会一直累加，
@@ -593,7 +597,7 @@ func _render(v: V, n: int, base: int) -> void:
 
 
 const BASE_GAIN := {"step": 0.55, "swing_light": 0.75, "swing_heavy": 0.85, "arrow_whistle": 0.6,
-	"arrow_hit": 0.8, "clang": 0.9, "parry": 1.0, "hit": 0.9, "qi": 0.8, "qi_loop": 0.7,
+	"arrow_hit": 0.8, "clang": 0.9, "parry": 1.0, "hit": 0.9, "qi": 0.8, "qi_loop": 0.7, "shuriken_fly": 0.62,
 	"laser": 0.95, "slam": 1.0, "death": 1.0, "player_death": 1.0, "chime": 0.7, "ping": 0.5}
 
 

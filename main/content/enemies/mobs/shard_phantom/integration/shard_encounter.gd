@@ -29,6 +29,8 @@ func _on_respawn() -> void:
 func _ready() -> void:
 	enemy_id = "shard_phantom"
 	kind = "phase"
+	display_name = "MX-04"
+	weapon_name = "能量手里剑"
 	set_health(P.getf("mob.hp"))
 	rig = Model.new()
 	rig.scale = Vector3.ONE * SCALE
@@ -109,7 +111,8 @@ func step(dt: float, ctx: Dictionary) -> void:
 			var origin: Vector3 = muzzle.origin
 			var aim := at + Vector3.UP * 1.8
 			if level.melee_clear(origin, aim):
-				projectiles.spawn_shard(origin, (aim - origin).normalized(), P.getf("archer.arrow_speed") * 0.7, P.getf("archer.arrow_damage"))
+				projectiles.spawn_shard(origin, (aim - origin).normalized(),
+					P.getf("archer.arrow_speed") * 0.7, P.getf("archer.arrow_damage"), self)
 				Snd.play_at("swing_light", origin, {"gain": 0.44})
 	rig._process(dt)
 
@@ -119,3 +122,23 @@ func hud_alert(target: PlayerUnit) -> bool:
 		return false
 	var aim: Vector3 = target.rig.global_position + Vector3.UP * 1.8
 	return float(rig._attack_moments()[2]) - rig.anim_time() <= 0.28 and level.melee_clear(center(), aim)
+
+
+## 视野内不可被远程命中：玩家弹反它的手里剑出手瞬间，若它仍在画面里，
+## 立刻散开瞬移到另一个相位锚点（弹丸由 projectiles._reflect 消毁）。
+## 返回 true = 已触发瞬移；false = 不在视野 / 无可用锚点 / 已在位移中。
+func phase_evade() -> bool:
+	if not alive or _destination >= 0 or level == null or arena.is_empty():
+		return false
+	if not level.phase_visible(self):
+		return false
+	var next: int = level.choose_phase_point(self)
+	if next < 0:
+		return false
+	_destination = next
+	_shot_pending = false
+	rig.disperse_to(arena["anchors"][next])
+	_phase_t = rig.anim_duration() * 0.86
+	_phase_cd = 2.6
+	Snd.play_at("ping", center(), {"gain": 0.45})
+	return true

@@ -10,7 +10,7 @@ const Tuning = preload("res://src/ui/tuning.gd")
 const BindsPanel = preload("res://src/ui/binds_panel.gd")
 const FoldMotion = preload("res://team/fold/src/enemies/phase_boss/phase_boss_motion.gd")
 const FoldPhase = preload("res://team/fold/src/enemies/phase_boss/phase_boss_state.gd")
-const MOUSE_RESUME_HINT := "点击游戏画面继续 · Esc 暂停"
+const MOUSE_RESUME_HINT := ""
 
 @export var phase_demo := true
 
@@ -81,7 +81,7 @@ func _ready() -> void:
 		elif i == 2:
 			h = "直视大怪即死：看墙上的影子"
 		if phase_demo:
-			h = "注视折相会积攒虚化能量 · 转头用侧斩或回身斩"
+			h = "注视 Nova-04 会积攒虚化能量 · 转头用侧斩或回身斩"
 		_level_hint = h
 		hud.set_level(i, name_cn, MOUSE_RESUME_HINT if _waiting_for_mouse else _level_hint)
 		hud.set_enemy_count(level.alive_count(), level.total_enemies)
@@ -314,7 +314,7 @@ func _update_fold_hud() -> void:
 	var health: float = fold.hp
 	if opening:
 		health *= inverse_lerp(0.0, FoldMotion.INTRO_DURATION, fold.action_time)
-	hud.set_boss_health("折相", health, fold.max_hp)
+	hud.set_boss_health("Nova-04", health, fold.max_hp)
 	if opening or health <= 0.0:
 		hud.set_boss_phase("虚化充能", "0%", 0.0, false)
 		return

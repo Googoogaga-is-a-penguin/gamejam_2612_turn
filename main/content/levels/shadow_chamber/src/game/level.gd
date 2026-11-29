@@ -67,7 +67,7 @@ func start_level(idx: int) -> void:
 			shadow.queue_free()
 		shadow = null
 		if phase_demo:
-			arena["hint"] = "注视会让折相充能 · 在它实体化时进攻"
+			arena["hint"] = "注视会让 Nova-04 充能 · 在它实体化时进攻"
 			var spawn: Transform3D = arena["player_spawn"]
 			var boss_spawn: Transform3D = arena["spawns"][0]
 			var target := boss_spawn.origin

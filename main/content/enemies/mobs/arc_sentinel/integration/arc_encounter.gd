@@ -82,6 +82,8 @@ var _blade_length := 0.0
 func _ready() -> void:
 	enemy_id = "arc_sentinel"
 	kind = "mob"
+	display_name = "MX-01"
+	weapon_name = "电弧约束剑"
 	set_health(P.getf("mob.hp"))
 	rig = Model.new()
 	rig.scale = Vector3.ONE * SCALE
@@ -362,7 +364,7 @@ func resolve_attack(target) -> Dictionary:
 		return {"hit": false}
 	_consumed = true
 	var previous: float = target.hp
-	target.hurt(damage, push, "被 ARC Sentinel 击中")
+	target.hurt(damage, push, "死于 MX-01 的电弧约束剑")
 	return {"hit": not target.alive or target.hp < previous, "pos": location}
 
 
