@@ -39,15 +39,25 @@ var _terrain_window := Vector2(0.0, 1.0)
 func _ready() -> void:
 	super()
 	_cache_body_geometry()
-	_metal_discs = blade_discs.duplicate()
-	# Both damage and guard prediction use the visible sweep beyond the metal blade.
-	var metal_end := BLADE_START + BLADE_LENGTH
-	for i in range(1, SWEEP_SAMPLES + 1):
-		var progress := float(i) / SWEEP_SAMPLES
-		var radius := lerpf(Blade.TIP_OFFSET, 0.045, progress)
-		blade_discs.append({"y": lerpf(metal_end, SWEEP_END, progress), "r": radius})
-	_opening_discs = blade_discs
-	_build_blade_proxies(metal_end)
+	var _cooked_extra := TurnCookedAssets.load_bundle_extra(
+		TurnCookedAssets.enemy_meta_path("mech_duelist"))
+	if _cooked_extra.has("metal_proxy") and _cooked_extra["metal_proxy"] is BladeProxy:
+		_metal_proxy = _cooked_extra["metal_proxy"]
+		_opening_proxy = _cooked_extra["opening_proxy"]
+		blade_proxy = _opening_proxy
+		_metal_discs = _cooked_extra.get("metal_discs", [])
+		_opening_discs = _cooked_extra.get("opening_discs", [])
+		blade_discs = _opening_discs
+	else:
+		_metal_discs = blade_discs.duplicate()
+		# Both damage and guard prediction use the visible sweep beyond the metal blade.
+		var metal_end := BLADE_START + BLADE_LENGTH
+		for i in range(1, SWEEP_SAMPLES + 1):
+			var progress := float(i) / SWEEP_SAMPLES
+			var radius := lerpf(Blade.TIP_OFFSET, 0.045, progress)
+			blade_discs.append({"y": lerpf(metal_end, SWEEP_END, progress), "r": radius})
+		_opening_discs = blade_discs
+		_build_blade_proxies(metal_end)
 
 
 ## 少顶点凸体拟合：金属段由 ResonatingBlade 网格拟合，扫掠延伸段用

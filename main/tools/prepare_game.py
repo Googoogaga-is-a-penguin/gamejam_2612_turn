@@ -217,6 +217,94 @@ def manual_retry(text, params):
                   r'\1\t\t\tpass\n', text)
 
 
+
+def inject_cooked_hooks(text, episode, relative):
+    rel = relative.as_posix()
+    # 1) Pre-cooked audio waveform banks (skips 4.4s GDScript synth & loading screen block)
+    if rel == "src/audio/audio.gd":
+        needle = "func _start_prewarm() -> void:\n"
+        if needle in text and "TurnCookedAssets.load_audio_bank" not in text:
+            inject = (
+                f'\tvar _cooked_waves := TurnCookedAssets.load_audio_bank("{episode}")\n'
+                f'\tif not _cooked_waves.is_empty():\n'
+                f'\t\t_cache = _cooked_waves\n'
+                f'\t\treturn\n'
+            )
+            text = text.replace(needle, needle + inject, 1)
+
+    # 2) Pre-cooked & pre-batched 3D level arenas
+    arena_hooks = {
+        ("cargo", "src/cargo_hold2/arena.gd"): (
+            "static func build() -> Dictionary:\n",
+            '\tvar _cooked := TurnCookedAssets.load_arena("cargo_hold_02")\n'
+            '\tif not _cooked.is_empty():\n'
+            '\t\treturn _cooked\n',
+        ),
+        ("galleria", "src/encounter/arena.gd"): (
+            "static func build(height_test := false) -> Dictionary:\n",
+            '\tvar _cooked := TurnCookedAssets.load_arena("galleria_height_test" if height_test else "galleria")\n'
+            '\tif not _cooked.is_empty():\n'
+            '\t\treturn _cooked\n',
+        ),
+        ("city", "src/encounter/arena.gd"): (
+            "static func build() -> Dictionary:\n",
+            '\tvar _cooked := TurnCookedAssets.load_arena("neon_district")\n'
+            '\tif not _cooked.is_empty():\n'
+            '\t\treturn _cooked\n',
+        ),
+        ("act", "src/arena/arena.gd"): (
+            "static func build(kind: String, origin := Vector3.ZERO) -> Dictionary:\n",
+            '\tif origin.is_zero_approx():\n'
+            '\t\tvar _cid := "neon_alley" if kind == "alley" else ("rain_plaza" if kind == "plaza" else "")\n'
+            '\t\tif not _cid.is_empty():\n'
+            '\t\t\tvar _cooked := TurnCookedAssets.load_arena(_cid)\n'
+            '\t\t\tif not _cooked.is_empty():\n'
+            '\t\t\t\treturn _cooked\n',
+        ),
+        ("shadow_chamber", "src/arena/arena.gd"): (
+            "static func build(kind: String, origin := Vector3.ZERO) -> Dictionary:\n",
+            '\tif origin.is_zero_approx() and kind == "chamber":\n'
+            '\t\tvar _cooked := TurnCookedAssets.load_arena("shadow_chamber")\n'
+            '\t\tif not _cooked.is_empty():\n'
+            '\t\t\treturn _cooked\n',
+        ),
+        ("room_shared", "panopticon/src/arena/panopticon_arena.gd"): (
+            "static func build(origin := Vector3.ZERO) -> Dictionary:\n",
+            '\tif origin.is_zero_approx():\n'
+            '\t\tvar _cooked := TurnCookedAssets.load_arena("panopticon")\n'
+            '\t\tif not _cooked.is_empty():\n'
+            '\t\t\treturn _cooked\n',
+        ),
+        ("room_shared", "warehouse/src/arena/warehouse_arena.gd"): (
+            "static func build(origin := Vector3.ZERO) -> Dictionary:\n",
+            '\tif origin.is_zero_approx():\n'
+            '\t\tvar _cooked := TurnCookedAssets.load_arena("warehouse")\n'
+            '\t\tif not _cooked.is_empty():\n'
+            '\t\t\treturn _cooked\n',
+        ),
+        ("room_shared", "ward/src/arena/ward_arena.gd"): (
+            "static func build(origin := Vector3.ZERO) -> Dictionary:\n",
+            '\tif origin.is_zero_approx():\n'
+            '\t\tvar _cooked := TurnCookedAssets.load_arena("night_ward")\n'
+            '\t\tif not _cooked.is_empty():\n'
+            '\t\t\treturn _cooked\n',
+        ),
+        ("room_shared", "hangar/src/arena/hangar_arena.gd"): (
+            "static func build(origin := Vector3.ZERO) -> Dictionary:\n",
+            '\tif origin.is_zero_approx():\n'
+            '\t\tvar _cooked := TurnCookedAssets.load_arena("hangar")\n'
+            '\t\tif not _cooked.is_empty():\n'
+            '\t\t\treturn _cooked\n',
+        ),
+    }
+    hook = arena_hooks.get((episode, rel))
+    if hook is not None:
+        needle, inject = hook
+        if needle in text and "TurnCookedAssets.load_arena" not in text:
+            text = text.replace(needle, needle + inject, 1)
+    return text
+
+
 def scene_text(text, episode, names, autoloads, relative, destinations):
     if episode == "galleria" and relative.as_posix() == "src/encounter/neon_gi.gd":
         # Galleria inherited the city cache list, but contains no vehicle.
@@ -264,6 +352,7 @@ def scene_text(text, episode, names, autoloads, relative, destinations):
         )
         assert local_transition in text
         text = text.replace(local_transition, '\t\t\t\tstate = "finished"\n\t\t\t\tstate_t = 0.0', 1)
+    text = inject_cooked_hooks(text, episode, relative)
     if relative.as_posix() in autoloads.values():
         key = next(key for key, value in autoloads.items() if value == relative.as_posix())
         text = f"class_name Turn{MODULES[episode][1]}{key}Service\n" + text

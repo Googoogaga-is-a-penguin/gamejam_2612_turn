@@ -16,6 +16,10 @@ var _rows: Array[Button] = []
 var _selected := 0
 
 func _ready() -> void:
+	if "--load-bench" in OS.get_cmdline_user_args() and get_tree().root.get_node_or_null("LoadBenchDriver") == null:
+		var lb = load("res://tools/load_bench.gd").new()
+		lb.name = "LoadBenchDriver"
+		get_tree().root.add_child.call_deferred(lb)
 	if "--bench" in OS.get_cmdline_user_args():
 		var bench := preload("res://tools/bench.gd").new()
 		bench.name = "BenchDriver"
@@ -57,6 +61,10 @@ func _ready() -> void:
 	_selected = TurnSession.selected_level_index
 	_show_page()
 	_signal_startup_ready()
+	if TurnSession.shader_prewarmer != null:
+		if not TurnSession.shader_prewarmer.progress_changed.is_connected(_on_shader_progress):
+			TurnSession.shader_prewarmer.progress_changed.connect(_on_shader_progress)
+		_update_shader_status()
 
 
 func _signal_startup_ready() -> void:
@@ -314,3 +322,19 @@ func _add_status(parent: Container) -> void:
 func show_load_error() -> void:
 	_status.text = "载入失败，请重试。"
 	_status.show()
+
+
+func _on_shader_progress(_done: int, _total: int) -> void:
+	_update_shader_status()
+
+
+func _update_shader_status() -> void:
+	if not is_instance_valid(_status) or TurnSession.shader_prewarmer == null:
+		return
+	if TurnSession.shader_prewarmer.is_running():
+		var done := TurnSession.shader_prewarmer.compiled_count()
+		var total := TurnSession.shader_prewarmer.total_count()
+		var pct := int(round(TurnSession.shader_prewarmer.progress_ratio() * 100.0))
+		_status.text = "正在后台预编译着色器 %d/%d (%d%%) · 可直接进入关卡" % [done, total, pct]
+	elif _status.text.begins_with("正在后台预编译着色器"):
+		_status.text = ""

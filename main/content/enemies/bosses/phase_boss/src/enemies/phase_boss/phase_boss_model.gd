@@ -36,6 +36,13 @@ var _red_eye := MaxwellEye.duplicate() as ShaderMaterial
 
 
 func _ready() -> void:
+	var _cooked_pb := TurnCookedAssets.instantiate_cooked_subtree(
+		TurnCookedAssets.enemy_scene_path("phase_boss"),
+		TurnCookedAssets.enemy_meta_path("phase_boss"), self)
+	if bool(_cooked_pb.get("__ok__", false)):
+		set_jaw_open(0)
+		update_actuators()
+		return
 	_plate = Palette.armor().duplicate()
 	_plate.albedo_color = Color("676e6c")
 	_plate.roughness = 0.46

@@ -75,6 +75,13 @@ func build(p: Dictionary) -> void:
 	_belts.clear()
 	_leds.clear()
 	_body_colliders = {}          # anchors regenerados → refit perezoso
+	var _cooked_arc := TurnCookedAssets.instantiate_cooked_subtree(
+		TurnCookedAssets.enemy_scene_path("arc_sentinel"),
+		TurnCookedAssets.enemy_meta_path("arc_sentinel"), self)
+	if bool(_cooked_arc.get("__ok__", false)):
+		apply_pose({})
+		_apply_tracks()
+		return
 	_build_skeleton()
 	_build_chassis()
 	_build_track(1)

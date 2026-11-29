@@ -44,6 +44,12 @@ var _red_eye: ShaderMaterial
 
 
 func _ready() -> void:
+	var _cooked_ws := TurnCookedAssets.instantiate_cooked_subtree(
+		TurnCookedAssets.enemy_scene_path("wheel_sentry"),
+		TurnCookedAssets.enemy_meta_path("wheel_sentry"), self)
+	if bool(_cooked_ws.get("__ok__", false)):
+		set_deployment(0.0)
+		return
 	_armor = Materials.armor().duplicate()
 	_armor.albedo_color = Color("77808a")
 	_edge = Materials.armor_edge().duplicate()

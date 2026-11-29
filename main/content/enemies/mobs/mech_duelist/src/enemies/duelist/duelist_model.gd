@@ -86,6 +86,15 @@ var _exhaust_glow := StandardMaterial3D.new()
 
 
 func _ready() -> void:
+	var _cooked_dm := TurnCookedAssets.instantiate_cooked_subtree(
+		TurnCookedAssets.enemy_scene_path("mech_duelist"),
+		TurnCookedAssets.enemy_meta_path("mech_duelist"), self)
+	if bool(_cooked_dm.get("__ok__", false)):
+		set_effects(0.0, 0.0)
+		set_charge_state(-1.0)
+		DisplayPose.apply(self)
+		_skeleton.sync(true)
+		return
 	_metal(_armor, Color("414b50"), 0.60, 0.43)
 	_metal(_dark, Color("23272e"), 0.49, 0.52)
 	_metal(_alloy, Color("afa997"), 0.62, 0.34)
