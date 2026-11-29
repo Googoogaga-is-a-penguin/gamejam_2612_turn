@@ -31,7 +31,9 @@ func _ready() -> void:
 	_sparks.mesh = _streaks
 	_sparks.material_override = _spark_material
 	_sparks.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	add_child(_sparks)
+	# The baked scene may already contain the restored effects.
+	if _sparks.get_parent() == null:
+		add_child(_sparks)
 
 	var plasma := CylinderMesh.new()
 	plasma.top_radius = 0.008
@@ -45,11 +47,13 @@ func _ready() -> void:
 	_arc_material.emission = Color("ffaf62")
 	_arc.material_override = _arc_material
 	_arc.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	add_child(_arc)
+	if _arc.get_parent() == null:
+		add_child(_arc)
 	_heat_light.light_color = Color("ffb478")
 	_heat_light.omni_range = 2.60
 	_heat_light.light_specular = 1.15
-	add_child(_heat_light)
+	if _heat_light.get_parent() == null:
+		add_child(_heat_light)
 
 
 func begin(rig: Node3D) -> void:
