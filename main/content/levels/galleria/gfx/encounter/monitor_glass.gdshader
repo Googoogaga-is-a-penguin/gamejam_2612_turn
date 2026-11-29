@@ -2,6 +2,7 @@ shader_type spatial;
 render_mode shadows_disabled, specular_schlick_ggx;
 
 uniform sampler2D instrument : source_color, filter_linear_mipmap_anisotropic, repeat_disable;
+uniform sampler2D corp_logo : source_color, filter_linear_mipmap_anisotropic, repeat_disable;
 uniform vec4 primary : source_color = vec4(0.35, 0.78, 0.81, 1.0);
 uniform vec4 secondary : source_color = vec4(0.55, 0.51, 0.89, 1.0);
 uniform int channel = 0;
@@ -19,6 +20,10 @@ float box_mask(vec2 p, vec2 lo, vec2 hi) {
 	return mask.x * mask.y;
 }
 
+float border_mask(vec2 p, vec2 lo, vec2 hi, float t) {
+	return box_mask(p, lo, hi) - box_mask(p, lo + vec2(t), hi - vec2(t));
+}
+
 float signal_dot(vec2 p, vec2 center, float radius) {
 	float d = length(p - center);
 	return (1.0 - smoothstep(radius - 1.5, radius + 2.0, d)) + exp(-d * 0.086) * 0.58;
@@ -32,7 +37,7 @@ float packet(float x, float t, float spacing) {
 vec3 manifest_signal(vec2 p, float t) {
 	float scan_x = mix(517.0, 965.0, fract(t * 0.31));
 	float bar = band(p.x - scan_x, 2.2) + exp(-abs(p.x - scan_x) * 0.055) * 0.40;
-	float marks = 0.48 + 0.34 * sin(t * 2.1 + p.y * 0.031);
+	float marks = 0.55 + 0.32 * step(0.4, fract(t * 0.8 + p.y * 0.01));
 	float badge = box_mask(p, vec2(940.0, 246.0), vec2(957.0, 263.0))
 		+ box_mask(p, vec2(940.0, 320.0), vec2(957.0, 337.0));
 	return primary.rgb * bar * box_mask(p, vec2(514.0, 396.0), vec2(969.0, 457.0))
@@ -43,10 +48,10 @@ vec3 conveyor_signal(vec2 p, float t) {
 	float center = mix(124.0, 883.0, fract(t * 0.17));
 	float gate = smoothstep(140.0, 240.0, center) * (1.0 - smoothstep(787.0, 865.0, center));
 	vec2 cargo = p - vec2(center, 271.0);
-	float block = box_mask(cargo, vec2(-46.0, -27.0), vec2(46.0, 28.0));
+	float blk = box_mask(cargo, vec2(-46.0, -27.0), vec2(46.0, 28.0));
 	float inset = box_mask(cargo, vec2(-40.0, -21.0), vec2(40.0, 22.0));
 	float tick = band(p.y - 337.0, 5.5) * packet(p.x, t * 108.0, 87.0);
-	return primary.rgb * (block * 0.63 - inset * 0.47) * gate
+	return primary.rgb * (blk * 0.63 - inset * 0.47) * gate
 		+ secondary.rgb * tick * box_mask(p, vec2(94.0, 318.0), vec2(910.0, 353.0)) * 0.82;
 }
 
@@ -68,35 +73,52 @@ vec2 service_position(float distance_along) {
 
 vec3 service_signal(vec2 p, float t) {
 	float distance_along = mod(t * 121.0, 734.0);
-	float flash = 0.36 + 0.18 * sin(t * 2.0);
+	float flash = 0.45 + 0.20 * step(0.5, fract(t * 1.4));
 	return primary.rgb * signal_dot(p, service_position(distance_along), 6.5)
 		+ secondary.rgb * (signal_dot(p, service_position(mod(distance_along + 367.0, 734.0)), 5.0) * 0.85
 		+ signal_dot(p, vec2(510.0, 325.0), 8.5) * flash);
 }
 
+// 气闸压差：直观双柱气压计+刻度标尺+目标压差游标（无任何波形）
 vec3 pressure_signal(vec2 p, float t) {
-	float x = clamp((p.x - 58.0) / 651.0, 0.0, 1.0);
-	float history = smoothstep(0.26, 0.57, x);
-	float line_a = 214.0 + 113.0 * history;
-	float line_b = 353.0 - 26.0 * history;
-	float sweep_x = fract(t * 0.27);
-	float readout = exp(-abs(x - sweep_x) * 9.0);
-	float left = band(p.y - line_a, 2.5) * (0.44 + readout * 0.67);
-	float right = band(p.y - line_b, 2.5) * (0.43 + readout * 0.67);
-	float sample = band((x - sweep_x) * 651.0, 1.8) * 0.27;
-	return (primary.rgb * left + secondary.rgb * right + secondary.rgb * sample)
-		* box_mask(p, vec2(57.0, 165.0), vec2(711.0, 399.0));
+	float lvl_a = 0.82; // 货舱侧 101.3 kPa 稳态
+	float lvl_b = mix(0.62, 0.82, smoothstep(0.0, 1.0, 0.5 + 0.5 * cos(t * 0.35)));
+	float col_a = box_mask(p, vec2(150.0, mix(396.0, 174.0, lvl_a)), vec2(276.0, 396.0));
+	float col_b = box_mask(p, vec2(460.0, mix(396.0, 174.0, lvl_b)), vec2(586.0, 396.0));
+	float seg = step(0.18, fract((396.0 - p.y) / 14.0));
+	float target_line = band(p.y - mix(396.0, 174.0, 0.82), 1.8) * step(0.45, fract(p.x / 18.0))
+		* box_mask(p, vec2(110.0, 160.0), vec2(626.0, 402.0));
+	float scale_ticks = box_mask(p, vec2(116.0, 174.0), vec2(138.0, 396.0))
+		* step(0.76, fract((396.0 - p.y) / 22.0));
+	float scale_ticks_r = box_mask(p, vec2(426.0, 174.0), vec2(448.0, 396.0))
+		* step(0.76, fract((396.0 - p.y) / 22.0));
+	return primary.rgb * (col_a * seg * 0.82 + scale_ticks * 0.65)
+		+ secondary.rgb * (col_b * seg * 0.86 + scale_ticks_r * 0.65 + target_line * 0.72);
 }
 
+// 乘员区维生：三组校准进度量表+正常区间括号+刻度（彻底移除波形）
 vec3 habitat_signal(vec2 p, float t) {
-	float channel_x = p.x / 53.0 + t * 1.76;
-	float wave_a = sin(channel_x) * 12.0 + sin(channel_x * 1.86) * 4.0 + sin(channel_x * 0.54) * 15.0;
-	float wave_b = sin(channel_x * 0.74 + 1.26) * 9.0 + sin(channel_x * 2.28) * 5.0;
-	float low = step(p.y, 377.0 + wave_a + 1.0);
-	vec3 signal = primary.rgb * band(p.y - 377.0 - wave_a, 3.1)
-		+ secondary.rgb * band(p.y - 416.0 - wave_b, 2.2) * 0.82;
-	signal += primary.rgb * low * exp(-abs(p.y - 377.0 - wave_a) * 0.034) * 0.17;
-	return signal * box_mask(p, vec2(48.0, 299.0), vec2(977.0, 454.0));
+	float t_norm = 0.62; // 21.6 C
+	float h_norm = 0.43; // 43% RH
+	float o_norm = 0.94; // 94% loop nominal
+	float b1 = box_mask(p, vec2(56.0, 326.0), vec2(mix(56.0, 304.0, t_norm), 356.0));
+	float b2 = box_mask(p, vec2(374.0, 326.0), vec2(mix(374.0, 634.0, h_norm), 356.0));
+	float b3 = box_mask(p, vec2(702.0, 326.0), vec2(mix(702.0, 968.0, o_norm), 356.0));
+	float cell_div = step(0.16, fract(p.x / 18.0));
+	float frames = border_mask(p, vec2(52.0, 320.0), vec2(308.0, 362.0), 2.5)
+		+ border_mask(p, vec2(370.0, 320.0), vec2(638.0, 362.0), 2.5)
+		+ border_mask(p, vec2(698.0, 320.0), vec2(972.0, 362.0), 2.5);
+	float ticks = box_mask(p, vec2(52.0, 368.0), vec2(972.0, 382.0))
+		* step(0.80, fract(p.x / 24.0))
+		* (box_mask(p, vec2(52.0, 368.0), vec2(308.0, 382.0))
+		+ box_mask(p, vec2(370.0, 368.0), vec2(638.0, 382.0))
+		+ box_mask(p, vec2(698.0, 368.0), vec2(972.0, 382.0)));
+	float ok_bar = box_mask(p, vec2(56.0, 404.0), vec2(304.0, 424.0))
+		+ box_mask(p, vec2(374.0, 404.0), vec2(634.0, 424.0))
+		+ box_mask(p, vec2(702.0, 404.0), vec2(968.0, 424.0));
+	float pulse = 0.85 + 0.15 * step(0.25, fract(t * 0.5));
+	return primary.rgb * ((b1 + b2 + b3) * cell_div * 0.88 + ok_bar * 0.24 * pulse)
+		+ secondary.rgb * (frames * 0.65 + ticks * 0.72);
 }
 
 vec3 stair_signal(vec2 p, float t) {
@@ -119,7 +141,7 @@ vec3 duct_signal(vec2 p, float t) {
 
 vec3 power_signal(vec2 p, float t) {
 	float current = packet(p.x, t * 149.0, 178.0) * band(p.y - 218.0, 3.6);
-	float width = 72.0 + 48.0 * sin(t * 1.9 + p.x / 230.0);
+	float width = 96.0 + 36.0 * floor(fract(t * 0.25) * 2.0);
 	float meters = band(p.y - 361.0, 3.9) + band(p.y - 380.0, 3.9) * 0.58;
 	float local = p.x - (118.0 + clamp(floor((p.x + 15.0) / 323.0), 0.0, 2.0) * 323.0);
 	meters *= smoothstep(0.0, 3.0, local) * (1.0 - smoothstep(width, width + 4.0, local));
@@ -132,7 +154,7 @@ vec3 power_signal(vec2 p, float t) {
 vec3 lock_signal(vec2 p, float t) {
 	float signal_y = 201.0 + float(signal_state) * 33.5;
 	float light = box_mask(p, vec2(865.0, signal_y - 7.0), vec2(933.0, signal_y + 7.0));
-	float pending_pulse = 0.77 + 0.20 * sin(t * 5.9);
+	float pending_pulse = 0.77 + 0.20 * step(0.5, fract(t * 2.0));
 	float strength = signal_state == 1 ? pending_pulse : 0.93;
 	return (signal_state == 2 ? secondary.rgb : primary.rgb) * light * strength;
 }
@@ -158,7 +180,29 @@ void fragment() {
 	float scan = exp(-scan_distance * 42.0);
 	float glass_angle = 1.0 - clamp(dot(NORMAL, VIEW), 0.0, 1.0);
 	float reflection_band = smoothstep(0.12, 0.27, UV.y) * (1.0 - smoothstep(0.28, 0.58, UV.y));
-	float edge_key = box_mask(point, vec2(47.0, 111.0), vec2(184.0, 117.0));
+
+	// 统一企业级 OS 视窗边框、顶栏、操作点与底部标尺
+	float outer_border = border_mask(point, vec2(16.0, 14.0), vec2(1008.0, 498.0), 2.6);
+	float header_bg = box_mask(point, vec2(24.0, 22.0), vec2(1000.0, 108.0));
+	float header_border = border_mask(point, vec2(24.0, 22.0), vec2(1000.0, 108.0), 1.8);
+	float footer_bar = box_mask(point, vec2(24.0, 472.0), vec2(1000.0, 492.0));
+	float ruler_ticks = box_mask(point, vec2(28.0, 474.0), vec2(740.0, 483.0))
+		* step(0.84, fract(point.x / 24.0));
+
+	// 视窗右上角标准控制点 (-, □, ×) + 运行指示灯
+	float ctrl_dot_1 = border_mask(point, vec2(910.0, 46.0), vec2(928.0, 64.0), 2.2);
+	float ctrl_dot_2 = border_mask(point, vec2(936.0, 46.0), vec2(954.0, 64.0), 2.2);
+	float ctrl_dot_3 = box_mask(point, vec2(962.0, 46.0), vec2(980.0, 64.0));
+	float corner_tl = box_mask(point, vec2(16.0, 14.0), vec2(38.0, 18.0)) + box_mask(point, vec2(16.0, 14.0), vec2(20.0, 36.0));
+	float corner_br = box_mask(point, vec2(986.0, 494.0), vec2(1008.0, 498.0)) + box_mask(point, vec2(1004.0, 476.0), vec2(1008.0, 498.0));
+
+	// 艾瑟尔环球（Aethel Global）企业徽标嵌入视窗左上角 (x=42..96, y=34..88)
+	vec2 logo_uv = (point - vec2(42.0, 34.0)) / vec2(54.0, 54.0);
+	float in_logo = step(0.0, logo_uv.x) * step(logo_uv.x, 1.0) * step(0.0, logo_uv.y) * step(logo_uv.y, 1.0);
+	vec4 logo_tex = texture(corp_logo, clamp(logo_uv, vec2(0.0), vec2(1.0)));
+	vec3 logo_em = mix(vec3(0.86, 0.93, 0.98), primary.rgb, 0.35) * logo_tex.a * in_logo * 0.95;
+
+	float edge_key = box_mask(point, vec2(106.0, 95.0), vec2(246.0, 100.0));
 	vec3 ambient_tint = mix(primary.rgb, secondary.rgb, smoothstep(0.0, 1.0, UV.x));
 	vec3 changing;
 	if (channel == 0) {
@@ -182,11 +226,16 @@ void fragment() {
 	} else {
 		changing = power_signal(point, time);
 	}
-	ALBEDO = vec3(0.014, 0.021, 0.027) + ambient_tint * 0.023
+	vec3 chrome_em = primary.rgb * (outer_border * 0.50 + header_bg * 0.055 + header_border * 0.32
+		+ (ctrl_dot_1 + ctrl_dot_2) * 0.58 + (corner_tl + corner_br) * 0.85 + ruler_ticks * 0.45)
+		+ secondary.rgb * (ctrl_dot_3 * 0.65)
+		+ ambient_tint * (footer_bar * 0.045);
+
+	ALBEDO = vec3(0.012, 0.019, 0.025) + ambient_tint * 0.023
 		+ vec3(0.025, 0.037, 0.046) * reflection_band * glass_angle;
 	METALLIC = 0.24;
-	ROUGHNESS = 0.38;
-	SPECULAR = 0.24;
-	EMISSION = phosphor * (0.84 + scan * 0.12) + changing * 0.85 + primary.rgb * edge_key * 0.48
-		+ ambient_tint * scan * 0.028;
+	ROUGHNESS = 0.36;
+	SPECULAR = 0.26;
+	EMISSION = phosphor * (0.84 + scan * 0.12) + changing * 0.85 + chrome_em + logo_em
+		+ primary.rgb * edge_key * 0.52 + ambient_tint * scan * 0.028;
 }

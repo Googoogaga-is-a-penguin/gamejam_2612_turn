@@ -34,12 +34,18 @@ uniform float seed = 0.0;
 uniform float phase = 0.0;
 
 varying vec3 opos;
+varying vec3 print_wpos;
+instance uniform vec4 cargo_print_clip = vec4(1e5, 0.0, 0.08, 0.24);
 
 void vertex() {
 	opos = VERTEX;
+	print_wpos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
 }
 
 void fragment() {
+	if (cargo_print_clip.y > 0.5 && print_wpos.y > cargo_print_clip.x) {
+		discard;
+	}
 	float t = TIME;
 	float inv_r = 1.0 / max(lens_radius, 0.001);
 	float r = clamp(length(opos.xz) * inv_r, 0.0, 1.0);

@@ -42,14 +42,36 @@ func build_scene() -> Dictionary:
 			for dx in [-3.4,0.0,3.4]:
 				block("metal",Vector3(0.12,7,0.18),Vector3(x+dx,9,z-signf(z)*0.8),false)
 	# Service kiosks are closed solids, with vents, canopy thickness and recessed screens.
-	for p in [Vector3(-14,0,-10),Vector3(14,0,9)]:
-		cabinet(p,Vector3(9,5.8,6),"teal")
-		block("dark",Vector3(10,0.4,7),p+Vector3(0,6.1,0))
-		for side in [-1.0,1.0]:
-			block("glass",Vector3(6,2.8,0.12),p+Vector3(0,3.4,side*3.15),false)
-			tube("magenta",p+Vector3(-4,6.34,side*3.35),p+Vector3(4,6.34,side*3.35))
-			for j in 4:
-				block("cyan",Vector3(1.0+j*0.7,0.055,0.04),p+Vector3(-0.8,2.5+j*0.45,side*3.23),false,false,0.008)
+	var tech_shader := preload("res://gfx/tech_monitor.gdshader")
+	for p in [Vector3(-14, 0, -10), Vector3(14, 0, 9)]:
+		cabinet(p, Vector3(9, 5.8, 6), "teal")
+		block("dark", Vector3(10, 0.4, 7), p + Vector3(0, 6.1, 0))
+		for side in [-1.0, 1.0]:
+			block("dark", Vector3(6.2, 3.0, 0.14), p + Vector3(0, 3.4, side * 3.12), false)
+			var km := ShaderMaterial.new()
+			km.shader = tech_shader
+			km.set_shader_parameter("mode", 1)
+			km.set_shader_parameter("draw_trace", 1.0)
+			km.set_shader_parameter("primary", Color(0.24, 0.92, 1.0, 1.0) if p.x < 0.0 else Color(0.98, 0.56, 0.24, 1.0))
+			km.set_shader_parameter("seed", 5.2 + p.x * 0.3 + side * 2.1)
+			var qm := QuadMesh.new()
+			qm.size = Vector2(5.8, 2.65)
+			var qmi := MeshInstance3D.new()
+			qmi.mesh = qm
+			qmi.material_override = km
+			qmi.position = p + Vector3(0, 3.4, side * 3.21)
+			qmi.rotation = Vector3(0.0, PI if side < 0.0 else 0.0, 0.0)
+			qmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			root.add_child(qmi)
+			var kl := Label3D.new()
+			kl.text = "GRID-NODE %s // 48.2kV  PF:0.98  SYNC:OK" % ("W-14" if p.x < 0.0 else "E-14")
+			kl.font_size = 28
+			kl.pixel_size = 0.0038
+			kl.modulate = Color(0.55, 0.95, 1.0)
+			kl.position = p + Vector3(0, 4.46, side * 3.225)
+			kl.rotation = Vector3(0.0, PI if side < 0.0 else 0.0, 0.0)
+			root.add_child(kl)
+			tube("magenta", p + Vector3(-4, 6.34, side * 3.35), p + Vector3(4, 6.34, side * 3.35))
 	preload("res://src/encounter/vehicle.gd").new(self).build(Vector3(-15,0,13))
 	cabinet(Vector3(15,0,-14),Vector3(6,3.7,5),"warm")
 	for p in [Vector3(-28,0,-14),Vector3(28,0,17)]:

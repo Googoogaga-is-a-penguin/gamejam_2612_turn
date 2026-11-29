@@ -5,15 +5,16 @@ const ACTUATOR := "actuator"
 const FACE_DEPTH := 0.242
 const FONT := preload("res://assets/fonts/ui_font.tres")
 const DISPLAY_SHADER := preload("res://gfx/encounter/monitor_glass.gdshader")
+const CORP_LOGO := preload("res://assets/logos/aethel_global_hud.svg")
 const SYSTEM_DISPLAYS := [INTERLOCK, ACTUATOR, "power", "air_handling"]
 const TITLE_TINT := Color("c7d5d5")
 const DATA_TINT := Color("a7bbbb")
 const CONTENT := {
 	"supply": {
 		"effect": 0, "primary": Color("e5aa64"), "secondary": Color("ec6b58"),
-		"image": preload("res://assets/displays/supply.svg"), "title": "货运批次", "channel": "H02 / MANIFEST",
+		"image": preload("res://assets/displays/supply.svg"), "title": "货运批次", "channel": "二号货舱 / 交接清单",
 		"labels": [
-			["本批交接", Vector2(0.084, 0.364), 0.031], ["货舱 02 / 中庭", Vector2(0.51, 0.364), 0.032],
+			["本批交接", Vector2(0.084, 0.364), 0.031], ["二号货舱 / 中庭", Vector2(0.51, 0.364), 0.032],
 			["减振件", Vector2(0.085, 0.492), 0.046], ["机械备件", Vector2(0.51, 0.493), 0.033],
 			["备用电芯", Vector2(0.085, 0.635), 0.046], ["储能备件", Vector2(0.51, 0.636), 0.033],
 			["批次标签 / H02", Vector2(0.052, 0.814), 0.027],
@@ -21,7 +22,7 @@ const CONTENT := {
 	},
 	"rollers": {
 		"effect": 1, "primary": Color("e5a136"), "secondary": Color("55d4ce"),
-		"image": preload("res://assets/displays/rollers.svg"), "title": "补给辊道", "channel": "STATION / HANDOFF",
+		"image": preload("res://assets/displays/rollers.svg"), "title": "补给辊道", "channel": "接驳工位 / 转运状态",
 		"labels": [
 			["进料段", Vector2(0.14, 0.36), 0.032], ["验收台", Vector2(0.54, 0.36), 0.036],
 			["周转区", Vector2(0.74, 0.36), 0.032], ["低速转运截面", Vector2(0.10, 0.875), 0.027],
@@ -29,7 +30,7 @@ const CONTENT := {
 	},
 	"maintenance": {
 		"effect": 2, "primary": Color("bf85ed"), "secondary": Color("65d6e1"),
-		"image": preload("res://assets/displays/maintenance.svg"), "title": "检修网络", "channel": "SERVICE / R-11",
+		"image": preload("res://assets/displays/maintenance.svg"), "title": "检修网络", "channel": "勤务管网 / R-11",
 		"labels": [
 			["回风", Vector2(0.113, 0.799), 0.031], ["补给", Vector2(0.285, 0.871), 0.031],
 			["中庭支路", Vector2(0.43, 0.294), 0.027], ["实验舱", Vector2(0.75, 0.407), 0.033],
@@ -37,24 +38,29 @@ const CONTENT := {
 	},
 	"airlock": {
 		"effect": 3, "primary": Color("61d8f0"), "secondary": Color("ef9c64"),
-		"image": preload("res://assets/displays/airlock.svg"), "title": "气闸压差", "channel": "H02 / PRESSURE",
+		"image": preload("res://assets/displays/airlock.svg"), "title": "气闸压差", "channel": "气闸舱 / 气压监控",
 		"labels": [
+			["101.3 kPa", Vector2(0.148, 0.305), 0.032], ["货舱基准", Vector2(0.148, 0.822), 0.028],
+			["均压目标", Vector2(0.452, 0.305), 0.032], ["中庭侧压", Vector2(0.452, 0.822), 0.028],
 			["货舱侧", Vector2(0.768, 0.378), 0.037], ["中庭侧", Vector2(0.768, 0.628), 0.037],
-			["最近一次均压记录", Vector2(0.053, 0.884), 0.029],
+			["实时压差标尺 (0-120 kPa)", Vector2(0.053, 0.905), 0.024],
 		],
 	},
 	"habitat": {
 		"effect": 4, "primary": Color("66e3a9"), "secondary": Color("be84f1"),
-		"image": preload("res://assets/displays/habitat.svg"), "title": "乘员区环境", "channel": "CREW / LIFE SUPPORT",
+		"image": preload("res://assets/displays/habitat.svg"), "title": "乘员区环境", "channel": "乘员舱 / 维生监测",
 		"labels": [
-			["温度", Vector2(0.05, 0.317), 0.031], ["21.6 °C", Vector2(0.05, 0.442), 0.068],
-			["相对湿度", Vector2(0.367, 0.317), 0.031], ["43 %", Vector2(0.367, 0.442), 0.068],
-			["空气循环", Vector2(0.694, 0.317), 0.031], ["正常", Vector2(0.694, 0.442), 0.062],
+			["温度", Vector2(0.055, 0.317), 0.031], ["21.6 °C", Vector2(0.055, 0.442), 0.064],
+			["相对湿度", Vector2(0.365, 0.317), 0.031], ["43 %", Vector2(0.365, 0.442), 0.064],
+			["空气循环", Vector2(0.685, 0.317), 0.031], ["94 % 正常", Vector2(0.685, 0.442), 0.054],
+			["运行区间：正常", Vector2(0.055, 0.798), 0.026],
+			["运行区间：正常", Vector2(0.365, 0.798), 0.026],
+			["运行区间：稳态", Vector2(0.685, 0.798), 0.026],
 		],
 	},
 	"stairs": {
 		"effect": 5, "primary": Color("63cee3"), "secondary": Color("a37dea"),
-		"image": preload("res://assets/displays/stairs.svg"), "title": "返程通廊", "channel": "DECK / SECTION",
+		"image": preload("res://assets/displays/stairs.svg"), "title": "返程通廊", "channel": "甲板段 / 剖面索引",
 		"labels": [
 			["下层中庭", Vector2(0.082, 0.68), 0.030], ["上层通廊", Vector2(0.755, 0.284), 0.030],
 			["楼梯剖面", Vector2(0.084, 0.874), 0.029],
@@ -62,7 +68,7 @@ const CONTENT := {
 	},
 	"air_handling": {
 		"effect": 6, "primary": Color("6edbc9"), "secondary": Color("748af2"),
-		"image": preload("res://assets/displays/air_handling.svg"), "title": "空气处理", "channel": "R-11 / R-12",
+		"image": preload("res://assets/displays/air_handling.svg"), "title": "空气处理", "channel": "新风机组 / R-11",
 		"labels": [
 			["送风", Vector2(0.102, 0.338), 0.028], ["回风", Vector2(0.102, 0.593), 0.028],
 			["双列过滤 / 设计流向", Vector2(0.09, 0.912), 0.027],
@@ -70,18 +76,18 @@ const CONTENT := {
 	},
 	INTERLOCK: {
 		"effect": 7, "primary": Color("f1a353"), "secondary": Color("60dbd1"),
-		"image": preload("res://assets/displays/interlock.svg"), "title": "实验舱联锁", "channel": "LAB / INTERLOCK",
+		"image": preload("res://assets/displays/interlock.svg"), "title": "实验舱联锁", "channel": "实验区 / 舱门联锁",
 		"labels": [["回廊实验舱 / 主舱门", Vector2(0.057, 0.778), 0.036]],
 	},
 	ACTUATOR: {
 		"effect": 8, "primary": Color("71dcea"), "secondary": Color("af83f2"),
-		"image": preload("res://assets/displays/actuator.svg"), "title": "舱门执行器", "channel": "LAB / ACTUATOR",
+		"image": preload("res://assets/displays/actuator.svg"), "title": "舱门执行器", "channel": "实验区 / 驱动行程",
 		"labels": [["实时行程", Vector2(0.713, 0.339), 0.038], ["闭合", Vector2(0.091, 0.896), 0.026],
 			["全开", Vector2(0.85, 0.896), 0.026]],
 	},
 	"power": {
 		"effect": 9, "primary": Color("b490f4"), "secondary": Color("e0b25f"),
-		"image": preload("res://assets/displays/power.svg"), "title": "实验区供电", "channel": "LAB / BUS A",
+		"image": preload("res://assets/displays/power.svg"), "title": "实验区供电", "channel": "实验区 / A号母线",
 		"labels": [
 			["主供电母线", Vector2(0.069, 0.352), 0.035], ["观测设备", Vector2(0.12, 0.654), 0.030],
 			["舱门联锁", Vector2(0.437, 0.654), 0.030], ["环境维持", Vector2(0.753, 0.654), 0.030],
@@ -134,9 +140,11 @@ func mount(parent: Node3D, kit, at: Vector3, yaw: float, width: float, subject: 
 	housing.add_child(display)
 
 	var content: Dictionary = CONTENT[subject]
-	_caption(housing, content["title"], Vector2(0.047, 0.128), 0.052, width, TITLE_TINT)
-	_caption(housing, content["channel"], Vector2(0.625, 0.133), 0.027, width,
+	_caption(housing, content["title"], Vector2(0.106, 0.122), 0.050, width, TITLE_TINT)
+	_caption(housing, content["channel"], Vector2(0.575, 0.128), 0.027, width,
 		content["primary"].lerp(DATA_TINT, 0.36))
+	_caption(housing, "艾瑟尔环球 · 设施监控系统", Vector2(0.732, 0.946), 0.021, width,
+		DATA_TINT * Color(0.82, 0.88, 0.92, 0.82))
 	for label: Array in content["labels"]:
 		_caption(housing, label[0], label[1], label[2], width, DATA_TINT)
 	if subject == INTERLOCK:
@@ -157,6 +165,9 @@ func _screen_material(subject: String) -> ShaderMaterial:
 		var pixels := source.get_image()
 		pixels.generate_mipmaps()
 		material.set_shader_parameter("instrument", ImageTexture.create_from_image(pixels))
+		var logo_img := CORP_LOGO.get_image()
+		logo_img.generate_mipmaps()
+		material.set_shader_parameter("corp_logo", ImageTexture.create_from_image(logo_img))
 		material.set_shader_parameter("channel", instrument["effect"])
 		material.set_shader_parameter("primary", instrument["primary"])
 		material.set_shader_parameter("secondary", instrument["secondary"])

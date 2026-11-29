@@ -2,6 +2,7 @@ extends Node3D
 ## The shutter controls the observation beam and the core response on both scopes.
 
 const Kit = preload("res://src/arena/kit.gd")
+const TECH_MONITOR := preload("res://gfx/tech_monitor.gdshader")
 const SHUTTER_X := 1.55
 const SHUTTER_HALF_HEIGHT := 1.96
 const SHUTTER_DEPTH := 4.55
@@ -33,9 +34,11 @@ var _stop_hit: MeshInstance3D
 var _cyan: StandardMaterial3D
 var _scope_red: StandardMaterial3D
 var _contact := false
+var _rng := RandomNumberGenerator.new()
 
 
 func _ready() -> void:
+	_rng.seed = 205605
 	_cyan = _trace_material(Color("9af8ff"))
 	_scope_red = _trace_material(Color("ffc27e"))
 	_optic = to_local(energy_eye.observation_surface())
@@ -63,8 +66,12 @@ func _process(dt: float) -> void:
 		return
 	_sample_elapsed = fmod(_sample_elapsed, SAMPLE_STEP)
 	var power := 1.0 if _contact else 0.0
-	_observation[_write_index] = power
-	_response[_write_index] = 0.11 + _spread * (0.42 + 0.29 * sin(_clock * 31.0) + 0.09 * sin(_clock * 67.0))
+	var obs_noise := _rng.randfn(0.0, 0.018 + 0.024 * power)
+	var spike := _rng.randf_range(-0.08, 0.08) if _rng.randf() > 0.94 else 0.0
+	_observation[_write_index] = clampf(power + obs_noise, -0.08, 1.12)
+	var resp_noise := _rng.randfn(0.0, 0.022 + 0.045 * _spread)
+	var base_mod := 0.40 + 0.25 * sin(_clock * 23.0) + 0.14 * cos(_clock * 53.0)
+	_response[_write_index] = clampf(0.11 + _spread * base_mod + resp_noise + spike * _spread, -0.10, 1.15)
 	_write_index = (_write_index + 1) % SAMPLE_COUNT
 	_update_scope()
 
@@ -172,16 +179,27 @@ func _build_monitor() -> void:
 	_box("metal", Vector3(9.65, 3.22, 0.16), at + Vector3(0, 0, 0.40))
 	_box("dark", Vector3(9.31, 3.02, 0.079), at + Vector3(0, 0, 0.51))
 	var chart_at := at + Vector3(0.49, 0.02, 0.568)
-	for i in 13:
-		_box("teal", Vector3(0.020, 2.52, 0.014),
-			chart_at + Vector3(-3.83 + i * 0.638, 0, 0.008))
-	for i in 7:
-		_box("teal", Vector3(7.66, 0.018, 0.014),
-			chart_at + Vector3(0, -1.26 + 0.42 * i, 0.008))
-	_box("metal", Vector3(0.32, 0.22, 0.073), at + Vector3(-4.07, 0.70, 0.571))
-	_box("cyan", Vector3(0.32, 0.074, 0.037), at + Vector3(-3.78, 0.70, 0.618))
-	_cylinder("dark", 0.20, 0.08, at + Vector3(-3.98, -0.66, 0.58), Vector3(PI / 2.0, 0, 0))
-	_cylinder("red", 0.119, 0.085, at + Vector3(-3.98, -0.66, 0.63), Vector3(PI / 2.0, 0, 0))
+	var bg_mat := ShaderMaterial.new()
+	bg_mat.shader = TECH_MONITOR
+	bg_mat.set_shader_parameter("mode", 1)
+	bg_mat.set_shader_parameter("draw_trace", 0.0)
+	bg_mat.set_shader_parameter("seed", 4.2)
+	var bg_quad := Kit.quad(self, Vector2(8.65, 2.86), at + Vector3(0.32, 0.01, 0.560), bg_mat)
+	bg_quad.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	var title_lbl := Label3D.new()
+	title_lbl.text = "OPTICS-SCOPE // CH1:OBS  CH2:RESP   BW 4.8GHz   SNR +31.2dB"
+	title_lbl.font_size = 48
+	title_lbl.pixel_size = 0.0036
+	title_lbl.modulate = Color("a2e6ec")
+	title_lbl.position = at + Vector3(-0.35, 1.24, 0.578)
+	add_child(title_lbl)
+	var scale_lbl := Label3D.new()
+	scale_lbl.text = "+5V\n 0V\n-5V"
+	scale_lbl.font_size = 42
+	scale_lbl.pixel_size = 0.0032
+	scale_lbl.modulate = Color("76bcc8")
+	scale_lbl.position = at + Vector3(-3.65, 0.02, 0.578)
+	add_child(scale_lbl)
 	var chart := MeshInstance3D.new()
 	chart.position = chart_at + Vector3(0, 0, 0.025)
 	chart.mesh = scope_mesh

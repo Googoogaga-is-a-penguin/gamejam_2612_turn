@@ -470,6 +470,15 @@ func take_whole(p: Dictionary, xf: Transform3D) -> RigidBody3D:
 	body.sleeping = false
 	body.freeze = false
 	body.set_meta(&"weapon", bool(p["is_weapon"]))
+	body.set_meta(&"mod", bool(p.get("mod", false)))
+	var mi_w: MeshInstance3D = body.get_meta(&"mi", null)
+	if mi_w != null and is_instance_valid(mi_w):
+		var whole: Dictionary = p.get("whole", {})
+		mi_w.material_override = whole.get("mat", null)
+		var sp: Variant = whole.get("shader_params")
+		if sp is Dictionary:
+			for pname in sp:
+				mi_w.set_instance_shader_parameter(pname, sp[pname])
 	return body
 
 
@@ -481,12 +490,20 @@ func _make_whole(p: Dictionary) -> RigidBody3D:
 	body.add_child(shape)
 	var mi := MeshInstance3D.new()
 	mi.mesh = p["whole"]["mesh"]
+	if p["whole"].get("mat") != null:
+		mi.material_override = p["whole"]["mat"]
+	var sp: Variant = p["whole"].get("shader_params")
+	if sp is Dictionary:
+		for pname in sp:
+			mi.set_instance_shader_parameter(pname, sp[pname])
 	if (p["aabb"] as AABB).size.length() < 0.7:
 		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	body.add_child(mi)
 	body.mass = float(p["whole"]["mass"])
+	body.set_meta(&"mi", mi)
 	body.set_meta(&"tris", p["tri_count"])
 	body.set_meta(&"aabb", p["aabb"])
+	body.set_meta(&"mod", bool(p.get("mod", false)))
 	body.set_meta(&"pool_kind", "whole")
 	body.set_meta(&"pool_key",
 		str(p.get("path", NodePath(""))) + "#" + str(p.get("mod_idx", -1)))

@@ -209,22 +209,14 @@ static func _build_torso(rig: Node3D) -> void:
 	MK.add(torso, MK.smooth_lathe(neck_prof, 28, "y"), MAT.armor_blue(), Vector3(0, 0, -0.005))
 	MK.add(torso, MK.smooth_lathe([[0.568, 0.074], [0.580, 0.070]], 28, "y"), MAT.armor_silver(), Vector3(0, 0, -0.005))
 
-	# 背部精密流线护甲
-	var back_cowl_st := [
-		[0.0, 0.014, 0.010, 0.058, 1.25, 0.0, 0.0],
-		[0.45, 0.026, 0.016, 0.105, 1.32, 0.0, 0.0],
-		[1.0, 0.018, 0.012, 0.088, 1.25, 0.0, 0.0],
-	]
-	MK.add(torso, MK.shell_x(0.18, back_cowl_st, -PI * 0.52, PI * 0.52, 0.009, 18, 3), MAT.armor_blue(),
-		Vector3(0, 0.34, 0.114), Vector3(0, 90, 96))
-	var back_crest_st := [
-		[0.0, 0.012, 0.008, 0.036, 1.22, 0.0, 0.0],
-		[0.60, 0.018, 0.012, 0.062, 1.28, 0.0, 0.0],
-		[1.0, 0.010, 0.008, 0.042, 1.20, 0.0, 0.0],
-	]
-	MK.add(torso, MK.shell_x(0.13, back_crest_st, -PI * 0.46, PI * 0.46, 0.007, 14, 2), MAT.armor_white(),
-		Vector3(0, 0.40, 0.126), Vector3(0, 90, 98))
 	_build_backpack(rig, torso)
+	# 银白色上背直接贴合曲面的大尺寸蓝色叛军鸟印记（保留约圆环宽度一圈的银白留白）
+	var back_emblem := MeshInstance3D.new()
+	back_emblem.name = "RebelEmblemBack"
+	back_emblem.mesh = HS.build_back_emblem_patch(0.386, 0.278, 0.0032)
+	back_emblem.material_override = MAT.rebel_emblem()
+	back_emblem.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	torso.add_child(back_emblem)
 	_build_head(rig, torso)
 
 
@@ -772,7 +764,7 @@ static func _build_weapon(rig: Node3D) -> void:
 	MK.add(spin, MK.ellipsoid(Vector3(0.022, 0.024, 0.022), 10, 16),
 		MAT.emissive(Color(0.18, 0.48, 0.98), 0.8), Vector3(0, -0.225, 0))
 
-	# 短巧流线金属横护手（移除两侧等离子短刃，总跨度精简至 0.28 m）
+	# 短巧流线金属横护手（移除两侧等离子短刃与剑柄徽记，保持剑柄干净利落）
 	MK.add(spin, MK.ellipsoid(Vector3(0.040, 0.038, 0.028), 12, 20), MAT.armor_silver(), Vector3(0, 0.184, 0))
 	var guard_st := [
 		[0.0, 0.013, 0.013, 0.016, 1.2, 0.012, 0.0],

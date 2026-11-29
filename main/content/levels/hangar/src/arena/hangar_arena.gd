@@ -796,6 +796,17 @@ static func _east(root: Node3D) -> void:
 			_b(root, Vector3(0.16, 0.22, VD_Z - 0.5), Vector3(HX - 0.36, yy, s * (VD_Z * 0.5)), _M["hull"])
 			yy += 1.8
 	_b(root, Vector3(0.10, VD_H - 0.2, 0.12), Vector3(HX - 0.42, (VD_H - 0.2) * 0.5, 0.0), _M["amber"])
+	var hlogo := StandardMaterial3D.new()
+	hlogo.albedo_texture = preload("res://assets/logos/aethel_global_mark.svg")
+	hlogo.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	hlogo.metallic = 0.75
+	hlogo.roughness = 0.26
+	hlogo.emission_enabled = true
+	hlogo.emission = Color(0.26, 0.40, 0.48)
+	hlogo.emission_energy_multiplier = 0.20
+	for s in [-1.0, 1.0]:
+		Kit.quad(root, Vector2(5.4 * U, 5.4 * U), Vector3(HX - 0.49, 8.8, s * 7.6) * U,
+			hlogo, Vector3(0.0, -PI * 0.5, 0.0)).cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	# 撞痕：一块内凹的暗板 + 弯折筋
 	_b(root, Vector3(0.10, 3.2, 4.4), Vector3(HX - 0.46, 4.6, 4.2), _M["wall_dark"])
 	for k in 3:
@@ -814,9 +825,25 @@ static func _east(root: Node3D) -> void:
 	_b(root, Vector3(AX1 - AX0, AH, 0.3), Vector3((AX0 + AX1) * 0.5, AH * 0.5, AZ0 + 0.15), _M["wall"])
 	_b(root, Vector3(AX1 - AX0, AH, 0.3), Vector3((AX0 + AX1) * 0.5, AH * 0.5, AZ1 - 0.15), _M["wall"])
 	_b(root, Vector3(AX1 - AX0, 0.3, AZ1 - AZ0), Vector3((AX0 + AX1) * 0.5, AH, (AZ0 + AZ1) * 0.5), _M["wall_dark"])
-	# 外门（半开，透出舰内冷光）
+	# 外门（开启后露出深邃的无尽船内走廊）
 	_b(root, Vector3(0.25, AH - 0.4, 1.6), Vector3(AX1 - 0.15, (AH - 0.4) * 0.5 + 0.2, AZ0 + 0.9), _M["steel"])
-	_b(root, Vector3(0.12, 2.8, AZ1 - AZ0 - 1.4), Vector3(AX1 - 0.08, 1.5, (AZ0 + AZ1) * 0.5), _M["cyan"])
+	var ext_len := 56.0
+	var ext_cx := AX1 + ext_len * 0.5
+	var ext_cz := (AZ0 + AZ1) * 0.5
+	_b(root, Vector3(ext_len, AH, 0.3), Vector3(ext_cx, AH * 0.5, AZ0 + 0.15), _M["wall"])
+	_b(root, Vector3(ext_len, AH, 0.3), Vector3(ext_cx, AH * 0.5, AZ1 - 0.15), _M["wall"])
+	_b(root, Vector3(ext_len, 0.3, AZ1 - AZ0), Vector3(ext_cx, AH, ext_cz), _M["wall_dark"])
+	_b(root, Vector3(ext_len, 0.06, AZ1 - AZ0), Vector3(ext_cx, 0.03, ext_cz), _M["deck"])
+	_b(root, Vector3(0.3, AH, AZ1 - AZ0), Vector3(AX1 + ext_len, AH * 0.5, ext_cz), _M["wall_dark"])
+	for i in 9:
+		var rx := AX1 + 3.0 + float(i) * 5.5
+		_b(root, Vector3(0.28, AH - 0.2, 0.22), Vector3(rx, AH * 0.5, AZ0 + 0.35), _M["steel"])
+		_b(root, Vector3(0.28, AH - 0.2, 0.22), Vector3(rx, AH * 0.5, AZ1 - 0.35), _M["steel"])
+		_b(root, Vector3(0.28, 0.24, AZ1 - AZ0 - 0.4), Vector3(rx, AH - 0.18, ext_cz), _M["steel"])
+		if i < 5:
+			_b(root, Vector3(1.8, 0.08, 0.35), Vector3(rx + 2.5, AH - 0.22, ext_cz), _M["lamp"])
+			_b(root, Vector3(1.8, 0.02, 0.08), Vector3(rx + 2.5, 0.06, AZ0 + 0.7), _M["cyan"])
+			_b(root, Vector3(1.8, 0.02, 0.08), Vector3(rx + 2.5, 0.06, AZ1 - 0.7), _M["cyan"])
 	_b(root, Vector3(0.16, 0.16, 0.9), Vector3(AX0 - 0.10, 3.5, (AZ0 + AZ1) * 0.5), _M["green"])
 	_b(root, Vector3(AX1 - AX0, 0.05, AZ1 - AZ0), Vector3((AX0 + AX1) * 0.5, 0.025, (AZ0 + AZ1) * 0.5), _M["deck"])
 	_b(root, Vector3(AX1 - AX0 - 0.8, 0.10, 0.5), Vector3((AX0 + AX1) * 0.5, AH - 0.25, (AZ0 + AZ1) * 0.5), _M["lamp"])
@@ -847,13 +874,24 @@ static func _booth(root: Node3D, platforms: Array) -> void:
 	for k in 5:
 		var px2 := QBX0 + float(k) * (QBX1 - QBX0) / 4.0
 		_b(root, Vector3(0.12, gy, 0.12), Vector3(px2, qy + gy * 0.5, QBZ0 + 0.08), _M["steel"])
-	# 室内：控制台 + 座椅 + 暖光
+	# 室内：控制台 + 双联专业监视器 + 座椅 + 暖光
+	var tech_shader := preload("res://gfx/tech_monitor.gdshader")
 	for k in 3:
 		var cx := QBX0 + 3.0 + float(k) * 5.0
 		_b(root, Vector3(2.4, 0.85, 1.2), Vector3(cx, qy + 0.42, QBZ0 + 2.2), _M["wall_dark"])
 		platforms.append({"c": Vector3(cx, 0.0, QBZ0 + 2.2) * U,
 			"hx": 1.2 * U, "hz": 0.6 * U, "h": (qy + 0.85) * U, "strict": true})
-		_b(root, Vector3(2.2, 0.06, 0.9), Vector3(cx, qy + 0.90, QBZ0 + 2.2), _M["cyan"])
+		_b(root, Vector3(2.2, 0.05, 0.72), Vector3(cx, qy + 0.88, QBZ0 + 2.28), _M["steel"])
+		_b(root, Vector3(1.65, 0.68, 0.08), Vector3(cx, qy + 1.26, QBZ0 + 1.80), _M["wall_dark"])
+		var hm := ShaderMaterial.new()
+		hm.shader = tech_shader
+		hm.set_shader_parameter("mode", 1)
+		hm.set_shader_parameter("draw_trace", 1.0)
+		hm.set_shader_parameter("primary", Color(0.24, 0.90, 1.0, 1.0) if k != 1 else Color(0.96, 0.68, 0.20, 1.0))
+		hm.set_shader_parameter("seed", 13.7 + float(k) * 4.3)
+		Kit.quad(root, Vector2(1.52 * U, 0.58 * U), Vector3(cx, qy + 1.26, QBZ0 + 1.855) * U, hm).cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		_label(root, "DOCK-CTL-0%d // TELEMETRY BUS" % (k + 1),
+			Vector3(cx, qy + 1.50, QBZ0 + 1.862), 0.36, Color(0.55, 0.95, 1.0), 0.0, Vector3.ZERO)
 		_b(root, Vector3(0.7, 0.9, 0.7), Vector3(cx, qy + 0.45, QBZ0 + 3.6), _M["rubber"])
 		platforms.append({"c": Vector3(cx, 0.0, QBZ0 + 3.6) * U,
 			"hx": 0.35 * U, "hz": 0.35 * U, "h": (qy + 0.90) * U, "strict": true})

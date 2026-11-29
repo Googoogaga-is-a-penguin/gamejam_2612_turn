@@ -4,6 +4,5 @@
   </defs>
   <path d="M47 116h930" stroke="#3b525b" stroke-width="2"/>
   <path d="M46 299h931v156H46z" fill="url(#sample)"/>
-  <path d="M324 151v126m337-126v126M47 278h930" stroke="#3e585f" stroke-width="2"/>
-  <path d="M47 424h930" fill="none" stroke="#587178" stroke-width="2" stroke-dasharray="9 10"/>
+  <path d="M339 148v307M669 148v307M47 278h930" stroke="#3e585f" stroke-width="2"/>
 </svg>

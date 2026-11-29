@@ -85,6 +85,15 @@ func _door(z: float, inner: bool) -> Array[Dictionary]:
 		var port := Vector3(side * 0.80, 0.39, 0.329)
 		_box("frame", Vector3(0.73, 0.98, 0.13), port, false, leaf)
 		_box("cyan" if inner else "glass", Vector3(0.35, 0.58, 0.06), port + Vector3.BACK * 0.07, false, leaf)
+		var lmat := StandardMaterial3D.new()
+		lmat.albedo_texture = preload("res://assets/logos/aethel_global_mark.svg")
+		lmat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		lmat.metallic = 0.72
+		lmat.roughness = 0.28
+		lmat.emission_enabled = true
+		lmat.emission = Color(0.24, 0.42, 0.52)
+		lmat.emission_energy_multiplier = 0.18
+		Kit.quad(leaf, Vector2(1.25, 1.25), Vector3(-side * 0.38, 0.10, 0.315), lmat).cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		var rest := leaf.position
 		result.append({"leaf": leaf, "rest": rest, "side": side, "index": _solids.size()})
 		_solids.append(AABB(position + rest - size * 0.5, size))

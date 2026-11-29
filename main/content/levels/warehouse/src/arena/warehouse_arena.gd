@@ -518,6 +518,21 @@ static func _corp_crate(root: Node3D, base: Vector3, yaw: float, w: float, h: fl
 	for s in [-1.0, 1.0]:
 		_mb(root, Vector3(0.025, h * 0.55, 0.02), base + Vector3(s * w * 0.42, h * 0.48, d * 0.5),
 			glow, yaw, false)
+	var logo_mat := StandardMaterial3D.new()
+	logo_mat.albedo_texture = preload("res://assets/logos/aethel_global_mark.svg")
+	logo_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	logo_mat.metallic = 0.72
+	logo_mat.roughness = 0.30
+	logo_mat.emission_enabled = true
+	logo_mat.emission = Color(0.25, 0.50, 0.65)
+	logo_mat.emission_energy_multiplier = 0.22
+	var emblem_sz := minf(w, h) * 0.58 * U
+	var b := Basis(Vector3.UP, yaw)
+	for side in [-1.0, 1.0]:
+		var local_p := Vector3(0.0, h * 0.50, side * (d * 0.5 + 0.018))
+		var q := Kit.quad(root, Vector2(emblem_sz, emblem_sz), (base + b * local_p) * U,
+			logo_mat, Vector3(0.0, yaw + (PI if side < 0.0 else 0.0), 0.0))
+		q.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 
 
 ## 塑料周转箱：箱体 + 开口
@@ -866,14 +881,27 @@ static func _office(root: Node3D) -> void:
 
 	# 地台 / 工位 / 屏幕 / 椅子
 	Kit.box(root, S(x1 - x0, 0.02, z1 - z0), P(cx, 0.012, cz), Kit.std(Color(0.06, 0.07, 0.08), 0.7))
+	var tech_shader := preload("res://gfx/tech_monitor.gdshader")
 	for i in 2:
 		var dx := -26.3 + float(i) * 2.7
 		Kit.box(root, S(1.80, 0.08, 0.75), P(dx, 0.76, -14.2), desk)
 		for s in [-0.80, 0.80]:
 			Kit.box(root, S(0.06, 0.76, 0.06), P(dx + s, 0.38, -14.2), desk)
-		Kit.box(root, S(0.64, 0.40, 0.05), P(dx, 1.04, -14.60), frame)
-		Kit.box(root, S(0.56, 0.33, 0.02), P(dx, 1.04, -14.64),
-			Kit.emissive(Color(0.14, 0.44, 0.60), 0.7))
+		Kit.box(root, S(0.76, 0.48, 0.05), P(dx, 1.06, -14.60), frame)
+		var dm := ShaderMaterial.new()
+		dm.shader = tech_shader
+		dm.set_shader_parameter("mode", 1)
+		dm.set_shader_parameter("draw_trace", 1.0)
+		dm.set_shader_parameter("primary", Color(0.28, 0.88, 1.0, 1.0) if i == 0 else Color(0.95, 0.62, 0.22, 1.0))
+		dm.set_shader_parameter("seed", 7.3 + float(i) * 5.9)
+		Kit.quad(root, Vector2(0.68 * U, 0.40 * U), P(dx, 1.06, -14.565), dm).cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		var dl := Label3D.new()
+		dl.text = "DOCK-07 // MANIFEST SYS" if i == 0 else "CRANE-A // LOAD TELEMETRY"
+		dl.font_size = 18
+		dl.pixel_size = 0.0012 * U
+		dl.modulate = Color(0.55, 0.94, 1.0)
+		dl.position = P(dx, 1.22, -14.558)
+		root.add_child(dl)
 		Kit.box(root, S(0.52, 0.07, 0.50), P(dx, 0.46, -13.30), desk)
 		Kit.box(root, S(0.52, 0.42, 0.07), P(dx, 0.68, -13.05), desk)
 
@@ -1350,37 +1378,49 @@ static func _details(root: Node3D) -> void:
 	Kit.box(north, S(0.8, 0.25, 0.06), P(8.0, 2.9, -HALF_Z + 0.15), Kit.std(Color(0.03, 0.03, 0.035), 0.5))
 	Kit.box(north, S(0.60, 0.08, 0.03), P(8.0, 2.9, -HALF_Z + 0.20), Kit.emissive(Color(0.25, 1.0, 0.45), 1.8))
 
-	# 墙面灯箱广告：放在货架顶上方的空白墙带（8 m 以上才看得到）
-	var cyan_box := Kit.emissive(Color(0.10, 0.46, 0.62), 0.55)
-	var mag_box := Kit.emissive(Color(0.55, 0.08, 0.30), 0.55)
+	# 墙面企业大屏灯箱：统一样式 + 艾瑟尔环球 Logo + 统一中文（无波形）
+	var cyan_box := Kit.emissive(Color(0.07, 0.34, 0.46), 0.48)
+	var mag_box := Kit.emissive(Color(0.38, 0.08, 0.24), 0.48)
+	var ui_font := preload("res://assets/fonts/ui_font.tres")
+	var corp_logo_mat := StandardMaterial3D.new()
+	corp_logo_mat.albedo_texture = preload("res://assets/logos/aethel_global_hud.svg")
+	corp_logo_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	corp_logo_mat.emission_enabled = true
+	corp_logo_mat.emission = Color(0.75, 0.94, 1.0)
+	corp_logo_mat.emission_energy_multiplier = 1.25
 	for sx in [-1.0, 1.0]:
 		var px: float = float(sx) * 9.0
-		Kit.box(north, S(8.0, 1.5, 0.10), P(px, 9.70, -HALF_Z + 0.22),
+		Kit.box(north, S(8.4, 1.75, 0.10), P(px, 9.70, -HALF_Z + 0.22),
 			Kit.std(Color(0.03, 0.035, 0.04), 0.5, 0.6))
-		Kit.box(north, S(7.6, 1.2, 0.05), P(px, 9.70, -HALF_Z + 0.29),
+		Kit.box(north, S(7.9, 1.38, 0.05), P(px, 9.70, -HALF_Z + 0.29),
 			mag_box if sx > 0.0 else cyan_box)
+		Kit.quad(north, Vector2(0.95 * U, 0.95 * U), P(px - 3.05, 9.70, -HALF_Z + 0.325), corp_logo_mat).cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		var wl := Label3D.new()
-		wl.text = "SECTOR 07" if sx < 0.0 else "WAREHOUSE 07"
-		wl.font_size = 96
-		wl.pixel_size = 0.0055
+		wl.text = "艾瑟尔环球 · 第七仓储区" if sx < 0.0 else "艾瑟尔环球 · 装卸总控"
+		wl.font = ui_font
+		wl.font_size = 76
+		wl.pixel_size = 0.0050
 		wl.modulate = Color(0.95, 0.99, 1.0)
-		wl.position = P(px, 9.70, -HALF_Z + 0.33)
+		wl.position = P(px + 0.45, 9.70, -HALF_Z + 0.335)
 		wl.billboard = BaseMaterial3D.BILLBOARD_DISABLED
 		north.add_child(wl)
 
-	# 东西墙各挂一块竖招牌
-	for spec in [[-1.0, "DOCKING"], [1.0, "CARGO"]]:
+	# 东西墙各挂一块中文企业竖招牌 + 企业徽标
+	for spec in [[-1.0, "艾瑟尔\n泊位区"], [1.0, "艾瑟尔\n货运区"]]:
 		var sgn: float = float(spec[0])
 		var grp: Node3D = root.get_node("Shell/West" if sgn < 0.0 else "Shell/East")
 		var wx: float = -HALF_X + 0.22 if sgn < 0.0 else HALF_X - 0.22
-		Kit.box(grp, S(0.10, 3.6, 2.4), P(wx, 7.4, 0.0), Kit.std(Color(0.03, 0.035, 0.04), 0.5, 0.6))
-		Kit.box(grp, S(0.05, 3.2, 2.0), P(wx + sgn * 0.07, 7.4, 0.0), cyan_box if sgn < 0.0 else mag_box)
+		var wyaw: float = deg_to_rad(90.0 * sgn * -1.0)
+		Kit.box(grp, S(0.10, 3.8, 2.5), P(wx, 7.4, 0.0), Kit.std(Color(0.03, 0.035, 0.04), 0.5, 0.6))
+		Kit.box(grp, S(0.05, 3.4, 2.1), P(wx + sgn * 0.07, 7.4, 0.0), cyan_box if sgn < 0.0 else mag_box)
+		Kit.quad(grp, Vector2(0.95 * U, 0.95 * U), P(wx + sgn * 0.105, 8.35, 0.0), corp_logo_mat, Vector3(0.0, wyaw, 0.0)).cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		var sl2 := Label3D.new()
 		sl2.text = str(spec[1])
-		sl2.font_size = 96
-		sl2.pixel_size = 0.0055
+		sl2.font = ui_font
+		sl2.font_size = 80
+		sl2.pixel_size = 0.0050
 		sl2.modulate = Color(0.95, 0.99, 1.0)
-		sl2.position = P(wx + sgn * 0.11, 7.4, 0.0)
+		sl2.position = P(wx + sgn * 0.115, 7.00, 0.0)
 		sl2.rotation_degrees = Vector3(0.0, 90.0 * sgn * -1.0, 0.0)
 		sl2.billboard = BaseMaterial3D.BILLBOARD_DISABLED
 		grp.add_child(sl2)

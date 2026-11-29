@@ -163,6 +163,7 @@ var _offhand_cur := 0.0
 var _special := ""
 var _special_w := 0.0
 var _iris := 0.0
+var opening_iris := -1.0
 
 # actdemo-facing knobs kept at defaults so the same rig can be vendored later
 var jump_vel := JUMP_SPEED
@@ -1005,7 +1006,7 @@ func _update_legs(dt: float, run_amt: float) -> void:
 	var stride := 0.0
 	if speed_mps > 0.08:
 		stride = speed_mps * duty / freq
-	stride = minf(stride, 0.55)
+	stride = minf(stride, 0.48)
 	var lift_amt := lerpf(0.07, 0.22, smoothstep(0.0, 1.0, run_amt))
 	var gait_w := clampf(speed_mps / 1.0, 0.0, 1.0)
 	var body_inv := body.transform.affine_inverse()
@@ -1120,11 +1121,14 @@ func _solve_leg_ik(leg: Dictionary, target: Vector3, dt: float, foot_pitch: floa
 # ------------------------------------------------------------------ visuals
 func _update_thrusters(dt: float) -> void:
 	var boost := 0.0
-	if dash_time > 0.0:
-		boost = 1.0 - dash_time / maxf(dash_duration, 0.01)
-		boost = sin(PI * clampf(boost, 0.0, 1.0))
-	if is_attacking and _attack_style == "spin":
-		boost = maxf(boost, 0.35)
+	if opening_iris >= 0.0:
+		boost = clampf(opening_iris, 0.0, 1.0) * 0.55
+	else:
+		if dash_time > 0.0:
+			boost = 1.0 - dash_time / maxf(dash_duration, 0.01)
+			boost = sin(PI * clampf(boost, 0.0, 1.0))
+		if is_attacking and _attack_style == "spin":
+			boost = maxf(boost, 0.35)
 	var step := maxf(dt, 1.0 / 240.0)
 
 	# ---- vectoring ---------------------------------------------------------
@@ -1184,8 +1188,8 @@ func _update_thrusters(dt: float) -> void:
 	# ---- iris aperture -----------------------------------------------------
 	# Opens fast (the blades snap clear of the jet), closes slowly (they slide
 	# back over the throat like a camera iris).
-	var iris_target := 1.0 if boost > 0.04 else 0.0
-	var iris_rate := 26.0 if iris_target > _iris else 2.6
+	var iris_target := clampf(opening_iris, 0.0, 1.0) if opening_iris >= 0.0 else (1.0 if boost > 0.04 else 0.0)
+	var iris_rate := 16.0 if opening_iris >= 0.0 else (26.0 if iris_target > _iris else 2.6)
 	_iris = lerpf(_iris, iris_target, 1.0 - exp(-iris_rate * step))
 	for p in engine_petals:
 		if is_instance_valid(p):

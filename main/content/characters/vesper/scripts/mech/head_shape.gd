@@ -328,20 +328,52 @@ static func build_front_visor(offset := 0.0032) -> ArrayMesh:
 
 
 ## 参数化女性机甲上身曲面放样（腰 y=0.04 到领口 y=0.58，与直面装甲板无缝拼接）
+const TORSO_PROF := [
+	[0.035, 0.222, 0.165, 0.171, 1.30], # 腰座底部（衔接 pelvis，半径取上身/下身平均值）
+	[0.085, 0.180, 0.144, 0.150, 1.25], # 下腰收窄
+	[0.145, 0.120, 0.108, 0.113, 1.18], # 纤细蜂腰最窄处
+	[0.215, 0.129, 0.113, 0.116, 1.20], # 下肋展开
+	[0.285, 0.142, 0.118, 0.118, 1.25], # 胸下围托线 / 背部渐宽
+	[0.360, 0.168, 0.146, 0.130, 1.32], # 柔和立体胸甲曲线 + 自然肩胛背曲
+	[0.425, 0.174, 0.150, 0.134, 1.35], # 胸线与上背肩胛顶点
+	[0.485, 0.164, 0.122, 0.123, 1.28], # 上胸斜坡与锁骨平台
+	[0.535, 0.132, 0.095, 0.096, 1.20], # 肩颈收口
+	[0.575, 0.088, 0.072, 0.074, 1.12], # 领口环
+]
+
+
+static func _torso_point(v: float, phi: float) -> Vector3:
+	var f_idx := clampf(v, 0.0, 1.0) * float(TORSO_PROF.size() - 1)
+	var i0 := clampi(int(floor(f_idx)), 0, TORSO_PROF.size() - 2)
+	var u_t := f_idx - float(i0)
+	var u_s := u_t * u_t * (3.0 - 2.0 * u_t)
+	var p0: Array = TORSO_PROF[i0]
+	var p1: Array = TORSO_PROF[i0 + 1]
+	var y := lerpf(float(p0[0]), float(p1[0]), u_t)
+	var w := lerpf(float(p0[1]), float(p1[1]), u_s)
+	var fd := lerpf(float(p0[2]), float(p1[2]), u_s)
+	var bd := lerpf(float(p0[3]), float(p1[3]), u_s)
+	var ex := lerpf(float(p0[4]), float(p1[4]), u_s)
+	var sx := sin(phi)
+	var cz := cos(phi)
+	var x := w * signf(sx) * pow(absf(sx), ex)
+	var z := (bd if cz >= 0.0 else fd) * signf(cz) * pow(absf(cz), ex)
+	if cz < 0.0:
+		var bust_y := exp(-pow((y - 0.395) / 0.075, 2.0))
+		var bust_x := exp(-pow((absf(x) - 0.072) / 0.062, 2.0))
+		var sternum := exp(-pow(x / 0.024, 2.0)) * bust_y
+		z -= 0.022 * bust_y * bust_x - 0.009 * sternum
+		var waist_y := exp(-pow((y - 0.18) / 0.09, 2.0))
+		var ridge := maxf(0.0, 1.0 - absf(x) / 0.048) * waist_y
+		z -= 0.008 * ridge
+	else:
+		# 自然光滑的背部中央微弧过渡（去除过深硬沟，保留下腰精致脊线）
+		var waist_spine := exp(-pow(x / 0.028, 2.0)) * smoothstep(0.08, 0.22, y) * (1.0 - smoothstep(0.24, 0.36, y))
+		z -= 0.004 * waist_spine
+	return Vector3(x, y, z)
+
+
 static func build_feminine_torso_shell() -> Dictionary:
-	# [y, 半宽 W, 前深 F (-Z), 后深 B (+Z), 截面超椭圆指数]
-	var prof := [
-		[0.035, 0.222, 0.165, 0.171, 1.30], # 腰座底部（衔接 pelvis，半径取上身/下身平均值）
-		[0.085, 0.180, 0.144, 0.150, 1.25], # 下腰收窄
-		[0.145, 0.120, 0.108, 0.113, 1.18], # 纤细蜂腰最窄处
-		[0.215, 0.129, 0.113, 0.113, 1.20], # 下肋展开
-		[0.285, 0.142, 0.118, 0.112, 1.25], # 胸下围托线
-		[0.360, 0.168, 0.146, 0.124, 1.32], # 柔和立体胸甲曲线（一体成型，无贴球）
-		[0.425, 0.174, 0.150, 0.128, 1.35], # 胸线顶点
-		[0.485, 0.164, 0.122, 0.118, 1.28], # 上胸斜坡与锁骨平台
-		[0.535, 0.132, 0.095, 0.096, 1.20], # 肩颈收口
-		[0.575, 0.088, 0.072, 0.074, 1.12], # 领口环
-	]
 	var r_steps := 40
 	var c_steps := 64
 	var rows := []
@@ -350,45 +382,12 @@ static func build_feminine_torso_shell() -> Dictionary:
 
 	for r in r_steps + 1:
 		var v := float(r) / float(r_steps)
-		var f_idx := v * float(prof.size() - 1)
-		var i0 := clampi(int(floor(f_idx)), 0, prof.size() - 2)
-		var u_t := f_idx - float(i0)
-		var u_s := u_t * u_t * (3.0 - 2.0 * u_t)
-		var p0: Array = prof[i0]
-		var p1: Array = prof[i0 + 1]
-		var y := lerpf(float(p0[0]), float(p1[0]), u_t)
-		var w := lerpf(float(p0[1]), float(p1[1]), u_s)
-		var fd := lerpf(float(p0[2]), float(p1[2]), u_s)
-		var bd := lerpf(float(p0[3]), float(p1[3]), u_s)
-		var ex := lerpf(float(p0[4]), float(p1[4]), u_s)
-
 		var prow := []
 		var urow := []
 		for c in c_steps:
 			var u := float(c) / float(c_steps)
 			var phi := TAU * u # 0 = +Z (背), PI = -Z (前胸)
-			var sx := sin(phi)
-			var cz := cos(phi)
-			var x := w * signf(sx) * pow(absf(sx), ex)
-			var z := (bd if cz >= 0.0 else fd) * signf(cz) * pow(absf(cz), ex)
-
-			# 在前胸 (cz < 0, y in 0.28..0.48) 加入柔和的一体化胸甲双峰雕塑起伏与中缝微凹，
-			# 以及腹部马甲线微雕塑，全部在同一张连续参数曲面上完成
-			if cz < 0.0:
-				var bust_y := exp(-pow((y - 0.395) / 0.075, 2.0))
-				var bust_x := exp(-pow((absf(x) - 0.072) / 0.062, 2.0))
-				var sternum := exp(-pow(x / 0.024, 2.0)) * bust_y
-				z -= 0.022 * bust_y * bust_x - 0.009 * sternum
-				# 腹部中线装甲折棱
-				var waist_y := exp(-pow((y - 0.18) / 0.09, 2.0))
-				var ridge := maxf(0.0, 1.0 - absf(x) / 0.048) * waist_y
-				z -= 0.008 * ridge
-			else:
-				# 背部脊椎装甲凹槽
-				var spine := exp(-pow(x / 0.028, 2.0)) * smoothstep(0.08, 0.25, y) * (1.0 - smoothstep(0.45, 0.56, y))
-				z -= 0.008 * spine
-
-			prow.append(Vector3(x, y, z))
+			prow.append(_torso_point(v, phi))
 			urow.append(Vector2(u, v))
 		rows.append(prow)
 		uvs.append(urow)
@@ -471,6 +470,51 @@ static func build_feminine_torso_shell() -> Dictionary:
 		"white": st_white.commit(),
 		"blue": st_blue.commit(),
 	}
+
+
+## 贴合银白色背部曲面的弧面徽记网格（与背部法线严格一致，大尺寸贴合无穿模）
+static func build_back_emblem_patch(center_y := 0.386, span := 0.275, offset := 0.0032) -> ArrayMesh:
+	var n := 24
+	var rows := []
+	var norms := []
+	var uvs := []
+	var half := span * 0.5
+	var y_min := 0.035
+	var y_span := 0.575 - 0.035
+	for r in n + 1:
+		var tv := float(r) / float(n)
+		# UV.y=0 在图像顶部（高 y），UV.y=1 在图像底部（低 y）
+		var y := center_y + half - tv * span
+		var v := clampf((y - y_min) / y_span, 0.0, 1.0)
+		var prow := []
+		var nrow := []
+		var urow := []
+		for c in n + 1:
+			var tu := float(c) / float(n)
+			var target_x := (tu - 0.5) * span
+			# 沿着背部曲面二分求解精确 phi 使点横坐标匹配 target_x（零拉伸）
+			var lo := -1.15
+			var hi := 1.15
+			for _it in 14:
+				var mid := 0.5 * (lo + hi)
+				if _torso_point(v, mid).x < target_x:
+					lo = mid
+				else:
+					hi = mid
+			var phi := 0.5 * (lo + hi)
+			var p := _torso_point(v, phi)
+			var px := _torso_point(v, phi + 0.005)
+			var py := _torso_point(clampf(v + 0.005, 0.0, 1.0), phi)
+			var nrm := (px - p).cross(py - p).normalized()
+			if nrm.z < 0.0:
+				nrm = -nrm
+			prow.append(p + nrm * offset)
+			nrow.append(nrm)
+			urow.append(Vector2(tu, tv))
+		rows.append(prow)
+		norms.append(nrow)
+		uvs.append(urow)
+	return _emit_grid_mesh(rows, norms, uvs, false)
 
 
 ## 浓密头皮发壳（覆盖整个头顶、后脑勺、鬓角上方，与前额刘海和长发无缝融为一体）

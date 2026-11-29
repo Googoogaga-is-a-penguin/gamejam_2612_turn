@@ -17,6 +17,7 @@ const LAB_GATE_Z := -27.0
 const LAB_GATE_STROKE := 6.65
 const LAB_PASSAGE_HALF_WIDTH := 4.93
 const LAB_PASSAGE_BACK := -42.45
+const LAB_CORRIDOR_FAR := -195.0
 const LAB_EXIT := Rect2(-LAB_PASSAGE_HALF_WIDTH, -39.0, LAB_PASSAGE_HALF_WIDTH * 2.0, 6.60)
 const LANDING := Vector3(0, 0, 12.1)
 
@@ -87,6 +88,12 @@ func _materials() -> void:
 	soffit.metallic = 0.30
 	soffit.roughness = 0.63
 	kit.material("soffit", soffit)
+	for c_spec in [["corridor_wall", 0], ["corridor_ceiling", 1], ["corridor_floor", 2]]:
+		kit.material(c_spec[0], shader_mat("corridor_panel", {
+			"base_col": Color("335861"), "trim_col": Color("1f2832"),
+			"glow_col": Color("82dce9"), "fog_col": Color("172333"),
+			"fade_near": -82.0, "fade_far": -178.0, "center_x": 0.0, "mode": c_spec[1],
+		}))
 
 
 func _build_shell() -> void:
@@ -117,6 +124,17 @@ func _build_shell() -> void:
 		var subjects := ["maintenance", "rollers", "supply"] if side < 0.0 else ["stairs", "habitat", "airlock"]
 		for i in subjects.size():
 			_wall_display(Vector3(screen_x, 16.50, (i - 1) * 17.6), yaw, 12.0, subjects[i])
+		var plaque_x: float = x - side * 0.72
+		_corp_plaque(Vector3(plaque_x, 3.25, -19.5), Vector2(4.8, 2.1), yaw, "艾瑟尔环球 · 中庭管理处")
+	# Entrance south wall (facing into the atrium, yaw = PI): four monumental portrait frames (2 left, 2 right)
+	var portraits := [
+		[-32.2, "第一任总执政官 · 待绘影像", "ARCHIVE // PORTRAIT-01"],
+		[-19.2, "首席架构师 · 待绘影像", "ARCHIVE // PORTRAIT-02"],
+		[19.2, "最高执政官 · 待绘影像", "ARCHIVE // PORTRAIT-03"],
+		[32.2, "核心系统总工 · 待绘影像", "ARCHIVE // PORTRAIT-04"],
+	]
+	for p in portraits:
+		_portrait_frame(Vector3(float(p[0]), 14.5, 31.88), PI, String(p[1]), String(p[2]), Vector2(6.6, 8.6))
 	block("wall", Vector3(span, 25, 0.90), Vector3(0, 12.50, 32.45))
 	block("wall", Vector3(span, 17.0, 0.90), Vector3(0, 16.50, -32.45))
 	for side in [-1.0, 1.0]:
@@ -432,9 +450,10 @@ func _supply_reader(at: Vector3) -> void:
 		block("metal", Vector3(0.14, 2.14, 0.081), at + Vector3(0.79, 1.11, z), false)
 	block("dark", Vector3(1.58, 0.18, 2.54), at + Vector3(-0.02, 2.19, 0), true, true)
 	block("dark", Vector3(0.16, 0.53, 2.43), at + Vector3(0.76, 1.74, 0), false)
-	block("teal", Vector3(0.037, 0.47, 2.28), at + Vector3(0.865, 1.76, 0), false)
 	block("worklight", Vector3(0.13, 0.062, 1.91), at + Vector3(0.27, 1.405, 0), false)
-	var status := _sign("", at + Vector3(0.899, 1.77, 0), 0.00325, PI * 0.5)
+	_tech_screen(at + Vector3(0.892, 1.76, 0), Vector2(2.26, 0.46), PI * 0.5, 0.0, 2.7,
+		"RFID-SCAN // H02 MANIFEST BUS   125kHz  CRC:OK", Color(0.28, 0.92, 0.95))
+	var status := _sign("", at + Vector3(0.904, 1.73, 0), 0.0031, PI * 0.5)
 	# Matching stamped cargo case, with visibly distinct spring and power modules in its insert.
 	block("bronze", Vector3(1.04, 0.22, 1.92), at + Vector3(0.01, 0.33, 0), false)
 	for z in [-0.87, 0.87]:
@@ -500,10 +519,8 @@ func _information_island(at: Vector3) -> void:
 	block("dark", Vector3(5.34, 0.18, 3.51), at + Vector3.UP * 1.16, false)
 	block("ceramic", Vector3(4.88, 0.16, 3.10), at + Vector3.UP * 1.27, false)
 	block("frame", Vector3(3.30, 1.75, 0.42), at + Vector3(0, 2.13, -0.71))
-	block("teal", Vector3(2.92, 1.39, 0.048), at + Vector3(0, 2.19, -0.477), false)
-	for i in 3:
-		block("cyan", Vector3(0.74 + 0.17 * i, 0.040, 0.019),
-			at + Vector3(-0.69, 2.11 - i * 0.164, -0.445), false)
+	_tech_screen(at + Vector3(0, 2.19, -0.49), Vector2(2.96, 1.42), 0.0, 1.0, 8.4,
+		"ATRIUM-DIR // NODE TELEMETRY   f=60Hz  CH:12", Color(0.25, 0.90, 0.98))
 
 
 func _lounge(at: Vector3) -> void:
@@ -564,6 +581,7 @@ func _research_bulkhead() -> void:
 	block("frame", Vector3(20.80, 0.65, 1.07), Vector3(0, 15.71, -31.21), false)
 	block("dark", Vector3(17.75, 1.72, 0.36), Vector3(0, 14.39, -31.15), false)
 	block("metal", Vector3(16.85, 0.10, 0.16), Vector3(0, 14.62, -30.91), false)
+	_corp_plaque(Vector3(0, 11.90, -31.28), Vector2(7.0, 2.9), 0.0, "艾瑟尔环球 · 核心研究部")
 	for x in [-6.72, 6.72]:
 		_duct(Vector3(x, 11.94, -31.01), 0.0, 3.56, "RESEARCH RETURN")
 	_wall_display(Vector3(-31.7, 18.25, -31.87), 0.0, 10.0, "air_handling", 0.67)
@@ -601,8 +619,9 @@ func _lab_interlock(at: Vector3) -> void:
 	block("dark", Vector3(3.46, 2.18, 0.73), at + Vector3.UP * 1.09)
 	block("frame", Vector3(3.78, 3.95, 0.66), at + Vector3.UP * 4.04)
 	block("dark", Vector3(3.50, 3.68, 0.098), at + Vector3(0, 4.04, 0.352), false)
-	block("teal", Vector3(3.18, 1.81, 0.044), at + Vector3(0, 4.53, 0.412), false)
-	_sign("舱门联锁查询", at + Vector3(0, 5.065, 0.442), 0.0037)
+	_tech_screen(at + Vector3(0, 4.53, 0.412), Vector2(3.18, 1.81), 0.0, 0.0, 14.1,
+		"LAB-GATE // INTERLOCK BUS  V:24.0V  STATE:CHK", Color(0.95, 0.68, 0.32))
+	_sign("舱门联锁查询", at + Vector3(0, 5.62, 0.42), 0.0037)
 	block("metal", Vector3(2.68, 0.18, 0.49), at + Vector3(0, 2.69, 0.56), false)
 	var key := at + Vector3(-0.71, 3.02, 0.53)
 	_station_switch(key, 0.0)
@@ -675,7 +694,7 @@ func _lab_access() -> Dictionary:
 	root.add_child(route)
 	var arrows := Kit.new()
 	arrows.material("cyan", kit.mats["cyan"])
-	for z in [-18.4, -21.1, -23.8, -26.05, -29.06, -31.5, -34.2]:
+	for z in [-18.4, -21.1, -23.8, -26.05, -29.06, -31.5, -34.2, -37.2, -40.5, -44.0, -48.0, -52.5, -57.5, -63.0, -69.0, -75.5, -82.5]:
 		_arrow(arrows, Vector3(0, 0.048, z))
 	arrows.commit(route, "LightedGuide", false)
 	route.hide()
@@ -695,6 +714,8 @@ func _lab_access() -> Dictionary:
 		leaf.box_bevel("dark", Vector3(0.23, 6.04, 0.21), Vector3(side * 4.86, 3.82, 0.28), 0.046)
 		leaf.box_bevel("metal", Vector3(4.54, 0.17, 0.093), Vector3(side * 2.52, 1.04, 0.363), 0.028)
 	leaf.commit(shutter, "GateLeaf", true, 1)
+	for side in [-1.0, 1.0]:
+		_mount_logo(shutter, Vector3(side * 2.52, 4.15, 0.372), Vector2(2.4, 2.4), 0.0, false)
 	var body := StaticBody3D.new()
 	body.name = "ResearchGateCollider"
 	body.position = center + Vector3.BACK * 0.15
@@ -720,21 +741,41 @@ func _lab_access() -> Dictionary:
 
 
 func _research_passage() -> void:
-	# The transition happens inside this passage, beyond the shutter's actual plane.
-	block("floor", Vector3(10.18, 0.60, 10.8), Vector3(0, -0.30, -37.28))
-	block("teal", Vector3(10.18, 0.60, 10.8), Vector3(0, 8.10, -37.28))
-	block("dark", Vector3(10.30, 8.0, 0.49), Vector3(0, 4.0, LAB_PASSAGE_BACK - 0.245))
+	# Deep endless clinical research corridor extending past the shutter into darkness.
+	var z_start := -31.88
+	var z_end := LAB_CORRIDOR_FAR
+	var length := z_start - z_end
+	var mid_z := (z_start + z_end) * 0.5
+	block("corridor_floor", Vector3(10.18, 0.60, length), Vector3(0, -0.30, mid_z))
+	block("corridor_ceiling", Vector3(10.18, 0.60, length), Vector3(0, 8.10, mid_z))
+	# Far cap well beyond fade_far so the end dissolves seamlessly into depth fog.
+	block("dark", Vector3(10.30, 8.0, 0.49), Vector3(0, 4.0, z_end - 0.25))
 	for side in [-1.0, 1.0]:
 		var x: float = side * 5.14
-		block("teal", Vector3(0.42, 8.0, 10.8), Vector3(x, 4.0, -37.28))
-		for z in [-32.80, -36.76, -40.70]:
+		block("corridor_wall", Vector3(0.42, 8.0, length), Vector3(x, 4.0, mid_z))
+		block("dark", Vector3(0.20, 0.31, length), Vector3(x - side * 0.25, 0.16, mid_z), false)
+		kit.tube("metal", [Vector3(x - side * 0.40, 6.55, z_start - 0.5),
+			Vector3(x - side * 0.40, 6.55, z_end + 4.0)], 0.105, 8)
+		kit.tube("dark", [Vector3(x - side * 0.40, 6.08, z_start - 0.5),
+			Vector3(x - side * 0.40, 6.08, z_end + 4.0)], 0.075, 8)
+	for i in 24:
+		var z := z_start - 1.2 - float(i) * 6.5
+		if z <= z_end + 3.0:
+			break
+		for side in [-1.0, 1.0]:
+			var x: float = side * 5.14
 			block("frame", Vector3(0.53, 7.87, 0.57), Vector3(x - side * 0.32, 3.94, z), false)
-			block("cyan", Vector3(0.10, 0.82, 0.075), Vector3(x - side * 0.62, 2.18, z), false)
-		block("dark", Vector3(0.20, 0.31, 10.75), Vector3(x - side * 0.25, 0.16, -37.28), false)
-	for z in [-32.80, -37.10, -41.35]:
-		_ceiling_fixture(Vector3(0, 7.58, z), 6.24)
-		block("grate", Vector3(9.65, 0.036, 0.52), Vector3(0, 0.022, z), false)
-	light(Vector3(0, 6.3, -35.2), Color("d7e8e6"), 2.5, 12.0)
+			if i < 12:
+				block("cyan", Vector3(0.08, 1.15, 0.075), Vector3(x - side * 0.60, 2.40, z), false)
+		if i < 14:
+			_ceiling_fixture(Vector3(0, 7.58, z), 6.24)
+			block("grate", Vector3(9.65, 0.036, 0.52), Vector3(0, 0.022, z), false)
+		else:
+			block("dark", Vector3(6.24, 0.24, 0.64), Vector3(0, 7.58, z), false)
+	light(Vector3(0, 6.3, -35.2), Color("d7e8e6"), 2.5, 13.0)
+	light(Vector3(0, 6.3, -49.0), Color("c0e2ea"), 1.85, 14.0)
+	light(Vector3(0, 6.3, -66.0), Color("96cddb"), 1.15, 15.0)
+	light(Vector3(0, 6.3, -86.0), Color("6ca9ba"), 0.60, 15.0)
 
 
 func _ceiling_fixture(at: Vector3, width: float) -> void:
@@ -771,6 +812,7 @@ func _arrow(batch, at: Vector3) -> void:
 func _sign(text: String, at: Vector3, size: float, yaw := 0.0) -> Label3D:
 	var label := Label3D.new()
 	label.text = text
+	label.font = preload("res://assets/fonts/ui_font.tres")
 	label.font_size = 64
 	label.pixel_size = size
 	label.modulate = Color("dedee2")
@@ -780,6 +822,107 @@ func _sign(text: String, at: Vector3, size: float, yaw := 0.0) -> Label3D:
 	label.rotation.y = yaw
 	root.add_child(label)
 	return label
+
+
+func _tech_screen(at: Vector3, sz: Vector2, yaw: float, draw_trace: float, seed_val: float,
+		header: String, accent: Color) -> void:
+	var basis := Basis(Vector3.UP, yaw)
+	var mi := MeshInstance3D.new()
+	var qm := QuadMesh.new()
+	qm.size = sz
+	mi.mesh = qm
+	mi.position = at
+	mi.rotation.y = yaw
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	var mat := ShaderMaterial.new()
+	mat.shader = preload("res://gfx/encounter/tech_monitor.gdshader")
+	mat.set_shader_parameter("mode", 1)
+	mat.set_shader_parameter("draw_trace", draw_trace)
+	mat.set_shader_parameter("seed", seed_val)
+	mat.set_shader_parameter("primary", Color(accent.r, accent.g, accent.b, 1.0))
+	mi.material_override = mat
+	root.add_child(mi)
+	var lbl := Label3D.new()
+	lbl.text = header
+	lbl.font = preload("res://assets/fonts/ui_font.tres")
+	lbl.font_size = 24
+	lbl.pixel_size = clampf(sz.x / 520.0, 0.0014, 0.0038)
+	lbl.modulate = Color(0.75, 0.96, 1.0)
+	lbl.outline_size = 2
+	lbl.outline_modulate = Color("0c1218")
+	lbl.position = at + basis * Vector3(0.0, sz.y * 0.415, 0.008)
+	lbl.rotation.y = yaw
+	root.add_child(lbl)
+
+
+func _logo_material(lockup := false) -> StandardMaterial3D:
+	var mat := StandardMaterial3D.new()
+	mat.albedo_texture = preload("res://assets/logos/aethel_global_stencil.svg") if lockup else preload("res://assets/logos/aethel_global_mark.svg")
+	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	mat.metallic = 0.65
+	mat.roughness = 0.30
+	mat.emission_enabled = true
+	mat.emission = Color(0.24, 0.36, 0.42)
+	mat.emission_energy_multiplier = 0.14
+	return mat
+
+
+func _mount_logo(parent: Node3D, at: Vector3, sz: Vector2, yaw: float, lockup := false) -> void:
+	var mi := MeshInstance3D.new()
+	var qm := QuadMesh.new()
+	qm.size = sz
+	mi.mesh = qm
+	mi.position = at
+	mi.rotation.y = yaw
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	mi.material_override = _logo_material(lockup)
+	parent.add_child(mi)
+
+
+func _corp_plaque(at: Vector3, sz: Vector2, yaw: float, caption := "") -> void:
+	var xf := Transform3D(Basis(Vector3.UP, yaw), at)
+	kit.push_xf(xf)
+	kit.box_bevel("dark", Vector3(sz.x + 0.62, sz.y + 0.88, 0.14), Vector3.ZERO, 0.04)
+	kit.box_bevel("bronze", Vector3(sz.x + 0.36, sz.y + 0.62, 0.06), Vector3(0, 0, 0.08), 0.025)
+	kit.box_bevel("dark", Vector3(sz.x + 0.18, sz.y + 0.44, 0.05), Vector3(0, 0, 0.11), 0.02)
+	kit.pop_xf()
+	_mount_logo(root, xf * Vector3(0, 0.12, 0.144), Vector2(sz.x * 0.90, sz.x * 0.90 / 2.5), yaw, true)
+	if not caption.is_empty():
+		var lbl := _sign(caption, xf * Vector3(0, -sz.y * 0.46, 0.148), clampf(sz.x * 0.0009, 0.0024, 0.0044), yaw)
+		lbl.modulate = Color("d8c49a")
+
+
+func _portrait_frame(at: Vector3, yaw: float, title: String, code: String, dim := Vector2(6.6, 8.6)) -> void:
+	var w := dim.x
+	var h := dim.y
+	var s := clampf(w / 3.0, 1.0, 2.6)
+	var xf := Transform3D(Basis(Vector3.UP, yaw), at)
+	kit.push_xf(xf)
+	# Ornate bronze outer frame + inner dark bevel + matte border + recessed canvas backing
+	kit.box_bevel("bronze", Vector3(w + 0.86, h + 0.86, 0.32), Vector3.ZERO, 0.09)
+	kit.box_bevel("dark", Vector3(w + 0.44, h + 0.44, 0.22), Vector3(0, 0, 0.10), 0.055)
+	kit.box_bevel("ceramic", Vector3(w - 0.16, h - 0.16, 0.11), Vector3(0, 0, 0.18), 0.032)
+	kit.box_bevel("dark", Vector3(w - 0.88, h - 0.88, 0.07), Vector3(0, 0.08, 0.22), 0.020)
+	# Corner brass rosettes
+	for sx in [-1.0, 1.0]:
+		for sy in [-1.0, 1.0]:
+			kit.box_bevel("metal", Vector3(0.38, 0.38, 0.10),
+				Vector3(sx * (w * 0.5 + 0.25), sy * (h * 0.5 + 0.25), 0.15), 0.025)
+	# Overhead gallery picture light bar + diffuser
+	kit.box_bevel("bronze", Vector3(0.28, 0.18, 1.05), Vector3(0, h * 0.5 + 0.68, 0.50), 0.04)
+	kit.box_bevel("bronze", Vector3(w * 0.58, 0.20, 0.32), Vector3(0, h * 0.5 + 0.68, 0.98), 0.045)
+	kit.box("worklight", Vector3(w * 0.52, 0.05, 0.14), Vector3(0, h * 0.5 + 0.56, 0.98))
+	# Bottom brass gallery placard
+	kit.box_bevel("bronze", Vector3(w * 0.68, 0.92, 0.12), Vector3(0, -h * 0.5 - 0.95, 0.09), 0.025)
+	kit.box("dark", Vector3(w * 0.64, 0.72, 0.05), Vector3(0, -h * 0.5 - 0.95, 0.15))
+	kit.pop_xf()
+	# Clean placeholder corporate emblem inside the recessed portrait frame (awaiting portrait art)
+	_mount_logo(root, xf * Vector3(0, 0.08, 0.275), Vector2(w * 0.34, w * 0.34), yaw, false)
+	var p_title := _sign(title, xf * Vector3(0, -h * 0.5 - 0.80, 0.195), 0.0020 * s, yaw)
+	p_title.modulate = Color("e2cea2")
+	var p_code := _sign(code, xf * Vector3(0, -h * 0.5 - 1.10, 0.195), 0.0013 * s, yaw)
+	p_code.modulate = Color("99a7b0")
+	light(xf * Vector3(0, h * 0.5 + 0.32, 1.55), Color("ffe3c2"), 2.8, 13.5)
 
 
 func _lighting() -> void:

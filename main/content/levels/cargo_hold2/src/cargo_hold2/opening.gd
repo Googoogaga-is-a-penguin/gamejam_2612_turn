@@ -2,14 +2,17 @@ extends RefCounted
 
 const CargoArena = preload("res://src/cargo_hold2/arena.gd")
 const OpeningRig = preload("res://src/cargo_hold2/opening_rig.gd")
-const PRINT_DONE := 5.35
-const TRANSFER_START := 5.98
-const TRANSFER_CUT := 8.43
-const WAKE_SHOT := 8.90
-const PASSES := [Vector2(0.47, 1.62), Vector2(2.20, 3.28), Vector2(3.91, 5.19)]
+
+const SHOT_TORSO := 2.15
+const SHOT_THRUSTER := 4.40
+const SHOT_HEAD := 6.10
+const PRINT_DONE := 7.75
+const TRANSFER_START := 8.15
+const TRANSFER_CUT := 10.05
+const WAKE_SHOT := 10.65
 const WALK_START := OpeningRig.WALK_START
-const EYE_SHOT := 16.21
-const DURATION := 17.62
+const EYE_SHOT := 17.70
+const DURATION := 19.10
 
 var active := false
 var time := 0.0
@@ -22,7 +25,7 @@ var _printer_voice := -1
 var _voice := -1
 var _printing := false
 var _machining_at := Vector3.ZERO
-var _last_pass := -1
+var _last_cue_stage := -1
 
 
 func begin(player: PlayerUnit, cam: GameCam, arena: Dictionary) -> void:
@@ -41,9 +44,10 @@ func begin(player: PlayerUnit, cam: GameCam, arena: Dictionary) -> void:
 	time = 0.0
 	_sound_cue = 0
 	_printing = true
-	_last_pass = -1
+	_last_cue_stage = -1
 	_cam.set_first_person(false)
 	_player.rig.opening_pose = true
+	_player.rig.opening_iris = 0.0
 	_player.rig.ground_height = CargoArena.PRINT_BED_HEIGHT
 	_player.rig.global_position = CargoArena.PLAYER_SPAWN + Vector3.UP * CargoArena.PRINT_BED_HEIGHT
 	_pose_actor(0.001)
@@ -57,6 +61,8 @@ func step(dt: float) -> void:
 	active = time < DURATION
 	if not active:
 		_player.rig.opening_pose = false
+		_player.rig.opening_iris = -1.0
+		_player.rig.move_command = Vector3.ZERO
 
 
 func _apply_frame(dt: float) -> void:
@@ -69,30 +75,45 @@ func _apply_frame(dt: float) -> void:
 func _pose_actor(dt: float) -> void:
 	var rig = _player.rig
 	rig.opening_time = time
-	var weight := smoothstep(WAKE_SHOT + 0.24, WAKE_SHOT + 0.83, time)
-	# Head wakes first, weight shifts onto the rear pair, then the suspension pushes up.
-	var rise := smoothstep(WAKE_SHOT + 0.65, WALK_START + 0.27, time)
+	var weight := smoothstep(WAKE_SHOT + 0.24, WAKE_SHOT + 0.85, time)
+	var rise := smoothstep(WAKE_SHOT + 0.65, WALK_START + 0.25, time)
 	rig.suspension_rest = 1.0 - rise
 	var receiving := smoothstep(TRANSFER_START + 0.18, TRANSFER_START + 0.68, time) * (1.0 - smoothstep(TRANSFER_CUT - 0.01, TRANSFER_CUT + 0.09, time))
 	var diagnostic := receiving * (0.065 + 0.042 * pow(absf(sin(time * 8.4)), 9.0))
-	rig.boot_light = smoothstep(WAKE_SHOT + 0.09, WAKE_SHOT + 1.04, time) + diagnostic
+	rig.boot_light = smoothstep(WAKE_SHOT + 0.08, WAKE_SHOT + 0.98, time) + diagnostic
 	rig.wake_shift = weight * (1.0 - smoothstep(WALK_START - 0.43, WALK_START + 0.52, time))
 	rig.wake_gaze = smoothstep(WAKE_SHOT + 0.13, WAKE_SHOT + 0.87, time) * (1.0 - rise)
-	rig.blade_power = smoothstep(EYE_SHOT - 0.31, EYE_SHOT + 0.67, time)
-	rig.move_command = Vector3.ZERO
+	rig.blade_power = smoothstep(EYE_SHOT - 0.35, EYE_SHOT + 0.60, time)
+	# Preflight iris valve self-test cycle during the rear thruster close-up
+	var iris_phase := clampf((time - (SHOT_THRUSTER + 0.14)) / maxf((SHOT_HEAD - SHOT_THRUSTER) - 0.16, 0.2), 0.0, 1.0)
+	rig.opening_iris = sin(PI * iris_phase) * 0.92 if (time >= SHOT_THRUSTER + 0.10 and time <= SHOT_HEAD + 0.25) else 0.0
 	rig.facing_heading = 0.0
-	var at := CargoArena.PLAYER_SPAWN
-	at.z -= OpeningRig.travel(time - WALK_START)
-	var support := smoothstep(CargoArena.PRINT_BED_FRONT - 1.00, CargoArena.PRINT_BED_FRONT + 1.00, at.z)
-	at.y = support * CargoArena.PRINT_BED_HEIGHT
-	rig.ground_height = at.y
-	rig.global_position = at
+	rig.facing_override = true
+	var walk_age := time - WALK_START
+	if walk_age > 0.0 and walk_age < OpeningRig.WALK_LENGTH:
+		var spd: float = OpeningRig.walk_speed_at(walk_age)
+		rig.move_command = Vector3(0.0, 0.0, -spd)
+	else:
+		rig.move_command = Vector3.ZERO
 	rig.advance(dt)
+	var support := smoothstep(CargoArena.PRINT_BED_FRONT - 0.85, CargoArena.PRINT_BED_FRONT + 0.85, rig.global_position.z) * CargoArena.PRINT_BED_HEIGHT
+	rig.ground_height = support
+	rig.position.y = support
+
+
+func _print_height_at(t: float) -> float:
+	if t <= SHOT_TORSO:
+		return lerpf(0.12, 1.56, smoothstep(0.05, SHOT_TORSO, t))
+	if t <= SHOT_THRUSTER:
+		return lerpf(1.56, 2.38, smoothstep(SHOT_TORSO, SHOT_THRUSTER, t))
+	if t <= SHOT_HEAD:
+		return lerpf(2.38, 2.66, smoothstep(SHOT_THRUSTER, SHOT_HEAD, t))
+	return lerpf(2.66, 3.68, smoothstep(SHOT_HEAD, PRINT_DONE, t))
 
 
 func _pose_printer(dt: float) -> void:
-	if _printing and time <= TRANSFER_START + 0.34:
-		_machine_passes(dt)
+	if _printing and time <= TRANSFER_START + 0.28:
+		_machine_print(dt)
 	elif _printing:
 		_fx.finish_print()
 		_printing = false
@@ -104,38 +125,19 @@ func _pose_printer(dt: float) -> void:
 	_update_readout(phase, carrier, interference)
 
 
-func _machine_passes(dt: float) -> void:
-	var pass_index := PASSES.size() - 1
-	for i in PASSES.size():
-		if time <= PASSES[i].y:
-			pass_index = i
-			break
-	var window: Vector2 = PASSES[pass_index]
-	var u := smoothstep(window.x, window.y, time)
-	var location: Vector3 = _fx.sample_seam(pass_index, u)
-	var valid := location.is_finite()
-	if not valid:
-		location = CargoArena.PLAYER_SPAWN + Vector3(0.0, 2.6, 0.0)
-	var tool_clearance := 0.12
-	var load := smoothstep(window.x, window.x + 0.15, time) * (1.0 - smoothstep(window.y - 0.13, window.y, time))
-	if time < window.x:
-		var previous_end := 0.0
-		var previous := location
-		if pass_index > 0:
-			previous_end = PASSES[pass_index - 1].y
-			var end: Vector3 = _fx.sample_seam(pass_index - 1, 1.0)
-			if end.is_finite():
-				previous = end
-		var cross := smoothstep(previous_end, window.x, time)
-		location = previous.lerp(location, cross)
-		tool_clearance += 0.62 * (sin(PI * cross) if pass_index > 0 else 1.0 - cross)
-	var nozzle := location + Vector3.UP * tool_clearance
-	if time >= PASSES[-1].y:
-		# Lift clear before moving the gantry down the rails.
-		var lift := smoothstep(PASSES[-1].y, PRINT_DONE + 0.17, time)
-		var retreat := smoothstep(PRINT_DONE + 0.10, TRANSFER_START + 0.22, time)
+func _machine_print(dt: float) -> void:
+	var print_y := _print_height_at(time)
+	var active_print := time < PRINT_DONE
+	_fx.set_print_height(print_y, active_print)
+	var orbit := time * 1.18 + sin(time * 2.9) * 0.16
+	var location: Vector3 = _fx.sample_layer(print_y, orbit)
+	var nozzle := location + Vector3.UP * 0.24
+	var load := smoothstep(0.08, 0.35, time) * (1.0 - smoothstep(PRINT_DONE - 0.25, PRINT_DONE, time))
+	if not active_print:
+		var lift := smoothstep(PRINT_DONE, PRINT_DONE + 0.22, time)
+		var retreat := smoothstep(PRINT_DONE + 0.08, TRANSFER_START + 0.24, time)
 		var park := Vector3(CargoArena.PLAYER_SPAWN.x + 2.30, 3.44, 41.64)
-		nozzle += Vector3.UP * lift * 0.72
+		nozzle += Vector3.UP * lift * 0.85
 		nozzle = nozzle.lerp(park, retreat)
 
 	var bridge: Node3D = _printer["bridge"]
@@ -143,19 +145,20 @@ func _machine_passes(dt: float) -> void:
 	var optic: Node3D = _printer["optic"]
 	var ram: Node3D = _printer["spindle"]
 	var lamp: OmniLight3D = _printer["lamp"]
-	bridge.position.z = nozzle.z
-	head.position.x = nozzle.x - bridge.global_position.x
-	optic.position.y = nozzle.y - head.global_position.y + 0.47
-	optic.rotation.y = minf(time, PRINT_DONE) * 1.6
+	bridge.position.z = clampf(nozzle.z, 35.3, 41.7)
+	head.position.x = clampf(nozzle.x - bridge.global_position.x, -2.55, 2.55)
+	optic.position.y = clampf(nozzle.y - head.global_position.y + 0.47, -3.55, -0.45)
+	optic.rotation.y = minf(time, PRINT_DONE) * 2.1
 	ram.position.y = -0.58
 	ram.scale.y = maxf(0.13, ram.position.y - optic.position.y - 0.09)
-	var power := load * (0.80 + 0.20 * pow(absf(sin(time * 44.0)), 7.0)) if valid else 0.0
-	lamp.light_energy = 0.11 + power * 0.45
+	var power := load * (0.82 + 0.18 * pow(absf(sin(time * 42.0)), 7.0)) if active_print else 0.0
+	lamp.light_energy = 0.14 + power * 0.55
 	_fx.machine(dt, nozzle, location, power)
 	_machining_at = location
-	if power > 0.28 and _last_pass != pass_index:
-		_last_pass = pass_index
-		Snd.play_at("fabricator_contact", location, {"gain": 0.64, "prio": 3})
+	var stage := 0 if time < SHOT_TORSO else (1 if time < SHOT_THRUSTER else (2 if time < SHOT_HEAD else 3))
+	if power > 0.25 and _last_cue_stage != stage:
+		_last_cue_stage = stage
+		Snd.play_at("fabricator_contact", location, {"gain": 0.60, "prio": 3})
 
 
 func _update_readout(phase: float, carrier: float, interference: float) -> void:
@@ -164,14 +167,14 @@ func _update_readout(phase: float, carrier: float, interference: float) -> void:
 	var display: ShaderMaterial = _printer["display"]
 	var printed := time >= PRINT_DONE
 	var dropped := time >= TRANSFER_CUT
-	fabrication.text = "完成" if printed else "处理中"
-	fabrication.modulate = Color("e0ffff") if printed else Color("acf0f0")
-	transfer.text = "中断" if dropped else "接收中"
-	transfer.modulate = Color("ffd0c4") if dropped else Color("e7d7ff")
-	var finished_segments := 10 + int(time >= PASSES[1].y) + int(printed)
-	var held_segments := floorf(minf(maxf(phase, 0.0) * 4.15, 7.0))
-	var waiting := smoothstep(1.68, 1.84, phase) * (1.0 - smoothstep(TRANSFER_CUT - 0.03, TRANSFER_CUT + 0.02, time))
-	display.set_shader_parameter("printed", float(finished_segments) / 12.0)
+	var print_pct := clampf(time / PRINT_DONE, 0.0, 1.0)
+	fabrication.text = "COMPLETE" if printed else "SINTER %02d%%" % roundi(print_pct * 100.0)
+	fabrication.modulate = Color("a6f9ff") if printed else Color("7edee6")
+	transfer.text = "LINK LOST" if dropped else ("SYNCING" if phase > 0.0 else "STANDBY")
+	transfer.modulate = Color("ff8a75") if dropped else Color("b4b0ff")
+	var held_segments := floorf(minf(maxf(phase, 0.0) * 4.5, 7.0))
+	var waiting := smoothstep(1.35, 1.55, phase) * (1.0 - smoothstep(TRANSFER_CUT - 0.03, TRANSFER_CUT + 0.02, time))
+	display.set_shader_parameter("printed", print_pct)
 	display.set_shader_parameter("received", held_segments / 12.0)
 	display.set_shader_parameter("pending", waiting)
 	display.set_shader_parameter("carrier", carrier)
@@ -181,38 +184,69 @@ func _update_readout(phase: float, carrier: float, interference: float) -> void:
 
 func _shot() -> void:
 	var camera := _cam.camera
+	var rig = _player.rig
 	var x := CargoArena.PLAYER_SPAWN.x
-	var at: Vector3 = _player.rig.global_position
-	if time < TRANSFER_START:
-		var glide := smoothstep(0.15, TRANSFER_START, time)
-		var camera_at := Vector3(x - lerpf(2.92, 2.43, glide),
-			lerpf(2.04, 2.94, glide), lerpf(35.30, 36.07, glide))
-		camera.fov = lerpf(58.0, 55.0, glide)
-		var center := Vector3(x + 0.07, 2.69, 39.1)
-		camera.look_at_from_position(camera_at, center.lerp(_machining_at, 0.35))
+	var at: Vector3 = rig.global_position
+	if time < SHOT_TORSO:
+		# Shot 1: Low-angle sweeping orbit watching legs & pelvis materialize layer by layer.
+		var u := smoothstep(0.0, SHOT_TORSO, time)
+		var cam_pos := Vector3(lerpf(x - 2.65, x - 1.55, u), lerpf(0.75, 1.48, u), lerpf(36.35, 36.15, u))
+		var target := Vector3(x, lerpf(0.75, 1.55, u), 38.85).lerp(_machining_at, 0.25)
+		camera.fov = lerpf(56.0, 46.0, u)
+		camera.look_at_from_position(cam_pos, target)
+	elif time < SHOT_THRUSTER:
+		# Shot 2: Front 3/4 hero close-up sweeping across sculpted torso armor, sapphire core & pauldrons.
+		var u := smoothstep(SHOT_TORSO, SHOT_THRUSTER, time)
+		var chest_pos: Vector3 = rig.torso.global_transform * Vector3(0.0, 0.27, -0.06)
+		var cam_start := chest_pos + Vector3(0.88, 0.06, -1.26)
+		var cam_end := chest_pos + Vector3(-0.98, 0.24, -0.92)
+		var cam_pos := cam_start.lerp(cam_end, u)
+		camera.fov = lerpf(42.0, 38.0, u)
+		camera.look_at_from_position(cam_pos, chest_pos + Vector3(0.0, lerpf(0.02, 0.08, u), 0.0))
+	elif time < SHOT_HEAD:
+		# Shot 3: Rear 3/4 close-up framing silver-white back + enlarged blue emblem + cycling thruster iris valves.
+		var u := smoothstep(SHOT_THRUSTER, SHOT_HEAD, time)
+		var pack_aim: Vector3 = rig.torso.global_transform * Vector3(0.0, 0.27, 0.11)
+		var cam_pos := pack_aim + Vector3(lerpf(-1.05, 0.52, u), lerpf(0.06, 0.26, u), lerpf(1.22, 1.26, u))
+		camera.fov = lerpf(42.0, 38.0, u)
+		camera.look_at_from_position(cam_pos, pack_aim)
+	elif time < TRANSFER_START:
+		# Shot 4: Tight front 3/4 face & smoked visor close-up as head completes & gantry lifts.
+		var u := smoothstep(SHOT_HEAD, TRANSFER_START, time)
+		var head_aim: Vector3 = rig.head.global_transform * Vector3(0.0, 0.01, -0.05)
+		var cam_pos := head_aim + Vector3(lerpf(0.88, 0.56, u), lerpf(-0.18, 0.04, u), lerpf(-1.05, -0.82, u))
+		camera.fov = lerpf(34.0, 30.0, u)
+		camera.look_at_from_position(cam_pos, head_aim)
 	elif time < WAKE_SHOT:
-		# Hold the instrument long enough to read the failed transfer.
+		# Shot 5: Fabricator diagnostic terminal showing failed neural transfer.
 		var screen: Vector3 = _printer["screen"]
 		var push := smoothstep(TRANSFER_START, TRANSFER_CUT - 0.15, time)
 		var recoil := smoothstep(TRANSFER_CUT, TRANSFER_CUT + 0.26, time)
-		var camera_at := screen + Vector3(-3.53 + 0.28 * push - 0.78 * recoil,
-			0.18 - 0.12 * recoil, -1.04 + 0.15 * push - 0.36 * recoil)
-		camera.fov = 40.0 + 5.0 * recoil
-		camera.look_at_from_position(camera_at, screen + Vector3(0, -0.06, 0.0))
+		var camera_at := screen + Vector3(-3.45 + 0.32 * push - 0.72 * recoil,
+			0.16 - 0.10 * recoil, -0.96 + 0.16 * push - 0.32 * recoil)
+		camera.fov = 39.0 + 5.0 * recoil
+		camera.look_at_from_position(camera_at, screen + Vector3(0, -0.04, 0.0))
+	elif time < WALK_START:
+		# Shot 6: Dramatic wakeup & sapphire optic ignition as suspension rises.
+		var u := smoothstep(WAKE_SHOT, WALK_START, time)
+		var head_aim: Vector3 = rig.head.global_transform * Vector3(0.0, -0.02, -0.06)
+		var cam_pos := Vector3(lerpf(x - 1.65, x - 2.15, u), lerpf(1.75, 2.10, u), lerpf(36.35, 35.80, u))
+		camera.fov = lerpf(42.0, 49.0, u)
+		camera.look_at_from_position(cam_pos, head_aim.lerp(at + Vector3(0.0, 2.0, -0.2), u * 0.55))
 	elif time < EYE_SHOT:
-		var outside := smoothstep(WALK_START + 0.65, EYE_SHOT - 0.14, time)
-		var start := smoothstep(WAKE_SHOT, WALK_START + 0.75, time)
-		var camera_at := Vector3(x - lerpf(2.45, 4.31, outside), lerpf(1.92, 2.10, start),
-			clampf(at.z - lerpf(3.65, 5.1, outside), 23.52, 35.32))
-		camera.fov = lerpf(55.0, 64.0, outside)
-		camera.look_at_from_position(camera_at, at + Vector3(0.21, lerpf(2.45, 1.91, start), -0.19))
+		# Shot 7: Hero wide tracking shot as VESPER walks down the container aisle.
+		var outside := smoothstep(WALK_START + 0.35, EYE_SHOT - 0.20, time)
+		var camera_at := Vector3(x - lerpf(2.25, 4.15, outside), lerpf(2.05, 2.15, outside),
+			clampf(at.z - lerpf(3.40, 4.85, outside), 23.4, 35.3))
+		camera.fov = lerpf(52.0, 63.0, outside)
+		camera.look_at_from_position(camera_at, at + Vector3(0.16, lerpf(2.15, 1.92, outside), -0.20))
 	else:
 		if not _cam.first_person:
 			_cam.set_first_person(true)
-		var settle := smoothstep(EYE_SHOT, EYE_SHOT + 1.0, time)
+		var settle := smoothstep(EYE_SHOT, DURATION, time)
 		_cam.pitch = lerpf(-0.22, -0.16, settle)
 		var eye := _cam.fp_transform()
-		eye.origin.y -= 0.18 * (1.0 - settle)
+		eye.origin.y -= 0.16 * (1.0 - settle)
 		camera.global_transform = eye
 		camera.fov = lerpf(74.0, P.getf("cam.first_fov"), settle)
 
@@ -229,6 +263,6 @@ func _sound() -> void:
 		Snd.stop(_voice)
 		_voice = Snd.play_at("cargo_radio", _printer["screen"], {"gain": 0.68, "prio": 3})
 		_sound_cue = 3
-	elif _sound_cue == 3 and time >= WAKE_SHOT + 0.52:
+	elif _sound_cue == 3 and time >= WAKE_SHOT + 0.45:
 		_voice = Snd.play_at("step", at, {"gain": 0.46, "prio": 2})
 		_sound_cue = 4

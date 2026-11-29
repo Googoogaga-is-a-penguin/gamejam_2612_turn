@@ -23,7 +23,7 @@ const BASIC_SPAWN := Vector3(SECURITY_X, 0, -30.8)
 const EXIT_X := 27.0
 const EXIT_DOOR_Z := -32.0
 const EXIT_INNER_Z := -44.83
-const EXIT_SPINE_BACK := -52.12
+const EXIT_SPINE_BACK := -195.0
 const EXIT_TRIGGER := Rect2(23.5, -47.18, 7.0, 1.86)
 const EXIT_ROOF_Y := 8.475
 const WORK_BULKHEAD_Z := 11.60
@@ -80,7 +80,7 @@ func _build() -> Dictionary:
 		Vector3(-4.3, 0.08, 17.2), Vector3(-2.6, 0.08, 15.7), Vector3(-2.6, 0.08, 8.8)])
 	var guide := _guide("EvacuationRoute", [
 		Vector3(5.7, 0.08, -12), Vector3(8.2, 0.08, -19),
-		Vector3(27, 0.08, -23), Vector3(27, 0.08, -49.70)])
+		Vector3(27, 0.08, -23), Vector3(27, 0.08, -88.0)])
 	_build_alarm_fixtures()
 	_kit.commit(_root, "CargoStructure")
 	_lighting()
@@ -141,6 +141,12 @@ static func _materials(kit: CargoMeshKit) -> void:
 	for detail in [["cyan", "83bdc5", 1.15], ["violet", "aea4c4", 0.80], ["amber", "d9b590", 0.68],
 		["white", "e5e7eb", 1.53], ["paint", "a99787", 0.08]]:
 		kit.material(detail[0], _glow(Color(detail[1]), detail[2]))
+	for c_spec in [["corridor_wall", 0], ["corridor_ceiling", 1], ["corridor_floor", 2]]:
+		kit.material(c_spec[0], _shader("corridor_panel", {
+			"base_col": Color("5f656b"), "trim_col": Color("2a2f36"),
+			"glow_col": Color("54bcc6"), "fog_col": Color("171a1e"),
+			"fade_near": -86.0, "fade_far": -180.0, "mode": c_spec[1],
+		}))
 
 
 func _shell() -> void:
@@ -196,6 +202,7 @@ func _birth_container() -> Dictionary:
 	for z in [30.2, 36.0, 41.7]:
 		_kit.box_bevel("orion_frame", Vector3(8.82, 0.27, 0.28), Vector3(x, 6.42, z), 0.05)
 	_panel("C-02", Vector3(x, 6.04, 28.72), 0.14, PI)
+	_stamp_logo(_root, Vector3(x, 4.25, 42.84), Vector2(4.2, 1.68), PI, true)
 	return _fabricator(x)
 
 
@@ -337,14 +344,21 @@ func _fabricator(x: float) -> Dictionary:
 	var feed_at := screen + Vector3(-0.43, -0.23, 1.70)
 	_kit.box_bevel("orion_frame", Vector3(0.43, 0.32, 0.39), feed_at + Vector3.RIGHT * 0.06, 0.069)
 	_kit.box("track", Vector3(0.06, 0.098, 0.14), feed_at - Vector3.RIGHT * 0.17)
-	_readout_label(screen, Vector2(0.141, 0.881), "C-02", 0.038, HORIZONTAL_ALIGNMENT_CENTER, Color("faf0ff"))
-	_readout_label(screen, Vector2(0.277, 0.881), "/   FABRICATION", 0.032, HORIZONTAL_ALIGNMENT_LEFT, Color("ebdef9"))
-	_readout_label(screen, Vector2(0.105, 0.685), "义体成形", 0.033, HORIZONTAL_ALIGNMENT_LEFT, Color("e1f8fa"))
-	_readout_label(screen, Vector2(0.105, 0.344), "意识传输", 0.033, HORIZONTAL_ALIGNMENT_LEFT, Color("f2e9ff"))
-	var fabrication := _readout_label(screen, Vector2(0.797, 0.685), "处理中", 0.027,
-		HORIZONTAL_ALIGNMENT_CENTER, Color("acf0f0"))
-	var transfer := _readout_label(screen, Vector2(0.797, 0.344), "接收中", 0.027,
-		HORIZONTAL_ALIGNMENT_CENTER, Color("e7d7ff"))
+	_readout_label(screen, Vector2(0.125, 0.896), "C-02", 0.036, HORIZONTAL_ALIGNMENT_CENTER, Color("faf0ff"))
+	_readout_label(screen, Vector2(0.245, 0.896), "FAB-SYS // NEURAL-LINK v2.4", 0.025, HORIZONTAL_ALIGNMENT_LEFT, Color("d8e6f5"))
+	_readout_label(screen, Vector2(0.105, 0.742), "CHASSIS SINTER", 0.026, HORIZONTAL_ALIGNMENT_LEFT, Color("c6f4fa"))
+	for tick_spec in [[0.105, "0%"], [0.305, "25%"], [0.505, "50%"], [0.705, "75%"], [0.895, "100%"]]:
+		_readout_label(screen, Vector2(float(tick_spec[0]), 0.566), String(tick_spec[1]), 0.016,
+			HORIZONTAL_ALIGNMENT_CENTER, Color("6ca8b8"))
+	_readout_label(screen, Vector2(0.105, 0.456), "NEURAL SYNC", 0.026, HORIZONTAL_ALIGNMENT_LEFT, Color("dfd8ff"))
+	_readout_label(screen, Vector2(0.068, 0.285), "+5V", 0.016, HORIZONTAL_ALIGNMENT_LEFT, Color("7cb0c4"))
+	_readout_label(screen, Vector2(0.072, 0.214), " 0V", 0.016, HORIZONTAL_ALIGNMENT_LEFT, Color("7cb0c4"))
+	_readout_label(screen, Vector2(0.068, 0.143), "-5V", 0.016, HORIZONTAL_ALIGNMENT_LEFT, Color("7cb0c4"))
+	_readout_label(screen, Vector2(0.105, 0.056), "CLK 60.0Hz  ·  SNR +26.4dB  ·  RATE 14.8GB/s  ·  CRC 0x9F4A", 0.016, HORIZONTAL_ALIGNMENT_LEFT, Color("86b6c8"))
+	var fabrication := _readout_label(screen, Vector2(0.796, 0.742), "SINTER 00%", 0.024,
+		HORIZONTAL_ALIGNMENT_CENTER, Color("7edee6"))
+	var transfer := _readout_label(screen, Vector2(0.796, 0.456), "STANDBY", 0.024,
+		HORIZONTAL_ALIGNMENT_CENTER, Color("b4b0ff"))
 
 	_kit.tube("track", [screen + Vector3(0, -0.97, 0.92), screen + Vector3(0, -1.37, 0.87),
 		Vector3(x + 4.05, 0.73, 41.06)], 0.079, 8)
@@ -757,7 +771,12 @@ func _loading_deck() -> Dictionary:
 				for front in [-1.0, 1.0]:
 					_kit.box_bevel("bare_steel", Vector3(0.56, 0.17, 0.34),
 						at + Vector3(side * (upper.x * 0.5 - 0.22), size.y + 0.026, front * (upper.z * 0.5 - 0.06)), 0.045)
-		_panel(lot, at + Vector3(-size.x * 0.23, size.y - 1.1, size.z * 0.5 + 0.30), 0.09)
+		# Logical front-face-only grouping: lot code paired directly beside corrugated [Logo] Aethel Global stencil.
+		var panel_z: float = size.z * 0.5 + 0.112
+		_panel(lot, at + Vector3(-size.x * 0.24, size.y * 0.58, panel_z + 0.014), 0.088)
+		var sw: float = minf(size.x * 0.48, 3.85)
+		_stamp_container_stencil(_root, at + Vector3(size.x * 0.15, size.y * 0.56, panel_z),
+			Vector2(sw, sw / 2.5), 0.0, index, int(entry[1]))
 	for x in [-8.0, 8.0]:
 		for z in range(-26, 9, 4):
 			_kit.box("paint", Vector3(0.16, 0.028, 2.3), Vector3(x, 0.028, z))
@@ -1178,6 +1197,7 @@ func _security_berth() -> Dictionary:
 		leaf.box_bevel("track", Vector3(0.19, 7.15, 0.29), Vector3(x, 3.66, 0.25), 0.055)
 	leaf.box_bevel("safety_yellow", Vector3(8.32, 0.22, 0.14), Vector3(0, 0.26, 0.39), 0.04)
 	leaf.commit(frame, "ServiceShutterLeaf")
+	_stamp_logo(frame, Vector3(0, 4.10, 0.38), Vector2(4.1, 1.64), 0.0, true)
 	var size := Vector3(8.48, 7.38, 0.55)
 	var at := door + Vector3.UP * 3.69
 	var collider := _body(at, size)
@@ -1237,6 +1257,7 @@ func _airlock() -> Dictionary:
 	_kit.box("metal_dark", Vector3(9.4, 5.8, 0.17), Vector3(EXIT_X, 12.65, EXIT_DOOR_Z + 1.14))
 	for x in [-4.0, 4.0]:
 		_kit.box("track", Vector3(0.16, 4.6, 0.11), Vector3(EXIT_X + x, 12.6, EXIT_DOOR_Z + 1.25))
+	_stamp_logo(_root, Vector3(EXIT_X, 12.65, EXIT_DOOR_Z + 1.255), Vector2(6.4, 2.56), 0.0, true)
 	_panel("PERSONNEL AIRLOCK", Vector3(EXIT_X, 8.36, EXIT_DOOR_Z + 0.673), 0.112)
 	var interlock := Vector3(EXIT_X + 5.05, 3.15, EXIT_DOOR_Z + 0.71)
 	_box("orion_frame", interlock, Vector3(0.70, 1.05, 0.30), true, false)
@@ -1280,6 +1301,8 @@ func _airlock() -> Dictionary:
 			leaf.box_bevel("metal", Vector3(0.095, 5.79, 0.095), Vector3(x + rib, 3.67, 0.47), 0.025)
 		leaf.box_bevel("safety_yellow", Vector3(3.87, 0.18, 0.09), Vector3(x, 0.46, 0.45), 0.035)
 	leaf.commit(frame, "GatePanel")
+	for x in [-2.28, 2.28]:
+		_stamp_logo(frame, Vector3(x, 2.80, 0.455), Vector2(1.95, 1.95), 0.0, false)
 	var at := frame.position + Vector3.UP * 3.85
 	var size := Vector3(9.94, 7.7, 0.84)
 	at.z += 0.13
@@ -1301,6 +1324,8 @@ func _inner_hatch() -> Dictionary:
 	leaf.box("track", Vector3(6.24, 0.10, 0.08), Vector3(0, 1.02, 0.35))
 	leaf.box_bevel("orion_frame", Vector3(0.12, 5.92, 0.11), Vector3(0, 3.36, 0.38), 0.026)
 	leaf.commit(frame, "PressureHatchLeaf")
+	for side in [-1.0, 1.0]:
+		_stamp_logo(frame, Vector3(side * 2.0, 3.65, 0.335), Vector2(2.0, 2.0), 0.0, false)
 	var size := Vector3(9.43, 7.20, 0.64)
 	var at := frame.position + Vector3(0, 3.68, 0.12)
 	var lamp := _door_indicator(Vector3(EXIT_X + 3.73, 7.67, EXIT_INNER_Z + 0.52))
@@ -1335,22 +1360,40 @@ func _pressure_hatch_detail() -> void:
 
 
 func _handoff_spine() -> void:
-	# A short, enclosed continuation is visible through the pressure hatch during handoff.
-	var depth := -48.48
-	_box("floor", Vector3(EXIT_X, -0.24, depth), Vector3(10.60, 0.48, 7.05), true, false)
-	_box("orion_frame", Vector3(EXIT_X, 7.69, depth), Vector3(10.64, 0.45, 7.05), true, false)
-	_box("wall", Vector3(EXIT_X, 3.85, EXIT_SPINE_BACK), Vector3(10.70, 7.70, 0.45), true, false)
+	# Deep endless-looking transit corridor stretching past the airlock into ship superstructure.
+	var z_start := -44.95
+	var z_end := EXIT_SPINE_BACK
+	var length := z_start - z_end
+	var mid_z := (z_start + z_end) * 0.5
+	_box("corridor_floor", Vector3(EXIT_X, -0.24, mid_z), Vector3(10.60, 0.48, length), true, false)
+	_box("corridor_ceiling", Vector3(EXIT_X, 7.69, mid_z), Vector3(10.64, 0.45, length), true, false)
+	# Far fog-cap well beyond fade_far so it dissolves invisibly into darkness.
+	_box("metal_dark", Vector3(EXIT_X, 3.85, z_end - 0.30), Vector3(10.70, 7.70, 0.45), true, false)
 	for side in [-1.0, 1.0]:
 		var x: float = EXIT_X + side * 5.23
-		_box("wall", Vector3(x, 3.86, depth), Vector3(0.55, 7.72, 7.05), true, false)
-		_kit.box_bevel("track", Vector3(0.14, 0.31, 6.92), Vector3(x - side * 0.30, 0.18, depth), 0.025)
-		for z in [-46.75, -50.2]:
-			_kit.box_bevel("orion_frame", Vector3(0.35, 7.52, 0.47),
-				Vector3(x - side * 0.19, 3.78, z), 0.05)
-	for z in [-46.87, -50.46]:
-		_kit.box_bevel("metal_dark", Vector3(6.1, 0.24, 0.53), Vector3(EXIT_X, 7.35, z), 0.048)
-		_kit.box("white", Vector3(5.82, 0.044, 0.27), Vector3(EXIT_X, 7.217, z))
-	_light(Vector3(EXIT_X, 6.12, -48.37), Color("e3eaf1"), 2.15, 9.1)
+		_box("corridor_wall", Vector3(x, 3.86, mid_z), Vector3(0.55, 7.72, length), true, false)
+		_kit.box_bevel("track", Vector3(0.14, 0.31, length - 0.2), Vector3(x - side * 0.30, 0.18, mid_z), 0.025)
+		_kit.tube("track", [Vector3(x - side * 0.45, 6.45, z_start - 0.5),
+			Vector3(x - side * 0.45, 6.45, z_end + 4.0)], 0.11, 8)
+		_kit.tube("metal_dark", [Vector3(x - side * 0.45, 5.95, z_start - 0.5),
+			Vector3(x - side * 0.45, 5.95, z_end + 4.0)], 0.08, 8)
+	var bays := 22
+	for i in bays:
+		var z := z_start - 2.2 - float(i) * 6.5
+		if z <= z_end + 3.0:
+			break
+		for side in [-1.0, 1.0]:
+			var x: float = EXIT_X + side * 5.23
+			_kit.box_bevel("orion_frame", Vector3(0.36, 7.52, 0.46), Vector3(x - side * 0.19, 3.78, z), 0.05)
+			if i < 12:
+				_kit.box("cyan", Vector3(0.05, 1.35, 0.09), Vector3(x - side * 0.40, 3.25, z))
+		_kit.box_bevel("metal_dark", Vector3(6.2, 0.24, 0.52), Vector3(EXIT_X, 7.35, z), 0.048)
+		if i < 14:
+			_kit.box("white", Vector3(5.82, 0.044, 0.27), Vector3(EXIT_X, 7.217, z))
+	_light(Vector3(EXIT_X, 6.12, -48.5), Color("e3eaf1"), 2.15, 11.0)
+	_light(Vector3(EXIT_X, 6.12, -59.0), Color("cbe0e8"), 1.75, 13.0)
+	_light(Vector3(EXIT_X, 6.12, -73.0), Color("a3cbd8"), 1.20, 14.0)
+	_light(Vector3(EXIT_X, 6.12, -90.0), Color("79adb8"), 0.65, 15.0)
 
 
 func _guide(route_name: String, waypoints: Array[Vector3]) -> Node3D:
@@ -1579,3 +1622,56 @@ func _body(at: Vector3, size: Vector3) -> StaticBody3D:
 	node.add_child(volume)
 	_root.add_child(node)
 	return node
+
+
+var _logo_mark_cache: StandardMaterial3D
+var _logo_stencil_cache: StandardMaterial3D
+
+
+func _stamp_logo(parent: Node3D, at: Vector3, sz: Vector2, yaw: float, lockup := false) -> void:
+	var mat: StandardMaterial3D
+	if lockup:
+		if _logo_stencil_cache == null:
+			_logo_stencil_cache = StandardMaterial3D.new()
+			_logo_stencil_cache.albedo_texture = preload("res://assets/logos/aethel_global_stencil.svg")
+			_logo_stencil_cache.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+			_logo_stencil_cache.roughness = 0.42
+			_logo_stencil_cache.metallic = 0.25
+		mat = _logo_stencil_cache
+	else:
+		if _logo_mark_cache == null:
+			_logo_mark_cache = StandardMaterial3D.new()
+			_logo_mark_cache.albedo_texture = preload("res://assets/logos/aethel_global_mark.svg")
+			_logo_mark_cache.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+			_logo_mark_cache.roughness = 0.34
+			_logo_mark_cache.metallic = 0.55
+		mat = _logo_mark_cache
+	var mi := MeshInstance3D.new()
+	var qm := QuadMesh.new()
+	qm.size = sz
+	mi.mesh = qm
+	mi.position = at
+	mi.rotation.y = yaw
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	mi.material_override = mat
+	parent.add_child(mi)
+
+
+func _stamp_container_stencil(parent: Node3D, at: Vector3, sz: Vector2, yaw: float, seed_id: int, variant: int) -> void:
+	var paints := [Color("626b74"), Color("737078"), Color("807a70")]
+	var mat := _shader("container_stencil", {
+		"stencil_tex": preload("res://assets/logos/aethel_global_stencil.svg"),
+		"surface_normal": NormalMap.texture(),
+		"undercoat": paints[variant % paints.size()],
+		"seed": float(seed_id + 3),
+		"rib_m": 0.28,
+	})
+	var mi := MeshInstance3D.new()
+	var qm := QuadMesh.new()
+	qm.size = sz
+	mi.mesh = qm
+	mi.position = at
+	mi.rotation.y = yaw
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	mi.material_override = mat
+	parent.add_child(mi)

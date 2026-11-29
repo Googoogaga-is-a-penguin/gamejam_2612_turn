@@ -22,6 +22,8 @@ uniform vec3 shade_col : source_color = vec3(0.140, 0.300, 0.560);
 
 varying vec3 v_tangent;
 varying vec3 v_normal;
+varying vec3 print_wpos;
+instance uniform vec4 cargo_print_clip = vec4(1e5, 0.0, 0.08, 0.24);
 
 float hash11(float p) {
 	p = fract(p * 0.1031);
@@ -33,9 +35,33 @@ float hash11(float p) {
 void vertex() {
 	v_tangent = normalize((MODELVIEW_MATRIX * vec4(TANGENT, 0.0)).xyz);
 	v_normal = normalize((MODELVIEW_MATRIX * vec4(NORMAL, 0.0)).xyz);
+	print_wpos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
 }
 
 void fragment() {
+	float print_seam = 0.0;
+	bool is_lattice = false;
+	if (cargo_print_clip.y > 0.5) {
+		float dy = print_wpos.y - cargo_print_clip.x;
+		float lat_h = max(cargo_print_clip.w, 0.001);
+		if (dy > lat_h) {
+			discard;
+		}
+		if (dy > 0.0) {
+			float slice = 1.0 - smoothstep(0.035, 0.085, abs(fract(print_wpos.y * 26.0) - 0.5));
+			float fade = 1.0 - smoothstep(0.0, lat_h, dy);
+			if (slice * fade < 0.18) {
+				discard;
+			}
+			ALBEDO = vec3(0.08, 0.28, 0.42);
+			EMISSION = vec3(0.24, 0.84, 1.0) * (1.1 + 1.8 * fade);
+			ALPHA = 1.0;
+			is_lattice = true;
+		} else {
+			print_seam = exp(-max(0.0, -dy) / max(cargo_print_clip.z, 0.01));
+		}
+	}
+	if (!is_lattice) {
 	float u = clamp(UV.x, 0.0, 1.0);
 	float t = clamp(UV.y, 0.0, 1.0);
 	float phase = UV2.x;
@@ -122,11 +148,12 @@ void fragment() {
 	METALLIC = 0.02;
 	ROUGHNESS = mix(0.48, 0.38, smoothstep(0.0, 0.8, color_t));
 	SPECULAR = 0.16;
-	EMISSION = base * energy;
+	EMISSION = base * energy + mix(vec3(0.20, 0.80, 1.0), vec3(1.0, 0.55, 0.16), print_seam) * print_seam * 1.9;
 
 	ALPHA = alpha_out;
 	ALPHA_SCISSOR_THRESHOLD = 0.30;
 	ALPHA_ANTIALIASING_EDGE = 0.22;
+	}
 }
 
 void light() {

@@ -44,6 +44,8 @@ varying vec3 fabrication_pos;
 
 // World-space tool contact (xyz) and deposition heat (w), used by the cargo opening.
 instance uniform vec4 cargo_fabrication = vec4(0.0);
+// World-space progressive 3D print clip: (print_y, active, seam_band, lattice_height)
+instance uniform vec4 cargo_print_clip = vec4(1e5, 0.0, 0.08, 0.24);
 
 // ---------------------------------------------------------------------------
 // Noise
@@ -128,6 +130,36 @@ void vertex() {
 }
 
 void fragment() {
+	float print_seam = 0.0;
+	bool is_lattice = false;
+	if (cargo_print_clip.y > 0.5) {
+		float dy = fabrication_pos.y - cargo_print_clip.x;
+		float lat_h = max(cargo_print_clip.w, 0.001);
+		if (dy > lat_h) {
+			discard;
+		}
+		if (dy > 0.0) {
+			vec3 cell = abs(fract(fabrication_pos * 18.0) - 0.5);
+			float g = max(max(
+				1.0 - smoothstep(0.032, 0.072, min(cell.x, cell.y)),
+				1.0 - smoothstep(0.032, 0.072, min(cell.y, cell.z))),
+				1.0 - smoothstep(0.032, 0.072, min(cell.x, cell.z)));
+			float slice = 1.0 - smoothstep(0.035, 0.085, abs(fract(fabrication_pos.y * 26.0) - 0.5));
+			float fade = 1.0 - smoothstep(0.0, lat_h, dy);
+			if (max(g * 0.78, slice * 0.95) * fade < 0.14) {
+				discard;
+			}
+			float hot_edge = 1.0 - smoothstep(0.0, 0.06, dy);
+			ALBEDO = vec3(0.04, 0.16, 0.26);
+			METALLIC = 0.2;
+			ROUGHNESS = 0.28;
+			EMISSION = mix(vec3(0.16, 0.84, 1.0), vec3(1.0, 0.62, 0.22), hot_edge) * (1.15 + 2.4 * fade);
+			is_lattice = true;
+		} else {
+			print_seam = exp(-max(0.0, -dy) / max(cargo_print_clip.z, 0.01));
+		}
+	}
+	if (!is_lattice) {
 	float contact_heat = cargo_fabrication.w
 		* (1.0 - smoothstep(0.022, 0.176, distance(fabrication_pos, cargo_fabrication.xyz)));
 	// triplanar weights from the object-space normal
@@ -206,4 +238,6 @@ void fragment() {
 	float sheen = env_sheen * (0.30 + 0.70 * fres) * (0.40 + 0.60 * sky);
 	EMISSION = tint_blue.rgb * sheen + edge_color.rgb * edge * env_sheen * 1.4;
 	EMISSION += vec3(1.0, 0.42, 0.10) * contact_heat * 2.1;
+	EMISSION += mix(vec3(0.18, 0.78, 1.0), vec3(1.0, 0.52, 0.14), print_seam) * print_seam * 2.4;
+	}
 }

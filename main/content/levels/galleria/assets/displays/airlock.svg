@@ -4,7 +4,6 @@
   </defs>
   <path d="M47 116h930" stroke="#3b525b" stroke-width="2"/>
   <path d="M52 148h666v260H52z" fill="url(#sample)"/>
-  <path d="M52 165v243h666m38-260v289" stroke="#526972" stroke-width="3" fill="none"/>
-  <path d="M412 165v230M232 169v225" stroke="#719098" stroke-width="2" stroke-dasharray="6 8"/>
-  <path d="M783 224h189m-189 131h189" stroke="#3d575f" stroke-width="2"/>
+  <path d="M142 170h142v230H142zm310 0h142v230H452z" fill="#132026" stroke="#526972" stroke-width="3"/>
+  <path d="M756 148v260M783 224h189m-189 131h189" stroke="#3d575f" stroke-width="2"/>
 </svg>

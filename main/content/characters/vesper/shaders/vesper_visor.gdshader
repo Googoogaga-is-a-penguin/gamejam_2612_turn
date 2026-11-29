@@ -30,7 +30,37 @@ uniform float scan_strength = 0.16;
 uniform float inner_glow = 0.28;
 uniform float seed = 0.0;
 
+instance uniform vec4 cargo_print_clip = vec4(1e5, 0.0, 0.08, 0.24);
+varying vec3 print_wpos;
+
+void vertex() {
+	print_wpos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+}
+
 void fragment() {
+	float print_seam = 0.0;
+	bool is_lattice = false;
+	if (cargo_print_clip.y > 0.5) {
+		float dy = print_wpos.y - cargo_print_clip.x;
+		float lat_h = max(cargo_print_clip.w, 0.001);
+		if (dy > lat_h) {
+			discard;
+		}
+		if (dy > 0.0) {
+			float slice = 1.0 - smoothstep(0.035, 0.085, abs(fract(print_wpos.y * 26.0) - 0.5));
+			float fade = 1.0 - smoothstep(0.0, lat_h, dy);
+			if (slice * fade < 0.16) {
+				discard;
+			}
+			ALBEDO = vec3(0.05, 0.20, 0.35);
+			EMISSION = vec3(0.24, 0.86, 1.0) * (1.2 + 1.8 * fade);
+			ALPHA = 0.85;
+			is_lattice = true;
+		} else {
+			print_seam = exp(-max(0.0, -dy) / max(cargo_print_clip.z, 0.01));
+		}
+	}
+	if (!is_lattice) {
 	vec3 N = normalize(NORMAL);
 	vec3 V = normalize(VIEW);
 	float ndv = clamp(dot(N, V), 0.0, 1.0);
@@ -70,9 +100,11 @@ void fragment() {
 	EMISSION = refl_col * reflect_strength * (0.18 + 0.82 * fres)
 		+ rim_color.rgb * fres * sheen * 0.30
 		+ vec3(0.75, 0.88, 1.0) * (glint * 0.45 + edge * 0.18)
-		+ vec3(0.45, 0.70, 1.0) * scan * scan_strength * 0.12;
+		+ vec3(0.45, 0.70, 1.0) * scan * scan_strength * 0.12
+		+ mix(vec3(0.20, 0.82, 1.0), vec3(1.0, 0.55, 0.18), print_seam) * print_seam * 2.2;
 
 	// 50% transmission: the eye behind is half-visible through the smoked glass
 	float alpha = base_alpha + fres * 0.10 + scan * scan_strength * 0.06;
 	ALPHA = clamp(alpha, 0.0, 0.72);
+	}
 }

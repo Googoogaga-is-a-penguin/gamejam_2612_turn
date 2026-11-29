@@ -448,26 +448,27 @@ void fragment() {
 		emis = tint * pemis * pulse * flick * (0.55 + 0.9 * night);
 		rough = 0.35;
 	} else if (mid == 9) {
-		// ------------------------------------------------ animated advertising screen
-		vec2 g = uv * vec2(0.9, 1.6);
-		float glyph_cells = 0.0;
-		vec2 gc = floor(g);
-		vec2 gf = fract(g);
-		float gid = h12(gc + floor(vec2(TIME * 0.6, 0.0)));
-		float glyph = 0.0;
-		if (gf.x > 0.12 && gf.x < 0.88 && gf.y > 0.1 && gf.y < 0.9) {
-			float bar1 = step(0.35, h11(gid * 13.0)) * step(abs(gf.y - 0.3), 0.07);
-			float bar2 = step(0.4, h11(gid * 7.0)) * step(abs(gf.y - 0.6), 0.06) * step(0.2, gf.x) * step(gf.x, 0.8);
-			float bar3 = step(0.5, h11(gid * 3.0)) * step(abs(gf.x - 0.5), 0.05) * step(0.25, gf.y) * step(gf.y, 0.78);
-			glyph = clamp(bar1 + bar2 + bar3, 0.0, 1.0);
-		}
-		float scan = 0.75 + 0.25 * sin(uv.y * 240.0 + TIME * 6.0);
-		float sweep = smoothstep(0.0, 0.12, abs(fract(uv.x * 0.08 - TIME * 0.09) - 0.5));
-		vec3 base = tint * (0.12 + 0.9 * glyph * sweep) * scan;
-		vec3 glow = mix(vec3(1.0, 0.25, 0.7), vec3(0.25, 0.8, 1.0), 0.5 + 0.5 * sin(TIME * 0.5 + sd * 12.0));
-		emis = (base + glow * 0.16 * (1.0 - glyph)) * (0.4 + 1.2 * night) * 2.2;
-		alb = base * 0.1;
-		rough = 0.25;
+		// ------------------------------------------------ unified corporate window display (no waveforms)
+		vec2 panel_uv = fract(uv * vec2(0.32, 0.55));
+		vec2 bd = min(panel_uv, 1.0 - panel_uv);
+		float frame = (1.0 - smoothstep(0.018, 0.032, min(bd.x, bd.y))) * step(min(bd.x, bd.y), 0.042);
+		float hdr = step(0.84, panel_uv.y) * step(0.04, panel_uv.x) * step(panel_uv.x, 0.96);
+		float ctrl = step(0.88, panel_uv.y) * step(panel_uv.y, 0.93)
+			* step(0.84, panel_uv.x) * step(panel_uv.x, 0.94)
+			* step(0.45, fract(panel_uv.x * 32.0));
+		float row_f = fract(panel_uv.y * 5.0);
+		float row_i = floor(panel_uv.y * 5.0);
+		float fill_lvl = 0.25 + 0.62 * h11(row_i * 7.3 + floor(TIME * 0.25) * 3.1 + sd * 11.0);
+		float bar = step(0.10, panel_uv.x) * step(panel_uv.x, mix(0.10, 0.88, fill_lvl))
+			* step(0.28, row_f) * step(row_f, 0.66) * step(panel_uv.y, 0.80) * step(0.14, panel_uv.y)
+			* step(0.22, fract(panel_uv.x * 24.0));
+		float scan = 0.88 + 0.12 * sin(uv.y * 180.0);
+		vec3 col_pri = mix(tint, vec3(0.25, 0.84, 1.0), 0.55);
+		vec3 col_sec = mix(vec3(0.96, 0.56, 0.24), vec3(0.35, 0.92, 0.86), step(0.5, fract(sd * 3.7)));
+		emis = (col_pri * (frame * 0.82 + hdr * 0.16 + bar * 0.78) + col_sec * ctrl * 0.95)
+			* scan * (0.45 + 1.15 * night) * 1.9;
+		alb = col_pri * 0.08;
+		rough = 0.24;
 		metal = 0.1;
 	} else if (mid == 10) {
 		// ------------------------------------------------ ceramic

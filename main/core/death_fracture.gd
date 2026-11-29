@@ -31,11 +31,11 @@ const NEAR_AXIS_SPREAD := 0.9       # 部位贴剑迹阈值 = 部位包围半径
 const FAR_AXIS_SPREAD := 2.3        # 中距离阈值
 const CAP_INSET := 0.004            # 切口面向碎块内侧收，防相邻 z-fighting
 
-const TRAVEL_PUSH := 0.85           # 整体沿剑方向的微弱速度分量
-const CHUNK_SPEED_MIN := 1.4        # 碎块向外随机速度（u/s）
-const CHUNK_SPEED_MAX := 3.9
-const CHUNK_LIFT := 0.9
-const SPIN_MAX := 4.6
+const TRAVEL_PUSH := 4.8            # 致命一击沿攻击方向的击飞速度基底（u/s）
+const CHUNK_SPEED_MIN := 4.5        # 碎块向外随机速度（u/s）
+const CHUNK_SPEED_MAX := 10.5
+const CHUNK_LIFT := 1.45
+const SPIN_MAX := 12.0
 const GRAVITY_SCALE := 1.9          # 视觉重力 ≈ 游戏手感（1u ≈ 0.55m）
 
 static var _templates := {}
@@ -185,14 +185,18 @@ static func _leaf_sign(n: Node, out: PackedStringArray, depth: int) -> void:
 
 
 static func _is_fx(mi: MeshInstance3D, rig: Node3D) -> bool:
-	var n := String(mi.name).to_lower()
-	for tag in ["trail", "_fx", "shadow", "glow", "orb", "afterimage",
-			"streak", "plume", "impact", "charge", "vfx", "lamp", "light"]:
-		if n.contains(tag):
+	for special_key in ["_charge", "charge_orb", "glow_node", "ring_node", "shadow"]:
+		var special: Variant = rig.get(special_key)
+		if special != null and special is Node and special == mi:
 			return true
-	var special: Variant = rig.get("_charge")
-	if special != null and special is MeshInstance3D and special == mi:
-		return true
+	var cur: Node = mi
+	while cur != null and cur != rig:
+		var n := String(cur.name).to_lower()
+		for tag in ["shuriken", "trail", "_fx", "shadow", "glow", "orb", "afterimage",
+				"streak", "plume", "impact", "charge", "vfx", "lamp", "light", "thruster"]:
+			if n.contains(tag):
+				return true
+		cur = cur.get_parent()
 	return false
 
 
@@ -363,11 +367,22 @@ static func _geo_key(p: Dictionary) -> String:
 static func _build_part_data(p: Dictionary) -> void:
 	if bool(p.get("mod", false)):
 		var mod_mesh: Mesh = null
+		var mod_mat: Material = null
+		var mod_params := {}
 		var aabb_m := AABB(Vector3(-0.05, -0.05, -0.05), Vector3(0.1, 0.1, 0.1))
 		for mi_m: MeshInstance3D in p["meshes"]:
 			if is_instance_valid(mi_m) and mi_m.mesh != null:
 				mod_mesh = mi_m.mesh
 				aabb_m = mod_mesh.get_aabb()
+				mod_mat = mi_m.material_override
+				if mod_mat == null and mod_mesh.get_surface_count() > 0:
+					mod_mat = mi_m.get_surface_override_material(0)
+				if mod_mat == null and mod_mesh.get_surface_count() > 0:
+					mod_mat = mod_mesh.surface_get_material(0)
+				for pname in [&"fx_tint", &"fx_seed", &"fx_edge", &"fx_signal", &"fx_phase"]:
+					var pv: Variant = mi_m.get_instance_shader_parameter(pname)
+					if pv != null:
+						mod_params[pname] = pv
 				break
 		p["tris"] = PackedVector3Array()
 		p["uvs"] = PackedVector2Array()
@@ -378,8 +393,8 @@ static func _build_part_data(p: Dictionary) -> void:
 			return
 		var m_box := BoxShape3D.new()
 		m_box.size = aabb_m.size.max(Vector3.ONE * 0.04)
-		p["whole"] = {"mesh": mod_mesh, "shape": m_box,
-			"shape_pos": aabb_m.get_center(), "mass": _hull_mass(aabb_m)}
+		p["whole"] = {"mesh": mod_mesh, "mat": mod_mat, "shader_params": mod_params,
+			"shape": m_box, "shape_pos": aabb_m.get_center(), "mass": _hull_mass(aabb_m)}
 		p["axis_order"] = [0, 1, 2]
 		p["axis_built"] = []
 		p["axis_data"] = [null, null, null]
@@ -795,21 +810,36 @@ static func kill(field: Node3D, enemy: Node, rig: Node3D, info: Dictionary) -> D
 		joint_list.append(pin)
 		joints += 1
 
-	# 冲量：主体沿剑方向微弱，碎块向外随机飞散。
+	# 冲量：致命一击明显击飞 + 碎块与浮游甲片高初速向外炸散。
+	var push_vel := axis_dir * TRAVEL_PUSH
 	for body: RigidBody3D in bodies:
 		var d := body.global_position - contact
 		var dir := d.normalized() if d.length_squared() > 0.002 else out_basis
 		var is_chunk := bool(body.get_meta(&"chunk", false))
-		var speed := rng.randf_range(CHUNK_SPEED_MIN, CHUNK_SPEED_MAX) if is_chunk \
-			else rng.randf_range(0.4, 1.0)
-		var scatter := (dir * rng.randf_range(0.55, 1.0) \
-			+ out_basis * rng.randf_range(-0.6, 0.6) \
-			+ Vector3.UP * rng.randf_range(0.3, CHUNK_LIFT)).normalized()
-		body.linear_velocity = travel * rng.randf_range(0.3, 0.65) + scatter * speed
+		var is_mod := bool(body.get_meta(&"mod", false))
+		var speed: float
+		var drive: float
+		var up_pop: float
+		if is_mod:
+			speed = rng.randf_range(5.4, 11.8)
+			drive = rng.randf_range(0.75, 1.35)
+			up_pop = rng.randf_range(1.6, 3.6)
+		elif is_chunk:
+			speed = rng.randf_range(CHUNK_SPEED_MIN, CHUNK_SPEED_MAX)
+			drive = rng.randf_range(0.85, 1.45)
+			up_pop = rng.randf_range(1.2, 2.8)
+		else:
+			speed = rng.randf_range(2.2, 4.4)
+			drive = rng.randf_range(0.95, 1.45)
+			up_pop = rng.randf_range(1.2, 2.5)
+		var scatter := (dir * rng.randf_range(0.65, 1.15) \
+			+ out_basis * rng.randf_range(-0.75, 0.75) \
+			+ Vector3.UP * rng.randf_range(0.35, CHUNK_LIFT)).normalized()
+		body.linear_velocity = push_vel * drive + scatter * speed + Vector3.UP * up_pop
 		body.angular_velocity = Vector3(rng.randf_range(-SPIN_MAX, SPIN_MAX),
 			rng.randf_range(-SPIN_MAX, SPIN_MAX), rng.randf_range(-SPIN_MAX, SPIN_MAX))
 		if bool(body.get_meta(&"weapon", false)):
-			body.linear_velocity += travel * 1.6 + Vector3.UP * 1.8
+			body.linear_velocity += push_vel * 1.4 + Vector3.UP * 2.8
 	return {"bodies": bodies.size(), "chunks": chunk_spent, "joints": joints,
 		"list": bodies, "joint_list": joint_list,
 		"prep_ms": t_prep,

@@ -1,15 +1,11 @@
 extends "res://team/vesper/integration/campaign_rig.gd"
 
 const CargoArena = preload("res://src/cargo_hold2/arena.gd")
-const WALK_START := 10.76
-const WALK_LENGTH := 5.62
-const STEP_PERIOD := 1.04
-const SWING := 0.24
-# Front left leads, then the opposite rear foot, front right and rear left.
-const FIRST_SWING := [0.43, 0.95, 0.17, 0.69]
+const WALK_START := 12.60
+const WALK_LENGTH := 5.40
 const WALK_SPEED_UNITS := 2.48
-const ACCEL_WINDOW := 0.77
-const BRAKE_WINDOW := 0.68
+const ACCEL_WINDOW := 0.70
+const BRAKE_WINDOW := 0.65
 
 var opening_pose := false
 var opening_time := 0.0
@@ -29,16 +25,12 @@ func _ready() -> void:
 			_energy_blade.append(child)
 
 
-static func travel(age: float) -> float:
-	var t := clampf(age, 0.0, WALK_LENGTH)
-	var brake_start := WALK_LENGTH - BRAKE_WINDOW
-	if t <= ACCEL_WINDOW:
-		var u := t / ACCEL_WINDOW
-		return WALK_SPEED_UNITS * ACCEL_WINDOW * (u * u * u - 0.5 * pow(u, 4.0))
-	if t < brake_start:
-		return WALK_SPEED_UNITS * (t - ACCEL_WINDOW * 0.5)
-	var u := (t - brake_start) / BRAKE_WINDOW
-	return WALK_SPEED_UNITS * (brake_start - ACCEL_WINDOW * 0.5 + BRAKE_WINDOW * (u - u * u * u + 0.5 * pow(u, 4.0)))
+static func walk_speed_at(age: float) -> float:
+	if age <= 0.0 or age >= WALK_LENGTH:
+		return 0.0
+	var ramp_in := smoothstep(0.0, ACCEL_WINDOW, age)
+	var ramp_out := 1.0 - smoothstep(WALK_LENGTH - BRAKE_WINDOW, WALK_LENGTH, age)
+	return WALK_SPEED_UNITS * ramp_in * ramp_out
 
 
 func _current_pose(dt: float) -> Dictionary:
@@ -51,65 +43,28 @@ func _current_pose(dt: float) -> Dictionary:
 		return climbing
 	if not opening_pose:
 		return pose
-	# The base rig returns its shared smoothing state. Keep the film pose layer separate.
+	# Keep the opening dormancy / wakeup pose separate from shared smoothing state.
 	pose = pose.duplicate()
 	var age := opening_time - WALK_START
 	var carry := smoothstep(0.02, 0.68, age) * (1.0 - smoothstep(WALK_LENGTH - 0.65, WALK_LENGTH + 0.43, age))
-	var sway := sin(age * TAU / STEP_PERIOD)
-	pose["crouch"] = float(pose["crouch"]) + 0.52 * suspension_rest + carry * (0.24 + sway * 0.019)
-	pose["lean"] = float(pose["lean"]) + 0.11 * suspension_rest + 0.14 * carry
-	pose["tx"] = float(pose["tx"]) - 0.18 * suspension_rest + 0.13 * carry
-	pose["hx"] = float(pose["hx"]) - 0.48 * suspension_rest + 0.49 * wake_gaze + 0.085 * carry
-	pose["hy"] = float(pose["hy"]) - 0.29 * wake_gaze + sway * carry * 0.031
+	var sway := sin(gait_phase * TAU)
+	pose["crouch"] = float(pose["crouch"]) + 0.52 * suspension_rest + carry * 0.14
+	pose["lean"] = float(pose["lean"]) + 0.11 * suspension_rest + 0.10 * carry
+	pose["tx"] = float(pose["tx"]) - 0.18 * suspension_rest + 0.10 * carry
+	pose["hx"] = float(pose["hx"]) - 0.48 * suspension_rest + 0.49 * wake_gaze + 0.07 * carry
+	pose["hy"] = float(pose["hy"]) - 0.29 * wake_gaze + sway * carry * 0.025
 	pose["lean"] = float(pose["lean"]) + 0.12 * wake_shift
-	pose["tz"] = float(pose["tz"]) + 0.12 * wake_shift + 0.042 * carry * sway
-	pose["ty"] = float(pose["ty"]) - 0.09 * wake_shift - 0.038 * carry * sway
-	pose["wpy"] = float(pose["wpy"]) - 0.13 * suspension_rest - 0.11 * carry
-	pose["wrx"] = lerpf(float(pose["wrx"]), -1.68, maxf(suspension_rest, carry))
+	pose["tz"] = float(pose["tz"]) + 0.12 * wake_shift + 0.03 * carry * sway
+	pose["ty"] = float(pose["ty"]) - 0.09 * wake_shift - 0.025 * carry * sway
+	pose["wpy"] = float(pose["wpy"]) - 0.13 * suspension_rest - 0.08 * carry
+	pose["wrx"] = lerpf(float(pose["wrx"]), -1.68, maxf(suspension_rest, carry * 0.6))
 	return pose
 
 
 func _update_legs(dt: float, run_amt: float) -> void:
-	if not opening_pose:
-		super._update_legs(dt, run_amt)
-		if _ladder_weight > 0.0:
-			_pose_ladder_feet(dt)
-		return
-	var age := opening_time - WALK_START
-	var carry := smoothstep(0.0, 0.80, age) * (1.0 - smoothstep(WALK_LENGTH - 0.55, WALK_LENGTH + 0.31, age))
-	body.position.x = 0.061 * wake_shift + 0.044 * carry * sin(age * TAU / STEP_PERIOD)
-	body.position.z = 0.092 * wake_shift
-	var inverse_lower := lower_body.global_transform.affine_inverse()
-	var start := CargoArena.PLAYER_SPAWN
-	var extent := FOOT_R * LOWER_SCALE * scale.x
-	var ankle_height := ANKLE_H * LOWER_SCALE * scale.y
-	for i in legs.size():
-		var leg: Dictionary = legs[i]
-		var phase: float = FIRST_SWING[i]
-		var cycle := floorf((age - phase) / STEP_PERIOD)
-		var lift_off := phase + maxf(cycle, 0.0) * STEP_PERIOD
-		var u := smoothstep(lift_off, lift_off + SWING, age)
-		var lead := SWING + (STEP_PERIOD - SWING) * 0.46
-		var from_distance := travel(lift_off - STEP_PERIOD + lead) if cycle >= 1.0 else 0.0
-		var to_distance := travel(lift_off + lead)
-		var az: float = leg["az"]
-		var from_z := start.z + sin(az) * extent - from_distance
-		var to_z := start.z + sin(az) * extent - to_distance
-		var from_floor := _support(from_z)
-		var to_floor := _support(to_z)
-		var lift := sin(PI * u) * (0.21 + absf(from_floor - to_floor) * 0.53)
-		var floor_at := lerpf(from_floor, to_floor, u)
-		var world_foot := Vector3(start.x + cos(az) * extent, floor_at + ankle_height + lift, lerpf(from_z, to_z, u))
-		var target := inverse_lower * world_foot
-		var hip: Node3D = leg["root"]
-		var v := target - hip.position
-		var yaw_joint: Node3D = leg["yaw"]
-		yaw_joint.rotation.y = atan2(-v.z, v.x) + az
-		super._solve_leg_ik(leg, target, dt, sin(PI * u) * 0.17)
-		var planted := u <= 0.0 or u >= 1.0
-		if planted and not leg["down"] and to_distance - from_distance > 0.10:
-			footstep.emit(world_foot - Vector3.UP * ankle_height, 0.34 + 0.20 * (from_floor - to_floor))
-		leg["down"] = planted
+	super._update_legs(dt, run_amt)
+	if not opening_pose and _ladder_weight > 0.0:
+		_pose_ladder_feet(dt)
 
 
 func begin_ladder_pose() -> void:
@@ -193,7 +148,8 @@ func _ladder_contact(y: float, phase: int, depth: float) -> Vector3:
 
 
 func _support(z: float) -> float:
-	return CargoArena.PRINT_BED_HEIGHT if z > CargoArena.PRINT_BED_FRONT else 0.0
+	var t := smoothstep(CargoArena.PRINT_BED_FRONT - 0.85, CargoArena.PRINT_BED_FRONT + 0.85, z)
+	return t * CargoArena.PRINT_BED_HEIGHT
 
 
 func advance(dt: float) -> void:

@@ -2,8 +2,9 @@ extends CanvasLayer
 
 const Style = preload("res://ui/turn_style.gd")
 const Catalog = preload("res://core/level_catalog.gd")
-const RETICLE_COLOR := Color(0.91, 0.97, 0.98, 0.68)
+const RETICLE_COLOR := Color(0.86, 0.94, 0.99, 0.56)
 const TRACK := Color("#2b263a")
+const ARC_TRACK := Color(0.45, 0.71, 0.95, 0.12)
 
 var _canvas: Control
 var _font: Font
@@ -232,11 +233,11 @@ func _draw_hud() -> void:
 		_canvas.draw_circle(c, 1.6, RETICLE_COLOR)
 		_canvas.draw_arc(c, 5.0, -0.4, 0.4, 6, RETICLE_COLOR, 1.0, true)
 		_canvas.draw_arc(c, 5.0, PI - 0.4, PI + 0.4, 6, RETICLE_COLOR, 1.0, true)
-		# 准星两侧分段能量弧：左=格挡剩余（青），右=冲刺剩余（蓝），统一冷色玻璃质感。
+		# 准星两侧分段能量弧：左=格挡剩余、右=冲刺剩余，克制浅正蓝半透明发光玻璃质感。
 		# 圆心放在准星正上方一段，让两条弧正对玩家视线而不被刀身下缘截断。
 		var arc_center := c + Vector2(0, -26)
-		_meter_arc(arc_center, PI, _guard_fill, Color("#59e8ff"))
-		_meter_arc(arc_center, 0.0, _dash_fill, Color("#5f9dff"))
+		_meter_arc(arc_center, PI, _guard_fill, Color(0.56, 0.82, 0.98))
+		_meter_arc(arc_center, 0.0, _dash_fill, Color(0.44, 0.72, 0.96))
 	if _mask:
 		var key := TurnSession.binding_label("fp_mask")
 		var caption := "视野遮罩" if key == "—" else "视野遮罩  ·  " + key
@@ -276,21 +277,21 @@ func _meter_arc(center: Vector2, side: float, fill: float, color: Color) -> void
 	const SEG_SPAN := 0.150          # 每段弧长 ≈ 8.6°，总约 137°
 	const SEG_GAP := 0.055
 	const RADIUS := 84.0
-	const WIDTH := 5.6
+	const WIDTH := 5.2
 	var dir := 1.0 if side < 0.1 else -1.0          # 右侧顺时针、左侧逆时针，保持对称
 	var start := side - dir * PI * 0.5              # 从正上方起
 	var lit := clampf(fill, 0.0, 1.0) * float(SEGS)
 	var total := float(SEGS) * (SEG_SPAN + SEG_GAP)
-	# 外侧细轨：满槽轮廓 + 0/50/100% 三档刻度线
-	_canvas.draw_arc(center, RADIUS + WIDTH * 0.5 + 4.0,
+	# 外侧细轨：极轻透明基线 + 0/50/100% 三档刻度线
+	_canvas.draw_arc(center, RADIUS + WIDTH * 0.5 + 4.2,
 		start - dir * 0.05, start + dir * total + dir * 0.05,
-		56, Color(color, 0.22), 1.4, true)
+		56, Color(color, 0.16), 1.1, true)
 	for q in 3:
 		var a := start + dir * total * float(q) * 0.5
 		var u := Vector2(cos(a), sin(a))
-		_canvas.draw_line(center + u * (RADIUS + WIDTH * 0.5 + 7.0),
-			center + u * (RADIUS + WIDTH * 0.5 + (13.0 if q != 1 else 10.5)),
-			Color(color, 0.55), 1.8, true)
+		_canvas.draw_line(center + u * (RADIUS + WIDTH * 0.5 + 6.5),
+			center + u * (RADIUS + WIDTH * 0.5 + (12.0 if q != 1 else 9.5)),
+			Color(color, 0.36), 1.3, true)
 	for i in SEGS:
 		var a0 := start + dir * float(i) * (SEG_SPAN + SEG_GAP)
 		var a1 := a0 + dir * SEG_SPAN
@@ -298,19 +299,20 @@ func _meter_arc(center: Vector2, side: float, fill: float, color: Color) -> void
 		var hi := maxf(a0, a1)
 		var on := float(i) + 0.001 < lit
 		if on:
-			# 发光三层：宽半透明光晕 → 半透中圈 → 亮芯
-			_canvas.draw_arc(center, RADIUS, lo, hi, 6, Color(color, 0.16), WIDTH + 8.0, true)
-			_canvas.draw_arc(center, RADIUS, lo, hi, 6, Color(color, 0.45), WIDTH + 2.4, true)
-			_canvas.draw_arc(center, RADIUS, lo, hi, 6, color, WIDTH, true)
+			# 半透明发光玻璃层：柔和外光晕 → 半透主弧 → 细腻冷蓝内高光，不用高饱和实心色块
+			_canvas.draw_arc(center, RADIUS, lo, hi, 6, Color(color, 0.075), WIDTH + 10.0, true)
+			_canvas.draw_arc(center, RADIUS, lo, hi, 6, Color(color, 0.20), WIDTH + 3.2, true)
+			_canvas.draw_arc(center, RADIUS, lo, hi, 6, Color(color, 0.44), WIDTH, true)
+			_canvas.draw_arc(center, RADIUS, lo, hi, 6, Color(0.84, 0.94, 1.0, 0.54), 1.2, true)
 		else:
-			_canvas.draw_arc(center, RADIUS, lo, hi, 6, Color(TRACK, 0.42), WIDTH - 2.0, true)
-	# 末端发光端帽
+			_canvas.draw_arc(center, RADIUS, lo, hi, 6, ARC_TRACK, WIDTH - 1.8, true)
+	# 末端克制光点端帽
 	var end_a := start + dir * lit * (SEG_SPAN + SEG_GAP)
 	if lit > 0.05:
 		var cap := center + Vector2(cos(end_a), sin(end_a)) * RADIUS
-		_canvas.draw_circle(cap, WIDTH * 1.05, Color(color, 0.35))
-		_canvas.draw_circle(cap, WIDTH * 0.62, color)
-		_canvas.draw_circle(cap, WIDTH * 0.26, Color.WHITE)
+		_canvas.draw_circle(cap, WIDTH * 1.15, Color(color, 0.18))
+		_canvas.draw_circle(cap, WIDTH * 0.58, Color(color, 0.44))
+		_canvas.draw_circle(cap, WIDTH * 0.24, Color(0.86, 0.95, 1.0, 0.62))
 
 
 func _meter(track: Rect2, fraction: float, color: Color) -> void:

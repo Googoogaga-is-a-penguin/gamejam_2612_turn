@@ -482,21 +482,48 @@ static func _props(root: Node3D) -> void:
 	_mb(root, Vector3(25.2, 1.30, 0.16), Vector3(0.0, 0.65, 0.0), wall_mat)
 	_mb(root, Vector3(25.4, 0.06, 0.22), Vector3(0.0, 1.32, 0.0), steel, 0.0, false)
 
-	# 墙上监护仪（北墙每两床一台）
+	# 墙上监护仪（北墙每两床一台）：硬核英文数值生物电监护视窗
+	var mon_shader := preload("res://gfx/tech_monitor.gdshader")
 	for i in 4:
 		var x := -12.25 + 7.0 * float(i) + 1.75
-		_mb(root, Vector3(0.90, 0.60, 0.14), Vector3(x, 2.45, -HALF_Z + 0.16), dark, 0.0, false)
-		_mb(root, Vector3(0.72, 0.42, 0.02), Vector3(x, 2.45, -HALF_Z + 0.24),
-			Kit.emissive(Color(0.06, 0.42, 0.40), 1.05), 0.0, false)
-		_mb(root, Vector3(0.44, 0.02, 0.01), Vector3(x, 2.46, -HALF_Z + 0.26), green, 0.0, false)
+		_mb(root, Vector3(0.96, 0.64, 0.14), Vector3(x, 2.45, -HALF_Z + 0.16), dark, 0.0, false)
+		var qm := ShaderMaterial.new()
+		qm.shader = mon_shader
+		qm.set_shader_parameter("mode", 0)
+		qm.set_shader_parameter("draw_trace", 1.0)
+		qm.set_shader_parameter("primary", Color(0.18, 0.95, 0.78, 1.0))
+		qm.set_shader_parameter("seed", 4.1 + float(i) * 3.7)
+		Kit.quad(root, Vector2(0.84 * U, 0.52 * U), P(x, 2.45, -HALF_Z + 0.245), qm).cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		var ml := Label3D.new()
+		ml.text = "ICU-0%d // HR:%d  SpO2:9%d%%  0.25mV/d" % [i + 1, 68 + i * 7, 4 + i]
+		ml.font_size = 22
+		ml.pixel_size = 0.0014 * U
+		ml.horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT
+		ml.modulate = Color(0.42, 0.98, 0.85)
+		ml.position = P(x - 0.37, 2.66, -HALF_Z + 0.255)
+		root.add_child(ml)
 
 	# 护士站（西端）
 	var ns := Vector3(-16.6, 0.0, 0.0)
 	_mb(root, Vector3(0.90, 1.05, 3.0), ns + Vector3(0.0, 0.52, 0.0), teal)
 	_mb(root, Vector3(1.00, 0.06, 3.1), ns + Vector3(0.0, 1.07, 0.0), steel, 0.0, false)
 	_mb(root, Vector3(0.06, 0.50, 0.90), ns + Vector3(0.30, 1.35, -0.7), dark, 0.0, false)
-	_mb(root, Vector3(0.02, 0.34, 0.74), ns + Vector3(0.34, 1.35, -0.7),
-		Kit.emissive(Color(0.06, 0.40, 0.40), 1.0), 0.0, false)
+	var nm := ShaderMaterial.new()
+	nm.shader = mon_shader
+	nm.set_shader_parameter("mode", 0)
+	nm.set_shader_parameter("draw_trace", 1.0)
+	nm.set_shader_parameter("primary", Color(0.24, 0.92, 0.95, 1.0))
+	nm.set_shader_parameter("seed", 19.3)
+	Kit.quad(root, Vector2(0.80 * U, 0.40 * U), (ns + Vector3(0.345, 1.35, -0.7)) * U,
+		nm, Vector3(0.0, PI * 0.5, 0.0)).cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	var nl := Label3D.new()
+	nl.text = "WARD-CTL // CH:4  25mm/s"
+	nl.font_size = 20
+	nl.pixel_size = 0.0013 * U
+	nl.modulate = Color(0.48, 0.96, 1.0)
+	nl.position = (ns + Vector3(0.352, 1.50, -0.7)) * U
+	nl.rotation_degrees = Vector3(0.0, 90.0, 0.0)
+	root.add_child(nl)
 
 	# 地面血迹 / 拖痕
 	for spec in [[-8.0, 4.9, 1.6, 0.9, 0.6], [3.0, -4.9, 2.2, 1.1, 0.4], [10.5, 4.9, 1.2, 0.8, 0.9]]:

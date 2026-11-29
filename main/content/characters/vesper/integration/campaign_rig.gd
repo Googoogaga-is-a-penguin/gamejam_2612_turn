@@ -626,7 +626,7 @@ func replay_nodes() -> Array:
 func _build_blade_proxy(segments := 6) -> BladeProxy:
 	var groups: Array = []
 	for child in weapon_spin.get_children():
-		if child is not MeshInstance3D or child.name in [&"BladeGlow1", &"BladeAura"]:
+		if child is not MeshInstance3D or child.name in [&"BladeGlow1", &"BladeAura", &"RebelEmblemFront", &"RebelEmblemBack"]:
 			continue
 		var part := child as MeshInstance3D
 		var points := PackedVector3Array()
@@ -653,7 +653,7 @@ func _measure_blade(buckets := 30) -> Array:
 	var lo := INF
 	var hi := -INF
 	for child in weapon_spin.get_children():
-		if child is not MeshInstance3D or child.name in [&"BladeGlow1", &"BladeAura"]:
+		if child is not MeshInstance3D or child.name in [&"BladeGlow1", &"BladeAura", &"RebelEmblemFront", &"RebelEmblemBack"]:
 			continue
 		var part := child as MeshInstance3D
 		for surface in part.mesh.get_surface_count():

@@ -19,6 +19,8 @@ const PETAL_SHADER := preload("res://shaders/vesper_engine_petal.gdshader")
 const TRAIL_SHADER := preload("res://shaders/blade_trail.gdshader")
 const FLOOR_SHADER := preload("res://shaders/arena_floor.gdshader")
 const RING_SHADER := preload("res://shaders/ring_fx.gdshader")
+const DECAL_SHADER := preload("res://shaders/vesper_decal.gdshader")
+const REBEL_BIRD_TEX := preload("res://assets/rebel_bird.svg")
 
 ## Theme colours — white-leaning silver metallic + crisp sapphire/electric blue.
 const ENERGY_BLUE := Color(0.16, 0.48, 1.0)
@@ -515,6 +517,21 @@ static func ring_fx() -> ShaderMaterial:
 	m.shader = RING_SHADER
 	m.set_shader_parameter("color", Color(0.10, 0.34, 1.0))
 	m.set_shader_parameter("energy", 1.8)
+	_cache[k] = m
+	return m
+
+
+static func rebel_emblem() -> ShaderMaterial:
+	var k := "rebel_emblem"
+	var cached: Material = _cache.get(k)
+	if cached != null:
+		return cached
+	var m := ShaderMaterial.new()
+	m.shader = DECAL_SHADER
+	m.set_shader_parameter("decal_tex", REBEL_BIRD_TEX)
+	m.set_shader_parameter("metallic", 0.55)
+	m.set_shader_parameter("roughness", 0.28)
+	m.set_shader_parameter("emission_boost", 0.22)
 	_cache[k] = m
 	return m
 

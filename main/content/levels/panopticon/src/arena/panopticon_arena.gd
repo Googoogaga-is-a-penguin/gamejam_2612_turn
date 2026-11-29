@@ -131,7 +131,7 @@ func _sill(at: Vector3, width: float) -> void:
 
 func _shell() -> void:
 	_box("floor", Vector3(120, 0.52, 120), Vector3(0, -0.26, 0))
-	_box("floor", Vector3(10.2, 0.52, 14), Vector3(0, -0.26, 67.0))
+	_box("floor", Vector3(10.2, 0.52, 95.0), Vector3(0, -0.26, 107.5))
 	_airlock_access()
 	_box("frame", Vector3(121.0, 0.64, 121.0), Vector3(0, 27.42, 0), true)
 	for side in [-1.0, 1.0]:
@@ -146,11 +146,30 @@ func _shell() -> void:
 		_box("dark", Vector3(0.46, 0.53, 120), Vector3(x + inward * 0.48, 0.27, 0))
 		_box("metal", Vector3(0.12, 0.16, 120), Vector3(x + inward * 0.76, 0.57, 0))
 		_box("pale", Vector3(55, 27.1, 0.72), Vector3(side * 32.5, 13.55, 60.36), true)
-		_box("frame", Vector3(0.50, 8.0, 14.4), Vector3(side * 5.15, 4, 67.0), true)
-		_box("teal", Vector3(0.18, 7.70, 14.24), Vector3(side * 4.97, 3.93, 67.0))
-		for z in [60.7, 64.8, 69.05, 73.0]:
-			_box("frame", Vector3(0.64, 7.85, 0.64), Vector3(side * 4.91, 3.94, z), true)
-			_box("cyan", Vector3(0.11, 0.76, 0.091), Vector3(side * 4.57, 2.18, z))
+		var plmat := StandardMaterial3D.new()
+		plmat.albedo_texture = preload("res://assets/logos/aethel_global_stencil.svg")
+		plmat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		plmat.metallic = 0.60
+		plmat.roughness = 0.34
+		plmat.emission_enabled = true
+		plmat.emission = Color(0.18, 0.30, 0.36)
+		plmat.emission_energy_multiplier = 0.14
+		var plmat_dark := StandardMaterial3D.new()
+		plmat_dark.albedo_texture = preload("res://assets/logos/aethel_global_wordmark.svg")
+		plmat_dark.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		plmat_dark.metallic = 0.55
+		plmat_dark.roughness = 0.32
+		Kit.quad(root, Vector2(8.0, 3.2), Vector3(side * 22.0, 7.5, 59.95), plmat_dark, Vector3(0.0, PI, 0.0)).cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		for wall_z in [-22.5, 22.5]:
+			Kit.quad(root, Vector2(7.5, 3.0), Vector3(x + inward * 0.44, 7.2, wall_z),
+				plmat, Vector3(0.0, -side * PI * 0.5, 0.0)).cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		_box("frame", Vector3(0.50, 8.0, 95.0), Vector3(side * 5.15, 4, 107.5), true)
+		_box("teal", Vector3(0.18, 7.70, 95.0), Vector3(side * 4.97, 3.93, 107.5))
+		for i in 18:
+			var z := 60.7 + float(i) * 4.5
+			_box("frame", Vector3(0.64, 7.85, 0.64), Vector3(side * 4.91, 3.94, z), i < 4)
+			if i < 10:
+				_box("cyan", Vector3(0.11, 0.76, 0.091), Vector3(side * 4.57, 2.18, z))
 			_box("metal", Vector3(0.29, 0.40, 0.79), Vector3(side * 4.74, 0.24, z))
 	for z in [-47.0, -29.0, 29.0, 47.0]:
 		_box("frame", Vector3(120.0, 1.12, 1.78), Vector3(0, 26.48, z), true)
@@ -158,11 +177,15 @@ func _shell() -> void:
 		for x in [-48.0, -25.0, 25.0, 48.0]:
 			_box("frame", Vector3(0.69, 1.07, 1.54), Vector3(x, 25.62, z))
 			_fixture(Vector3(x, 24.95, z), 11.6)
-	_box("teal", Vector3(10.6, 0.64, 14.35), Vector3(0, 8.32, 67.15), true)
-	_box("dark", Vector3(10.6, 8.1, 0.60), Vector3(0, 4.05, 74.22), true)
+	_box("teal", Vector3(10.6, 0.64, 95.0), Vector3(0, 8.32, 107.5), true)
+	_box("dark", Vector3(10.6, 8.1, 0.60), Vector3(0, 4.05, 155.0), true)
 	_box("frame", Vector3(10.75, 19.10, 0.74), Vector3(0, 17.58, 60.36), true)
-	for z in [60.7, 64.8, 69.05, 73.0]:
-		_fixture(Vector3(0, 7.63, z), 6.24)
+	for i in 14:
+		var z := 60.7 + float(i) * 4.5
+		if i < 8:
+			_fixture(Vector3(0, 7.63, z), 6.24)
+		else:
+			_box("dark", Vector3(6.24, 0.32, 0.68), Vector3(0, 7.63, z))
 		_sill(Vector3(0, 0.015, z), 9.06)
 
 
@@ -288,10 +311,36 @@ func _experiment_console(lab: PhaseExperiment) -> Dictionary:
 	_box("dark", Vector3(3.95, 1.78, 0.39), display, true)
 	_box("metal", Vector3(3.78, 1.59, 0.083), display + Vector3(0, 0.01, 0.21))
 	_box("dark", Vector3(3.56, 1.40, 0.045), display + Vector3(0, 0, 0.263))
-	for i in 11:
-		_box("teal", Vector3(0.010, 1.06, 0.009), display + Vector3(-1.54 + i * 0.308, 0.024, 0.290))
-	for i in 7:
-		_box("teal", Vector3(3.08, 0.010, 0.009), display + Vector3(0, -0.50 + i * 0.179, 0.290))
+	var scope_bg := MeshInstance3D.new()
+	var bg_quad := QuadMesh.new()
+	bg_quad.size = Vector2(3.46, 1.32)
+	scope_bg.mesh = bg_quad
+	scope_bg.position = display + Vector3(0, 0.01, 0.289)
+	scope_bg.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	var scope_mat := ShaderMaterial.new()
+	scope_mat.shader = preload("res://gfx/tech_monitor.gdshader")
+	scope_mat.set_shader_parameter("mode", 1)
+	scope_mat.set_shader_parameter("draw_trace", 0.0)
+	scope_mat.set_shader_parameter("primary", Color(0.28, 0.92, 0.86, 1.0))
+	scope_mat.set_shader_parameter("seed", 11.4)
+	scope_bg.material_override = scope_mat
+	root.add_child(scope_bg)
+	var hdr := Label3D.new()
+	hdr.text = "EXT-SCOPE // CH-A PHASE LOCK   fs=240Hz   -3.0..+3.0 uV"
+	hdr.font_size = 24
+	hdr.pixel_size = 0.0028
+	hdr.horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT
+	hdr.modulate = Color(0.52, 0.96, 0.92)
+	hdr.position = display + Vector3(-1.58, 0.58, 0.296)
+	root.add_child(hdr)
+	var scale_lbl := Label3D.new()
+	scale_lbl.text = "X: 250ms/div   Y: 500uV/div   SN: 18.4dB   CAL: LOCKED"
+	scale_lbl.font_size = 20
+	scale_lbl.pixel_size = 0.0024
+	scale_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	scale_lbl.modulate = Color(0.45, 0.82, 0.86)
+	scale_lbl.position = display + Vector3(1.58, -0.58, 0.296)
+	root.add_child(scale_lbl)
 	var screen := MeshInstance3D.new()
 	screen.name = "ExternalScope"
 	screen.mesh = lab.scope_mesh
