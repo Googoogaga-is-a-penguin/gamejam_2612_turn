@@ -1,15 +1,16 @@
 shader_type spatial;
-// 三号船坞系留甲板 & 转盘 PBR 着色器：
-// 极坐标 + 正交机加工装甲板缝、微防滑压花法线、油污/灼痕、可控镜面反射变化。
+// 三号船坞战损工业系留甲板 PBR 着色器：
+// 粗糙不均的机加工钢板、深裂板缝、灼烧焦痕、油污积渍、锈斑剥漆与不规则划伤磨损。
 
-uniform vec3 base_color : source_color = vec3(0.135, 0.148, 0.165);
-uniform vec3 plate_alt : source_color = vec3(0.168, 0.180, 0.198);
-uniform vec3 oil_color : source_color = vec3(0.024, 0.028, 0.034);
-uniform float metallic_base : hint_range(0.0, 1.0) = 0.42;
-uniform float roughness_base : hint_range(0.05, 1.0) = 0.48;
-uniform float tile_size = 3.2;
+uniform vec3 base_color : source_color = vec3(0.13, 0.142, 0.158);
+uniform vec3 plate_alt : source_color = vec3(0.175, 0.184, 0.198);
+uniform vec3 oil_color : source_color = vec3(0.018, 0.020, 0.026);
+uniform vec3 rust_color : source_color = vec3(0.165, 0.078, 0.042);
+uniform float metallic_base : hint_range(0.0, 1.0) = 0.48;
+uniform float roughness_base : hint_range(0.05, 1.0) = 0.56;
+uniform float tile_size = 2.8;
 uniform float radial_mode : hint_range(0.0, 1.0) = 0.0;
-uniform float tread_strength : hint_range(0.0, 1.0) = 0.35;
+uniform float tread_strength : hint_range(0.0, 1.0) = 0.45;
 
 varying vec3 wp;
 
@@ -35,7 +36,7 @@ float fbm(vec2 p) {
 	float a = 0.5;
 	for (int i = 0; i < 4; i++) {
 		v += a * vnoise(p);
-		p = p * 2.04 + vec2(3.7, 9.1);
+		p = p * 2.07 + vec2(3.7, 9.1);
 		a *= 0.5;
 	}
 	return v;
@@ -45,19 +46,24 @@ float deck_height(vec2 xz) {
 	vec2 g = xz / tile_size;
 	vec2 f = fract(g);
 	vec2 d = min(f, 1.0 - f);
-	float seam_rect = smoothstep(0.0, 0.018, min(d.x, d.y));
+	float seam_rect = smoothstep(0.0, 0.026, min(d.x, d.y));
 	float r = length(xz);
 	float ang = atan(xz.y, xz.x);
-	float ring_f = fract(r / 4.5);
-	float sector_f = fract((ang + 3.14159265) / (6.2831853 / 16.0));
-	float seam_rad = smoothstep(0.0, 0.016, min(ring_f, 1.0 - ring_f))
-		* smoothstep(0.0, 0.012, min(sector_f, 1.0 - sector_f));
+	float ring_f = fract(r / 3.6);
+	float sector_f = fract((ang + 3.14159265) / (6.2831853 / 24.0));
+	float seam_rad = smoothstep(0.0, 0.022, min(ring_f, 1.0 - ring_f))
+		* smoothstep(0.0, 0.016, min(sector_f, 1.0 - sector_f));
 	float seam = mix(seam_rect, seam_rad, radial_mode);
 
-	// 菱形防滑压花
-	vec2 tr = abs(fract(xz * 3.6) - 0.5);
-	float tread = smoothstep(0.32, 0.45, tr.x + tr.y) * tread_strength;
-	return seam * (1.0 - tread * 0.25);
+	// 角落螺栓孔
+	vec2 corner = abs(abs(f - 0.5) - vec2(0.42, 0.42));
+	float bolt = smoothstep(0.014, 0.026, length(corner));
+
+	// 磨损斑驳的防滑压花
+	vec2 tr = abs(fract(xz * 4.2) - 0.5);
+	float tread = smoothstep(0.30, 0.44, tr.x + tr.y) * tread_strength;
+	float wear_mask = smoothstep(0.35, 0.72, fbm(xz * 0.42));
+	return seam * mix(0.76, 1.0, bolt) * (1.0 - tread * 0.28 * wear_mask);
 }
 
 void vertex() {
@@ -67,39 +73,44 @@ void vertex() {
 void fragment() {
 	vec2 xz = wp.xz;
 	float dist = length(wp - CAMERA_POSITION_WORLD);
-	float bump_fade = clamp(1.0 - dist / 24.0, 0.0, 1.0);
+	float bump_fade = clamp(1.0 - dist / 28.0, 0.0, 1.0);
 	bump_fade *= bump_fade;
 
 	vec2 tid = floor(xz / tile_size);
 	float t_var = hash21(tid);
 	float h0 = deck_height(xz);
 
-	float n_large = fbm(xz * 0.18);
-	float n_mid = fbm(xz * 0.95);
-	// 中心系留区周围的烧蚀与机油暗斑
-	float center_wear = exp(-dot(xz, xz) / 1400.0) * 0.35;
-	float oil = smoothstep(0.56, 0.84, n_large + center_wear * 0.45);
+	float n_large = fbm(xz * 0.14);
+	float n_mid = fbm(xz * 0.72);
+	float n_fine = fbm(xz * 3.1);
 
-	vec3 col = mix(base_color, plate_alt, t_var * 0.65);
-	col = mix(col, oil_color, oil * 0.62);
-	col *= mix(0.38, 1.0, h0);
+	// 重度机油污渍 + 锈蚀斑块 + 推进器/机械爪拖曳划痕
+	float center_scorch = exp(-dot(xz, xz) / 1100.0) * 0.52;
+	float oil = smoothstep(0.48, 0.80, n_large + center_scorch * 0.45);
+	float rust = smoothstep(0.62, 0.86, fbm(xz * 0.34 + vec2(11.4, -7.2))) * (1.0 - oil * 0.6);
+	float scuff = smoothstep(0.76, 0.94, vnoise(vec2(xz.x * 2.2 + xz.y * 0.6, xz.y * 9.5))) * 0.45;
 
-	// 视图空间法线扰动（板缝 + 防滑纹 + 磨损微起伏）
+	vec3 col = mix(base_color, plate_alt, t_var * 0.78);
+	col *= (0.84 + 0.32 * n_mid);
+	col = mix(col, rust_color, rust * 0.62);
+	col = mix(col, oil_color, oil * 0.75);
+	col = mix(col, vec3(0.42, 0.46, 0.52), scuff * 0.55);
+	col *= mix(0.30, 1.0, h0);
+
 	if (bump_fade > 0.01) {
 		float e = 0.018;
-		float hx = deck_height(xz + vec2(e, 0.0)) + fbm((xz + vec2(e, 0.0)) * 2.2) * 0.12;
-		float hz = deck_height(xz + vec2(0.0, e)) + fbm((xz + vec2(0.0, e)) * 2.2) * 0.12;
-		float hc = h0 + fbm(xz * 2.2) * 0.12;
+		float hx = deck_height(xz + vec2(e, 0.0)) + fbm((xz + vec2(e, 0.0)) * 2.6) * 0.22;
+		float hz = deck_height(xz + vec2(0.0, e)) + fbm((xz + vec2(0.0, e)) * 2.6) * 0.22;
+		float hc = h0 + n_fine * 0.22;
 		vec3 grad_w = vec3(hx - hc, 0.0, hz - hc) / e;
 		vec3 gv = (VIEW_MATRIX * vec4(grad_w * bump_fade, 0.0)).xyz;
 		gv -= NORMAL * dot(gv, NORMAL);
-		NORMAL = normalize(NORMAL - gv * 0.032);
+		NORMAL = normalize(NORMAL - gv * 0.048);
 	}
 
-	// 油膜区更光滑反射更强（配合 SSR），磨损区粗糙
-	float rough = roughness_base + (n_mid - 0.5) * 0.24 - oil * 0.24 + (1.0 - h0) * 0.32;
+	float rough = roughness_base + (n_mid - 0.5) * 0.34 + rust * 0.28 - oil * 0.34 - scuff * 0.28 + (1.0 - h0) * 0.36;
 	ALBEDO = col;
-	METALLIC = clamp(metallic_base * mix(0.4, 1.0, h0) + (1.0 - oil) * 0.10, 0.0, 1.0);
-	ROUGHNESS = clamp(rough, 0.14, 0.94);
-	AO = mix(0.45, 1.0, h0);
+	METALLIC = clamp(metallic_base * mix(0.3, 1.0, h0) * (1.0 - rust * 0.7) + scuff * 0.35, 0.0, 1.0);
+	ROUGHNESS = clamp(rough, 0.12, 0.96);
+	AO = mix(0.38, 1.0, h0);
 }

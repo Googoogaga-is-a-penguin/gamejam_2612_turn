@@ -80,11 +80,37 @@ func _clamp_enemy(_enemy) -> void:
 	pass
 
 
+func _setup_shadows() -> void:
+	var slots: Array = arena.get("wall_slots", [])
+	var lamps: Array = arena.get("lamps", [])
+	if slots.size() < 1:
+		return
+	shadow = WallShadow.new()
+	shadow.name = "BossShadow"
+	add_child(shadow)
+	shadow.setup(slots, {
+		"intensity": 0.96,
+		"softness": 0.28,
+		"screen_dist": 185.0 * U,
+		"mask_width": 1024,
+		"mask_hz": 1,
+	})
+	shadow.set_caster_scale(1.15)
+	shadow.set_lamps(lamps)
+	if player != null and player.rig != null:
+		shadow.add_caster(player.rig)
+	for e in enemies:
+		if is_instance_valid(e) and e.rig != null:
+			shadow.add_caster(e.rig)
+
+
 func step_cinematic(real_dt: float) -> bool:
 	_animate_drones(real_dt)
 	if _cg != null and _cg.running:
 		if _boss != null and is_instance_valid(_boss) and _boss.boss != null:
-			_boss.boss.sim_step(minf(real_dt, 0.04))
+			# 结局 CG 中仅在前 2.8s 播放 Boss 爆炸粒子，之后彻底冻结避免已死 Boss 发射激光
+			if _cg.mode == HangarCG.Mode.INTRO or (_cg.mode == HangarCG.Mode.FINALE and _cg.t < 2.85):
+				_boss.boss.sim_step(minf(real_dt, 0.04))
 		return _cg.step(real_dt)
 	return false
 

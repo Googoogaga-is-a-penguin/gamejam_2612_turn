@@ -328,8 +328,7 @@ func set_support(world_center: Vector3, len_hint: float) -> void:
 	foot_valid = true
 	planted = false
 	role = "support"
-	L_target = maxf(foot.distance_to(base) + 2.4, len_hint)
-	L_target = clampf(L_target, 7.0, 13.0)
+	L_target = clampf(foot.distance_to(base) + 0.72, 6.2, 10.6)
 	_start_transition(tip, foot, 0.85, 2.6)
 	plant_wait = 0.0
 	dyn_ready = false
@@ -593,8 +592,8 @@ func update(dt: float, ctx: Dictionary) -> void:
 		if foot_valid:
 			tgt_tip = foot
 		tgt_L = L_target
-		tgt_approach = (Vector3.DOWN * 0.85 + u_base * 0.35).normalized()
-		tgt_bow = u_base
+		tgt_approach = (Vector3.DOWN * 0.94 - u_base * 0.14).normalized()
+		tgt_bow = (u_base * 0.42 + Vector3.UP * 0.91).normalized()
 		tgt_wave = 0.12 * idle_scale
 	elif role == "attack":
 		var atk := _attack_plan(time, u_base)
@@ -955,7 +954,7 @@ func _idle_plan(c: Vector3, u: Vector3, lat: Vector3, time: float, scale: float)
 	var uu: Vector3 = (u * cos(lean) + lat * sin(lean)).normalized()
 	var radial: Vector3 = uu * cos(swing) + Vector3.UP * sin(swing)
 	var tip_p: Vector3 = base + radial * reach + lat * (0.26 * sin(t * 0.27 + ph["h4"])) * scale
-	tip_p.y = maxf(tip_p.y, 1.65)
+	tip_p.y = maxf(tip_p.y, 2.35)
 	var ang_vel := cos(t * w1 + ph["h1"])
 	var tangent: Vector3 = (uu * (-sin(swing)) + Vector3.UP * cos(swing)) * signf(ang_vel)
 	if tangent.length_squared() < 0.01:
@@ -963,7 +962,7 @@ func _idle_plan(c: Vector3, u: Vector3, lat: Vector3, time: float, scale: float)
 	var appr: Vector3 = (tangent * 0.85 + radial * 0.35 + lat * 0.12 * sin(t * 0.52 + ph["h2"])).normalized()
 	# Excess length is spent as a lateral S, not a vertical arch: the limb
 	# leaves the socket flowing down and outward.
-	var bow: Vector3 = (lat * 0.88 + Vector3.UP * 0.12).normalized()
+	var bow: Vector3 = (lat * 0.62 + Vector3.UP * 0.78).normalized()
 	var Ld := idle_len + 0.30 * sin(t * 0.31 + ph["h5"])
 	var wav := (0.60 + 0.20 * sin(t * 0.23 + ph["h6"])) * scale
 	return {"tip": tip_p, "L": Ld, "approach": appr, "bow": bow, "wave": wav}
@@ -1365,11 +1364,14 @@ func _project(arr: PackedVector3Array) -> PackedVector3Array:
 		var minr := R + rr + 0.02
 		if dl < minr and dl > 1e-5:
 			out[i] = cin + d / dl * minr
-	# floor (never the pinned tip - it already sits on the floor)
+	# floor clearance with smooth arch envelope so limbs never flatten into a 90-deg floor kink
 	for i in range(1, N - 1):
 		var r2 := radii_at_index(i)
-		if out[i].y < r2 + 0.075:
-			out[i].y = r2 + 0.075
+		var frac_i := float(i) / float(N - 1)
+		var arch_lift := 0.85 * sin(PI * frac_i) if role == "support" else (1.10 * sin(PI * frac_i) if role == "idle" else 0.08)
+		var min_y := r2 + 0.10 + arch_lift
+		if out[i].y < min_y:
+			out[i].y = min_y
 	# gentle smoothing of the projections
 	for pass_i in 2:
 		var tmp := out.duplicate()
@@ -1383,8 +1385,11 @@ func _project(arr: PackedVector3Array) -> PackedVector3Array:
 		var dl2 := d2.length()
 		if dl2 < R + rr2 + 0.02 and dl2 > 1e-5:
 			out[i] = cin + d2 / dl2 * (R + rr2 + 0.02)
-		if out[i].y < rr2 + 0.075:
-			out[i].y = rr2 + 0.075
+		var frac_i2 := float(i) / float(N - 1)
+		var arch_lift2 := 0.75 * sin(PI * frac_i2) if role == "support" else (0.95 * sin(PI * frac_i2) if role == "idle" else 0.08)
+		var min_y2 := rr2 + 0.10 + arch_lift2
+		if out[i].y < min_y2:
+			out[i].y = min_y2
 	return out
 
 
