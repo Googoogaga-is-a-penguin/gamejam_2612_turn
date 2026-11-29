@@ -28,7 +28,7 @@ const SOUND_SPEED := 343.0
 const ITD_MAX_SMP := 8.0
 
 const PRIO := {"step": 1, "hit": 2, "swing": 2, "arrow": 3, "clang": 3, "qi": 2, "laser": 3, "shuriken": 3,
-	"slam": 3, "death": 2, "player_death": 4, "parry": 3, "chime": 2, "ping": 3}
+	"slam": 3, "death": 2, "player_death": 4, "parry": 3, "chime": 2, "ping": 3, "gaze_alert": 4}
 
 
 class V:
@@ -137,7 +137,7 @@ var _prewarm_thread: Thread = null
 var _prewarm_result: Dictionary = {}
 var _prewarm_kinds: Array = ["step", "swing_light", "swing_heavy", "arrow_whistle",
 	"arrow_hit", "clang", "parry", "hit", "qi", "qi_loop", "shuriken_fly", "sentry_charge",
-	"laser", "slam", "death", "player_death", "chime", "ping"]
+	"laser", "slam", "death", "player_death", "chime", "ping", "gaze_alert"]
 
 
 func _start_prewarm() -> void:

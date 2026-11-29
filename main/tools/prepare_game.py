@@ -37,6 +37,7 @@ ENEMY_PACKAGES = {
     "wheel_encounter.gd": "mobs/wheel_sentry",
     "shard_encounter.gd": "mobs/shard_phantom",
     "enemy_phase_boss.gd": "bosses/phase_boss",
+    "leviathan_encounter.gd": "bosses/leviathan",
     "enemy_base.gd": "shared",
     "enemy_mob.gd": "mobs",
     "basic_enemy.gd": "mobs",

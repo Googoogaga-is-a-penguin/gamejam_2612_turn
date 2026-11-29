@@ -116,6 +116,10 @@ var plant_wait := 0.0
 
 # --- attack
 var attack_kind := 0
+var attack_serial := 0
+var stagger_t := 0.0
+var stagger_dur := 1.35
+var stagger_pose := PackedVector3Array()
 var attack_t := -1.0
 var attack_dur := 0.0
 var attack_start_tip := Vector3.ZERO
@@ -262,8 +266,38 @@ func setup(index: int, dir_body: Vector3, seed_value: float) -> void:
 
 # ======================================================================= state
 
+func set_stagger(dur := 1.35) -> void:
+	if not alive or role == "explode" or role == "dead":
+		return
+	role = "stagger"
+	stagger_t = dur
+	stagger_dur = maxf(dur, 0.1)
+	attack_t = -1.0
+	attack_kind = 0
+	attack_hit = false
+	attack_hit_fired = true
+	planted = false
+	foot_valid = false
+	trans_t = -1.0
+	dyn_ready = false
+	stagger_pose = pts.duplicate()
+
+
+func is_attack_strike_active() -> bool:
+	if not alive or role != "attack" or attack_t < 0.0:
+		return false
+	match attack_kind:
+		1:
+			return attack_t >= 0.62 and attack_t <= attack_rec_t
+		2:
+			return attack_t >= 1.20 and attack_t <= attack_rec_t
+		3:
+			return attack_t >= 1.75 and attack_t <= 5.35
+	return false
+
+
 func set_idle() -> void:
-	if role == "attack" or role == "retract":
+	if role == "attack" or role == "retract" or role == "stagger":
 		return
 	if role == "support" and planted:
 		prev_role = "support"
@@ -277,7 +311,7 @@ func set_idle() -> void:
 
 
 func set_support(world_center: Vector3, len_hint: float) -> void:
-	if role == "attack" or role == "retract" or not alive:
+	if role == "attack" or role == "retract" or role == "stagger" or not alive:
 		return
 	center = world_center
 	var u := base - world_center
@@ -340,8 +374,9 @@ func set_explode() -> void:
 
 
 func start_attack(kind: int, target: Vector3, world_center: Vector3) -> void:
-	if not alive or role == "attack" or role == "retract":
+	if not alive or role == "attack" or role == "retract" or role == "stagger":
 		return
+	attack_serial += 1
 	center = world_center
 	prev_role = role
 	role = "attack"
@@ -478,6 +513,31 @@ func update(dt: float, ctx: Dictionary) -> void:
 			root.visible = false
 			if boss_ref != null:
 				boss_ref.call("emit_cut_fx", idx, base, false, 0.0)
+		return
+
+	# ---------------------------------------------------------------- stagger
+	# Blocked by player guard: freeze in place with electric tremor so player can counter-attack.
+	if role == "stagger":
+		stagger_t -= dt
+		if stagger_pose.size() == N:
+			var tremor := 0.045 * clampf(stagger_t / stagger_dur, 0.2, 1.0)
+			for i in N:
+				var f := float(i) / float(N - 1)
+				var jitter := Vector3(sin(time * 52.0 + float(i) * 1.7), cos(time * 61.0 + float(i) * 2.3), sin(time * 47.0 - float(i) * 1.3)) * (tremor * f)
+				pts[i] = stagger_pose[i] + jitter
+			pts[0] = base
+			_snap_socket()
+			tip = pts[N - 1]
+		if ring_mat != null:
+			var flash := 0.5 + 0.5 * sin(time * 32.0)
+			ring_mat.emission = Color(0.28, 0.90, 1.0).lerp(BM_AMBER_D, flash)
+			ring_mat.emission_energy_multiplier = 4.6
+		if stagger_t <= 0.0:
+			role = "idle"
+			L_target = idle_len
+			dyn_ready = false
+			if boss_ref != null:
+				boss_ref.call("_on_attack_finished", idx, 1)
 		return
 
 	# ------------------------------------------------------------- role tick

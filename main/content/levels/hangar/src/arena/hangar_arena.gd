@@ -13,6 +13,11 @@ extends RefCounted
 ## 通关：本样段没有敌人，也不推进关卡状态；走到东南气闸即看完空间。
 
 const Kit := preload("res://src/arena/kit.gd")
+const Geo := preload("res://hangar/src/arena/hangar_geo.gd")
+const METAL_SHADER := preload("res://hangar/gfx/hangar_metal.gdshader")
+const DECK_SHADER := preload("res://hangar/gfx/hangar_deck.gdshader")
+const GLASS_SHADER := preload("res://hangar/gfx/hangar_glass.gdshader")
+const THRUSTER_SHADER := preload("res://hangar/gfx/hangar_thruster.gdshader")
 const U := 1.0 / 0.547
 const BALL := 1.2
 
@@ -110,7 +115,7 @@ static func build(origin := Vector3.ZERO) -> Dictionary:
 	_crane(root)
 	_lights(root)
 	_props(root)
-	_boss_placeholder(root)
+	var escape_craft := _escape_craft(root, cover, platforms)
 	if "--rings" in OS.get_cmdline_user_args():
 		_debug_rings(root)
 
@@ -131,7 +136,8 @@ static func build(origin := Vector3.ZERO) -> Dictionary:
 		"node": root,
 		"kind": "hangar",
 		"name_cn": "三号船坞",
-		"hint": "沿地面黄色走道绕到东南气闸。甲板上是 Boss 的位置占位。",
+		"hint": "一阶段格挡触手反击；二阶段移开视线避免直视核心；击败 Leviathan 并摧毁逃生飞行器。",
+		"escape_craft": escape_craft,
 		"floor_y": 0.0,
 		"bounds": bounds,
 		"walls": walls,
@@ -147,55 +153,102 @@ static func build(origin := Vector3.ZERO) -> Dictionary:
 
 
 # ================================================================== 材质
+static func _pbr_metal(col: Color, rough: float, metal: float, opts := {}) -> ShaderMaterial:
+	var m := ShaderMaterial.new()
+	m.shader = METAL_SHADER
+	m.set_shader_parameter("albedo_color", col)
+	m.set_shader_parameter("metallic_base", metal)
+	m.set_shader_parameter("roughness_base", rough)
+	m.set_shader_parameter("panel_scale", float(opts.get("panel", 0.55)))
+	m.set_shader_parameter("seam_depth", float(opts.get("seam", 0.42)))
+	m.set_shader_parameter("brush_strength", float(opts.get("brush", 0.28)))
+	m.set_shader_parameter("scratch_strength", float(opts.get("scratch", 0.24)))
+	m.set_shader_parameter("grime_strength", float(opts.get("grime", 0.22)))
+	m.set_shader_parameter("edge_wear", float(opts.get("wear", 0.34)))
+	m.set_shader_parameter("edge_color", opts.get("edge", col.lightened(0.42)))
+	m.set_shader_parameter("grime_color", opts.get("dirt", Color(0.032, 0.035, 0.042)))
+	m.set_shader_parameter("bump_strength", float(opts.get("bump", 0.36)))
+	return m
+
+
+static func _pbr_deck(base_c: Color, alt_c: Color, rough: float, metal: float,
+		tile: float, radial: float, tread: float) -> ShaderMaterial:
+	var m := ShaderMaterial.new()
+	m.shader = DECK_SHADER
+	m.set_shader_parameter("base_color", base_c)
+	m.set_shader_parameter("plate_alt", alt_c)
+	m.set_shader_parameter("oil_color", Color(0.022, 0.026, 0.032))
+	m.set_shader_parameter("metallic_base", metal)
+	m.set_shader_parameter("roughness_base", rough)
+	m.set_shader_parameter("tile_size", tile)
+	m.set_shader_parameter("radial_mode", radial)
+	m.set_shader_parameter("tread_strength", tread)
+	return m
+
+
+static func _pbr_glass(tint: Color, rim: Color, alpha := 0.26) -> ShaderMaterial:
+	var m := ShaderMaterial.new()
+	m.shader = GLASS_SHADER
+	m.set_shader_parameter("tint_color", tint)
+	m.set_shader_parameter("rim_color", rim)
+	m.set_shader_parameter("base_alpha", alpha)
+	return m
+
+
 static func _mats() -> void:
 	_M = {
-		"apron": Kit.std(Color(0.105, 0.112, 0.124), 0.70, 0.28,
-			{"noise": 2.4, "grime": 0.22, "bump": 0.20, "streak": 0.12,
-			"dirt": Color(0.020, 0.022, 0.026)}),
-		"deck": Kit.std(Color(0.155, 0.166, 0.180), 0.70, 0.30,
-			{"noise": 3.2, "grime": 0.26, "bump": 0.16, "streak": 0.16,
-			"dirt": Color(0.030, 0.032, 0.036)}),
-		"table": Kit.std(Color(0.196, 0.208, 0.222), 0.62, 0.34,
-			{"noise": 3.6, "grime": 0.18, "bump": 0.12}),
-		"wall": Kit.std(Color(0.135, 0.148, 0.164), 0.74, 0.14,
-			{"noise": 7.0, "grime": 0.16, "bump": 0.22, "streak": 0.34, "tint": 0.04,
-			"dirt": Color(0.026, 0.030, 0.036)}),
-		"wall_dark": Kit.std(Color(0.062, 0.070, 0.080), 0.62, 0.40),
-		"steel": Kit.std(Color(0.255, 0.272, 0.292), 0.48, 0.52),
-		"steel_hot": Kit.std(Color(0.330, 0.336, 0.324), 0.52, 0.46),
-		"rust": Kit.std(Color(0.145, 0.098, 0.070), 0.72, 0.35,
-			{"noise": 1.6, "grime": 0.85, "streak": 0.6}),
+		"apron": _pbr_deck(Color(0.095, 0.104, 0.118), Color(0.122, 0.132, 0.148), 0.56, 0.34, 3.8, 0.0, 0.28),
+		"deck": _pbr_deck(Color(0.140, 0.152, 0.168), Color(0.175, 0.188, 0.206), 0.46, 0.48, 3.4, 0.85, 0.38),
+		"table": _pbr_deck(Color(0.176, 0.190, 0.208), Color(0.218, 0.232, 0.252), 0.40, 0.58, 2.8, 1.0, 0.42),
+		"wall": _pbr_metal(Color(0.130, 0.144, 0.162), 0.58, 0.36,
+			{"panel": 0.28, "seam": 0.52, "grime": 0.26, "wear": 0.26, "bump": 0.42}),
+		"wall_dark": _pbr_metal(Color(0.055, 0.064, 0.075), 0.50, 0.58,
+			{"panel": 0.65, "seam": 0.35, "grime": 0.20, "wear": 0.38}),
+		"steel": _pbr_metal(Color(0.240, 0.260, 0.285), 0.34, 0.82,
+			{"panel": 0.85, "seam": 0.28, "brush": 0.42, "wear": 0.46}),
+		"steel_hot": _pbr_metal(Color(0.320, 0.332, 0.344), 0.30, 0.88,
+			{"panel": 0.90, "seam": 0.24, "brush": 0.48, "wear": 0.52}),
+		"rust": _pbr_metal(Color(0.150, 0.095, 0.068), 0.68, 0.42,
+			{"panel": 0.45, "seam": 0.35, "grime": 0.62, "wear": 0.25, "dirt": Color(0.06, 0.03, 0.018)}),
 		"rubber": Kit.std(Color(0.028, 0.028, 0.032), 0.90, 0.0),
-		"amber": Kit.emissive(Color(0.98, 0.62, 0.10), 1.1, 0.16),
-		"white_line": Kit.emissive(Color(0.72, 0.80, 0.86), 0.30, 0.35),
-		"red": Kit.emissive(Color(1.0, 0.12, 0.08), 1.5),
-		"green": Kit.emissive(Color(0.24, 1.0, 0.52), 1.6),
-		"cyan": Kit.emissive(Color(0.32, 0.86, 1.0), 1.9),
-		"lamp": Kit.emissive(Color(0.80, 0.90, 1.0), 3.0, 0.10),
-		"warm": Kit.emissive(Color(1.0, 0.78, 0.46), 2.2, 0.12),
-		"glass": Kit.glass(Color(0.30, 0.52, 0.64), 0.24),
-		"paint": Kit.std(Color(0.520, 0.380, 0.075), 0.72, 0.15,
-			{"noise": 4.0, "grime": 0.38, "bump": 0.18, "streak": 0.30}),
-		"cabinet_red": Kit.std(Color(0.400, 0.062, 0.050), 0.58, 0.22,
-			{"noise": 3.0, "grime": 0.26, "bump": 0.16, "streak": 0.30}),
+		"amber": Kit.emissive(Color(0.98, 0.62, 0.10), 1.3, 0.16),
+		"white_line": Kit.emissive(Color(0.72, 0.80, 0.86), 0.35, 0.35),
+		"red": Kit.emissive(Color(1.0, 0.12, 0.08), 1.8),
+		"green": Kit.emissive(Color(0.24, 1.0, 0.52), 1.8),
+		"cyan": Kit.emissive(Color(0.32, 0.86, 1.0), 2.1),
+		"lamp": Kit.emissive(Color(0.82, 0.92, 1.0), 3.2, 0.10),
+		"warm": Kit.emissive(Color(1.0, 0.78, 0.46), 2.4, 0.12),
+		"glass": _pbr_glass(Color(0.16, 0.40, 0.56), Color(0.55, 0.84, 0.98), 0.26),
+		"canopy": _pbr_glass(Color(0.06, 0.14, 0.24), Color(0.78, 0.66, 0.38), 0.42),
+		"paint": _pbr_metal(Color(0.520, 0.370, 0.070), 0.54, 0.28,
+			{"panel": 0.75, "seam": 0.30, "grime": 0.32, "wear": 0.36}),
+		"cabinet_red": _pbr_metal(Color(0.420, 0.065, 0.052), 0.42, 0.38,
+			{"panel": 1.1, "seam": 0.32, "grime": 0.20, "wear": 0.38}),
 		"hose": Kit.std(Color(0.055, 0.058, 0.062), 0.82, 0.05,
 			{"noise": 6.0, "grime": 0.20, "bump": 0.30}),
-		"tank": Kit.std(Color(0.610, 0.622, 0.634), 0.38, 0.72,
-			{"noise": 2.4, "grime": 0.07, "bump": 0.05, "streak": 0.20, "tint": 0.02,
-			"dirt": Color(0.060, 0.062, 0.064)}),
+		"tank": _pbr_metal(Color(0.580, 0.605, 0.630), 0.28, 0.84,
+			{"panel": 0.42, "seam": 0.36, "brush": 0.38, "grime": 0.12, "wear": 0.44}),
 		"paper": Kit.std(Color(0.760, 0.745, 0.700), 0.94, 0.0,
 			{"noise": 9.0, "grime": 0.10, "bump": 0.04, "streak": 0.05}),
-		"tank_band": Kit.std(Color(0.760, 0.770, 0.755), 0.60, 0.05),
-		"bay_back": Kit.std(Color(0.052, 0.058, 0.066), 0.80, 0.10,
-			{"noise": 5.0, "grime": 0.30, "bump": 0.20, "streak": 0.40}),
-		"door": Kit.std(Color(0.165, 0.176, 0.190), 0.70, 0.22,
-			{"noise": 3.4, "grime": 0.30, "bump": 0.22, "streak": 0.30}),
-		"shuttle": Kit.std(Color(0.290, 0.300, 0.310), 0.56, 0.34,
-			{"noise": 4.5, "grime": 0.24, "bump": 0.20, "streak": 0.22}),
-		"hull": Kit.std(Color(0.180, 0.192, 0.208), 0.66, 0.26,
-			{"noise": 5.5, "grime": 0.20, "bump": 0.26, "streak": 0.26}),
+		"tank_band": _pbr_metal(Color(0.760, 0.770, 0.755), 0.46, 0.18,
+			{"panel": 1.2, "seam": 0.18, "grime": 0.10}),
+		"bay_back": _pbr_metal(Color(0.048, 0.055, 0.064), 0.64, 0.26,
+			{"panel": 0.35, "seam": 0.45, "grime": 0.35}),
+		"door": _pbr_metal(Color(0.155, 0.168, 0.185), 0.50, 0.56,
+			{"panel": 0.24, "seam": 0.58, "grime": 0.28, "wear": 0.42}),
+		"shuttle": _pbr_metal(Color(0.310, 0.325, 0.345), 0.36, 0.64,
+			{"panel": 0.72, "seam": 0.44, "brush": 0.34, "grime": 0.18, "wear": 0.46}),
+		"hull": _pbr_metal(Color(0.168, 0.182, 0.200), 0.48, 0.52,
+			{"panel": 0.38, "seam": 0.48, "grime": 0.24, "wear": 0.38}),
+		"exec_hull": _pbr_metal(Color(0.055, 0.062, 0.078), 0.22, 0.88,
+			{"panel": 0.62, "seam": 0.38, "brush": 0.40, "grime": 0.06, "wear": 0.56,
+			"edge": Color(0.45, 0.52, 0.64)}),
+		"exec_white": _pbr_metal(Color(0.68, 0.71, 0.75), 0.26, 0.54,
+			{"panel": 0.68, "seam": 0.34, "brush": 0.26, "grime": 0.05, "wear": 0.36}),
+		"exec_gold": _pbr_metal(Color(0.76, 0.58, 0.24), 0.24, 0.94,
+			{"panel": 0.95, "seam": 0.22, "brush": 0.50, "grime": 0.04, "wear": 0.52,
+			"edge": Color(0.98, 0.86, 0.54)}),
 	}
-
 
 static func _environment(root: Node3D) -> void:
 	var env := Environment.new()
@@ -266,10 +319,10 @@ static func _floor(root: Node3D) -> void:
 
 static func _deck(root: Node3D) -> void:
 	# 系留甲板：r=25 的圆盘，比周围地面高 4 cm
-	Kit.cylinder(root, DECK_R * U, 0.02 * U, Vector3(0.0, 0.01 * U, 0.0), _M["deck"], Vector3.ZERO)
+	Geo.smooth_cylinder(root, DECK_R * U, DECK_R * U, 0.02 * U, 96, Vector3(0.0, 0.01 * U, 0.0), _M["deck"], Vector3.ZERO)
 	# 转盘：r=15 的圆盘，高 9 cm，外缘一道亮钢圈
 	Kit.annulus(root, 23.6 * U, DECK_R * U, 128, 0.081 * U, _M["wall_dark"])
-	Kit.cylinder(root, TABLE_R * U, 0.05 * U, Vector3(0.0, 0.025 * U, 0.0), _M["table"], Vector3.ZERO)
+	Geo.smooth_cylinder(root, TABLE_R * U, TABLE_R * U, 0.05 * U, 96, Vector3(0.0, 0.025 * U, 0.0), _M["table"], Vector3.ZERO)
 	Kit.annulus(root, (TABLE_R - 0.30) * U, TABLE_R * U, 96, 0.055 * U, _M["steel_hot"])
 
 	# 甲板板缝（裁在圆内）
@@ -501,95 +554,55 @@ static func _bay(root: Node3D, cover: Array, platforms: Array) -> void:
 		_b(root, Vector3(0.5, 0.45, BZ1 - BZ0 - 1.2), Vector3(gx, 8.2, (BZ0 + BZ1) * 0.5), _M["steel"])
 		_b(root, Vector3(0.9, 0.16, 1.4), Vector3(gx, 7.9, BZ0 + 3.2), _M["warm"])
 
-	# 穿梭机：圆截面机身 + 鼻锥 + 尾锥 + 座舱脊 + 后掠翼 + 发动机舱（沿 x 停放）
+	# 穿梭机：参数化超椭圆放样机身 + NACA 翼型后掠翼 + 拉瓦尔旋转发动机舱
 	var sh := Node3D.new()
 	sh.name = "Shuttle"
 	root.add_child(sh)
 	var hullm: Material = _M["shuttle"]
 	var dark: Material = _M["wall_dark"]
-
-	# 机身（圆截面，沿 X）
-	var fus := CylinderMesh.new()
-	fus.top_radius = 1.32 * U
-	fus.bottom_radius = 1.32 * U
-	fus.height = 10.0 * U
-	fus.radial_segments = 16
-	var fmi := MeshInstance3D.new()
-	fmi.mesh = fus
-	fmi.material_override = hullm
-	fmi.position = Vector3(-12.0, 3.05, 39.0) * U
-	fmi.rotation = Vector3(0.0, 0.0, PI * 0.5)
-	sh.add_child(fmi)
-
-	# 鼻锥 + 尾锥
-	var nose := Kit.cone(sh, 1.32 * U, 2.6 * U, Vector3(-5.7, 3.05, 39.0) * U, hullm)
-	nose.rotation = Vector3(0.0, 0.0, -PI * 0.5)
-	var tail_c := CylinderMesh.new()
-	tail_c.top_radius = 0.86 * U
-	tail_c.bottom_radius = 1.32 * U
-	tail_c.height = 2.2 * U
-	tail_c.radial_segments = 16
-	var tmi := MeshInstance3D.new()
-	tmi.mesh = tail_c
-	tmi.material_override = hullm
-	tmi.position = Vector3(-18.1, 3.05, 39.0) * U
-	tmi.rotation = Vector3(0.0, 0.0, -PI * 0.5)
-	sh.add_child(tmi)
-
-	# 座舱脊（半埋的圆柱）
-	var can := CylinderMesh.new()
-	can.top_radius = 0.78 * U
-	can.bottom_radius = 0.78 * U
-	can.height = 3.0 * U
-	can.radial_segments = 14
-	var cmi := MeshInstance3D.new()
-	cmi.mesh = can
-	cmi.material_override = _M["glass"]
-	cmi.position = Vector3(-9.2, 4.05, 39.0) * U
-	cmi.rotation = Vector3(0.0, 0.0, PI * 0.5)
-	sh.add_child(cmi)
-
-	# 机翼：内段 + 外段（后掠、渐缩），比单块平板像机翼
+	var sh_base := Vector3(-12.0, 3.05, 39.0) * U
+	var sh_sections: Array = [
+		[-7.4 * U, 0.18 * U, 0.18 * U, 0.05 * U, 2.0],
+		[-6.6 * U, 0.86 * U, 0.80 * U, 0.04 * U, 2.4],
+		[-5.0 * U, 1.32 * U, 1.18 * U, 0.0, 2.6],
+		[-1.5 * U, 1.40 * U, 1.26 * U, 0.0, 2.8],
+		[2.8 * U, 1.36 * U, 1.22 * U, 0.0, 2.6],
+		[5.2 * U, 1.12 * U, 0.96 * U, -0.06 * U, 2.3],
+		[6.8 * U, 0.58 * U, 0.48 * U, -0.14 * U, 2.0],
+		[7.9 * U, 0.08 * U, 0.08 * U, -0.18 * U, 2.0],
+	]
+	Geo.superellipse_loft(sh, sh_sections, 32, sh_base, hullm)
+	# 流线座舱罩（超椭圆玻璃放样）
+	var can_sec: Array = [
+		[0.4 * U, 0.10 * U, 0.08 * U, 0.92 * U, 2.0],
+		[1.4 * U, 0.72 * U, 0.52 * U, 1.06 * U, 2.4],
+		[3.6 * U, 0.78 * U, 0.56 * U, 1.04 * U, 2.4],
+		[5.1 * U, 0.56 * U, 0.34 * U, 0.84 * U, 2.2],
+		[5.8 * U, 0.12 * U, 0.08 * U, 0.64 * U, 2.0],
+	]
+	Geo.superellipse_loft(sh, can_sec, 24, sh_base, _M["glass"])
+	# 参数化 NACA 翼型后掠机翼 + 翼尖小翼 + 旋转曲面发动机舱
+	var nac_prof: Array = [
+		[0.36 * U, -1.55 * U], [0.46 * U, -1.30 * U], [0.56 * U, -0.60 * U],
+		[0.58 * U, 0.85 * U], [0.50 * U, 1.35 * U], [0.38 * U, 1.45 * U],
+	]
 	for side in [-1.0, 1.0]:
-		_b(sh, Vector3(5.4, 0.24, 2.4), Vector3(-12.2, 2.85, 39.0 + side * 1.95), hullm)
-		_b(sh, Vector3(2.8, 0.18, 1.6), Vector3(-13.2, 2.90, 39.0 + side * 3.18), hullm)
-		# 翼尖小翼
-		_b(sh, Vector3(1.2, 0.52, 0.12), Vector3(-14.3, 3.10, 39.0 + side * 3.62), hullm)
-		# 发动机舱 + 喷口
-		Kit.cylinder(sh, 0.52 * U, 2.6 * U, Vector3(-16.6, 2.35, 39.0 + side * 2.6) * U, hullm,
-			Vector3(0.0, 0.0, PI * 0.5))
-		Kit.cylinder(sh, 0.44 * U, 0.22 * U, Vector3(-17.9, 2.35, 39.0 + side * 2.6) * U, dark,
-			Vector3(0.0, 0.0, PI * 0.5))
-		# 机翼外侧黄色标记
-		_b(sh, Vector3(2.2, 0.05, 0.40), Vector3(-13.2, 3.01, 39.0 + side * 3.05), _M["paint"])
-
-	# 垂尾
-	_b(sh, Vector3(2.4, 2.6, 0.18), Vector3(-18.55, 4.45, 39.0), hullm, Vector3(0.0, 0.0, 0.16))
-	_b(sh, Vector3(1.1, 0.7, 0.24), Vector3(-19.0, 5.4, 39.0), _M["paint"])
-
-	# 腹部整流罩（打破“香肠”感）+ 深色鼻锥雷达罩
-	_b(sh, Vector3(8.2, 0.55, 1.9), Vector3(-13.0, 2.05, 39.0), _M["wall_dark"])
-	_b(sh, Vector3(0.9, 0.55, 1.1), Vector3(-4.6, 3.05, 39.0), _M["wall_dark"])
-	# 驾驶舱风挡
-	for side in [-1.0, 1.0]:
-		_b(sh, Vector3(1.5, 0.42, 0.05), Vector3(-7.3, 3.85, 39.0 + side * 0.62),
-			_M["glass"], Vector3(0.0, side * 0.55, 0.0))
-	# 发动机进气环
-	for side in [-1.0, 1.0]:
-		Kit.torus(sh, 0.52 * U, 0.05 * U, Vector3(-15.3, 2.35, 39.0 + side * 2.6) * U,
-			_M["steel"], 20)
-
-	# 机身环向板缝
+		Geo.airfoil_wing(sh, 5.2 * U, 1.8 * U, 3.85 * U, -1.65 * U, 0.11, 0.16 * U, side,
+			Vector3(-9.6, 2.82, 39.0 + side * 0.95) * U, hullm, 8, 16)
+		_b(sh, Vector3(1.3, 0.62, 0.10), Vector3(-13.8, 3.22, 39.0 + side * 4.75), hullm, Vector3(side * 0.18, 0.0, 0.0))
+		Geo.lathe(sh, nac_prof, 28, Vector3(-16.2, 2.38, 39.0 + side * 2.55) * U, hullm, Vector3(0.0, 0.0, PI * 0.5))
+		Geo.smooth_cylinder(sh, 0.42 * U, 0.34 * U, 0.28 * U, 24, Vector3(-17.8, 2.38, 39.0 + side * 2.55) * U, dark, Vector3(0.0, 0.0, PI * 0.5))
+		Kit.torus(sh, 0.52 * U, 0.05 * U, Vector3(-14.9, 2.38, 39.0 + side * 2.55) * U, _M["steel_hot"], 28)
+		_b(sh, Vector3(2.2, 0.05, 0.40), Vector3(-13.0, 3.08, 39.0 + side * 3.15), _M["paint"])
+	# 垂尾 + 腹部整流罩 + 起落架
+	_b(sh, Vector3(2.5, 2.7, 0.16), Vector3(-18.3, 4.45, 39.0), hullm, Vector3(0.0, 0.0, 0.20))
+	_b(sh, Vector3(1.1, 0.7, 0.22), Vector3(-18.8, 5.45, 39.0), _M["paint"])
+	_b(sh, Vector3(8.4, 0.50, 1.8), Vector3(-12.6, 2.02, 39.0), dark)
 	for px in [-16.0, -13.0, -10.0, -7.0]:
-		Kit.torus(sh, 1.33 * U, 0.035 * U, Vector3(px, 3.05, 39.0) * U, dark, 24)
-	# 侧舷窗带
-	for side in [-1.0, 1.0]:
-		_b(sh, Vector3(3.6, 0.30, 0.05), Vector3(-8.6, 3.65, 39.0 + side * 1.28), _M["glass"])
-
-	# 起落架：支柱 + 撬板
+		Kit.torus(sh, 1.36 * U, 0.032 * U, Vector3(px, 3.05, 39.0) * U, dark, 32)
 	for dz in [-1.35, 1.35]:
-		_b(sh, Vector3(0.16, 1.75, 0.16), Vector3(-15.5, 1.62, 39.0 + dz), _M["steel"])
-		_b(sh, Vector3(0.16, 1.75, 0.16), Vector3(-9.0, 1.62, 39.0 + dz), _M["steel"])
+		Geo.smooth_cylinder(sh, 0.09 * U, 0.09 * U, 1.75 * U, 16, Vector3(-15.5, 1.62, 39.0 + dz) * U, _M["steel_hot"])
+		Geo.smooth_cylinder(sh, 0.09 * U, 0.09 * U, 1.75 * U, 16, Vector3(-9.0, 1.62, 39.0 + dz) * U, _M["steel_hot"])
 		_b(sh, Vector3(7.0, 0.18, 0.30), Vector3(-12.2, 0.85, 39.0 + dz), _M["steel"])
 
 	# 检修台架（黄漆，不发光）
@@ -646,57 +659,40 @@ static func _utility(root: Node3D) -> void:
 	for k in 6:
 		_b(root, Vector3(U_OPEN1 - U_OPEN0 - 0.2, 0.08, 0.22), Vector3((U_OPEN0 + U_OPEN1) * 0.5, UH - 2.0 + float(k) * 0.34, -HZ + 0.28), _M["steel"])
 
-	# 灭火剂储罐组 + 围堰 + 阀组（不是燃料：紧邻作战甲板，用惰性灭火剂更合理）
+	# 灭火剂储罐组：旋转曲面椭圆封头压力容器 + 法兰加强环 + 圆弧泄压弯管
+	var tank_prof: Array = [
+		[2.14 * U, 0.0], [2.14 * U, 0.42 * U], [2.00 * U, 0.56 * U],
+		[2.00 * U, 2.40 * U], [2.06 * U, 2.46 * U], [2.06 * U, 2.62 * U], [2.00 * U, 2.68 * U],
+		[2.00 * U, 5.45 * U], [1.94 * U, 5.88 * U], [1.74 * U, 6.28 * U],
+		[1.40 * U, 6.62 * U], [0.92 * U, 6.86 * U], [0.36 * U, 6.98 * U],
+		[0.36 * U, 7.28 * U], [0.46 * U, 7.34 * U], [0.46 * U, 7.46 * U], [0.02 * U, 7.48 * U],
+	]
 	for tx in [-3.6, 0.8, 11.0, 15.6]:
-		# 裙座 + 罐体 + 半球顶
-		Kit.cylinder(root, 2.12 * U, 0.55 * U, Vector3(tx, 0.28, -39.5) * U, _M["rust"])
-		var body := CylinderMesh.new()
-		body.top_radius = 2.00 * U
-		body.bottom_radius = 2.00 * U
-		body.height = 5.40 * U
-		body.radial_segments = 48
-		body.rings = 1
-		var bmi := MeshInstance3D.new()
-		bmi.mesh = body
-		bmi.material_override = _M["tank"]
-		bmi.position = Vector3(tx, 3.25, -39.5) * U
-		root.add_child(bmi)
-		var dome := SphereMesh.new()
-		dome.radius = 2.00 * U
-		dome.height = 2.00 * U
-		dome.radial_segments = 24
-		dome.rings = 12
-		var dm := MeshInstance3D.new()
-		dm.mesh = dome
-		dm.material_override = _M["tank"]
-		dm.position = Vector3(tx, 5.95, -39.5) * U
-		root.add_child(dm)
-		# 白色标识带 + 铭牌
-		Kit.cylinder(root, 2.03 * U, 0.38 * U, Vector3(tx, 4.35, -39.5) * U, _M["tank_band"])
+		Geo.lathe(root, tank_prof, 48, Vector3(tx, 0.0, -39.5) * U, _M["tank"])
+		Geo.smooth_cylinder(root, 2.04 * U, 2.04 * U, 0.38 * U, 48, Vector3(tx, 4.35, -39.5) * U, _M["tank_band"])
 		for k in 3:
 			var off := float(k - 1) * 0.42
 			var dz3 := sqrt(maxf(0.0, 4.0 - off * off))
 			_b(root, Vector3(0.40, 0.34, 0.03),
 				Vector3(tx + off, 4.35, -39.5 + dz3 + 0.02), _M["wall_dark"],
 				Vector3(0.0, -asin(off / 2.0), 0.0))
-		# 顶部接口
-		Kit.cylinder(root, 0.26 * U, 0.75 * U, Vector3(tx, 7.30, -39.5) * U, _M["steel"])
-		# 泄压管：从顶部沿罐体侧面向下接到阀组
-		_b(root, Vector3(0.14, 1.6, 0.14), Vector3(tx + 1.55, 6.55, -38.0), _M["steel"])
-		_b(root, Vector3(0.14, 0.14, 1.6), Vector3(tx + 1.55, 5.75, -38.6), _M["steel"])
-		# 罐侧直梯（朝大厅一侧）
+		# 泄压管 + 平滑圆弧弯头
+		Geo.smooth_cylinder(root, 0.08 * U, 0.08 * U, 1.45 * U, 16, Vector3(tx + 1.55, 6.55, -38.0) * U, _M["steel_hot"])
+		Geo.pipe_elbow(root, 0.35 * U, 0.08 * U, PI * 0.5, 10, 14, Vector3(tx + 1.55, 5.82, -38.35) * U, _M["steel_hot"], Vector3(0.0, PI * 0.5, PI))
+		Geo.smooth_cylinder(root, 0.08 * U, 0.08 * U, 1.35 * U, 16, Vector3(tx + 1.55, 5.47, -38.95) * U, _M["steel_hot"], Vector3(PI * 0.5, 0.0, 0.0))
+		# 罐侧直梯
 		for dx in [-0.34, 0.34]:
-			_b(root, Vector3(0.07, 5.40, 0.07), Vector3(tx + dx, 3.25, -37.62), _M["steel"])
+			Geo.smooth_cylinder(root, 0.038 * U, 0.038 * U, 5.40 * U, 12, Vector3(tx + dx, 3.25, -37.60) * U, _M["steel"])
 		for k in 13:
-			_b(root, Vector3(0.74, 0.05, 0.05), Vector3(tx, 0.70 + float(k) * 0.40, -37.62), _M["steel"])
-		# 阀组：落在围堰外侧的走道上（不在堰体里），跨过堰顶接进罐体
+			Geo.smooth_cylinder(root, 0.026 * U, 0.026 * U, 0.74 * U, 10, Vector3(tx, 0.70 + float(k) * 0.40, -37.60) * U, _M["steel"], Vector3(0.0, 0.0, PI * 0.5))
+		# 阀组
 		_b(root, Vector3(0.36, 0.07, 0.36), Vector3(tx, 0.035, -36.55), _M["steel"])
-		Kit.cylinder(root, 0.10 * U, 1.45 * U, Vector3(tx, 0.755, -36.55) * U, _M["steel_hot"])
+		Geo.smooth_cylinder(root, 0.10 * U, 0.10 * U, 1.45 * U, 20, Vector3(tx, 0.755, -36.55) * U, _M["steel_hot"])
 		_b(root, Vector3(0.30, 0.30, 0.30), Vector3(tx, 1.30, -36.55), _M["steel_hot"])
-		Kit.torus(root, 0.20 * U, 0.035 * U, Vector3(tx, 1.50, -36.55) * U, _M["paint"], 20)
-		Kit.cylinder(root, 0.05 * U, 0.18 * U, Vector3(tx, 1.50, -36.55) * U, _M["steel"])
-		_b(root, Vector3(0.10, 0.10, 1.00), Vector3(tx, 1.28, -37.05), _M["steel"])
-		_b(root, Vector3(0.10, 0.30, 0.10), Vector3(tx, 1.13, -37.55), _M["steel"])
+		Kit.torus(root, 0.20 * U, 0.035 * U, Vector3(tx, 1.50, -36.55) * U, _M["paint"], 28)
+		Geo.smooth_cylinder(root, 0.05 * U, 0.05 * U, 0.18 * U, 16, Vector3(tx, 1.50, -36.55) * U, _M["steel"])
+		Geo.smooth_cylinder(root, 0.055 * U, 0.055 * U, 1.00 * U, 16, Vector3(tx, 1.28, -37.05) * U, _M["steel"], Vector3(PI * 0.5, 0.0, 0.0))
+		Geo.smooth_cylinder(root, 0.055 * U, 0.055 * U, 0.30 * U, 16, Vector3(tx, 1.13, -37.55) * U, _M["steel"])
 	# 罐壁上的几张便条（贴着圆柱面，暂时不写字）
 	_tank_papers(root, -3.6, -39.5, 2.0)
 
@@ -1151,12 +1147,16 @@ static func _props(root: Node3D) -> void:
 			_b(root, Vector3(0.06, 0.4, 1.3), Vector3(-33.66, 0.35 + float(k) * 0.42, dz), _M["wall_dark"])
 		_b(root, Vector3(0.10, 0.10, 1.4), Vector3(-33.6, 1.62, dz), _M["steel"])
 
-	# 气瓶架（西墙北段）
+	# 气瓶架（西墙北段）：旋转曲面高压气瓶（圆肩 + 阀颈）
+	var bottle_prof: Array = [
+		[0.22 * U, 0.0], [0.22 * U, 1.12 * U], [0.19 * U, 1.24 * U],
+		[0.12 * U, 1.34 * U], [0.055 * U, 1.38 * U], [0.055 * U, 1.50 * U], [0.01 * U, 1.52 * U],
+	]
 	for k in 3:
 		for j in 2:
-			Kit.cylinder(root, 0.22 * U, 1.45 * U,
-				Vector3(-34.5 + float(j) * 0.55, 0.72, 19.0 + float(k) * 0.55) * U,
-				_M["red"] if (k + j) % 2 == 0 else _M["steel"])
+			Geo.lathe(root, bottle_prof, 24,
+				Vector3(-34.5 + float(j) * 0.55, 0.0, 19.0 + float(k) * 0.55) * U,
+				_M["cabinet_red"] if (k + j) % 2 == 0 else _M["steel_hot"])
 	_b(root, Vector3(1.4, 0.12, 2.0), Vector3(-34.2, 1.5, 19.55), _M["steel"])
 
 	# 电缆盘
@@ -1191,55 +1191,146 @@ static func _props(root: Node3D) -> void:
 	_hose_reel(root, 21.0, 1.62, -33.45)
 
 
-# ================================================================== Boss 占位
-static func _boss_placeholder(root: Node3D) -> void:
-	var g := Node3D.new()
-	g.name = "BossPlaceholder"
-	root.add_child(g)
-	# 球体：r=2，体心 y=6
-	var sph := SphereMesh.new()
-	sph.radius = 2.0 * U
-	sph.height = 4.0 * U
-	sph.radial_segments = 32
-	sph.rings = 16
-	var body := MeshInstance3D.new()
-	body.mesh = sph
-	body.material_override = _M["hull"]
-	body.position = Vector3(0.0, 6.0, 0.0) * U
-	g.add_child(body)
-	# 前部红色镜头
-	var eye := SphereMesh.new()
-	eye.radius = 0.42 * U
-	eye.height = 0.84 * U
-	var eye_mi := MeshInstance3D.new()
-	eye_mi.mesh = eye
-	eye_mi.material_override = _M["red"]
-	eye_mi.position = Vector3(0.0, 5.8, -2.0) * U
-	g.add_child(eye_mi)
-	# 8 条支撑腿：体 → 膝 → 落地
-	for i in 8:
-		var a := TAU * float(i) / 8.0 + 0.15
-		var d := Vector3(cos(a), 0.0, sin(a))
-		var hip := d * 1.7 + Vector3(0.0, 5.3, 0.0)
-		var knee := d * 6.4 + Vector3(0.0, 4.3, 0.0)
-		var foot := d * 9.6 + Vector3(0.0, 0.25, 0.0)
-		_tube(g, hip, knee, 0.20, _M["steel_hot"])
-		_tube(g, knee, foot, 0.16, _M["steel_hot"])
-		for jp in [hip, knee]:
-			var jm := SphereMesh.new()
-			jm.radius = 0.30 * U
-			jm.height = 0.60 * U
-			var jmi := MeshInstance3D.new()
-			jmi.mesh = jm
-			jmi.material_override = _M["steel"]
-			jmi.position = jp * U
-			g.add_child(jmi)
-		Kit.cylinder(g, 0.55 * U, 0.12 * U, foot * U, _M["steel"])
-	# 包络参考：待机 15 m 与扫掠 21.4 m
-	_dash_ring(g, 15.0, 0.12, 1.8, 1.5, 0.04, _M["amber"])
-	_dash_ring(g, 21.4, 0.12, 1.8, 1.5, 0.04, _M["red"])
-	_label(g, "BOSS 占位 · 体心 y=6 · 腿 9.6 m", Vector3(0.0, 0.06, 11.0), 1.0,
-		Color(0.72, 0.46, 0.42), -90.0)
+# ================================================================== 企业高层逃生飞行器
+## 《gamejam故事剧情设定》飞船-船坞：停泊在东侧发射导轨上的企业高层专用逃生艇（Aethel Executive Escape Craft）。
+## 全参数化曲面建模：超椭圆流线黑金船体 + 装甲全景座舱 + NACA 后掠安定翼 + 双矢量拉瓦尔等离子推进器 + 液压起落架 + 登艇发射台。
+static func _escape_craft(root: Node3D, cover: Array, platforms: Array) -> Dictionary:
+	var pad_x := 27.6
+	var pad_z := 0.0
+	var pad_y := 0.24
+
+	# 1. 静态发射台基座 + 锁紧导轨 + 警示灯柱（高面数倒角结构）
+	var cradle := Node3D.new()
+	cradle.name = "EscapeLaunchCradle"
+	root.add_child(cradle)
+	_b(cradle, Vector3(13.6, 0.24, 9.2), Vector3(pad_x, 0.12, pad_z), _M["wall_dark"])
+	_b(cradle, Vector3(12.6, 0.08, 8.2), Vector3(pad_x, 0.28, pad_z), _M["steel"])
+	# 发射台四角液压系留夹爪 + 琥珀色就绪信标
+	for sx in [-4.8, 4.8]:
+		for sz in [-3.4, 3.4]:
+			_b(cradle, Vector3(0.85, 0.72, 0.85), Vector3(pad_x + sx, 0.64, pad_z + sz), _M["hull"])
+			_b(cradle, Vector3(0.28, 1.35, 0.28), Vector3(pad_x + sx * 0.92, 1.45, pad_z + sz * 0.88),
+				_M["steel_hot"], Vector3(signf(sz) * 0.28, 0.0, -signf(sx) * 0.22))
+			Geo.smooth_cylinder(cradle, 0.12 * U, 0.16 * U, 0.24 * U, 18,
+				Vector3(pad_x + sx, 1.12, pad_z + sz) * U, _M["amber"])
+	_label(cradle, "EXEC EVAC PAD 01 // AETHEL BOARD", Vector3(pad_x - 6.9, 0.34, pad_z), 0.75,
+		Color(0.95, 0.76, 0.34), -90.0, Vector3(0.0, 90.0, 0.0))
+
+	# 2. 可动逃生飞行器本体（击破 Leviathan 后点火挣扎并引爆）
+	var craft := Node3D.new()
+	craft.name = "ExecutiveEscapeRig"
+	var base_pos := Vector3(pad_x, pad_y, pad_z) * U
+	craft.position = base_pos
+	root.add_child(craft)
+
+	var obsidian: Material = _M["exec_hull"]
+	var pearl: Material = _M["exec_white"]
+	var gold: Material = _M["exec_gold"]
+	var steel: Material = _M["steel_hot"]
+	var canopy: Material = _M["canopy"]
+
+	# 主船体：超椭圆放样流线机身（沿 +X 朝向东侧舰载机大门，36 径向分段）
+	var hull_y := 2.35 * U
+	var body_secs: Array = [
+		[-5.6 * U, 0.95 * U, 0.62 * U, hull_y + 0.10 * U, 2.4],
+		[-4.6 * U, 1.85 * U, 1.12 * U, hull_y + 0.06 * U, 2.8],
+		[-2.4 * U, 2.35 * U, 1.38 * U, hull_y, 3.0],
+		[0.4 * U, 2.42 * U, 1.42 * U, hull_y, 3.0],
+		[2.8 * U, 2.05 * U, 1.24 * U, hull_y - 0.06 * U, 2.6],
+		[4.8 * U, 1.32 * U, 0.84 * U, hull_y - 0.18 * U, 2.3],
+		[6.1 * U, 0.56 * U, 0.36 * U, hull_y - 0.28 * U, 2.0],
+		[6.8 * U, 0.08 * U, 0.06 * U, hull_y - 0.32 * U, 2.0],
+	]
+	Geo.superellipse_loft(craft, body_secs, 36, Vector3.ZERO, obsidian)
+
+	# 白色陶瓷隔热背脊装甲（略高于主船体）
+	var spine_secs: Array = [
+		[-4.4 * U, 0.72 * U, 0.32 * U, hull_y + 1.05 * U, 2.6],
+		[-1.8 * U, 1.28 * U, 0.44 * U, hull_y + 1.26 * U, 2.8],
+		[1.2 * U, 1.18 * U, 0.40 * U, hull_y + 1.22 * U, 2.6],
+		[2.8 * U, 0.76 * U, 0.22 * U, hull_y + 0.96 * U, 2.2],
+	]
+	Geo.superellipse_loft(craft, spine_secs, 28, Vector3.ZERO, pearl)
+
+	# 全景黑金装甲座舱盖
+	var can_secs: Array = [
+		[1.5 * U, 0.15 * U, 0.10 * U, hull_y + 1.10 * U, 2.2],
+		[2.4 * U, 1.18 * U, 0.62 * U, hull_y + 0.92 * U, 2.5],
+		[4.1 * U, 1.06 * U, 0.54 * U, hull_y + 0.64 * U, 2.4],
+		[5.4 * U, 0.52 * U, 0.22 * U, hull_y + 0.24 * U, 2.2],
+	]
+	Geo.superellipse_loft(craft, can_secs, 28, Vector3.ZERO, canopy)
+
+	# 船体金色腰线装饰环与企业舷号
+	for gx in [-3.4, -0.8, 1.8]:
+		var rx := 2.36 if gx < 1.0 else 2.12
+		Kit.torus(craft, rx * U, 0.048 * U, Vector3(gx * U, hull_y, 0.0), gold, 36).rotation = Vector3(0.0, 0.0, PI * 0.5)
+
+	# 双侧 NACA 翼型后掠短翼 + 翼尖金色端板 + 矢量拉瓦尔等离子推进器
+	var nozzle_prof: Array = [
+		[0.64 * U, -1.35 * U], [0.56 * U, -0.95 * U], [0.44 * U, -0.50 * U],
+		[0.58 * U, 0.10 * U], [0.74 * U, 0.95 * U], [0.78 * U, 1.35 * U],
+	]
+	var plume_prof: Array = [
+		[0.54 * U, 0.0], [0.46 * U, 0.65 * U], [0.34 * U, 1.55 * U], [0.16 * U, 2.55 * U], [0.02 * U, 3.10 * U],
+	]
+	var thruster_mats: Array = []
+	for side in [-1.0, 1.0]:
+		Geo.airfoil_wing(craft, 5.4 * U, 1.9 * U, 3.35 * U, -1.85 * U, 0.12, -0.22 * U, side,
+			Vector3(0.8 * U, hull_y - 0.15 * U, side * 1.95 * U), obsidian, 8, 16)
+		# 翼尖金色竖向端板
+		Geo.chamfer_box(craft, Vector3(2.0, 1.25, 0.14) * U,
+			Vector3(-1.85, 2.32, side * 5.28) * U, gold, 0.04 * U, Vector3(side * 0.14, 0.0, 0.0))
+		# 双拉瓦尔主推进喷管（尾部）
+		var npos := Vector3(-5.85, 2.35, side * 1.35) * U
+		Geo.lathe(craft, nozzle_prof, 32, npos, steel, Vector3(0.0, 0.0, PI * 0.5))
+		Kit.torus(craft, 0.72 * U, 0.06 * U, Vector3(-5.05, 2.35, side * 1.35) * U, gold, 28).rotation = Vector3(0.0, 0.0, PI * 0.5)
+		# 动态等离子尾焰（可随 throttle 暴燃）
+		var tmat := ShaderMaterial.new()
+		tmat.shader = THRUSTER_SHADER
+		tmat.set_shader_parameter("throttle", 0.35)
+		thruster_mats.append(tmat)
+		var plume := Geo.lathe(craft, plume_prof, 24, Vector3(-6.75, 2.35, side * 1.35) * U,
+			tmat, Vector3(0.0, 0.0, PI * 0.5))
+		plume.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+
+	# 背部双倾垂尾 + 通讯天线阵列
+	for side in [-1.0, 1.0]:
+		Geo.chamfer_box(craft, Vector3(2.8, 1.95, 0.16) * U,
+			Vector3(-3.8, 4.15, side * 1.15) * U, obsidian, 0.04 * U, Vector3(side * 0.28, 0.0, 0.18))
+		Geo.chamfer_box(craft, Vector3(1.1, 0.24, 0.18) * U,
+			Vector3(-4.1, 4.95, side * 1.38) * U, gold, 0.03 * U, Vector3(side * 0.28, 0.0, 0.18))
+
+	# 三点式液压起落架 + 登艇舷梯
+	for gp in [Vector3(3.4, 0.0, 0.0), Vector3(-2.6, 0.0, -1.85), Vector3(-2.6, 0.0, 1.85)]:
+		Geo.smooth_cylinder(craft, 0.13 * U, 0.10 * U, 1.65 * U, 18,
+			(gp + Vector3(0.0, 0.85, 0.0)) * U, steel)
+		Geo.chamfer_box(craft, Vector3(0.95, 0.18, 0.72) * U,
+			(gp + Vector3(0.0, 0.10, 0.0)) * U, _M["wall_dark"], 0.04 * U)
+	# 展开的登艇斜坡（高层刚刚登船）
+	Geo.chamfer_box(craft, Vector3(1.6, 0.12, 2.6) * U,
+		Vector3(0.2, 0.78, -2.85) * U, pearl, 0.03 * U, Vector3(0.48, 0.0, 0.0))
+
+	# 引擎青蓝辉光点光源 + 航行警示灯
+	var tlight := OmniLight3D.new()
+	tlight.position = Vector3(-7.4, 2.35, 0.0) * U
+	tlight.light_color = Color(0.26, 0.74, 1.0)
+	tlight.light_energy = 5.5
+	tlight.omni_range = 16.0 * U
+	tlight.shadow_enabled = false
+	craft.add_child(tlight)
+
+	# 碰撞登记（位于东侧发射台，不挡中央 Boss 转盘）
+	for ox in [-3.6, 0.0, 3.6]:
+		_cov(cover, Vector3(pad_x + ox, 0.0, pad_z), 2.5, 4.8)
+	platforms.append({"c": Vector3(pad_x, 0.0, pad_z) * U, "hx": 6.6 * U, "hz": 4.4 * U, "h": pad_y * U})
+
+	return {
+		"node": craft,
+		"base_pos": base_pos,
+		"thruster_mats": thruster_mats,
+		"thruster_light": tlight,
+	}
 
 
 static func _debug_rings(root: Node3D) -> void:
@@ -1413,7 +1504,11 @@ static func _cov_y(cover: Array, c: Vector3, phys_r: float, h: float) -> void:
 # ================================================================== 小工具
 static func _b(parent: Node3D, size: Vector3, pos: Vector3, mat: Material,
 		rot := Vector3.ZERO) -> MeshInstance3D:
-	return Kit.box(parent, size * U, pos * U, mat, rot)
+	var s := size * U
+	var mdim := minf(s.x, minf(s.y, s.z))
+	if mdim >= 0.18:
+		return Geo.chamfer_box(parent, s, pos * U, mat, minf(mdim * 0.12, 0.14), rot)
+	return Kit.box(parent, s, pos * U, mat, rot)
 
 
 static func _tube(parent: Node3D, a: Vector3, b: Vector3, radius: float, mat: Material) -> void:

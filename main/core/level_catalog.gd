@@ -11,7 +11,7 @@ const LEVELS := [
 	["霓虹街区", "沿街边小巷绕到掩体后方，肃清街区。", "city", "", [], "neon_district"],
 	["病房 · 夜班", "穿过病床区、中央隔墙和镜面走廊。", "ward", "", [], "night_ward", "room_shared"],
 	["坠击中庭 · 高低差", "下层有一名刀客。可在右侧楼梯利用高低差交战。", "galleria", "", ["--galleria-height-test"], "galleria_height_test"],
-	["三号船坞", "空间样段：沿地面黄色走道绕到东南气闸。甲板中央是 Boss 占位。", "hangar", "", [], "hangar", "room_shared"],
+	["三号船坞", "一阶段格挡触手后反击斩断；二阶段移开视线，直视核心 0.5 秒触发致死激光。击败 Leviathan 并摧毁逃生飞行器。", "hangar", "", [], "hangar", "room_shared"],
 ]
 
 static func level_count() -> int:

@@ -51,6 +51,7 @@ var manual := false
 var paused := false
 var auto_roles := true
 var auto_laser := true
+var external_laser_control := false
 var time_scale := 1.0
 var motion_mode := "free"
 var _circle_r := 1.2
@@ -335,7 +336,7 @@ func spawn_burst(pos: Vector3, radius: float, life: float) -> void:
 	slot["rad"] = radius
 	slot["seed"] = _fx_rng.randf() * TAU
 	slot["ts"] = 2.40 + _fx_rng.randf() * 1.30
-	slot["mi"].global_position = pos
+	slot["mi"].position = pos
 	slot["mi"].scale = Vector3.ONE * (radius * 2.42 * 0.62)
 	slot["mi"].visible = true
 	var mat: ShaderMaterial = slot["mat"]
@@ -400,7 +401,7 @@ func emit_cut_fx(i: int, pos: Vector3, on: bool, fade: float) -> void:
 	if i < 0 or i >= _cut_fx.size():
 		return
 	var e = _cut_fx[i]
-	e["root"].global_position = pos
+	e["root"].position = pos
 	e["sparks"].emitting = on
 	e["frags"].emitting = on
 	if on:
@@ -452,7 +453,7 @@ func sim_step(dt: float) -> void:
 	_update_laser(dt)
 	# targets / roles per tentacle
 	var ctx := {
-		"body_xf": rig.body.global_transform,
+		"body_xf": rig.body.transform,
 		"center": body_center,
 		"target": target_chest,
 		"time": t,
@@ -488,7 +489,7 @@ func sim_step(dt: float) -> void:
 	_update_fx(dt)
 	rig.tick_core(dt)
 	var dirw := (target_chest - body_center).normalized()
-	var loc: Vector3 = rig.body.global_transform.basis.inverse() * dirw
+	var loc: Vector3 = rig.body.transform.basis.inverse() * dirw
 	rig.update_eye(loc, dt)
 
 
@@ -521,7 +522,7 @@ func _update_body(dt: float) -> void:
 	var yaw := 0.030 * sin(tt * 0.11 + 0.2)
 	var b := Basis.from_euler(Vector3(pitch, yaw, roll)).scaled(Vector3.ONE * BODY_SCALE)
 	rig.body.transform = Transform3D(b, Vector3(px, py, pz))
-	body_center = rig.body.global_position
+	body_center = rig.body.position
 	# contact shadow follows
 	if _shadow_mi:
 		_shadow_mi.position = Vector3(body_center.x, 0.04, body_center.z)
@@ -605,7 +606,7 @@ func _retask() -> void:
 	var smin := _support_min()
 	for i in N_TENT:
 		var tn = tents[i]
-		if tn.alive and tn.role != "attack" and tn.role != "explode":
+		if tn.alive and tn.role != "attack" and tn.role != "explode" and tn.role != "stagger":
 			if sup_now <= smin and tn.role == "support":
 				continue
 			eligible.append(i)
@@ -696,7 +697,7 @@ func _enforce_roles(_dt: float) -> void:
 			_fallen = true
 		for i in N_TENT:
 			var tn = tents[i]
-			if tn.alive and tn.role != "attack" and tn.role != "explode":
+			if tn.alive and tn.role != "attack" and tn.role != "explode" and tn.role != "stagger":
 				_start_fallen_attack(i)
 		return
 	if not auto_roles:
@@ -852,7 +853,8 @@ func _laser_ready() -> bool:
 func _update_laser(dt: float) -> void:
 	laser_timer += dt
 	if laser_state == "idle":
-		laser_charge = maxf(0.0, laser_charge - dt * 2.0)
+		if not external_laser_control:
+			laser_charge = maxf(0.0, laser_charge - dt * 2.0)
 		if _laser_ready() and auto_laser and laser_timer >= float(P["laser_interval"]):
 			laser_state = "charge"
 			laser_t = 0.0
@@ -888,6 +890,14 @@ func fire_laser() -> void:
 	laser_state = "charge"
 	laser_t = 0.0
 	laser_timer = 0.0
+
+
+func fire_laser_instant() -> void:
+	laser_state = "fire"
+	laser_t = 0.0
+	laser_timer = 0.0
+	laser_charge = 1.0
+	_fire_beam()
 
 
 func _fire_beam() -> void:
@@ -1130,6 +1140,7 @@ func reset_boss() -> void:
 		tn.role = "idle"
 		tn.attack_t = -1.0
 		tn.attack_kind = 0
+		tn.stagger_t = 0.0
 		tn.retract_t = 0.0
 		tn.dyn_ready = false
 		tn.planted = false

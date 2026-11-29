@@ -5,6 +5,7 @@ import re
 
 ROOTS = {
     "fold": ("bosses/phase_boss", ["src/enemies/phase_boss/phase_boss_combat.gd"]),
+    "leviathan": ("bosses/leviathan", ["scripts/boss/boss.gd", "shaders/boss_lens.gdshader"]),
     "arc": ("mobs/arc_sentinel", ["scripts/ch/arc_sentinel.gd"]),
     "duelist": ("mobs/mech_duelist", [
         "src/enemies/duelist/duelist_combat_rig.gd",
@@ -94,6 +95,7 @@ def adapters(episode, enemies):
             for path, source in {
                 "src/game/encounter_unit.gd": "shared/encounter_unit.gd",
                 "src/game/shard_encounter.gd": "mobs/shard_phantom/integration/shard_encounter.gd",
+                "src/game/leviathan_encounter.gd": "bosses/leviathan/integration/leviathan_encounter.gd",
             }.items()
         }
     if episode not in {"act", "cargo", "city", "galleria"}:
