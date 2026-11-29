@@ -120,7 +120,7 @@ func step(dt: float, ctx: Dictionary) -> void:
 
 
 func _tick_escape_idle(dt: float) -> void:
-	var ec: Dictionary = arena.get("escape_craft", {})
+	var ec := _resolve_escape_craft()
 	if ec.is_empty() or _escape_destroyed:
 		return
 	var mats: Array = ec.get("thruster_mats", [])
@@ -134,7 +134,7 @@ func _tick_escape_idle(dt: float) -> void:
 func _step_escape_launch(dt: float) -> void:
 	_seq_t += dt
 	_line_t += dt
-	var ec: Dictionary = arena.get("escape_craft", {})
+	var ec := _resolve_escape_craft()
 	var root_n: Node3D = ec.get("node")
 	if root_n != null and is_instance_valid(root_n) and not _escape_destroyed:
 		# 引擎剧烈抖动、微微离地挣扎但推进器故障卡滞
@@ -164,7 +164,7 @@ func _detonate_escape_craft() -> void:
 	if _escape_destroyed:
 		return
 	_escape_destroyed = true
-	var ec: Dictionary = arena.get("escape_craft", {})
+	var ec := _resolve_escape_craft()
 	var root_n: Node3D = ec.get("node")
 	var pos := _escape_pos()
 	if root_n != null and is_instance_valid(root_n):
@@ -220,15 +220,41 @@ func _step_finale(dt: float) -> void:
 
 
 func _reset_escape_craft() -> void:
-	var ec: Dictionary = arena.get("escape_craft", {})
+	var ec := _resolve_escape_craft()
 	var root_n: Node3D = ec.get("node")
 	if root_n != null and is_instance_valid(root_n):
 		root_n.visible = true
 		root_n.position = ec.get("base_pos", Vector3.ZERO)
 
 
+
+func _resolve_escape_craft() -> Dictionary:
+	var ec := _resolve_escape_craft()
+	var root_n: Node3D = ec.get("node") if ec.get("node") is Node3D else null
+	if (root_n == null or not is_instance_valid(root_n)) and arena_node != null:
+		var found := arena_node.find_child("ExecutiveEscapeRig", true, false)
+		if found is Node3D:
+			root_n = found
+			var mats: Array = []
+			var tlight: OmniLight3D = null
+			for c in root_n.get_children():
+				if c is MeshInstance3D and c.material_override is ShaderMaterial:
+					var sm := c.material_override as ShaderMaterial
+					if sm.shader != null and sm.shader.resource_path.ends_with("hangar_thruster.gdshader"):
+						mats.append(sm)
+				elif c is OmniLight3D:
+					tlight = c
+			ec = {
+				"node": root_n,
+				"base_pos": root_n.position,
+				"thruster_mats": mats,
+				"thruster_light": tlight,
+			}
+			arena["escape_craft"] = ec
+	return ec
+
 func _escape_pos() -> Vector3:
-	var ec: Dictionary = arena.get("escape_craft", {})
+	var ec := _resolve_escape_craft()
 	return ec.get("base_pos", Vector3(28.5, 2.2, 0.0) * U)
 
 
