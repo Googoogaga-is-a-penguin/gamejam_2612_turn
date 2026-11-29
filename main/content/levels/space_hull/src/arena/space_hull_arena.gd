@@ -12,6 +12,8 @@ const SKY_SHADER := preload("res://space_hull/gfx/space_sky.gdshader")
 const EARTH_SHADER := preload("res://space_hull/gfx/earth_distant.gdshader")
 const HULL_SHADER := preload("res://space_hull/gfx/starship_hull.gdshader")
 const LOGO_TEX := preload("res://assets/logos/aethel_global_stencil.svg")
+const PLUME_SHADER := preload("res://space_hull/gfx/thruster_plume.gdshader")
+const CONE_SHADER := preload("res://space_hull/gfx/volumetric_cone.gdshader")
 
 # 3 km 星舰尺度（真实米）
 const SHIP_LEN_M := 3000.0
@@ -81,16 +83,16 @@ static func build(origin := Vector3.ZERO) -> Dictionary:
 	# 桁架外伸式能量枢纽锚点（每个枢纽位于对应波次空域外侧，通过 42~52m 桁架伸出至太空）
 	var hub_specs := [
 		{
-			"hub_pos": Vector3(26.0, dorsal_y_at_z_m(WAVE1_Z_M) + 56.0, WAVE1_Z_M - 32.0) * U,
-			"hull_anchor": Vector3(14.0, dorsal_y_at_z_m(WAVE1_Z_M) + 2.0, WAVE1_Z_M - 32.0) * U,
+			"hub_pos": Vector3(38.0, dorsal_y_at_z_m(WAVE1_Z_M) + 78.0, WAVE1_Z_M - 32.0) * U,
+			"hull_anchor": Vector3(16.0, dorsal_y_at_z_m(WAVE1_Z_M) + 26.0, WAVE1_Z_M - 32.0) * U,
 		},
 		{
-			"hub_pos": Vector3(-30.0, dorsal_y_at_z_m(WAVE2_Z_M) + 60.0, WAVE2_Z_M - 34.0) * U,
-			"hull_anchor": Vector3(-16.0, dorsal_y_at_z_m(WAVE2_Z_M) + 6.0, WAVE2_Z_M - 34.0) * U,
+			"hub_pos": Vector3(-42.0, dorsal_y_at_z_m(WAVE2_Z_M) + 96.0, WAVE2_Z_M - 34.0) * U,
+			"hull_anchor": Vector3(-18.0, dorsal_y_at_z_m(WAVE2_Z_M) + 48.0, WAVE2_Z_M - 34.0) * U,
 		},
 		{
-			"hub_pos": Vector3(28.0, dorsal_y_at_z_m(WAVE3_Z_M) + 64.0, WAVE3_Z_M - 36.0) * U,
-			"hull_anchor": Vector3(16.0, dorsal_y_at_z_m(WAVE3_Z_M) + 10.0, WAVE3_Z_M - 36.0) * U,
+			"hub_pos": Vector3(42.0, dorsal_y_at_z_m(WAVE3_Z_M) + 122.0, WAVE3_Z_M - 36.0) * U,
+			"hull_anchor": Vector3(18.0, dorsal_y_at_z_m(WAVE3_Z_M) + 74.0, WAVE3_Z_M - 36.0) * U,
 		},
 	]
 
@@ -494,10 +496,10 @@ static func _build_corporate_logos(root: Node3D) -> void:
 	logo_mat.roughness = 0.65
 
 	var placements := [
-		[Vector3(0.0, 32.0, 620.0), Vector2(96.0, 44.0)],
-		[Vector3(-120.0, 48.0, -180.0), Vector2(140.0, 64.0)],
-		[Vector3(120.0, 48.0, -180.0), Vector2(140.0, 64.0)],
-		[Vector3(0.0, 106.0, -960.0), Vector2(160.0, 72.0)],
+		[Vector3(0.0, 48.8, 620.0), Vector2(88.0, 40.0)],
+		[Vector3(-120.0, 74.8, -180.0), Vector2(128.0, 58.0)],
+		[Vector3(120.0, 74.8, -180.0), Vector2(128.0, 58.0)],
+		[Vector3(0.0, 102.8, -860.0), Vector2(148.0, 66.0)],
 	]
 	for i in placements.size():
 		var p: Vector3 = placements[i][0] * U
@@ -548,25 +550,19 @@ static func _build_stern_thrusters(root: Node3D, dark_steel: Material) -> Array:
 	t_root.name = "SternThrusterFx"
 	root.add_child(t_root)
 
-	var flame_outer_mat := StandardMaterial3D.new()
-	flame_outer_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	flame_outer_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	flame_outer_mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
-	flame_outer_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
-	flame_outer_mat.albedo_color = Color(1.0, 0.30, 0.04, 0.78)
-	flame_outer_mat.emission_enabled = true
-	flame_outer_mat.emission = Color(1.0, 0.34, 0.05)
-	flame_outer_mat.emission_energy_multiplier = 4.8
+	var flame_outer_mat := ShaderMaterial.new()
+	flame_outer_mat.shader = PLUME_SHADER
+	flame_outer_mat.set_shader_parameter("core_color", Vector3(1.0, 0.74, 0.22))
+	flame_outer_mat.set_shader_parameter("outer_color", Vector3(1.0, 0.26, 0.03))
+	flame_outer_mat.set_shader_parameter("intensity", 3.0)
+	flame_outer_mat.set_shader_parameter("speed", 6.5)
 
-	var flame_inner_mat := StandardMaterial3D.new()
-	flame_inner_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	flame_inner_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	flame_inner_mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
-	flame_inner_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
-	flame_inner_mat.albedo_color = Color(1.0, 0.78, 0.30, 0.92)
-	flame_inner_mat.emission_enabled = true
-	flame_inner_mat.emission = Color(1.0, 0.74, 0.24)
-	flame_inner_mat.emission_energy_multiplier = 7.2
+	var flame_inner_mat := ShaderMaterial.new()
+	flame_inner_mat.shader = PLUME_SHADER
+	flame_inner_mat.set_shader_parameter("core_color", Vector3(1.0, 0.96, 0.72))
+	flame_inner_mat.set_shader_parameter("outer_color", Vector3(1.0, 0.56, 0.10))
+	flame_inner_mat.set_shader_parameter("intensity", 4.2)
+	flame_inner_mat.set_shader_parameter("speed", 9.0)
 
 	var core_glow := _emissive_mat(Color(1.0, 0.48, 0.10), 6.5)
 
@@ -657,7 +653,7 @@ static func _build_stern_thrusters(root: Node3D, dark_steel: Material) -> Array:
 static func _build_stern_dock(root: Node3D, dark_steel: Material, steel_mat: Material) -> Dictionary:
 	var dock_root := Node3D.new()
 	dock_root.name = "SternHangarDock"
-	var dock_pos := Vector3(0.0, 62.0, DOCK_Z_M) * U
+	var dock_pos := Vector3(0.0, 52.0, STERN_Z_M + 35.0) * U
 	dock_root.position = dock_pos
 	root.add_child(dock_root)
 
@@ -785,15 +781,24 @@ static func _build_aa_zones(root: Node3D, dark_steel: Material) -> Array:
 			turret.add_child(beam)
 			beams.append(beam)
 
-		# 警戒激光边界幕墙（位于防空区前沿 z_max，玩家从船头飞近时一眼可读）
-		var wall_front := MeshInstance3D.new()
-		var qm := QuadMesh.new()
-		qm.size = Vector2(260.0 * U, 175.0 * U)
-		wall_front.mesh = qm
-		wall_front.position = Vector3(0.0, (y_base_m + 88.0), z_max_m) * U
-		wall_front.material_override = curtain_mat
-		wall_front.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		# 警戒激光边界标线（细红激光水平栅线，清晰标识防空区前沿而不遮挡舰体）
+		var wall_front := Node3D.new()
+		wall_front.name = "AABoundaryGrid_%d" % idx
+		wall_front.position = Vector3(0.0, y_base_m, z_max_m) * U
 		zone_node.add_child(wall_front)
+		for h_m in [35.0, 75.0, 115.0]:
+			var bar := MeshInstance3D.new()
+			var bm_grid := CylinderMesh.new()
+			bm_grid.top_radius = 0.28 * U
+			bm_grid.bottom_radius = 0.28 * U
+			bm_grid.height = 190.0 * U
+			bm_grid.radial_segments = 8
+			bar.mesh = bm_grid
+			bar.rotation.z = PI * 0.5
+			bar.position = Vector3(0.0, h_m * U, 0.0)
+			bar.material_override = laser_mat
+			bar.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			wall_front.add_child(bar)
 
 		zones.append({
 			"index": idx,
@@ -815,15 +820,10 @@ static func _build_searchlights(root: Node3D, dark_steel: Material) -> Array:
 	sl_root.name = "SweepingSearchlightsAnim"
 	root.add_child(sl_root)
 
-	var cone_mat := StandardMaterial3D.new()
-	cone_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	cone_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	cone_mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
-	cone_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
-	cone_mat.albedo_color = Color(0.84, 0.92, 1.0, 0.075)
-	cone_mat.emission_enabled = true
-	cone_mat.emission = Color(0.85, 0.94, 1.0)
-	cone_mat.emission_energy_multiplier = 1.6
+	var cone_mat := ShaderMaterial.new()
+	cone_mat.shader = CONE_SHADER
+	cone_mat.set_shader_parameter("beam_color", Vector3(0.76, 0.88, 1.0))
+	cone_mat.set_shader_parameter("opacity", 0.14)
 
 	var lens_mat := _emissive_mat(Color(0.95, 0.98, 1.0), 8.0)
 
@@ -837,6 +837,7 @@ static func _build_searchlights(root: Node3D, dark_steel: Material) -> Array:
 
 		var pivot := Node3D.new()
 		pivot.position = pos
+		pivot.rotation = Vector3(0.68, side * 0.35, 0.0)
 		sl_root.add_child(pivot)
 		_box(pivot, "SLHousing_%d" % i, Vector3(4.5, 4.5, 6.0) * U, Vector3.ZERO, dark_steel)
 		var lens := _box(pivot, "SLLens_%d" % i, Vector3(3.4, 3.4, 0.8) * U, Vector3(0.0, 0.0, -3.2 * U), lens_mat)

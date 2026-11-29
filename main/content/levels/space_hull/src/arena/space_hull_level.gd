@@ -129,9 +129,9 @@ func _spawn_arc(pos: Vector3) -> Node:
 	e.spawn_rig_xf = e.rig.transform
 	# 外挂推进器固定在 Arc Sentinel 两侧
 	e.space_thruster = SpaceThruster.attach_to(e.rig, [
-		Vector3(-0.78, 0.72, 0.0),
-		Vector3(0.78, 0.72, 0.0),
-	], 1.05)
+		Vector3(-0.62, 0.74, 0.0),
+		Vector3(0.62, 0.74, 0.0),
+	], 0.72)
 	enemies.append(e)
 	return e
 
@@ -147,9 +147,9 @@ func _spawn_wheel(pos: Vector3) -> Node:
 	e.spawn_rig_xf = e.rig.transform
 	# 外挂推进器固定在 Wheel Sentry 轮子两侧
 	e.space_thruster = SpaceThruster.attach_to(e.rig.wheel_frame, [
-		Vector3(-0.92, 0.85, 0.0),
-		Vector3(0.92, 0.85, 0.0),
-	], 1.05)
+		Vector3(-1.18, 1.32, 0.0),
+		Vector3(1.18, 1.32, 0.0),
+	], 1.32)
 	enemies.append(e)
 	archers.append(e)
 	return e
@@ -165,8 +165,8 @@ func _spawn_duelist(pos: Vector3) -> Node:
 	e.spawn_rig_xf = e.rig.transform
 	# 外挂推进器固定在刀客背上，且比其他怪大一号
 	e.space_thruster = SpaceThruster.attach_to(e.rig.torso, [
-		Vector3(0.0, 0.55, 0.56),
-	], 1.50)
+		Vector3(0.0, 0.55, 0.58),
+	], 1.45)
 	enemies.append(e)
 	return e
 

@@ -1,13 +1,16 @@
 extends Node3D
 ## 外挂式太空推进器组件：挂载于敌人机身（Arc Sentinel 两侧 / Wheel Sentry 轮子两侧 / 刀客背部大一号）。
-## 支持根据世界空间加速度方向做双自由度（无 roll）矢量喷口旋转，并驱动明亮的橙红色尾焰。
+## 支持根据世界空间加速度方向做双自由度（无 roll）矢量喷口旋转，并驱动写实柔和的橙红色尾焰。
+
+const PLUME_SHADER := preload("res://space_hull/gfx/thruster_plume.gdshader")
 
 var nozzles: Array[Node3D] = []
 var flames: Array[MeshInstance3D] = []
 var core_flames: Array[MeshInstance3D] = []
+var _unit_scale := 1.0
 var _t := 0.0
 var _smooth_dir := Vector3.BACK
-var _smooth_thrust := 0.35
+var _smooth_thrust := 0.55
 
 
 static func attach_to(host: Node3D, mount_points: Array, unit_scale := 1.0) -> Node3D:
@@ -19,72 +22,76 @@ static func attach_to(host: Node3D, mount_points: Array, unit_scale := 1.0) -> N
 
 
 func _build(mount_points: Array, unit_scale: float) -> void:
+	_unit_scale = unit_scale
+
 	var dark_metal := StandardMaterial3D.new()
-	dark_metal.albedo_color = Color(0.14, 0.16, 0.19)
-	dark_metal.metallic = 0.85
-	dark_metal.roughness = 0.36
+	dark_metal.albedo_color = Color(0.15, 0.17, 0.21)
+	dark_metal.metallic = 0.86
+	dark_metal.roughness = 0.34
 
 	var gunmetal := StandardMaterial3D.new()
-	gunmetal.albedo_color = Color(0.24, 0.27, 0.31)
+	gunmetal.albedo_color = Color(0.28, 0.31, 0.36)
 	gunmetal.metallic = 0.90
-	gunmetal.roughness = 0.28
+	gunmetal.roughness = 0.26
 
 	var nozzle_mat := StandardMaterial3D.new()
-	nozzle_mat.albedo_color = Color(0.10, 0.10, 0.12)
+	nozzle_mat.albedo_color = Color(0.11, 0.11, 0.13)
 	nozzle_mat.metallic = 0.92
-	nozzle_mat.roughness = 0.32
+	nozzle_mat.roughness = 0.30
 	nozzle_mat.emission_enabled = true
-	nozzle_mat.emission = Color(1.0, 0.32, 0.06)
-	nozzle_mat.emission_energy_multiplier = 0.85
+	nozzle_mat.emission = Color(1.0, 0.34, 0.06)
+	nozzle_mat.emission_energy_multiplier = 0.9
 
-	var outer_flame_mat := StandardMaterial3D.new()
-	outer_flame_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	outer_flame_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	outer_flame_mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
-	outer_flame_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
-	outer_flame_mat.albedo_color = Color(1.0, 0.34, 0.05, 0.82)
-	outer_flame_mat.emission_enabled = true
-	outer_flame_mat.emission = Color(1.0, 0.36, 0.06)
-	outer_flame_mat.emission_energy_multiplier = 4.6
+	var outer_flame_mat := ShaderMaterial.new()
+	outer_flame_mat.shader = PLUME_SHADER
+	outer_flame_mat.set_shader_parameter("core_color", Vector3(1.0, 0.72, 0.22))
+	outer_flame_mat.set_shader_parameter("outer_color", Vector3(1.0, 0.26, 0.03))
+	outer_flame_mat.set_shader_parameter("intensity", 3.4)
 
-	var inner_flame_mat := StandardMaterial3D.new()
-	inner_flame_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	inner_flame_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	inner_flame_mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
-	inner_flame_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
-	inner_flame_mat.albedo_color = Color(1.0, 0.82, 0.38, 0.94)
-	inner_flame_mat.emission_enabled = true
-	inner_flame_mat.emission = Color(1.0, 0.76, 0.28)
-	inner_flame_mat.emission_energy_multiplier = 6.2
+	var inner_flame_mat := ShaderMaterial.new()
+	inner_flame_mat.shader = PLUME_SHADER
+	inner_flame_mat.set_shader_parameter("core_color", Vector3(1.0, 0.96, 0.72))
+	inner_flame_mat.set_shader_parameter("outer_color", Vector3(1.0, 0.56, 0.12))
+	inner_flame_mat.set_shader_parameter("intensity", 4.6)
 
 	for pt: Vector3 in mount_points:
 		var pod := Node3D.new()
 		pod.position = pt
 		add_child(pod)
 
-		# 固定支架与燃料罐外壳
+		# 固定连接臂（将推进器挂舱牢牢接入机身）
+		if absf(pt.x) > 0.15:
+			var strut := MeshInstance3D.new()
+			var sm := BoxMesh.new()
+			sm.size = Vector3(absf(pt.x) * 0.65, 0.16 * unit_scale, 0.22 * unit_scale)
+			strut.mesh = sm
+			strut.position = Vector3(-signf(pt.x) * absf(pt.x) * 0.32, 0.0, 0.0)
+			strut.material_override = gunmetal
+			pod.add_child(strut)
+
+		# 推进器主装甲挂舱与双燃料罐
 		var housing := MeshInstance3D.new()
 		var hbox := BoxMesh.new()
-		hbox.size = Vector3(0.42, 0.56, 0.68) * unit_scale
+		hbox.size = Vector3(0.38, 0.48, 0.64) * unit_scale
 		housing.mesh = hbox
 		housing.material_override = dark_metal
 		pod.add_child(housing)
 
 		var tank := MeshInstance3D.new()
 		var tcyl := CylinderMesh.new()
-		tcyl.top_radius = 0.16 * unit_scale
-		tcyl.bottom_radius = 0.18 * unit_scale
-		tcyl.height = 0.72 * unit_scale
+		tcyl.top_radius = 0.15 * unit_scale
+		tcyl.bottom_radius = 0.17 * unit_scale
+		tcyl.height = 0.70 * unit_scale
 		tcyl.radial_segments = 12
 		tank.mesh = tcyl
 		tank.rotation.x = PI * 0.5
-		tank.position = Vector3(0.0, 0.16 * unit_scale, 0.0)
+		tank.position = Vector3(0.0, 0.15 * unit_scale, -0.02 * unit_scale)
 		tank.material_override = gunmetal
 		pod.add_child(tank)
 
 		# 双自由度旋转万向节节点（+Z 为喷口朝向，无 roll）
 		var gimbal := Node3D.new()
-		gimbal.position = Vector3(0.0, -0.04 * unit_scale, 0.22 * unit_scale)
+		gimbal.position = Vector3(0.0, -0.04 * unit_scale, 0.24 * unit_scale)
 		pod.add_child(gimbal)
 		nozzles.append(gimbal)
 
@@ -93,25 +100,26 @@ func _build(mount_points: Array, unit_scale: float) -> void:
 		var bcyl := CylinderMesh.new()
 		bcyl.top_radius = 0.11 * unit_scale
 		bcyl.bottom_radius = 0.22 * unit_scale
-		bcyl.height = 0.38 * unit_scale
+		bcyl.height = 0.36 * unit_scale
 		bcyl.radial_segments = 14
 		bell.mesh = bcyl
 		bell.rotation.x = -PI * 0.5
-		bell.position = Vector3(0.0, 0.0, 0.19 * unit_scale)
+		bell.position = Vector3(0.0, 0.0, 0.18 * unit_scale)
 		bell.material_override = nozzle_mat
 		gimbal.add_child(bell)
 
-		# 橙红色外焰锥
+		# 柔和橙红色外焰锥（CylinderMesh 顶部在 +Y，旋转 +PI/2 后尖端朝 +Z）
 		var outer := MeshInstance3D.new()
 		var ocone := CylinderMesh.new()
 		ocone.top_radius = 0.01 * unit_scale
-		ocone.bottom_radius = 0.20 * unit_scale
-		ocone.height = 1.65 * unit_scale
-		ocone.radial_segments = 12
+		ocone.bottom_radius = 0.23 * unit_scale
+		ocone.height = 1.85 * unit_scale
+		ocone.radial_segments = 14
 		outer.mesh = ocone
 		outer.rotation.x = PI * 0.5
-		outer.position = Vector3(0.0, 0.0, 0.34 * unit_scale)
+		outer.position = Vector3(0.0, 0.0, (0.34 + 0.925) * unit_scale)
 		outer.material_override = outer_flame_mat
+		outer.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		gimbal.add_child(outer)
 		flames.append(outer)
 
@@ -119,13 +127,14 @@ func _build(mount_points: Array, unit_scale: float) -> void:
 		var inner := MeshInstance3D.new()
 		var icone := CylinderMesh.new()
 		icone.top_radius = 0.005 * unit_scale
-		icone.bottom_radius = 0.11 * unit_scale
-		icone.height = 0.92 * unit_scale
-		icone.radial_segments = 10
+		icone.bottom_radius = 0.12 * unit_scale
+		icone.height = 1.05 * unit_scale
+		icone.radial_segments = 12
 		inner.mesh = icone
 		inner.rotation.x = PI * 0.5
-		inner.position = Vector3(0.0, 0.0, 0.34 * unit_scale)
+		inner.position = Vector3(0.0, 0.0, (0.34 + 0.525) * unit_scale)
 		inner.material_override = inner_flame_mat
+		inner.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		gimbal.add_child(inner)
 		core_flames.append(inner)
 
@@ -134,7 +143,7 @@ func _build(mount_points: Array, unit_scale: float) -> void:
 func update_thrust(accel_world: Vector3, dt: float) -> void:
 	_t += dt
 	var mag := accel_world.length()
-	var target_thrust := clampf(0.28 + mag * 0.045, 0.28, 1.85)
+	var target_thrust := clampf(0.45 + mag * 0.045, 0.45, 1.85)
 	_smooth_thrust = lerpf(_smooth_thrust, target_thrust, 1.0 - exp(-12.0 * dt))
 
 	var exhaust_world := -accel_world.normalized() if mag > 0.15 else Vector3.BACK
@@ -142,7 +151,7 @@ func update_thrust(accel_world: Vector3, dt: float) -> void:
 	if _smooth_dir.length_squared() < 0.001:
 		_smooth_dir = Vector3.BACK
 
-	var flicker := 0.90 + 0.16 * sin(_t * 43.0) + 0.08 * cos(_t * 71.0)
+	var flicker := 0.92 + 0.14 * sin(_t * 43.0) + 0.06 * cos(_t * 71.0)
 	for i in nozzles.size():
 		var gimbal := nozzles[i]
 		var parent_basis := (gimbal.get_parent() as Node3D).global_transform.basis.orthonormalized()
@@ -155,9 +164,9 @@ func update_thrust(accel_world: Vector3, dt: float) -> void:
 
 		var fl := flames[i]
 		var s := _smooth_thrust * flicker
-		fl.scale = Vector3(0.88 + 0.18 * s, s, 0.88 + 0.18 * s)
-		fl.position.z = 0.34 + 0.82 * s * 0.5
+		fl.scale = Vector3(0.90 + 0.14 * s, s, 0.90 + 0.14 * s)
+		fl.position.z = (0.34 + 0.925 * s) * _unit_scale
 
 		var cf := core_flames[i]
-		cf.scale = Vector3(0.85 + 0.15 * s, s * 0.92, 0.85 + 0.15 * s)
-		cf.position.z = 0.34 + 0.46 * s * 0.5
+		cf.scale = Vector3(0.88 + 0.12 * s, s * 0.92, 0.88 + 0.12 * s)
+		cf.position.z = (0.34 + 0.525 * s * 0.92) * _unit_scale
