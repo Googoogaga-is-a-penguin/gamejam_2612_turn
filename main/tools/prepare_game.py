@@ -4,12 +4,13 @@ from pathlib import Path
 import json
 import re
 
-from encounter_roster import adapt_duelist, adapt_host, adapt_wheel, adapters, dependencies, design_path, pack_designs
+from encounter_roster import AUDIO_EXTENSIONS, adapt_duelist, adapt_host, adapt_wheel, adapters, dependencies, design_path, pack_designs
 
 MAIN = Path(__file__).resolve().parents[1]
 REPO = MAIN.parent
 OUTPUT = MAIN / "runtime"
 ENEMIES = MAIN / "content/enemies"
+AUDIO = MAIN / "content/audio"
 VESPER = MAIN / "content/characters/vesper"
 VESPER_RUNTIME = Path("characters/vesper/design")
 MODULES = {
@@ -364,19 +365,30 @@ def services(prefix, autoloads):
         field = key.lower()
         service_type = f"Turn{prefix}{key}Service"
         declarations.append(f"static var {field}: {service_type}")
-        init.extend((f"\t{field} = {service_type}.new()", f"\troot.add_child({field})"))
+        implementation = "RecordingSoundService" if key == "Snd" else service_type
+        init.extend((f"\t{field} = {implementation}.new()", f"\troot.add_child({field})"))
         # Detaching runs _exit_tree, allowing audio services to join their
         # prewarm thread before Godot destroys the node.
         dispose.append((f"\t{field}.get_parent().remove_child({field})",
                         f"\t{field}.queue_free()", f"\t{field} = null"))
     disposal = [line for block in reversed(dispose) for line in block]
+    recording_service = (
+        f"class RecordingSoundService extends Turn{prefix}SndService:",
+        "\tfunc _wave(kind: String, variant: int) -> PackedFloat32Array:",
+        "\t\tvar recording := TurnEnemyAudio.wave(kind, SR)",
+        "\t\treturn super._wave(kind, variant) if recording.is_empty() else recording",
+    )
     return "\n".join((f"class_name Turn{prefix}Services", "extends RefCounted", "",
-                     *declarations, "", "", "static func start(root: Node) -> void:", *init,
+                     *recording_service, "", "", *declarations, "", "",
+                     "static func start(root: Node) -> void:", *init,
                      "", "", "static func stop() -> void:", *disposal, ""))
 
 
 def build():
     generated: dict[Path, bytes] = pack_designs(ENEMIES, MAIN)
+    for clip in sorted(AUDIO.rglob("*")):
+        if clip.is_file() and clip.suffix in AUDIO_EXTENSIONS:
+            generated[Path("audio/recordings") / clip.relative_to(AUDIO)] = clip.read_bytes()
     for relative, data in dependencies(VESPER, ["integration/campaign_rig.gd"], MAIN):
         if isinstance(data, str):
             data = RESOURCE_PATH.sub(

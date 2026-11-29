@@ -320,7 +320,9 @@ func _create_view() -> void:
 	_shot.near = 0.11
 	add_child(_shot)
 	_wind = AudioStreamPlayer3D.new()
-	_wind.stream = _wind_loop()
+	var recordings := get_node_or_null("/root/TurnEnemyAudio")
+	var wind_recording: AudioStream = recordings.level_stream("airlock_wind", true) if recordings != null else null
+	_wind.stream = _wind_loop() if wind_recording == null else wind_recording
 	_wind.unit_size = 10.0
 	_wind.max_distance = 52.0
 	_wind.volume_db = -80.0
@@ -369,7 +371,8 @@ func _create_view() -> void:
 	lines.add_child(_echo)
 	_echo_card.hide()
 	_memory_tone = AudioStreamPlayer.new()
-	_memory_tone.stream = _recall_tone()
+	var recall_recording: AudioStream = recordings.level_stream("recall_tone") if recordings != null else null
+	_memory_tone.stream = _recall_tone() if recall_recording == null else recall_recording
 	add_child(_memory_tone)
 
 

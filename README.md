@@ -14,6 +14,7 @@
 | `main/content/enemies/mobs/` | [人形刀客](main/content/enemies/mobs/mech_duelist/README.md)、[ARC Sentinel](main/content/enemies/mobs/arc_sentinel/README.md)、[单轮巡射机甲](main/content/enemies/mobs/wheel_sentry/README.md)、[Shard Phantom](main/content/enemies/mobs/shard_phantom/README.md) |
 | `main/content/enemies/bosses/` | [折相](main/content/enemies/bosses/phase_boss/README.md)、[Leviathan](main/content/enemies/bosses/leviathan/README.md) |
 | `main/content/characters/` | [VESPER 主角](main/content/characters/vesper/README.md) |
+| `main/content/audio/` | [关卡、通用和敌方的可替换录音](main/content/audio/README.md) |
 | `main/content/weapons/` | [电弧剑](main/content/weapons/electric_sword/README.md) |
 | `main/content/maps/` | [城市、地形、飞船地图实验](main/content/maps/README.md)及 `_baseline/` 历史初稿 |
 | `main/content/templates/` | [敌人设计套件](main/content/templates/enemy_design/README_kit.md) |
@@ -67,26 +68,37 @@ Leviathan 的素材在敌人目录中供后续关卡使用。构建工具提取�
 | 独立武器的模型、动作和特效 | `main/content/weapons/<武器名>/` |
 | 地图试验、原型和历史方案 | `main/content/maps/` 下对应主题的目录 |
 | 关卡内合成音效 | 对应关卡的 `src/audio/` |
-| 音频文件、贴图和其他原始素材 | 使用它们的关卡、敌人或角色目录中的 `assets/`，录制音频放在 `assets/audio/`，已接入的文件名见下方 |
+| 游戏音效录音 | [`main/content/audio/`](main/content/audio/README.md)，按通用、关卡或敌人提交 |
+| 贴图及其他原始素材 | 使用它们的关卡、敌人或角色目录中的 `assets/` |
 | 主菜单背景、关卡缩略图和菜单代码 | 图片放 `main/assets/ui/backgrounds/` 或 `main/assets/ui/level_previews/`，菜单代码放 `main/ui/menu/` |
 
-每份交付把模型、动作、着色器、引用资源和预览场景放在同一目录。随素材提交或更新 `README.md`，写明预览入口、依赖和接入的关卡。未接入关卡的敌人也放在相应的敌人类别下。
+模型、动作、着色器和预览场景随对应交付维护。可替换录音统一放到音效目录。随素材提交或更新 `README.md`，写明预览入口、依赖和接入的关卡。未接入关卡的敌人也放在相应的敌人类别下。
 
 - **调整现有关卡的刷怪**：改该关卡的源文件。新增正式关卡时，同时更新 `main/tools/prepare_game.py` 和 `main/core/level_catalog.gd`。
 - **把新敌人接入游戏**：更新关卡中的刷怪入口，并在 `main/tools/encounter_roster.py` 中声明共享模型和控制器依赖。关卡专用的接入脚本随关卡维护，敌人自身的模型和动作随敌人维护。
 - **提交和验证**：从最新 `main` 建分支，使用项目内相对路径，保留 Godot 资源的 `.uid` 和导入设置。运行下方构建命令，打开受影响的关卡或预览，然后发起合并请求，写明素材路径和验证结果。
 - **生成目录**：`main/runtime/`、`main/build/`、`.godot/` 和 `__pycache__/` 由本地工具生成。提交源文件即可，试玩包单独分发。
 
-### 替换敌方音效
+### 替换游戏音效
 
-[人形刀客](main/content/enemies/mobs/mech_duelist/assets/audio/README.md) ·
-[单轮巡射机甲](main/content/enemies/mobs/wheel_sentry/assets/audio/README.md) ·
-[折相](main/content/enemies/bosses/phase_boss/assets/audio/README.md)
+录音统一提交到 `main/content/audio/`。照[音效文件名清单](main/content/audio/README.md)命名，支持小写 `.wav`、`.ogg`、`.mp3`。每项选一种格式即可。保存后关闭游戏，重新运行「启动试玩」，启动器会自动导入录音。已导出的试玩包需要重新导出才会包含新录音。
 
-按列表把音频放进对应敌人的 `assets/audio/`，使用列出的文件名。支持小写扩展名 `.wav`、`.ogg`、`.mp3`。
-同一文件名使用一种格式即可，若同时存在，游戏依次尝试 WAV、OGG、MP3。个别音效还没有文件时，游戏使用原有合成音。
-替换完成后关闭游戏，双击「启动试玩」，启动器会更新运行资源并导入新音频。已经导出的游戏需要重新导出才能带上这些素材。
-源音频提交到对应敌人的目录，构建输出留在本机。
+- **全局替换**　把 `parry.wav` 放进 `main/content/audio/common/`，就会替换共用的弹反声。
+- **只改某一关**　把 `parry.wav` 放进 `main/content/audio/levels/cargo_hold_02/`，只覆盖货舱 02 的弹反声。同一目录的 `cargo_alarm.wav` 替换货舱警报。
+- **改敌人的专用声音**　把录音放进下表对应目录。例如刀客的蓄力声用 `charge.wav`。
+
+| 敌人 | 专用录音替换 |
+| --- | --- |
+| 人形刀客 | 已接入 · [刀客文件名清单](main/content/audio/enemies/mobs/mech_duelist/README.md) |
+| 单轮巡射机甲 | 已接入 · [单轮文件名清单](main/content/audio/enemies/mobs/wheel_sentry/README.md) |
+| 折相 | 已接入 · [折相文件名清单](main/content/audio/enemies/bosses/phase_boss/README.md) |
+| ARC Sentinel | 暂无专用替换入口。挥刀等声音使用通用或当前关卡音效。 |
+| Shard Phantom | 暂无专用替换入口。提示音、挥刀和相位投射物等使用通用或当前关卡音效。 |
+| Leviathan | 暂未接入正式关卡，也没有接入专用录音替换。 |
+
+同一音效优先使用当前关卡的录音，其次使用通用录音，录音缺失时继续使用合成音。已接入的敌人专用录音优先用于该敌人对应的动作。替换共用录音会影响所有使用该声音的单位。
+
+提交时把原始文件放进上述源码目录。运行目录 `main/runtime/` 由启动器生成。
 
 ## 首次启动
 
