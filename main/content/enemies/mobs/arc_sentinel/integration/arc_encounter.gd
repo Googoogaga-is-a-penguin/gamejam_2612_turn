@@ -19,6 +19,9 @@ var _waypoint: Callable
 var _ground_pose: Callable
 var _ground_lift := 0.0
 var _fall_speed := 0.0
+var zero_g_mode := false
+var zero_g_vel := Vector3.ZERO
+var space_thruster: Node3D = null
 ## 寻路点缓存：路径规划对每只 sentinel 每帧要跑多次碰撞采样，按 0.12s /
 ## 位移 0.6m 复用即可，肉眼与命中判定都察觉不到差别。
 var _wp_next := Vector3.ZERO
@@ -46,6 +49,7 @@ static func _wp_budget_take() -> bool:
 func _on_respawn() -> void:
 	_fall_speed = 0.0
 	_ground_lift = 0.0
+	zero_g_vel = Vector3.ZERO
 	_cooldown = 0.0
 	_attack = 0
 	_consumed = true
@@ -179,6 +183,9 @@ func step(dt: float, ctx: Dictionary) -> void:
 		return
 	_guard_broken = maxf(0.0, _guard_broken - dt)
 	_cooldown = maxf(0.0, _cooldown - dt)
+	if zero_g_mode:
+		_step_zero_g(dt)
+		return
 	var pace := 0.0
 	_restore_ground_base()
 	var grounded := _settle_on_ground(dt)
@@ -493,3 +500,56 @@ func _blade_transform(base: Vector3, tip: Vector3) -> Transform3D:
 func hud_alert(target: PlayerUnit) -> bool:
 	return is_attacking and attack_elapsed >= attack_hit_from - 0.26 and attack_elapsed <= attack_hit_to \
 		and ground_position().distance_squared_to(target.rig.global_position) < 4.25 * 4.25
+
+
+func _step_zero_g(dt: float) -> void:
+	var clip: String = rig.current_anim
+	var accel := Vector3.ZERO
+	if player != null and player.alive and level != null and level.state == "fight":
+		var center_at: Vector3 = rig.global_position
+		var target: Vector3 = player.rig.global_position
+		var to_p := target - center_at
+		var dist := to_p.length()
+		var dir3 := to_p / maxf(dist, 0.001)
+		var desired_yaw := atan2(dir3.x, dir3.z)
+		rig.rotation.y = rotate_toward(rig.rotation.y, desired_yaw, dt * 8.5)
+		if clip in ["idle", "run"]:
+			# 3D 软排斥避免多机重叠
+			var sep := Vector3.ZERO
+			if level.get("enemies") is Array:
+				for other in level.get("enemies"):
+					if other == self or other == null or not is_instance_valid(other) or not bool(other.get("alive")):
+						continue
+					var away: Vector3 = center_at - other.ground_position()
+					var d2 := away.length_squared()
+					if d2 < 4.5 * 4.5 and d2 > 0.0001:
+						var d := sqrt(d2)
+						sep += (away / d) * ((4.5 - d) / 4.5)
+			if dist <= 4.35 and _cooldown <= 0.0:
+				_attack += 1
+				swung_serial += 1
+				rig.play_anim(_choose_attack(player))
+				_cooldown = rig.anim_duration() + 0.36
+				_consumed = false
+				Snd.play_at("swing_light", center(), {"gain": 0.44})
+				accel = -zero_g_vel * 4.5
+			else:
+				var max_spd := 46.0 if dist > 18.0 else 24.0
+				var desired_dir := (dir3 + sep * 0.9).normalized()
+				var desired_vel := desired_dir * max_spd
+				var max_acc := 56.0
+				accel = (desired_vel - zero_g_vel).limit_length(max_acc)
+				zero_g_vel += accel * dt
+				if clip != "run":
+					rig.play_anim("run")
+		else:
+			# 挥刀期间轻微惯性前冲
+			accel = -zero_g_vel * 3.0
+			zero_g_vel += accel * dt
+		rig.global_position += zero_g_vel * dt
+	if space_thruster != null and is_instance_valid(space_thruster):
+		space_thruster.update_thrust(accel, dt)
+	rig.set_track_speed(0.0, 0.0)
+	_blade_prev = _blade_now
+	rig._process(dt)
+	_blade_now = _blade()

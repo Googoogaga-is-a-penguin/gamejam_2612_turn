@@ -44,6 +44,10 @@ var blade_terrain := PlayerBladeTerrain.new()
 var projectiles = null
 var _platform_grace := 0.0
 var _last_platform := 0.0
+var zero_g_mode := false
+var zero_g_velocity := Vector3.ZERO
+var zero_g_boost_speed := 58.0
+var zero_g_max_speed := 82.0
 
 # 弹反拦截规划的运行状态
 var _intercept_on := false
@@ -136,6 +140,9 @@ func step(dt: float, arena: Dictionary, p_enemies: Array = []) -> void:
 	hurt_flash = maxf(0.0, hurt_flash - dt)
 	invuln = maxf(0.0, invuln - dt)
 	jump_buffer_dt = maxf(0.0, jump_buffer_dt - dt)
+	if zero_g_mode:
+		_step_zero_g(dt, arena)
+		return
 
 	var mv := B.move_vector()
 	var cam_yaw: float = cam.yaw if cam != null else rig.heading
@@ -1099,6 +1106,7 @@ func reset(pos: Transform3D) -> void:
 	parry_timer = 0.0
 	parry_cd = 0.0
 	block_push = Vector3.ZERO
+	zero_g_velocity = Vector3.ZERO
 	last_cause = ""
 	_end_intercept()
 	rig.ground_height = 0.0
@@ -1110,3 +1118,144 @@ func reset(pos: Transform3D) -> void:
 		cam.yaw = rig.heading
 		cam.pitch = -0.16
 		cam.set_first_person(P.gets("cam.mode") == "first")
+
+
+func set_zero_g(on: bool, initial_velocity := Vector3.ZERO, initial_basis := Basis.IDENTITY) -> void:
+	zero_g_mode = on
+	zero_g_velocity = initial_velocity
+	if on:
+		rig.follow_platform_height = false
+		rig.grav = 0.0
+		rig.jump_state = "AIR"
+		rig.vertical_velocity = 0.0
+		if cam != null:
+			cam.set_zero_g(true, initial_basis)
+	else:
+		if cam != null:
+			cam.set_zero_g(false)
+
+
+func _step_zero_g(dt: float, _arena: Dictionary) -> void:
+	var mv := B.move_vector()
+	var b: Basis = cam.zero_g_basis.orthonormalized() if cam != null else rig.global_transform.basis.orthonormalized()
+	var fwd := -b.z
+	var right := b.x
+	var up := b.y
+
+	# 零重力下无地面移动与阻力：WASD 仅控制攻击方向和推进器冲刺方向
+	rig.move_command = Vector3.ZERO
+	rig.grav = 0.0
+	rig.vertical_velocity = 0.0
+	rig.jump_state = "AIR"
+	rig.facing_override = true
+
+	# 推进器推进：Shift 冲刺（配合 WASD 方向，无输入朝前）或 Space 向上推进，共用推进器冷却
+	var want_dash := B.just("dash")
+	var want_jump := B.just("jump")
+	if (want_dash or want_jump) and rig._dash_cooldown <= 0.0 and not rig.is_attacking:
+		var thrust_dir := Vector3.ZERO
+		if want_jump and not B.pressed("dash"):
+			thrust_dir = up
+			if mv.length() > 0.15:
+				thrust_dir += (right * mv.x + fwd * (-mv.y)) * 0.45
+		else:
+			thrust_dir = right * mv.x + fwd * (-mv.y)
+			if B.pressed("jump"):
+				thrust_dir += up
+			if thrust_dir.length_squared() < 0.01:
+				thrust_dir = fwd
+		thrust_dir = thrust_dir.normalized()
+		# 无阻力匀速直线运动：推进器叠加/重定向惯性速度
+		zero_g_velocity = zero_g_velocity * 0.35 + thrust_dir * zero_g_boost_speed
+		if zero_g_velocity.length() > zero_g_max_speed:
+			zero_g_velocity = zero_g_velocity.normalized() * zero_g_max_speed
+		rig.dash_time = rig.dash_duration
+		rig._dash_cooldown = rig.dash_cd
+		Snd.play_at("swing_light", rig.global_position, {"gain": 0.55, "rate": 0.62})
+		if Fx != null:
+			Fx.shake(0.16)
+
+	# 攻击与弹反（WASD 依然决定左斩/右斩/回身斩/正前斩）
+	if B.just("parry"):
+		_begin_parry()
+	if B.just("attack_light"):
+		_attack_from_input(mv)
+	if B.just("attack_heavy"):
+		if rig.is_attacking:
+			_interrupt_swing(true)
+		else:
+			_attack("heavy")
+	elif B.just("attack_spin"):
+		if rig.is_attacking:
+			_interrupt_swing(false)
+		else:
+			_attack("spin")
+
+	# 弹反与架招状态机（复用原逻辑）
+	if _parry_committed:
+		rig.guard = 0.0
+		var still_running := false
+		if rig.strike_active():
+			still_running = not rig._swing_path.done
+		elif rig.blade_path_active():
+			if not rig._blade_path.done:
+				still_running = true
+			elif _parry_hold > 0.0:
+				_parry_hold -= dt
+				still_running = true
+		if not still_running:
+			_parry_committed = false
+			_return_left = maxf(P.getf("parry.pose_time"), 0.12)
+			rig.plan_blade_return(_return_left)
+	elif _return_left > 0.0:
+		rig.guard = 0.0
+		_return_left -= dt
+		if parry_timer > 0.0 and P.getb("parry.auto_aim"):
+			_plan_intercept(dt, enemies)
+		if _parry_committed:
+			_return_left = 0.0
+		elif _return_left <= 0.0:
+			_end_intercept()
+	elif parry_timer > 0.0:
+		_return_left = 0.0
+		if P.getb("parry.auto_aim"):
+			rig.guard = 0.0
+			_plan_intercept(dt, enemies)
+		else:
+			rig.guard = 1.0
+	else:
+		rig.guard = 0.0
+
+	if P.getf("dash.invuln") > 0.0 and rig.dash_time > 0.0:
+		invuln = maxf(invuln, P.getf("dash.invuln"))
+
+	# 推进机体动画，同时保持完全 6-DOF 姿态与零阻力匀速直线位移
+	_last_swing_before = rig.weapon_xf
+	var saved_pos: Vector3 = rig.global_position
+	var saved_dash_t: float = rig.dash_time
+	var saved_dash_cd: float = rig._dash_cooldown
+	rig.dash_time = 0.0
+	rig._vel_h = Vector3.ZERO
+	rig.advance(dt)
+	rig.dash_time = maxf(0.0, saved_dash_t - dt)
+	rig._dash_cooldown = maxf(0.0, saved_dash_cd - dt)
+
+	var new_pos: Vector3 = saved_pos + zero_g_velocity * dt
+	if block_push.length_squared() > 0.0001:
+		new_pos += block_push * dt
+		block_push *= exp(-7.0 * dt)
+		if block_push.length() < 0.05:
+			block_push = Vector3.ZERO
+	rig.global_transform = Transform3D(b * Basis.from_scale(rig.scale), new_pos)
+	rig.weapon_prev_xf = _last_swing_before
+	rig.weapon_xf = rig.weapon_spin.global_transform
+	_swing_prev_xf = _last_swing_before
+	_swing_cur_xf = rig.weapon_xf
+
+	var in_win: bool = rig.in_hit_window()
+	if in_win and not _was_in_window:
+		var heavy: bool = rig.attack_name in ["HEAVY", "SPIN"]
+		var blade: Vector3 = rig.weapon_xf * Vector3(0, 1.4, 0)
+		Snd.play_at("swing_heavy" if heavy else "swing_light", blade,
+			{"gain": 1.0 if heavy else 0.85})
+	_was_in_window = in_win

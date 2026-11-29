@@ -44,6 +44,12 @@ var _airborne := false
 var terrain_blade_step: Callable
 var terrain_blade_reset: Callable
 var _terrain_blocked_serial := -1
+var zero_g_mode := false
+var zero_g_vel := Vector3.ZERO
+var _zg_opening_done := false
+var _zg_opening_t := 0.0
+var _zg_dash_dir := Vector3.FORWARD
+var space_thruster: Node3D = null
 
 
 func setup_duelist(p_player: PlayerUnit, cover: Array, bounds := AABB(), spawn := Vector3.INF, health := 3.0) -> void:
@@ -100,6 +106,9 @@ func _on_respawn() -> void:
 	_fall_speed = 0.0
 	_fall_horiz = Vector3.ZERO
 	_airborne = false
+	zero_g_vel = Vector3.ZERO
+	_zg_opening_done = false
+	_zg_opening_t = 0.0
 	_player_floor = player.rig.global_position
 	rig.cancel_strike()
 	_normal_strike = 0
@@ -183,6 +192,9 @@ func step(dt: float, ctx: Dictionary) -> void:
 	player = ctx.get("player")
 	if not player.alive:
 		sequence.sync_audio(true)
+		return
+	if zero_g_mode:
+		_step_zero_g(dt)
 		return
 	if not _settle_on_ground(dt):
 		return
@@ -521,3 +533,64 @@ func status_text() -> String:
 
 func _focus() -> Vector3:
 	return player.rig.global_position + Vector3.UP * P.getf("cam.first_height")
+
+
+func _step_zero_g(dt: float) -> void:
+	_player_floor = player.rig.global_position
+	sequence.show()
+	var center_at: Vector3 = rig.global_position
+	var target: Vector3 = player.rig.global_position
+	var to_p := target - center_at
+	var dist := to_p.length()
+	var dir3 := to_p / maxf(dist, 0.001)
+	var accel := Vector3.ZERO
+
+	# 第一下无蓄力高速冲刺
+	if not _zg_opening_done:
+		if dist <= 135.0:
+			if _zg_opening_t <= 0.0:
+				_zg_dash_dir = dir3
+				Snd.play_at("swing_heavy", center(), {"gain": 0.72, "rate": 0.78})
+			_zg_opening_t += dt
+			var dash_vel := dir3 * 64.0
+			accel = (dash_vel - zero_g_vel).limit_length(120.0)
+			zero_g_vel += accel * dt
+			rig.global_position += zero_g_vel * dt
+			rig.rotation.y = rotate_toward(rig.rotation.y, atan2(-dir3.x, -dir3.z), dt * 12.0)
+			if dist <= 5.6 or _zg_opening_t >= 1.15:
+				_zg_opening_done = true
+				phase = Phase.MELEE
+				_normal_strike = 0
+				swung_serial += 1
+				sequence.begin_normal(_focus(), _normal_strike)
+		else:
+			accel = -zero_g_vel * 2.0
+			zero_g_vel += accel * dt
+			rig.global_position += zero_g_vel * dt
+		if space_thruster != null and is_instance_valid(space_thruster):
+			space_thruster.update_thrust(accel, dt)
+		sequence.advance_guard(dt, _focus())
+		return
+
+	# 进入传统近战挥刀：按 3D 距离推进并执行标准刀法连段
+	if not sequence.normal_pose.is_empty():
+		var saved_y: float = rig.global_position.y
+		_step_normal(dt)
+		# 保持 3D 高度跟踪，不掉回 y=0 地面
+		rig.global_position.y = lerpf(saved_y, target.y, clampf(dt * 4.5, 0.0, 1.0))
+		accel = -zero_g_vel * 4.0
+		zero_g_vel += accel * dt
+	else:
+		var max_spd := 50.0 if dist > 16.0 else 28.0
+		var desired_vel := dir3 * max_spd
+		accel = (desired_vel - zero_g_vel).limit_length(62.0)
+		zero_g_vel += accel * dt
+		rig.global_position += zero_g_vel * dt
+		rig.rotation.y = rotate_toward(rig.rotation.y, atan2(-dir3.x, -dir3.z), dt * 10.0)
+		if dist <= 5.5:
+			swung_serial += 1
+			sequence.begin_normal(_focus(), _normal_strike)
+			_normal_strike = (_normal_strike + 1) % maxi(1, sequence.normal_move.STRIKES.size())
+	sequence.advance_guard(dt, _focus())
+	if space_thruster != null and is_instance_valid(space_thruster):
+		space_thruster.update_thrust(accel, dt)

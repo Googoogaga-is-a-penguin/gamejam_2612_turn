@@ -93,6 +93,9 @@ def adapters(episode, enemies):
             path: (enemies / source).read_text(encoding="utf-8-sig")
             for path, source in {
                 "src/game/encounter_unit.gd": "shared/encounter_unit.gd",
+                "src/game/arc_encounter.gd": "mobs/arc_sentinel/integration/arc_encounter.gd",
+                "src/game/wheel_encounter.gd": "mobs/wheel_sentry/src/enemies/ranged/wheel_sentry_enemy.gd",
+                "src/game/duelist_encounter.gd": "mobs/mech_duelist/src/game/enemy_duelist.gd",
                 "src/game/shard_encounter.gd": "mobs/shard_phantom/integration/shard_encounter.gd",
             }.items()
         }
@@ -145,7 +148,7 @@ func spawn_shard(pos: Vector3, direction: Vector3, speed: float, damage: float, 
     it["snd"] = Snd.loop_on("shuriken_fly", node, {"gain": 0.85, "prio": 3})
     return it
 """.replace("    ", "\t")
-    if episode not in {"act", "city", "galleria"}:
+    if episode not in {"act", "city", "galleria", "room_shared"}:
         return text
     wheel = enemies / "mobs/wheel_sentry"
     relative = relative.as_posix()

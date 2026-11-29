@@ -8,7 +8,7 @@ const Units = preload("res://src/core/units.gd")
 
 enum Phase { PATROL, BRAKE, LIGHT, CHARGE, FIRING, RECOVERY }
 
-const BEAM_CHARGE := 1.85
+const BEAM_CHARGE := 0.925
 const BEAM_DURATION := 0.76
 const BEAM_RADIUS := 0.84
 const BEAM_COOLDOWN := 2.65
@@ -59,6 +59,11 @@ var _fatal_contact: Dictionary = {}
 var _spawn_yaw := 0.0
 var _spawn_delay := 0.95
 var _spawn_model_pose := Transform3D.IDENTITY
+var zero_g_mode := false
+var zero_g_vel := Vector3.ZERO
+var _zg_strafe_axis := Vector3.UP
+var _zg_orbit_dir := 1.0
+var space_thruster: Node3D = null
 
 
 func setup_sentry(yaw: float, first_shot_delay := 0.95) -> void:
@@ -96,6 +101,7 @@ func _on_respawn() -> void:
 	_ground_lift = 0.0
 	_brace_amount = 0.0
 	_beam_hit = false
+	zero_g_vel = Vector3.ZERO
 	_locked_turret = Transform3D.IDENTITY
 	_locked_position = Vector3.ZERO
 	_locked_wheel_yaw = 0.0
@@ -181,7 +187,10 @@ func step(dt: float, ctx: Dictionary) -> void:
 			_brake(dt)
 		Phase.LIGHT:
 			if player.alive:
-				_navigate(dt)
+				if zero_g_mode:
+					_navigate_zero_g(dt)
+				else:
+					_navigate(dt)
 			_charge_light(dt)
 		Phase.CHARGE:
 			_charge_beam(dt)
@@ -207,7 +216,7 @@ func _patrol(dt: float) -> void:
 	if not player.alive:
 		return
 	_aim_at(_target_point(), 1.0 - exp(-7.0 * dt))
-	var distance := _navigate(dt)
+	var distance := _navigate_zero_g(dt) if zero_g_mode else _navigate(dt)
 	if distance >= P.getf("archer.aggro_range"):
 		return
 	if level != null and level.state != "fight":
@@ -220,7 +229,10 @@ func _patrol(dt: float) -> void:
 	if not (wants_beam or wants_light) or not _has_shot(_target_point()):
 		return
 	if wants_beam:
-		_enter(Phase.BRAKE)
+		if zero_g_mode:
+			_begin_beam()
+		else:
+			_enter(Phase.BRAKE)
 	else:
 		_light_duration = maxf(0.05, P.getf("archer.telegraph"))
 		_enter(Phase.LIGHT)
@@ -460,6 +472,12 @@ func _begin_beam() -> void:
 
 
 func _charge_beam(dt: float) -> void:
+	if zero_g_mode and space_thruster != null and is_instance_valid(space_thruster):
+		var brake_acc := -zero_g_vel * 5.0
+		zero_g_vel += brake_acc * dt
+		rig.global_position += zero_g_vel * dt
+		_locked_position = rig.global_position
+		space_thruster.update_thrust(brake_acc, dt)
 	if not player.alive:
 		_clear_beam()
 		_recover(BEAM_COOLDOWN)
@@ -675,3 +693,33 @@ func hud_alert(target: PlayerUnit) -> bool:
 		stop = beam.start + beam.direction * reach
 	var hit := Hit.sweep_sphere_parts(beam.start, stop, beam.radius, parts)
 	return hit.get("hit", false)
+
+
+func _navigate_zero_g(dt: float) -> float:
+	var target := _target_point()
+	var to_p: Vector3 = target - rig.global_position
+	var dist := to_p.length()
+	var dir := to_p / maxf(dist, 0.001)
+	var keep := P.getf("archer.keep_dist") * 1.45
+	var tangent := dir.cross(_zg_strafe_axis)
+	if tangent.length_squared() < 0.01:
+		tangent = dir.cross(Vector3.RIGHT)
+	tangent = tangent.normalized() * _zg_orbit_dir
+	var radial := 0.0
+	if dist > keep * 1.18:
+		radial = 1.0
+	elif dist < keep * 0.82:
+		radial = -1.15
+	var vert_bob := sin(Time.get_ticks_msec() * 0.0018 + float(get_instance_id() % 17)) * 0.35
+	var desired_dir := (dir * radial + tangent * 0.85 + Vector3.UP * vert_bob).normalized()
+	var max_spd := 38.0 if dist > keep * 1.8 else 24.0
+	var desired_vel := desired_dir * max_spd
+	var accel := (desired_vel - zero_g_vel).limit_length(46.0)
+	zero_g_vel += accel * dt
+	rig.global_position += zero_g_vel * dt
+	rig.wheel_frame.rotation.y = rotate_toward(rig.wheel_frame.rotation.y, atan2(-dir.x, -dir.z), dt * 6.5)
+	if randf() < dt * 0.32:
+		_zg_orbit_dir = -_zg_orbit_dir
+	if space_thruster != null and is_instance_valid(space_thruster):
+		space_thruster.update_thrust(accel, dt)
+	return dist

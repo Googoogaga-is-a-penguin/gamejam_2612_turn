@@ -2,7 +2,7 @@ extends "res://src/game/encounter_unit.gd"
 
 const Model = preload("res://team/shard/scripts/character.gd")
 const DeathFracture = preload("res://core/death_fracture.gd")
-const SCALE := 1.0 / 0.547
+const SCALE := 1.5 / 0.547
 
 var anchor_index := 0
 var _destination := -1
@@ -12,6 +12,7 @@ var _attack_cd := 1.1
 var _shot_pending := false
 var _rebase_pending := false
 var _death_warmed := false
+var zero_g_mode := false
 
 
 func _on_respawn() -> void:
@@ -45,12 +46,14 @@ func hurt(amount: float, normal := Vector3.UP, _knock := 0.0) -> void:
 
 
 func ground_position() -> Vector3:
+	if zero_g_mode:
+		return rig.global_position
 	var body: Vector3 = rig.rig.global_position
 	return Vector3(body.x, rig.global_position.y, body.z)
 
 
 func center() -> Vector3:
-	return ground_position() + Vector3.UP * 1.6
+	return ground_position() + Vector3.UP * 2.4
 
 
 func hit_parts() -> Array:
@@ -101,7 +104,7 @@ func step(dt: float, ctx: Dictionary) -> void:
 				rig.disperse_to(arena["anchors"][next])
 				_phase_t = rig.anim_duration() * 0.86
 				Snd.play_at("ping", center(), {"gain": 0.45})
-			elif _attack_cd <= 0.0 and direction.length() < 24.0 and level.melee_clear(center(), at + Vector3.UP * 1.8):
+			elif _attack_cd <= 0.0 and ((at - ground_position()).length() < 78.0 if zero_g_mode else direction.length() < 24.0) and level.melee_clear(center(), at + Vector3.UP * 1.8):
 				rig.play_anim("attack")
 				_attack_cd = 2.0
 				_shot_pending = true
