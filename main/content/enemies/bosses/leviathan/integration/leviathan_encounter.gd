@@ -10,7 +10,7 @@ extends "res://src/game/encounter_unit.gd"
 ##   - 直视时持续播放高频警报音效（gaze_alert）并推进核心充能；
 ##   - 直视达到 0.5 s 时立刻发射不可格挡的麦克斯韦受激激光直接摧毁玩家。
 
-const BossScript := preload("res://team/leviathan/scripts/boss/boss.gd")
+const BOSS_SCRIPT_PATH := "res://team/leviathan/scripts/boss/boss.gd"
 const U := 1.0 / 0.547
 const PHASE2_GAZE_LIMIT := 0.50
 const PHASE2_GAZE_DECAY := 1.45
@@ -38,7 +38,8 @@ func _ready() -> void:
 	scale_factor = 3.6
 	set_health(8.0)
 
-	boss = BossScript.new()
+	var boss_script: Script = load(BOSS_SCRIPT_PATH)
+	boss = boss_script.new()
 	boss.name = "LeviathanCore"
 	boss.scale = Vector3.ONE * U
 	boss.auto_laser = false
@@ -388,9 +389,10 @@ func resolve_attack(target_player: PlayerUnit) -> Dictionary:
 			_sweep_block_cd[i] = 1.6
 			tn.set_stagger(STAGGER_DURATION)
 			boss._spawn_impact(boss.to_local(contact_world), 1.25)
-			var push := (target_player.rig.global_position - contact_world).slide(Vector3.UP).normalized()
+			var p_pos_b: Vector3 = target_player.rig.global_position
+			var push: Vector3 = (p_pos_b - contact_world).slide(Vector3.UP).normalized()
 			if push.length_squared() < 0.01:
-				push = (target_player.rig.global_position - ground_position()).slide(Vector3.UP).normalized()
+				push = (p_pos_b - ground_position()).slide(Vector3.UP).normalized()
 			target_player.on_block(push, P.getf("parry.block_knockback") * 0.62)
 			return {
 				"hit": false, "parried": true, "melee": true,
@@ -400,7 +402,8 @@ func resolve_attack(target_player: PlayerUnit) -> Dictionary:
 		if min_d <= hit_thresh:
 			_tent_resolved_serial[i] = tn.attack_serial
 			_sweep_block_cd[i] = 0.75
-			var push2 := (target_player.rig.global_position - contact_world).slide(Vector3.UP).normalized()
+			var p_pos_h: Vector3 = target_player.rig.global_position
+			var push2: Vector3 = (p_pos_h - contact_world).slide(Vector3.UP).normalized()
 			if push2.length_squared() < 0.01:
 				push2 = Vector3.FORWARD
 			target_player.hurt(damage, push2, "死于 Leviathan (Nova-05) 的机械触手")
@@ -412,7 +415,7 @@ func resolve_attack(target_player: PlayerUnit) -> Dictionary:
 func _get_hud():
 	if level == null:
 		return null
-	var host := level.get_parent()
+	var host: Node = level.get_parent()
 	if host == null:
 		return null
 	return host.get("hud")

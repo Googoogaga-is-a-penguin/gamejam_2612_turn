@@ -14,10 +14,14 @@ extends RefCounted
 
 const Kit := preload("res://src/arena/kit.gd")
 const Geo := preload("res://hangar/src/arena/hangar_geo.gd")
-const METAL_SHADER := preload("res://hangar/gfx/hangar_metal.gdshader")
-const DECK_SHADER := preload("res://hangar/gfx/hangar_deck.gdshader")
-const GLASS_SHADER := preload("res://hangar/gfx/hangar_glass.gdshader")
-const THRUSTER_SHADER := preload("res://hangar/gfx/hangar_thruster.gdshader")
+const METAL_SHADER_PATH := "res://hangar/gfx/hangar_metal.gdshader"
+const DECK_SHADER_PATH := "res://hangar/gfx/hangar_deck.gdshader"
+const GLASS_SHADER_PATH := "res://hangar/gfx/hangar_glass.gdshader"
+const THRUSTER_SHADER_PATH := "res://hangar/gfx/hangar_thruster.gdshader"
+static var _metal_shader: Shader
+static var _deck_shader: Shader
+static var _glass_shader: Shader
+static var _thruster_shader: Shader
 const U := 1.0 / 0.547
 const BALL := 1.2
 
@@ -155,7 +159,9 @@ static func build(origin := Vector3.ZERO) -> Dictionary:
 # ================================================================== 材质
 static func _pbr_metal(col: Color, rough: float, metal: float, opts := {}) -> ShaderMaterial:
 	var m := ShaderMaterial.new()
-	m.shader = METAL_SHADER
+	if _metal_shader == null:
+		_metal_shader = load(METAL_SHADER_PATH)
+	m.shader = _metal_shader
 	m.set_shader_parameter("albedo_color", col)
 	m.set_shader_parameter("metallic_base", metal)
 	m.set_shader_parameter("roughness_base", rough)
@@ -174,7 +180,9 @@ static func _pbr_metal(col: Color, rough: float, metal: float, opts := {}) -> Sh
 static func _pbr_deck(base_c: Color, alt_c: Color, rough: float, metal: float,
 		tile: float, radial: float, tread: float) -> ShaderMaterial:
 	var m := ShaderMaterial.new()
-	m.shader = DECK_SHADER
+	if _deck_shader == null:
+		_deck_shader = load(DECK_SHADER_PATH)
+	m.shader = _deck_shader
 	m.set_shader_parameter("base_color", base_c)
 	m.set_shader_parameter("plate_alt", alt_c)
 	m.set_shader_parameter("oil_color", Color(0.022, 0.026, 0.032))
@@ -188,7 +196,9 @@ static func _pbr_deck(base_c: Color, alt_c: Color, rough: float, metal: float,
 
 static func _pbr_glass(tint: Color, rim: Color, alpha := 0.26) -> ShaderMaterial:
 	var m := ShaderMaterial.new()
-	m.shader = GLASS_SHADER
+	if _glass_shader == null:
+		_glass_shader = load(GLASS_SHADER_PATH)
+	m.shader = _glass_shader
 	m.set_shader_parameter("tint_color", tint)
 	m.set_shader_parameter("rim_color", rim)
 	m.set_shader_parameter("base_alpha", alpha)
@@ -1261,10 +1271,10 @@ static func _escape_craft(root: Node3D, cover: Array, platforms: Array) -> Dicti
 	]
 	Geo.superellipse_loft(craft, can_secs, 28, Vector3.ZERO, canopy)
 
-	# 船体金色腰线装饰环与企业舷号
-	for gx in [-3.4, -0.8, 1.8]:
-		var rx := 2.36 if gx < 1.0 else 2.12
-		Kit.torus(craft, rx * U, 0.048 * U, Vector3(gx * U, hull_y, 0.0), gold, 36).rotation = Vector3(0.0, 0.0, PI * 0.5)
+	# 船体金色流线侧翼腰线（贴合超椭圆船体轮廓，不悬空）
+	for side in [-1.0, 1.0]:
+		Geo.chamfer_box(craft, Vector3(7.6, 0.14, 0.10) * U,
+			Vector3(-0.6, 2.42, side * 2.36) * U, gold, 0.03 * U)
 
 	# 双侧 NACA 翼型后掠短翼 + 翼尖金色端板 + 矢量拉瓦尔等离子推进器
 	var nozzle_prof: Array = [
@@ -1287,7 +1297,9 @@ static func _escape_craft(root: Node3D, cover: Array, platforms: Array) -> Dicti
 		Kit.torus(craft, 0.72 * U, 0.06 * U, Vector3(-5.05, 2.35, side * 1.35) * U, gold, 28).rotation = Vector3(0.0, 0.0, PI * 0.5)
 		# 动态等离子尾焰（可随 throttle 暴燃）
 		var tmat := ShaderMaterial.new()
-		tmat.shader = THRUSTER_SHADER
+		if _thruster_shader == null:
+			_thruster_shader = load(THRUSTER_SHADER_PATH)
+		tmat.shader = _thruster_shader
 		tmat.set_shader_parameter("throttle", 0.35)
 		thruster_mats.append(tmat)
 		var plume := Geo.lathe(craft, plume_prof, 24, Vector3(-6.75, 2.35, side * 1.35) * U,
