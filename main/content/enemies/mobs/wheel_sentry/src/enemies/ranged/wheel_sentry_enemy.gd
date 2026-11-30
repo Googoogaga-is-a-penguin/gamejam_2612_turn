@@ -82,9 +82,11 @@ func setup_sentry(yaw: float, first_shot_delay := 0.95) -> void:
 		_spawn_model_pose = rig.transform
 	rig.turret.rotation.y = yaw
 	rig.wheel_frame.rotation.y = yaw
-	if level != null and level.has_method("sentry_ground_move"):
+	if not zero_g_mode and level != null and level.has_method("sentry_ground_move"):
 		_ground_roll = level.sentry_ground_move
 		rig.support_ground = level.duelist_floor
+	else:
+		rig.support_ground = Callable()
 
 
 func _on_respawn() -> void:
@@ -456,7 +458,8 @@ func _charge_light(dt: float) -> void:
 
 func _begin_beam() -> void:
 	# The supports are already down. Nothing in CHARGE or FIRING tracks the player.
-	rig.set_deployment(1.0)
+	if not zero_g_mode:
+		rig.set_deployment(1.0)
 	_aim_at(_target_point(), 1.0)
 	_locked_turret = rig.turret.global_transform
 	_locked_position = rig.global_position
@@ -472,12 +475,18 @@ func _begin_beam() -> void:
 
 
 func _charge_beam(dt: float) -> void:
-	if zero_g_mode and space_thruster != null and is_instance_valid(space_thruster):
-		var brake_acc := -zero_g_vel * 5.0
+	if zero_g_mode:
+		var brake_acc := -zero_g_vel * 8.0
 		zero_g_vel += brake_acc * dt
-		rig.global_position += zero_g_vel * dt
-		_locked_position = rig.global_position
-		space_thruster.update_thrust(brake_acc, dt)
+		var step_d := zero_g_vel * dt
+		_locked_position += step_d
+		_locked_turret.origin += step_d
+		if beam != null and is_instance_valid(beam):
+			beam.global_position += step_d
+			beam.start += step_d
+			beam.end += step_d
+		if space_thruster != null and is_instance_valid(space_thruster):
+			space_thruster.update_thrust(brake_acc, dt)
 	if not player.alive:
 		_clear_beam()
 		_recover(BEAM_COOLDOWN)

@@ -281,8 +281,11 @@ func step(dt: float, ctx: Dictionary) -> void:
 	var wave_z_m: Array = arena.get("wave_z_m", [])
 	for wi in 3:
 		if not _wave_activated[wi] and wi < wave_z_m.size():
+			# 严格按枢纽进度门控：第 1 座枢纽未摧毁前绝不刷第 2 波，第 2 座未摧毁前绝不刷第 3 波
+			if wi > 0 and (wi - 1) < _hubs.size() and is_instance_valid(_hubs[wi - 1]) and _hubs[wi - 1].alive:
+				continue
 			var wz := float(wave_z_m[wi]) * U
-			if absf(ppos.z - wz) < 260.0 * U:
+			if wi == 0 or absf(ppos.z - wz) < 340.0 * U:
 				_ensure_wave_spawned(wi)
 				_wave_activated[wi] = true
 
