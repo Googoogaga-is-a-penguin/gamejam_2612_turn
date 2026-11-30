@@ -77,7 +77,7 @@ static func build(origin := Vector3.ZERO) -> Dictionary:
 	_build_command_bridge(root, hull_mat, dark_steel, window_cool, window_warm, hull_boxes)
 	_build_greebles_and_antennas(root, steel_mat, dark_steel, window_warm, window_cool)
 	_build_corporate_logos(root)
-	_build_lab_breach(root, dark_steel)
+	var airlock_node := _build_lab_breach(root, dark_steel)
 	var thrusters := _build_stern_thrusters(root, dark_steel)
 	var dock_info := _build_stern_dock(root, dark_steel, steel_mat)
 	var aa_zones := _build_aa_zones(root, dark_steel)
@@ -128,6 +128,7 @@ static func build(origin := Vector3.ZERO) -> Dictionary:
 		"wave_z_m": [WAVE1_Z_M, WAVE2_Z_M, WAVE3_Z_M],
 		"hull_boxes": hull_boxes,
 		"airlock_mouth": Vector3(0.0, dorsal_y_at_z_m(SPAWN_Z_M) + 6.0, SPAWN_Z_M) * U,
+		"airlock": airlock_node,
 	}
 
 
@@ -702,7 +703,7 @@ static func _build_corporate_logos(root: Node3D) -> void:
 
 
 ## 复用第三关回廊实验舱的舷外气闸（PanopticonAirlock），垂直朝船外 (+Y) 挂载在船头背脊
-static func _build_lab_breach(root: Node3D, dark_steel: Material) -> void:
+static func _build_lab_breach(root: Node3D, dark_steel: Material) -> Node3D:
 	var deck_y_m := dorsal_y_at_z_m(SPAWN_Z_M)
 	var airlock_root := Node3D.new()
 	airlock_root.name = "PanopticonEjectionAirlock"
@@ -743,6 +744,7 @@ static func _build_lab_breach(root: Node3D, dark_steel: Material) -> void:
 	bl.omni_range = 70.0 * U
 	bl.position = Vector3(0.0, 6.0 * U, 0.0)
 	airlock_root.add_child(bl)
+	return airlock
 
 
 ## 船尾巨型推进器阵列 + 超长炽热橙红色尾焰

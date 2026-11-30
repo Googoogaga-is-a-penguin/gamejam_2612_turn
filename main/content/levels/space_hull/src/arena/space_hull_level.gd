@@ -13,6 +13,7 @@ const PhantomMob = preload("res://src/game/shard_encounter.gd")
 const EnergyHub = preload("res://space_hull/src/arena/space_energy_hub.gd")
 const SpaceThruster = preload("res://space_hull/src/arena/space_thruster.gd")
 const SpaceArena = preload("res://space_hull/src/arena/space_hull_arena.gd")
+const IntroCG = preload("res://space_hull/src/arena/space_intro_cg.gd")
 const U := 1.0 / 0.547
 
 var _hubs: Array = []
@@ -24,9 +25,7 @@ var _kill_beam_t := 0.0
 var _tutorial_timer := 0.0
 var _time := 0.0
 var _dock_reached := false
-var _eject_active := false
-var _eject_t := 0.0
-const EJECT_DURATION := 1.45
+var _intro_cg: Node3D = null
 var _aa_lock_zone := -1
 var _aa_lock_barrel := -1
 var _aa_lock_t := 0.0
@@ -37,8 +36,10 @@ var _rng := RandomNumberGenerator.new()
 func start_level() -> void:
 	super.start_level()
 	_dock_reached = false
-	_eject_active = true
-	_eject_t = 0.0
+	if _intro_cg == null or not is_instance_valid(_intro_cg):
+		_intro_cg = IntroCG.new()
+		_intro_cg.name = "SpaceIntroCG"
+		add_child(_intro_cg)
 	_aa_lock_zone = -1
 	_aa_lock_barrel = -1
 	_aa_lock_t = 0.0
@@ -56,6 +57,8 @@ func start_level() -> void:
 	var initial_vel := Vector3(0.0, 4.5, -24.0)
 	player.set_zero_g(true, initial_vel, Basis.IDENTITY)
 	cam.snap(arena)
+	var hud_ref = get_parent().get("hud")
+	_intro_cg.start(arena.get("airlock_mouth", player.rig.global_position), arena.get("airlock"), player, cam, hud_ref)
 	# 零重力与 Z/X Roll 教学提示
 	var hud = get_parent().get("hud")
 	if hud != null:
@@ -64,29 +67,15 @@ func start_level() -> void:
 		hud.set_hint("Z / X 控制滚转(Roll) · WASD+Shift 推进器冲刺 · 空格 向上推进 · 左键攻击枢纽与敌机")
 
 
-## 开场衔接演出：从第三关同款舷外气闸垂直向外 (+Y) 弹出至船背上空，避免任何出生穿模
+## 开场 CG 演出：从第三关同款舷外气闸旋转抛射至太空，伴随失压风声与实验室杂物飞出，减速稳姿后交还控制
 func step_cinematic(real_dt: float) -> bool:
-	if not _eject_active or player == null or player.rig == null or cam == null:
+	if _intro_cg == null or not is_instance_valid(_intro_cg) or not _intro_cg.running:
 		return false
-	_eject_t += real_dt
-	var u := clampf(_eject_t / EJECT_DURATION, 0.0, 1.0)
-	var ease_out := 1.0 - pow(1.0 - u, 3.0)
-	var mouth: Vector3 = arena.get("airlock_mouth", player.rig.global_position)
-	var eject_pos := mouth + Vector3(0.0, lerpf(2.0, 56.0, ease_out) * U, lerpf(0.0, -18.0, u * u) * U)
-	# 弹出初期略微仰视深空，随后平滑俯转面向船尾方向 (-Z)
-	var pitch := lerpf(0.75, -0.06, smoothstep(0.18, 0.92, u))
-	var b := Basis(Vector3.RIGHT, pitch).orthonormalized()
-	cam.zero_g_basis = b
-	player.rig.global_transform = Transform3D(b * Basis.from_scale(player.rig.scale), eject_pos)
-	cam.step(real_dt, arena)
-	if Fx != null and u < 0.65:
-		Fx.shake(0.28 * (1.0 - u))
-	if _eject_t >= EJECT_DURATION:
-		_eject_active = false
-		player.zero_g_velocity = Vector3(0.0, 5.0, -22.0)
+	var still_running: bool = _intro_cg.step(real_dt, arena)
+	if not still_running:
 		state = "fight"
 		state_t = 0.0
-	return true
+	return still_running
 
 
 func _spawn_enemies() -> void:
