@@ -89,13 +89,13 @@ func _setup_shadows() -> void:
 	shadow.name = "BossShadow"
 	add_child(shadow)
 	shadow.setup(slots, {
-		"intensity": 0.96,
-		"softness": 0.28,
-		"screen_dist": 185.0 * U,
+		"intensity": 0.98,
+		"softness": 0.22,
+		"screen_dist": 340.0 * U,
 		"mask_width": 1024,
 		"mask_hz": 1,
 	})
-	shadow.set_caster_scale(1.15)
+	shadow.set_caster_scale(1.65)
 	shadow.set_lamps(lamps)
 	if player != null and player.rig != null:
 		shadow.add_caster(player.rig)
@@ -152,15 +152,31 @@ func step(dt: float, ctx: Dictionary) -> void:
 	super.step(dt, ctx)
 	_animate_drones(dt)
 
-	# 二阶段红色警报灯脉冲闪烁
+	# 保持二阶段投影巨墙的高对比度与完整尺度（防止基类覆盖）
+	if shadow != null and is_instance_valid(shadow) and _phase2_dark:
+		if absf(shadow.intensity - 0.98) > 0.01:
+			shadow.set_intensity(0.98)
+		if absf(shadow.softness - 0.22) > 0.01:
+			shadow.set_softness(0.22)
+		if absf(shadow.caster_scale - 1.65) > 0.01:
+			shadow.set_caster_scale(1.65)
+
+	# 掉出悬空战斗平台坠入深渊致死
+	if state == "fight" and player != null and player.alive and player.rig != null:
+		if player.rig.global_position.y < -16.0 * U:
+			player.invuln = 0.0
+			player.hp = 0.0
+			player.hurt(9999.0, Vector3.UP, "坠入三号船坞深渊")
+
+	# 二阶段红色警报灯微弱局部脉冲闪烁（保持全局深暗以突出聚光灯剪影）
 	if _phase2_dark:
 		_alarm_t += dt
 		var p2 := _find_rig("Phase2LightsRig")
 		if p2 != null:
-			var pulse := 0.35 + 0.65 * pow(0.5 + 0.5 * sin(_alarm_t * 6.5), 2.0)
+			var pulse := 0.25 + 0.75 * pow(0.5 + 0.5 * sin(_alarm_t * 6.5), 2.0)
 			for c in p2.get_children():
 				if c is OmniLight3D and c.light_color.g < 0.15:
-					(c as OmniLight3D).light_energy = 10.5 * pulse
+					(c as OmniLight3D).light_energy = 2.6 * pulse
 
 	# 开场广播字幕（不阻塞战斗）
 	if _broadcast_idx >= 0 and _broadcast_idx < INTRO_LINES.size():
@@ -190,11 +206,13 @@ func _apply_phase_lighting(is_phase2: bool) -> void:
 	if we is WorldEnvironment and (we as WorldEnvironment).environment != null:
 		var env: Environment = (we as WorldEnvironment).environment
 		if is_phase2:
-			env.ambient_light_color = Color(0.24, 0.04, 0.03)
-			env.ambient_light_energy = 0.10
+			env.ambient_light_color = Color(0.08, 0.012, 0.012)
+			env.ambient_light_energy = 0.025
+			env.tonemap_exposure = 0.80
 		else:
-			env.ambient_light_color = Color(0.16, 0.21, 0.28)
-			env.ambient_light_energy = 0.42
+			env.ambient_light_color = Color(0.15, 0.20, 0.26)
+			env.ambient_light_energy = 0.18
+			env.tonemap_exposure = 0.92
 
 
 func _reset_scene_rigs() -> void:

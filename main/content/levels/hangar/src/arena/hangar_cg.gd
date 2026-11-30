@@ -60,6 +60,8 @@ var _shot_cam: Camera3D
 var _fx_root: Node3D
 var _wind_mi: MeshInstance3D
 var _wind_mesh: ImmediateMesh
+var _spark_mi: MeshInstance3D
+var _spark_mesh: ImmediateMesh
 var _scorch_groove: Node3D
 var _thrown_sword_rig: Node3D
 var _sword_trail_mi: MeshInstance3D
@@ -171,6 +173,24 @@ func _build_cg_props() -> void:
 	_wind_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	_fx_root.add_child(_wind_mi)
 
+	# 1b. 垂直插剑刮擦钢甲板的高亮金属火花飞溅（ImmediateMesh 保证每帧清晰可见）
+	_spark_mesh = ImmediateMesh.new()
+	var spmat := StandardMaterial3D.new()
+	spmat.albedo_color = Color(1.0, 0.88, 0.55, 0.95)
+	spmat.emission_enabled = true
+	spmat.emission = Color(1.0, 0.62, 0.14)
+	spmat.emission_energy_multiplier = 4.2
+	spmat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	spmat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+	spmat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	spmat.vertex_color_use_as_albedo = true
+	_spark_mi = MeshInstance3D.new()
+	_spark_mi.mesh = _spark_mesh
+	_spark_mi.material_override = spmat
+	_spark_mi.visible = false
+	_spark_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_fx_root.add_child(_spark_mi)
+
 	# 2. 写实钢甲板划痕：深炭黑拉丝金属槽 + 极细暗红冷却余烬芯线（绝非刺眼亮黄条！）
 	_scorch_groove = Node3D.new()
 	_scorch_groove.visible = false
@@ -258,6 +278,10 @@ func reset() -> void:
 	_restore_player_rig()
 	if _wind_mi != null:
 		_wind_mi.visible = false
+	if _spark_mesh != null:
+		_spark_mesh.clear_surfaces()
+	if _spark_mi != null:
+		_spark_mi.visible = false
 	if _scorch_groove != null:
 		_scorch_groove.visible = false
 	if _thrown_sword_rig != null:
@@ -293,7 +317,7 @@ func start_intro(level: Node, player: Node, boss: Node, play_cam: Camera3D, hud:
 	_spark_cd = 0.0
 	if is_instance_valid(_hud):
 		_hud.visible = false
-	_prepare_third_person_rig(Vector3(0.0, 18.0, 108.0) * U)
+	_prepare_third_person_rig(Vector3(0.0, 26.0, 218.0) * U)
 	_shot_cam.make_current()
 	_step_intro(0.001)
 
@@ -467,6 +491,32 @@ func _update_wind_streaks(center: Vector3, intensity: float) -> void:
 	_wind_mesh.surface_end()
 
 
+## 渲染剑刃垂直插入钢甲板摩擦产生的炽热金属火花飞溅
+func _update_blade_sparks(contact: Vector3, intensity: float) -> void:
+	if _spark_mesh == null or intensity <= 0.05:
+		if _spark_mi != null:
+			_spark_mi.visible = false
+		return
+	_spark_mi.visible = true
+	_spark_mesh.clear_surfaces()
+	_spark_mesh.surface_begin(Mesh.PRIMITIVE_LINES)
+	for i in range(28):
+		var fi := float(i)
+		var life := fmod(t * (7.5 + fmod(fi * 1.37, 4.5)) + fi * 0.29, 1.0)
+		var spread_x := sin(fi * 3.71 + t * 5.0) * (0.45 + life * 1.45)
+		var vy := (1.35 + fmod(fi * 0.83, 1.85)) * life - 1.6 * life * life
+		var vz := (1.8 + fmod(fi * 1.13, 3.2)) * life
+		var p0 := contact + Vector3(spread_x, maxf(0.02, vy), vz) * U
+		var seg := Vector3(spread_x * 0.25, maxf(-0.15, (0.6 - 1.2 * life) * 0.35), 0.55 + 0.45 * intensity) * U
+		var p1 := p0 + seg
+		var a := (1.0 - life) * intensity
+		_spark_mesh.surface_set_color(Color(1.0, 0.96, 0.78, a))
+		_spark_mesh.surface_add_vertex(p0)
+		_spark_mesh.surface_set_color(Color(1.0, 0.35, 0.05, 0.0))
+		_spark_mesh.surface_add_vertex(p1)
+	_spark_mesh.surface_end()
+
+
 # ================================================================== INTRO CG (5.4s)
 func _step_intro(dt: float) -> void:
 	var prig = _player.rig if _player != null else null
@@ -477,63 +527,67 @@ func _step_intro(dt: float) -> void:
 	if prig.has_method("set_body_hidden"):
 		prig.set_body_hidden(false)
 
-	if t < 1.55:
-		# 镜头 1: 外太空高速切入船坞通道（仅角色自身喷口 + 周身风速线条，无额外蓝锥）
-		var u := clampf(t / 1.55, 0.0, 1.0)
-		var e := 1.0 - pow(1.0 - u, 1.85)
-		var p_from := Vector3(0.0, 18.0, 108.0) * U
-		var p_land := Vector3(0.0, 0.0, 22.5) * U
+	if t < 1.35:
+		# 镜头 1: 外太空超高速切入船坞通道（218m -> 19.2m 仅 1.35s，高速俯冲直抵平台实体甲板！）
+		var u := clampf(t / 1.35, 0.0, 1.0)
+		var e := pow(u, 0.88)
+		var p_from := Vector3(0.0, 26.0, 218.0) * U
+		var p_land := Vector3(0.0, 0.0, 19.2) * U
 		prig.global_position = p_from.lerp(p_land, e)
 		prig.heading = 0.0
 		prig.rotation.y = 0.0
 		prig.move_command = Vector3(0.0, 0.0, -1.0)
-		prig.dash_time = 0.35
+		prig.dash_time = 0.42
 		if prig.get("body") != null:
 			prig.body.position.y = _saved_body_y
-			prig.body.rotation = Vector3(lerpf(-0.48, -0.14, u), 0.0, 0.0)
+			prig.body.rotation = Vector3(lerpf(-0.56, -0.18, u), 0.0, 0.0)
 		if prig.get("torso") != null:
-			prig.torso.rotation = Vector3(lerpf(-0.14, 0.0, u), 0.0, 0.0)
+			prig.torso.rotation = Vector3(lerpf(-0.18, 0.05, u), 0.0, 0.0)
 		if prig.weapon_root != null:
 			prig.weapon_root.visible = true
-			prig.weapon_root.position = Vector3(0.32, 0.26, -0.24)
-			prig.weapon_root.rotation = Vector3(-1.78, 0.20, -0.35)
+			prig.weapon_root.position = Vector3(0.30, 0.28, -0.26)
+			prig.weapon_root.rotation = Vector3(-1.75, 0.16, -0.32)
 			if prig.has_method("_update_arms"):
 				prig._update_arms({})
 		if prig.has_method("_update_legs"):
-			prig._update_legs(dt, 0.75)
+			prig._update_legs(dt, 0.85)
 		prig._update_thrusters(dt)
 		if prig.get("hair") != null:
 			prig.hair.update(dt, prig)
 
-		_update_wind_streaks(prig.global_position, 0.95)
+		_update_wind_streaks(prig.global_position, 1.0)
+		_update_blade_sparks(Vector3.ZERO, 0.0)
 		_scorch_groove.visible = false
-		_shot_cam.fov = 62.0
-		var cam_p: Vector3 = prig.global_position + Vector3(lerpf(-4.0, -3.2, u), lerpf(1.35, 1.15, u), lerpf(-4.2, -3.6, u)) * U
+		_shot_cam.fov = lerpf(72.0, 62.0, u)
+		var cam_p: Vector3 = prig.global_position + Vector3(lerpf(-4.2, -3.2, u), lerpf(1.45, 1.15, u), lerpf(-4.4, -3.5, u)) * U
 		_shot_cam.look_at_from_position(cam_p, prig.global_position + Vector3(0.0, 1.0, 0.0) * U, Vector3.UP)
 
 	elif t < 3.85:
-		# 镜头 2: 双手将剑垂直斜刺入钢甲板制动（躯干前压借力、四足屈膝稳抓甲板、写实炭黑划痕+细微余烬+风线衰减）
-		var u2 := clampf((t - 1.55) / 2.30, 0.0, 1.0)
-		var e2 := 1.0 - pow(1.0 - u2, 3.6)
-		var p_start := Vector3(0.0, 0.0, 22.5) * U
-		var p_stop := Vector3(0.0, 0.0, 16.5) * U
+		# 镜头 2: 实体甲板内（z=19.2m < 21.5m）落地，双手将剑【严格垂直向下】深插入钢甲板减速，炽热火花四溅！
+		var u2 := clampf((t - 1.35) / 2.50, 0.0, 1.0)
+		var e2 := 1.0 - pow(1.0 - u2, 3.8)
+		var p_start := Vector3(0.0, 0.0, 19.2) * U
+		var p_stop := Vector3(0.0, 0.0, 10.2) * U
 		prig.global_position = p_start.lerp(p_stop, e2)
 		prig.heading = 0.0
 		prig.rotation.y = 0.0
 		prig.move_command = Vector3(0.0, 0.0, 1.0)
-		prig.dash_time = 0.28 * (1.0 - u2)
+		prig.dash_time = 0.34 * (1.0 - u2)
 
-		var brace := sin(PI * clampf(u2 * 1.08, 0.0, 1.0))
+		var brace := sin(PI * clampf(u2 * 1.06, 0.0, 1.0))
 		if prig.get("body") != null:
-			prig.body.position.y = _saved_body_y - brace * 0.25
-			prig.body.rotation = Vector3(0.10 * brace, 0.0, 0.0)
+			prig.body.position.y = _saved_body_y - brace * 0.28
+			prig.body.rotation = Vector3(0.12 * brace, 0.0, 0.0)
 		if prig.get("torso") != null:
-			# 躯干前倾压向剑柄，双臂自然向下发力将剑刃刺入地面
-			prig.torso.rotation = Vector3(0.26 * brace, -0.08 * brace, 0.0)
-		if prig.weapon_root != null:
+			prig.torso.rotation = Vector3(0.32 * brace, 0.0, 0.0)
+
+		# 严格保证剑刃沿世界 -Y 垂直向下刺入钢甲板（hilt_world 在 y=+0.62m，剑刃深插 y=0.0m 以下！）
+		var blade_off_m := Vector3(0.08, 0.0, -0.44)
+		if prig.weapon_root != null and prig.get("weapon_spin") != null:
 			prig.weapon_root.visible = true
-			prig.weapon_root.position = Vector3(0.18, 0.54, -0.44)
-			prig.weapon_root.rotation = Vector3(-2.64, 0.04, 0.04)
+			var blade_basis := Basis(Vector3.RIGHT, Vector3.DOWN, Vector3.FORWARD)
+			var hilt_world: Vector3 = prig.global_position + Vector3(blade_off_m.x, 0.62 - 0.08 * brace, blade_off_m.z) * U
+			prig.weapon_root.global_transform = Transform3D(blade_basis, hilt_world) * prig.weapon_spin.transform.affine_inverse()
 			if prig.has_method("_update_arms"):
 				prig._update_arms({})
 		if prig.has_method("_update_legs"):
@@ -542,31 +596,37 @@ func _step_intro(dt: float) -> void:
 		if prig.get("hair") != null:
 			prig.hair.update(dt, prig)
 
-		_update_wind_streaks(prig.global_position, pow(1.0 - u2, 1.8) * 0.85)
+		_update_wind_streaks(prig.global_position, pow(1.0 - u2, 1.8) * 0.90)
+		# 划痕与冷却余烬严格从实体平台内的插剑点（z=18.76m < 21.5m）开始，绝不出现在空无一物的深渊上方！
+		var start_z_m := 19.2 + blade_off_m.z
+		var cur_blade_z_m := float(prig.global_position.z) / U + blade_off_m.z
+		var slide_len: float = maxf(0.08, start_z_m - cur_blade_z_m)
 		_scorch_groove.visible = true
-		var slide_len: float = maxf(0.20, (22.5 - float(prig.global_position.z) / U))
 		_scorch_groove.scale = Vector3(1.0, 1.0, slide_len / 6.2)
-		_scorch_groove.global_position = Vector3(0.20, 0.02, 22.5 - slide_len * 0.5) * U
+		_scorch_groove.global_position = Vector3(blade_off_m.x, 0.02, start_z_m - slide_len * 0.5) * U
+
+		var spark_origin: Vector3 = Vector3(blade_off_m.x, 0.05, cur_blade_z_m) * U
+		_update_blade_sparks(spark_origin, clampf(1.0 - u2 * 1.15, 0.0, 1.0))
 
 		_spark_cd -= dt
 		if _spark_cd <= 0.0 and u2 < 0.85:
-			_spark_cd = 0.045
-			var sp_pos: Vector3 = prig.global_position + Vector3(0.20, 0.08, -0.62) * U
+			_spark_cd = 0.035
 			if Fx != null:
-				Fx.spark(sp_pos, Vector3(0.22, 0.85, 0.5).normalized(), 1.6)
+				Fx.spark(spark_origin, Vector3(0.18, 0.82, 0.55).normalized(), 2.0)
 			if u2 < 0.08:
-				Snd.play_at("clang", sp_pos, {"gain": 1.45, "prio": 4})
+				Snd.play_at("clang", spark_origin, {"gain": 1.55, "prio": 4})
 				if Fx != null:
-					Fx.shake(0.70)
+					Fx.shake(0.85)
 
 		_shot_cam.fov = 48.0
-		var cam_side: Vector3 = prig.global_position + Vector3(3.1, 1.15, -2.4) * U
-		_shot_cam.look_at_from_position(cam_side, prig.global_position + Vector3(0.0, 0.88, -0.22) * U, Vector3.UP)
+		var cam_side: Vector3 = prig.global_position + Vector3(3.1, 1.05, -2.3) * U
+		_shot_cam.look_at_from_position(cam_side, prig.global_position + Vector3(0.05, 0.68, -0.35) * U, Vector3.UP)
 
 	else:
 		var u3 := clampf((t - 3.85) / (INTRO_DUR - 3.85), 0.0, 1.0)
 		_wind_mi.visible = false
-		prig.global_position = Vector3(0.0, 0.0, 16.5) * U
+		_update_blade_sparks(Vector3.ZERO, 0.0)
+		prig.global_position = Vector3(0.0, 0.0, 10.2) * U
 		if prig.get("body") != null:
 			prig.body.position.y = lerpf(float(prig.body.position.y), _saved_body_y, clampf(dt * 8.0, 0.0, 1.0))
 			prig.body.rotation = prig.body.rotation.lerp(Vector3.ZERO, clampf(dt * 8.0, 0.0, 1.0))
@@ -582,8 +642,8 @@ func _step_intro(dt: float) -> void:
 		if prig.get("hair") != null:
 			prig.hair.update(dt, prig)
 		_shot_cam.fov = lerpf(56.0, 74.0, u3)
-		var cam_from := Vector3(-3.8, 2.2, 20.5) * U
-		var cam_to := Vector3(0.0, 2.3, 17.6) * U
+		var cam_from := Vector3(-3.8, 2.2, 14.5) * U
+		var cam_to := Vector3(0.0, 2.3, 16.5) * U
 		_shot_cam.look_at_from_position(cam_from.lerp(cam_to, smoothstep(0.0, 1.0, u3)),
 			Vector3(0.0, 10.5, -24.0) * U, Vector3.UP)
 
@@ -595,10 +655,12 @@ func _finish_intro() -> void:
 	running = false
 	mode = Mode.NONE
 	_wind_mi.visible = false
+	if _spark_mi != null:
+		_spark_mi.visible = false
 	_scorch_groove.visible = false
 	_restore_player_rig()
 	if _player != null and _player.rig != null:
-		_player.rig.global_position = Vector3(0.0, 0.0, 17.5) * U
+		_player.rig.global_position = Vector3(0.0, 0.0, 16.5) * U
 		_player.rig.set_first_person_view(true)
 	if is_instance_valid(_play_cam):
 		_play_cam.make_current()
@@ -623,7 +685,7 @@ func _flight_time_warp(s: float) -> float:
 
 func _step_finale(dt: float) -> void:
 	var prig = _player.rig if _player != null else null
-	var base_ship_pos := Vector3(0.0, 19.0, -126.0) * U
+	var base_ship_pos := Vector3(0.0, 34.0, -242.0) * U
 	_update_finale_dialogue(dt)
 	_step_ship_bursts(dt)
 	if _ship_flash_light != null:
@@ -646,7 +708,7 @@ func _step_finale(dt: float) -> void:
 			ship_n.position = base_ship_pos + Vector3(_ship_escape_x, 0.0, 0.0)
 
 	var cur_ship_pos := base_ship_pos + Vector3(_ship_escape_x, 0.0, 0.0)
-	var engine_hit_pos := cur_ship_pos + Vector3(38.0, 2.0, 14.0) * U
+	var engine_hit_pos := cur_ship_pos + Vector3(38.0, 2.0, 14.0) * 1.90 * U
 
 	if t < 4.2:
 		# 镜头 1 (0.0..4.2s): Boss 5 段实体解体 + 屏障溶解 + 145m 参数化飞船推进器点火起飞

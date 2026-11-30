@@ -250,6 +250,8 @@ func _sync_casters() -> void:
 			var g: Node3D = tw.get("group")
 			var node: Node3D = tw.get("node")
 			if is_instance_valid(g) and is_instance_valid(node):
+				if bool(tw.get("is_mm", false)):
+					node.visible = g.is_visible_in_tree()
 				node.global_transform = pre * g.global_transform
 	for c in dead:
 		for tw in c.get("twins", []):
@@ -300,6 +302,20 @@ func add_caster(root: Node3D) -> int:
 		node.top_level = true
 		add_child(node)
 		twins.append({"node": node, "group": g["group"]})
+	var mms: Array = []
+	_collect_multimeshes(root, mms)
+	for mmi in mms:
+		var twin := MultiMeshInstance3D.new()
+		twin.name = "ShadowMM"
+		twin.multimesh = (mmi as MultiMeshInstance3D).multimesh
+		twin.material_override = _mat_caster
+		twin.layers = 1 << (SHADOW_LAYER - 1)
+		twin.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		twin.gi_mode = GeometryInstance3D.GI_MODE_DISABLED
+		twin.custom_aabb = (mmi as MultiMeshInstance3D).custom_aabb
+		twin.top_level = true
+		add_child(twin)
+		twins.append({"node": twin, "group": mmi, "is_mm": true})
 	_casters.append({"root": root, "twins": twins})
 	_dirty = true
 	return twins.size()
@@ -335,7 +351,7 @@ func caster_stats() -> Dictionary:
 	for c in _casters:
 		for tw in c.get("twins", []):
 			var node = tw.get("node")
-			if not is_instance_valid(node) or node.mesh == null:
+			if not is_instance_valid(node) or not (node is MeshInstance3D) or node.mesh == null:
 				continue
 			meshes += 1
 			var am: ArrayMesh = node.mesh
@@ -362,16 +378,27 @@ func _collect_groups(node: Node, root: Node, out: Array) -> void:
 			_collect_groups(c, root, out)
 
 
+func _collect_multimeshes(node: Node, out: Array) -> void:
+	if node is MultiMeshInstance3D:
+		var mmi := node as MultiMeshInstance3D
+		if mmi.multimesh != null and mmi.cast_shadow != GeometryInstance3D.SHADOW_CASTING_SETTING_OFF and _mesh_ok(mmi):
+			out.append(mmi)
+	for c in node.get_children():
+		_collect_multimeshes(c, out)
+
+
 func _group_ok(n: Node) -> bool:
 	var nm := String(n.name)
-	if nm == "FX" or nm.begins_with("VfX") or nm.begins_with("VFX"):
+	if nm == "FX" or nm.begins_with("VfX") or nm.begins_with("VFX") or nm.begins_with("Impact") or nm.begins_with("CutFX") or nm.begins_with("CutBurst"):
 		return false
 	return true
 
 
 func _mesh_ok(mi: Node) -> bool:
 	var nm := String(mi.name)
-	if nm.contains("Trail") or nm.contains("Contact") or nm.contains("Shadow"):
+	if nm.contains("Trail") or nm.contains("Contact") or nm.contains("Shadow") or nm.begins_with("Impact") or nm.begins_with("CutBurst") or nm.contains("Beam") or nm.contains("Muzzle"):
+		return false
+	if mi is MeshInstance3D and (mi as MeshInstance3D).cast_shadow == GeometryInstance3D.SHADOW_CASTING_SETTING_OFF:
 		return false
 	return true
 
@@ -504,7 +531,7 @@ func _make_group(g: Dictionary) -> void:
 	cam.size = span_v
 	cam.keep_aspect = Camera3D.KEEP_HEIGHT
 	cam.near = 1.0
-	cam.far = screen_dist + 400.0
+	cam.far = screen_dist + 950.0
 	cam.cull_mask = 1 << (SHADOW_LAYER - 1)
 	cam.environment = _env
 	cam.current = true

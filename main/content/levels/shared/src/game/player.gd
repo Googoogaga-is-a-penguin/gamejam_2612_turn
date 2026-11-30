@@ -234,14 +234,19 @@ func step(dt: float, arena: Dictionary, p_enemies: Array = []) -> void:
 	# ---------------- 推进（记录刀的扫掠）
 	_last_swing_before = rig.weapon_xf
 	var ph := _platform_height(arena)
+	var abyss_r: float = float(arena.get("abyss_platform_r", 0.0))
+	var over_abyss := abyss_r > 0.1 and Vector2(rig.position.x, rig.position.z).length() > abyss_r + 0.55
 	if ph > 0.01:
 		_last_platform = ph
 		_platform_grace = 0.16
 		rig.ground_height = ph
-	elif _platform_grace > 0.0 and rig.jump_state == "GROUND":
+	elif _platform_grace > 0.0 and rig.jump_state == "GROUND" and not over_abyss:
 		# 刚走出箱沿：给 0.16s 缓冲，避免“一只脚还在箱上”就被判掉下去
 		_platform_grace = maxf(0.0, _platform_grace - dt)
 		rig.ground_height = _last_platform
+	elif over_abyss:
+		_platform_grace = 0.0
+		rig.ground_height = float(arena.get("abyss_floor_y", -80.0))
 	else:
 		_platform_grace = 0.0
 		rig.ground_height = 0.0

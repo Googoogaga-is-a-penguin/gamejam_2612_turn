@@ -18,7 +18,7 @@ const BOSS_SCRIPT_PATH := "res://team/leviathan/scripts/boss/boss.gd"
 const U := 1.0 / 0.547
 const BOSS_SCALE_MUL := 1.5
 const METERS_PER_UNIT := 0.547
-const PHASE2_GAZE_LIMIT := 0.50
+const PHASE2_GAZE_LIMIT := 1.00
 const PHASE2_GAZE_DECAY := 1.45
 const STAGGER_DURATION := 1.65
 const TENTACLE_MAX_HP := 2.0
@@ -154,10 +154,8 @@ func step(dt: float, ctx: Dictionary) -> void:
 		var horiz_m := Vector2(p_world.x - global_position.x, p_world.z - global_position.z).length() * METERS_PER_UNIT
 		if boss.phase == 1 and horiz_m <= PROXIMITY_RADIUS_M:
 			boss.set_param("attack_max", 4.0)
-			boss.set_param("role_period", 1.05)
 		else:
 			boss.set_param("attack_max", 2.0)
-			boss.set_param("role_period", 2.0)
 
 	boss.auto_roles = (level != null and level.state == "fight" and player != null and player.alive)
 	boss.sim_step(dt)
@@ -216,18 +214,10 @@ func step(dt: float, ctx: Dictionary) -> void:
 			boss.laser_charge = 0.0
 
 	hp = float(boss.live)
+	# 无血量条、无虚化进度条（所有触手斩断即击败）
 	if hud != null:
-		hud.set_boss_health("LEVIATHAN · NOVA-05", float(boss.live), 8.0)
-		if boss.phase == 2:
-			var frac2 := clampf(_gaze_timer / PHASE2_GAZE_LIMIT, 0.0, 1.0)
-			var rem := maxf(0.0, PHASE2_GAZE_LIMIT - _gaze_timer)
-			if _gaze_timer > 0.01:
-				hud.set_boss_phase("直视警报 · 移开视线!", "%.2fs" % rem, frac2, true)
-			else:
-				hud.set_boss_phase("二阶段 · 勿直视红核", "0.50s", 0.0, false)
-		else:
-			hud.set_boss_phase("一阶段 · 右键格挡触手后反击", "%d / 8 触手" % boss.live,
-				float(boss.live) / 8.0, false)
+		hud.set_boss_health("", 0.0, 0.0)
+		hud.set_boss_phase("", "", 0.0, false)
 
 
 ## 接入 Vesper 主动格挡拦截系统（Intercept.melee_threat）：
@@ -378,6 +368,8 @@ func _apply_blade_hit(amount: float, hit_point: Vector3) -> void:
 		if Fx != null:
 			Fx.shake(0.9)
 			Fx.impact_ring(hit_point, 4.5, 1.6)
+	elif tn.role == "support":
+		boss.on_support_hit(best_idx)
 	hp = float(boss.live)
 	if boss.live <= 0:
 		_die_leviathan()
