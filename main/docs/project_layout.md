@@ -23,6 +23,7 @@
 
 | 一级目录 | 下一级目录及用途 |
 | --- | --- |
+| `audio/` | [可替换录音](../content/audio/README.md)，分通用、关卡和敌方 |
 | `levels/` | 每个独立地图或关卡模块拥有自己的入口、地图脚本、专用素材和 README |
 | `enemies/` | `mobs/` 收普通和精英敌人，`bosses/` 收 Boss，`shared/` 收多个敌人共用的战斗接口 |
 | `characters/` | `vesper/` 收主角场景、程序化模型、骨架动作和材质。`vesper/integration/` 接入正式关卡战斗 |

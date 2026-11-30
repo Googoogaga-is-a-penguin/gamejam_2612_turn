@@ -94,6 +94,9 @@ def adapters(episode, enemies):
             path: (enemies / source).read_text(encoding="utf-8-sig")
             for path, source in {
                 "src/game/encounter_unit.gd": "shared/encounter_unit.gd",
+                "src/game/arc_encounter.gd": "mobs/arc_sentinel/integration/arc_encounter.gd",
+                "src/game/wheel_encounter.gd": "mobs/wheel_sentry/src/enemies/ranged/wheel_sentry_enemy.gd",
+                "src/game/duelist_encounter.gd": "mobs/mech_duelist/src/game/enemy_duelist.gd",
                 "src/game/shard_encounter.gd": "mobs/shard_phantom/integration/shard_encounter.gd",
                 "src/game/leviathan_encounter.gd": "bosses/leviathan/integration/leviathan_encounter.gd",
             }.items()
@@ -147,7 +150,7 @@ func spawn_shard(pos: Vector3, direction: Vector3, speed: float, damage: float, 
     it["snd"] = Snd.loop_on("shuriken_fly", node, {"gain": 0.85, "prio": 3})
     return it
 """.replace("    ", "\t")
-    if episode not in {"act", "city", "galleria"}:
+    if episode not in {"act", "city", "galleria", "room_shared"}:
         return text
     wheel = enemies / "mobs/wheel_sentry"
     relative = relative.as_posix()
@@ -183,6 +186,10 @@ func spawn_shard(pos: Vector3, direction: Vector3, speed: float, damage: float, 
         source = (wheel / relative).read_text(encoding="utf-8-sig")
         for name in ("spawn_arrow", "spawn_interceptor", "_reflect"):
             text = text.replace(function(text, name), function(source, name))
+        # The imported reflection handler uses the wheel sentry's intercept solver.
+        helper = "_predict_intercept_dir"
+        if not re.search(rf"(?m)^func {helper}\(", text):
+            text = text.rstrip() + "\n\n\n" + function(source, helper) + "\n"
         text = text.replace('"被箭射穿" if String(it["kind"]) == "arrow" else "被刀气切开"',
             'String(it.get("cause", "死于敌方单位"))')
     return text

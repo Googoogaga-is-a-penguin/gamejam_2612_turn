@@ -8,7 +8,7 @@ const Units = preload("res://src/core/units.gd")
 
 enum Phase { PATROL, BRAKE, LIGHT, CHARGE, FIRING, RECOVERY }
 
-const BEAM_CHARGE := 1.85
+const BEAM_CHARGE := 0.925
 const BEAM_DURATION := 0.76
 const BEAM_RADIUS := 0.84
 const BEAM_COOLDOWN := 2.65
@@ -59,6 +59,11 @@ var _fatal_contact: Dictionary = {}
 var _spawn_yaw := 0.0
 var _spawn_delay := 0.95
 var _spawn_model_pose := Transform3D.IDENTITY
+var zero_g_mode := false
+var zero_g_vel := Vector3.ZERO
+var _zg_strafe_axis := Vector3.UP
+var _zg_orbit_dir := 1.0
+var space_thruster: Node3D = null
 
 
 func setup_sentry(yaw: float, first_shot_delay := 0.95) -> void:
@@ -77,9 +82,11 @@ func setup_sentry(yaw: float, first_shot_delay := 0.95) -> void:
 		_spawn_model_pose = rig.transform
 	rig.turret.rotation.y = yaw
 	rig.wheel_frame.rotation.y = yaw
-	if level != null and level.has_method("sentry_ground_move"):
+	if not zero_g_mode and level != null and level.has_method("sentry_ground_move"):
 		_ground_roll = level.sentry_ground_move
 		rig.support_ground = level.duelist_floor
+	else:
+		rig.support_ground = Callable()
 
 
 func _on_respawn() -> void:
@@ -96,6 +103,7 @@ func _on_respawn() -> void:
 	_ground_lift = 0.0
 	_brace_amount = 0.0
 	_beam_hit = false
+	zero_g_vel = Vector3.ZERO
 	_locked_turret = Transform3D.IDENTITY
 	_locked_position = Vector3.ZERO
 	_locked_wheel_yaw = 0.0
@@ -137,6 +145,28 @@ func counter_origin() -> Vector3:
 	return rig.intercept_origin.global_position
 
 
+var _guard_broken := 0.0
+
+
+func break_guard(_source: Vector3) -> void:
+	_guard_broken = 1.2
+
+
+func blocks_when_seen() -> bool:
+	return _guard_broken <= 0.0
+
+
+## 视野内近战格挡：发射一发格挡拦截弹直接挡开玩家的刀
+func on_seen_block(source: Vector3) -> void:
+	var origin := counter_origin()
+	var target := source + Vector3.UP * 1.4
+	if Fx != null:
+		Fx.beam(origin, target, 0.14, Color(1.0, 0.42, 0.14), 0.14)
+		Fx.spark(target, (origin - target).normalized(), 1.15)
+		Fx.clang(target, (origin - target).normalized())
+	_play_sound("laser_small", "laser", origin, {"gain": 0.65, "rate": 1.35})
+
+
 func can_counter() -> bool:
 	return P.getb("archer.parry_counter")
 
@@ -171,6 +201,7 @@ func step(dt: float, ctx: Dictionary) -> void:
 		return
 	if player == null or dt <= 0.0:
 		return
+	_guard_broken = maxf(0.0, _guard_broken - dt)
 	_fire_cd = maxf(0.0, _fire_cd - dt)
 	_steer_delay = maxf(0.0, _steer_delay - dt)
 	phase_age += dt
@@ -181,7 +212,10 @@ func step(dt: float, ctx: Dictionary) -> void:
 			_brake(dt)
 		Phase.LIGHT:
 			if player.alive:
-				_navigate(dt)
+				if zero_g_mode:
+					_navigate_zero_g(dt)
+				else:
+					_navigate(dt)
 			_charge_light(dt)
 		Phase.CHARGE:
 			_charge_beam(dt)
@@ -207,7 +241,7 @@ func _patrol(dt: float) -> void:
 	if not player.alive:
 		return
 	_aim_at(_target_point(), 1.0 - exp(-7.0 * dt))
-	var distance := _navigate(dt)
+	var distance := _navigate_zero_g(dt) if zero_g_mode else _navigate(dt)
 	if distance >= P.getf("archer.aggro_range"):
 		return
 	if level != null and level.state != "fight":
@@ -220,7 +254,10 @@ func _patrol(dt: float) -> void:
 	if not (wants_beam or wants_light) or not _has_shot(_target_point()):
 		return
 	if wants_beam:
-		_enter(Phase.BRAKE)
+		if zero_g_mode:
+			_begin_beam()
+		else:
+			_enter(Phase.BRAKE)
 	else:
 		_light_duration = maxf(0.05, P.getf("archer.telegraph"))
 		_enter(Phase.LIGHT)
@@ -414,9 +451,8 @@ func _charge_light(dt: float) -> void:
 		_enter(Phase.PATROL)
 		return
 	var origin := fire_origin()
-	var target := _target_point()
 	var speed := P.getf("archer.arrow_speed")
-	target += player.rig.move_command * (origin.distance_to(target) / maxf(speed, 1.0)) * P.getf("archer.aim_lead")
+	var target := _predict_player_intercept(origin, speed)
 	_aim_at(target, 1.0 - exp(-12.0 * dt))
 	var progress := clampf(phase_age / _light_duration, 0.0, 1.0)
 	rig.set_attack_charge(progress, false)
@@ -444,7 +480,8 @@ func _charge_light(dt: float) -> void:
 
 func _begin_beam() -> void:
 	# The supports are already down. Nothing in CHARGE or FIRING tracks the player.
-	rig.set_deployment(1.0)
+	if not zero_g_mode:
+		rig.set_deployment(1.0)
 	_aim_at(_target_point(), 1.0)
 	_locked_turret = rig.turret.global_transform
 	_locked_position = rig.global_position
@@ -460,6 +497,18 @@ func _begin_beam() -> void:
 
 
 func _charge_beam(dt: float) -> void:
+	if zero_g_mode:
+		var brake_acc := -zero_g_vel * 8.0
+		zero_g_vel += brake_acc * dt
+		var step_d := zero_g_vel * dt
+		_locked_position += step_d
+		_locked_turret.origin += step_d
+		if beam != null and is_instance_valid(beam):
+			beam.global_position += step_d
+			beam.start += step_d
+			beam.end += step_d
+		if space_thruster != null and is_instance_valid(space_thruster):
+			space_thruster.update_thrust(brake_acc, dt)
 	if not player.alive:
 		_clear_beam()
 		_recover(BEAM_COOLDOWN)
@@ -675,3 +724,62 @@ func hud_alert(target: PlayerUnit) -> bool:
 		stop = beam.start + beam.direction * reach
 	var hit := Hit.sweep_sphere_parts(beam.start, stop, beam.radius, parts)
 	return hit.get("hit", false)
+
+
+func _navigate_zero_g(dt: float) -> float:
+	var target := _target_point()
+	var to_p: Vector3 = target - rig.global_position
+	var dist := to_p.length()
+	var dir := to_p / maxf(dist, 0.001)
+	var keep := P.getf("archer.keep_dist") * 1.45
+	var tangent := dir.cross(_zg_strafe_axis)
+	if tangent.length_squared() < 0.01:
+		tangent = dir.cross(Vector3.RIGHT)
+	tangent = tangent.normalized() * _zg_orbit_dir
+	var radial := 0.0
+	if dist > keep * 1.18:
+		radial = 1.0
+	elif dist < keep * 0.82:
+		radial = -1.15
+	var vert_bob := sin(Time.get_ticks_msec() * 0.0018 + float(get_instance_id() % 17)) * 0.35
+	var desired_dir := (dir * radial + tangent * 0.85 + Vector3.UP * vert_bob).normalized()
+	# 太空远程怪机动性低于玩家，便于玩家冲刺追上近战击破
+	var max_spd := 20.0 if dist > keep * 1.4 else 14.0
+	var desired_vel := desired_dir * max_spd
+	var accel := (desired_vel - zero_g_vel).limit_length(28.0)
+	zero_g_vel += accel * dt
+	rig.global_position += zero_g_vel * dt
+	rig.wheel_frame.rotation.y = rotate_toward(rig.wheel_frame.rotation.y, atan2(-dir.x, -dir.z), dt * 6.5)
+	if randf() < dt * 0.32:
+		_zg_orbit_dir = -_zg_orbit_dir
+	if space_thruster != null and is_instance_valid(space_thruster):
+		space_thruster.update_thrust(accel, dt)
+	return dist
+
+
+## 迭代法精确求解弹道交点（耦合炮口旋转偏移与目标匀速直线运动，全关卡通用）：
+## 每轮按当前预测落点反算炮塔俯仰/偏航后的真实炮口位置，再更新飞行时间 t = |T(t) - muzzle| / v_bullet，
+## 迭代收敛至炮口射出的弹道与目标匀速轨迹精确重合。
+func _predict_player_intercept(origin: Vector3, bullet_speed: float) -> Vector3:
+	var t0 := _target_point()
+	if player == null or bullet_speed <= 0.1:
+		return t0
+	var pvel: Vector3 = player.zero_g_velocity if bool(player.get("zero_g_mode")) else (
+		player.measured_velocity if player.get("measured_velocity") is Vector3 else player.rig.move_command)
+	if pvel.length_squared() < 1e-5:
+		return t0
+	var muzzle := origin
+	var t := clampf(muzzle.distance_to(t0) / bullet_speed, 0.0, 4.0)
+	var predicted := t0
+	for _iter in 8:
+		predicted = t0 + pvel * t
+		var aim := _gun_angles(predicted)
+		var pitch := clampf(aim.x, -MAX_GUN_PITCH, MAX_GUN_PITCH)
+		var axes := Basis.from_euler(Vector3(pitch, aim.y, 0.0))
+		muzzle = rig.global_position + Vector3.UP * rig.gun_height(pitch) + axes * rig.shot_origin.position
+		var t_next := clampf(muzzle.distance_to(predicted) / bullet_speed, 0.0, 4.0)
+		if absf(t_next - t) < 0.0005:
+			t = t_next
+			break
+		t = t_next
+	return t0 + pvel * t

@@ -9,6 +9,9 @@ var camera: Camera3D
 var yaw := 0.0
 var pitch := -0.16
 var first_person := false
+var zero_g_mode := false
+var zero_g_basis := Basis.IDENTITY
+var zero_g_roll_speed := 1.9
 
 var _pos_smooth := Vector3.ZERO
 var _focus_smooth := Vector3.ZERO
@@ -40,6 +43,14 @@ func set_first_person(on: bool) -> void:
 	_initialized = false
 
 
+func set_zero_g(on: bool, initial_basis := Basis.IDENTITY) -> void:
+	zero_g_mode = on
+	zero_g_basis = initial_basis.orthonormalized()
+	if camera != null:
+		camera.far = 28000.0 if on else 500.0
+	_initialized = false
+
+
 ## 立刻把相机对位到当前 rig/arena（切关 / 重开时用）：
 ## 否则关卡的第一帧敌人/AI 读到的还是上一关的相机位置。
 func snap(arena: Dictionary) -> void:
@@ -57,6 +68,11 @@ func look(delta_mouse: Vector2) -> void:
 	if rig == null:
 		return
 	var sens := P.getf("cam.sensitivity")
+	if zero_g_mode:
+		zero_g_basis = zero_g_basis.rotated(zero_g_basis.y.normalized(), -delta_mouse.x * sens)
+		zero_g_basis = zero_g_basis.rotated(zero_g_basis.x.normalized(), -delta_mouse.y * sens)
+		zero_g_basis = zero_g_basis.orthonormalized()
+		return
 	yaw -= delta_mouse.x * sens
 	pitch = clampf(pitch - delta_mouse.y * sens, P.getf("cam.pitch_min"), P.getf("cam.pitch_max"))
 
@@ -66,6 +82,10 @@ func look(delta_mouse: Vector2) -> void:
 func fp_transform() -> Transform3D:
 	if rig == null:
 		return Transform3D.IDENTITY
+	if zero_g_mode:
+		var b := zero_g_basis.orthonormalized()
+		var eye_z := rig.global_position + b.y * P.getf("cam.first_height") + b.z * 0.22
+		return Transform3D(b, eye_z)
 	var anchor: Vector3 = rig.head_camera.global_position
 	anchor.y = rig.global_position.y + P.getf("cam.first_height")
 	var eye := anchor - flat_forward() * 0.22
@@ -101,14 +121,20 @@ func fp_sees_point(world: Vector3) -> bool:
 
 
 func forward() -> Vector3:
+	if zero_g_mode:
+		return -zero_g_basis.z.normalized()
 	return Vector3(-sin(yaw) * cos(pitch), sin(pitch), -cos(yaw) * cos(pitch))
 
 
 func flat_forward() -> Vector3:
+	if zero_g_mode:
+		return -zero_g_basis.z.normalized()
 	return Vector3(-sin(yaw), 0.0, -cos(yaw))
 
 
 func flat_right() -> Vector3:
+	if zero_g_mode:
+		return zero_g_basis.x.normalized()
 	return Vector3(cos(yaw), 0.0, -sin(yaw))
 
 
@@ -118,6 +144,9 @@ func step(dt: float, arena: Dictionary) -> void:
 	var want_fp := P.gets("cam.mode") == "first"
 	if want_fp != first_person:
 		set_first_person(want_fp)
+	if zero_g_mode:
+		_step_zero_g(dt)
+		return
 
 	# 键盘转镜头
 	if B.pressed("cam_left"):
@@ -253,3 +282,43 @@ func _circle_hit(a: Vector2, b: Vector2, c: Vector2, r: float) -> float:
 	if t2 >= 0.0 and t2 <= 1.0:
 		return t2
 	return -1.0
+
+
+func _step_zero_g(dt: float) -> void:
+	if B.pressed("cam_left"):
+		zero_g_basis = zero_g_basis.rotated(zero_g_basis.y.normalized(), 1.8 * dt)
+	if B.pressed("cam_right"):
+		zero_g_basis = zero_g_basis.rotated(zero_g_basis.y.normalized(), -1.8 * dt)
+	var roll_in := 0.0
+	if B.pressed("roll_left") or Input.is_key_pressed(KEY_Z):
+		roll_in += 1.0
+	if B.pressed("roll_right") or Input.is_key_pressed(KEY_X):
+		roll_in -= 1.0
+	if absf(roll_in) > 0.01:
+		zero_g_basis = zero_g_basis.rotated((-zero_g_basis.z).normalized(), roll_in * zero_g_roll_speed * dt)
+	zero_g_basis = zero_g_basis.orthonormalized()
+	var shake := 0.0
+	var fxs = Fx
+	if fxs != null:
+		shake = fxs.shake_amount * P.getf("cam.shake_scale")
+	if first_person:
+		var xf := fp_transform()
+		camera.global_transform = Transform3D(xf.basis, xf.origin + _shake_offset(shake))
+		camera.fov = P.getf("cam.first_fov")
+		_pos_smooth = xf.origin
+		_focus_smooth = xf.origin - xf.basis.z * 8.0
+		_initialized = true
+		return
+	var b := zero_g_basis
+	var focus := rig.global_position + b.y * P.getf("cam.focus_height")
+	var dist := P.getf("cam.distance")
+	var want_pos := focus + b.z * dist + b.y * P.getf("cam.height")
+	if not _initialized:
+		_pos_smooth = want_pos
+		_focus_smooth = focus
+		_initialized = true
+	var k := 1.0 - exp(-P.getf("cam.follow_rate") * dt)
+	_pos_smooth = _pos_smooth.lerp(want_pos, k)
+	_focus_smooth = _focus_smooth.lerp(focus, 1.0 - exp(-18.0 * dt))
+	camera.global_transform = Transform3D(b, _pos_smooth + _shake_offset(shake))
+	camera.fov = P.getf("cam.fov")

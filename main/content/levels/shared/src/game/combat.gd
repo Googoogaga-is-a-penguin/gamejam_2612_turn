@@ -23,8 +23,8 @@ static func player_swing(player: PlayerUnit, enemies: Array, cam: GameCam, wall_
 			continue
 		if e.last_hit_serial == serial:
 			continue
-		var reach: float = e.hit_reach() if e.has_method("hit_reach") else 9.0
-		if rig.global_position.distance_squared_to(e.center()) > reach * reach:
+		var broad_r: float = e.hit_reach() if e.has_method("hit_reach") else (9.0 + (float(e.mark_radius()) if e.has_method("mark_radius") else 1.65))
+		if rig.global_position.distance_squared_to(e.center()) > broad_r * broad_r:
 			continue
 		var res: Dictionary = Hit.sweep_blade_parts(rig.weapon_prev_xf, rig.weapon_xf, rig.blade_proxy,
 			e.hit_parts())

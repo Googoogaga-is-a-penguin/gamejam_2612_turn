@@ -122,6 +122,7 @@ static func instantiate_cooked_subtree(scn_path: String, meta_path: String, targ
 	var extra: Dictionary = decode_value(bundle.data.get("extra", {}), holder, mat_dup_cache)
 	var kids := holder.get_children()
 	for child in kids:
+		_clear_removed_owner(child, holder)
 		holder.remove_child(child)
 		target.add_child(child)
 	holder.free()
@@ -129,6 +130,13 @@ static func instantiate_cooked_subtree(scn_path: String, meta_path: String, targ
 		_assign_prop(target, fname, fields[fname])
 	extra["__ok__"] = true
 	return extra
+
+
+static func _clear_removed_owner(node: Node, removed_owner: Node) -> void:
+	if node.owner == removed_owner:
+		node.owner = null
+	for child in node.get_children():
+		_clear_removed_owner(child, removed_owner)
 
 
 static func load_bundle_extra(meta_path: String) -> Dictionary:
