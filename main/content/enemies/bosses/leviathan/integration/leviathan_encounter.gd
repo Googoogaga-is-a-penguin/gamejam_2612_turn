@@ -213,8 +213,8 @@ func step(dt: float, ctx: Dictionary) -> void:
 		if boss.laser_state == "idle":
 			boss.laser_charge = 0.0
 
-	hp = float(boss.live)
-	# 无血量条、无虚化进度条（所有触手斩断即击败）
+	hp = maxf(1.0, float(boss.live))
+	# 无血量条、无虚化进度条（斩中红眼即胜利）
 	if hud != null:
 		hud.set_boss_health("", 0.0, 0.0)
 		hud.set_boss_phase("", "", 0.0, false)
@@ -330,12 +330,47 @@ func hit_parts() -> Array:
 			var b: Vector3 = boss.to_global(pts[k2])
 			parts.append({"a": a, "b": b, "r": r_world, "tentacle_idx": i})
 			k = k2
+	# 始终暴露红眼/核心受击体（二阶段开启或落地后触手可及，斩中红眼即直接胜利）
 	var bc: Vector3 = center()
-	if bc.y <= 5.5 * U * BOSS_SCALE_MUL:
-		parts.append({"a": bc - Vector3.UP * (1.2 * U * BOSS_SCALE_MUL),
-			"b": bc + Vector3.UP * (1.2 * U * BOSS_SCALE_MUL),
-			"r": 2.0 * U * BOSS_SCALE_MUL, "tentacle_idx": -1})
+	var eye_p: Vector3 = _red_eye_world_pos()
+	parts.append({"a": bc - Vector3.UP * (1.25 * U * BOSS_SCALE_MUL),
+		"b": bc + Vector3.UP * (1.25 * U * BOSS_SCALE_MUL),
+		"r": 2.15 * U * BOSS_SCALE_MUL, "tentacle_idx": -1, "is_eye": true})
+	if eye_p.distance_to(bc) > 0.25 * U:
+		parts.append({"a": eye_p - Vector3.UP * (0.75 * U * BOSS_SCALE_MUL),
+			"b": eye_p + Vector3.UP * (0.75 * U * BOSS_SCALE_MUL),
+			"r": 1.45 * U * BOSS_SCALE_MUL, "tentacle_idx": -1, "is_eye": true})
 	return parts
+
+
+func _red_eye_world_pos() -> Vector3:
+	if boss != null and boss.rig != null and boss.rig.get("eye_slide") != null and is_instance_valid(boss.rig.eye_slide):
+		return boss.rig.eye_slide.global_position
+	return center()
+
+
+func _is_red_eye_hit(hit_point: Vector3) -> bool:
+	if boss == null:
+		return false
+	var bc := center()
+	var eye_p := _red_eye_world_pos()
+	var eye_r := (float(boss.BODY_R) + 0.75) * U * BOSS_SCALE_MUL
+	var d_eye := minf(hit_point.distance_to(eye_p), hit_point.distance_to(bc))
+	if d_eye > eye_r:
+		return false
+	# 若无存活触手，或命中点离红眼/球核比任何存活触手更近，则判定为斩中红眼
+	var best_tent_d := 1e9
+	var local_pt: Vector3 = boss.to_local(hit_point)
+	for i in boss.tents.size():
+		var tn = boss.tents[i]
+		if not tn.alive or tn.role == "explode" or tn.role == "dead":
+			continue
+		var pts: PackedVector3Array = tn.pts
+		for k in range(3, pts.size()):
+			var d := pts[k].distance_to(local_pt) * U * BOSS_SCALE_MUL
+			if d < best_tent_d:
+				best_tent_d = d
+	return boss.live <= 0 or d_eye <= best_tent_d + 0.65 * U
 
 
 func hurt_by_blade(amount: float, normal: Vector3, _knock: float,
@@ -352,6 +387,11 @@ func hurt(amount: float, _normal := Vector3.UP, _knock := 0.0) -> void:
 
 func _apply_blade_hit(amount: float, hit_point: Vector3) -> void:
 	if not alive or amount <= 0.0 or boss == null:
+		return
+	# 斩中红眼/核心 -> 立刻胜利（进入结局 CG）！
+	if _is_red_eye_hit(hit_point):
+		boss._spawn_impact(boss.to_local(hit_point), 2.4)
+		_die_leviathan()
 		return
 	var best_idx := _find_hit_tentacle(hit_point)
 	if best_idx < 0:
@@ -370,9 +410,8 @@ func _apply_blade_hit(amount: float, hit_point: Vector3) -> void:
 			Fx.impact_ring(hit_point, 4.5, 1.6)
 	elif tn.role == "support":
 		boss.on_support_hit(best_idx)
-	hp = float(boss.live)
-	if boss.live <= 0:
-		_die_leviathan()
+	# 砍断所有触手不会直接判胜，需斩中暴露的红眼才胜利
+	hp = maxf(1.0, float(boss.live))
 
 
 func _find_hit_tentacle(world_pt: Vector3) -> int:

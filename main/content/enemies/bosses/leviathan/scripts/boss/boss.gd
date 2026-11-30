@@ -84,7 +84,7 @@ var last_hit := ""
 var steps := 0
 
 var _fallen := false
-var _rest_h := 2.06
+var _rest_h := 1.60
 var _stand_h := 6.00
 var _trails: Array = []
 var _tip_hist: Array = []
