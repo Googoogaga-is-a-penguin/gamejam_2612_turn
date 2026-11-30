@@ -28,6 +28,8 @@ const DEFS := [
 		"ev": [{"t": "key", "k": KEY_TAB}]},
 	{"id": "cam_left", "label": "镜头左转", "group": "视角", "ev": [{"t": "key", "k": KEY_LEFT}]},
 	{"id": "cam_right", "label": "镜头右转", "group": "视角", "ev": [{"t": "key", "k": KEY_RIGHT}]},
+	{"id": "roll_left", "label": "零重力左滚转", "group": "视角", "ev": [{"t": "key", "k": KEY_Z}]},
+	{"id": "roll_right", "label": "零重力右滚转", "group": "视角", "ev": [{"t": "key", "k": KEY_X}]},
 	{"id": "tuning", "label": "手感参数面板", "group": "系统", "ev": [{"t": "key", "k": KEY_QUOTELEFT}]},
 	{"id": "pause", "label": "暂停 / 按键绑定", "group": "系统", "ev": [{"t": "key", "k": KEY_ESCAPE}]},
 	{"id": "restart", "label": "重开本关", "group": "系统", "ev": [{"t": "key", "k": KEY_R}]},

@@ -2,7 +2,7 @@ extends "res://src/game/encounter_unit.gd"
 
 const Model = preload("res://team/shard/scripts/character.gd")
 const DeathFracture = preload("res://core/death_fracture.gd")
-const SCALE := 1.0 / 0.547
+const SCALE := 1.5 / 0.547
 
 var anchor_index := 0
 var _destination := -1
@@ -12,6 +12,7 @@ var _attack_cd := 1.1
 var _shot_pending := false
 var _rebase_pending := false
 var _death_warmed := false
+var zero_g_mode := false
 
 
 func _on_respawn() -> void:
@@ -39,18 +40,42 @@ func _ready() -> void:
 	rig.set_process(false)
 
 
+var _guard_broken := 0.0
+
+
+func break_guard(_source: Vector3) -> void:
+	_guard_broken = 1.2
+
+
+func blocks_when_seen() -> bool:
+	return _guard_broken <= 0.0
+
+
+## 视野内近战格挡：发射格挡能量弹挡开玩家的刀
+func on_seen_block(source: Vector3) -> void:
+	var origin := center()
+	var target := source + Vector3.UP * 1.4
+	if Fx != null:
+		Fx.beam(origin, target, 0.14, Color(1.0, 0.56, 0.18), 0.14)
+		Fx.spark(target, (origin - target).normalized(), 1.15)
+		Fx.clang(target, (origin - target).normalized())
+	Snd.play_at("ping", origin, {"gain": 0.65, "rate": 1.4})
+
+
 func hurt(amount: float, normal := Vector3.UP, _knock := 0.0) -> void:
 	if _destination < 0 and rig.is_assembled():
 		super.hurt(amount, normal, 0.0)
 
 
 func ground_position() -> Vector3:
+	if zero_g_mode:
+		return rig.global_position
 	var body: Vector3 = rig.rig.global_position
 	return Vector3(body.x, rig.global_position.y, body.z)
 
 
 func center() -> Vector3:
-	return ground_position() + Vector3.UP * 1.6
+	return ground_position() + Vector3.UP * 2.4
 
 
 func hit_parts() -> Array:
@@ -65,6 +90,7 @@ func step(dt: float, ctx: Dictionary) -> void:
 	if not alive:
 		finish_death(dt)
 		return
+	_guard_broken = maxf(0.0, _guard_broken - dt)
 	_phase_cd = maxf(0.0, _phase_cd - dt)
 	_attack_cd = maxf(0.0, _attack_cd - dt)
 	if _destination >= 0:
@@ -74,7 +100,7 @@ func step(dt: float, ctx: Dictionary) -> void:
 			_destination = -1
 			rig.reform()
 			_rebase_pending = true
-			_phase_cd = 2.6
+			_phase_cd = 3.8 if zero_g_mode else 2.6
 		rig._process(dt)
 		return
 	if _rebase_pending and rig.is_assembled():
@@ -101,7 +127,7 @@ func step(dt: float, ctx: Dictionary) -> void:
 				rig.disperse_to(arena["anchors"][next])
 				_phase_t = rig.anim_duration() * 0.86
 				Snd.play_at("ping", center(), {"gain": 0.45})
-			elif _attack_cd <= 0.0 and direction.length() < 24.0 and level.melee_clear(center(), at + Vector3.UP * 1.8):
+			elif _attack_cd <= 0.0 and ((at - ground_position()).length() < 78.0 if zero_g_mode else direction.length() < 24.0) and level.melee_clear(center(), at + Vector3.UP * 1.8):
 				rig.play_anim("attack")
 				_attack_cd = 2.0
 				_shot_pending = true

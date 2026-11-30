@@ -128,7 +128,22 @@ func finish_death(dt: float) -> void:
 	visible = _dead_t > 0.0
 
 
-func step(_dt: float, ctx: Dictionary) -> void:
+var _prev_vel_pos := Vector3.ZERO
+var _measured_vel := Vector3.ZERO
+
+
+func current_velocity() -> Vector3:
+	if get("zero_g_mode") and get("zero_g_vel") is Vector3:
+		return get("zero_g_vel")
+	return _measured_vel
+
+
+func step(dt: float, ctx: Dictionary) -> void:
 	player = ctx.get("player")
 	projectiles = ctx.get("projectiles")
 	arena = ctx.get("arena", {})
+	if rig != null and dt > 0.0001:
+		var cur_p: Vector3 = rig.global_position
+		if _prev_vel_pos != Vector3.ZERO:
+			_measured_vel = (cur_p - _prev_vel_pos) / dt
+		_prev_vel_pos = cur_p

@@ -237,10 +237,44 @@ func _clash(a: Dictionary, b: Dictionary, res: Dictionary) -> void:
 			Fx.spark(it["pos"], n, 0.7)
 
 
+func _predict_intercept_dir(origin: Vector3, speed: float, target_pos: Vector3, target_vel: Vector3) -> Vector3:
+	var d := target_pos - origin
+	var a := target_vel.dot(target_vel) - speed * speed
+	var b := 2.0 * d.dot(target_vel)
+	var c := d.dot(d)
+	var t := -1.0
+	if absf(a) < 1e-4:
+		if absf(b) > 1e-4:
+			t = -c / b
+	else:
+		var disc := b * b - 4.0 * a * c
+		if disc >= 0.0:
+			var sq := sqrt(disc)
+			var t1 := (-b - sq) / (2.0 * a)
+			var t2 := (-b + sq) / (2.0 * a)
+			if t1 > 0.001 and t2 > 0.001:
+				t = minf(t1, t2)
+			elif t1 > 0.001:
+				t = t1
+			elif t2 > 0.001:
+				t = t2
+	if t > 0.001 and t < 6.0:
+		return (d + target_vel * t).normalized()
+	return d.normalized() if d.length_squared() > 1e-5 else Vector3.FORWARD
+
+
 func _reflect(it: Dictionary, player: PlayerUnit, events: Array) -> void:
 	var v: Vector3 = it["vel"]
 	var mult := P.getf("parry.reflect_speed")
-	it["vel"] = -v.normalized() * v.length() * mult
+	var refl_speed := v.length() * mult
+	var refl_dir := -v.normalized()
+	# 按对手当前匀速运动假设解二次方程预瞄弹道，使反弹子弹精准命中移动中的对手
+	var target_enemy = it.get("source") if it.get("source") != null else it.get("shooter")
+	if target_enemy != null and is_instance_valid(target_enemy) and bool(target_enemy.get("alive")):
+		var tpos: Vector3 = target_enemy.center() if target_enemy.has_method("center") else target_enemy.global_position
+		var tvel: Vector3 = target_enemy.current_velocity() if target_enemy.has_method("current_velocity") else Vector3.ZERO
+		refl_dir = _predict_intercept_dir(it["pos"], refl_speed, tpos, tvel)
+	it["vel"] = refl_dir * refl_speed
 	it["owner"] = "player"
 	it["life"] = maxf(float(it["life"]), 4.0)
 	var node: Node3D = it["node"]
