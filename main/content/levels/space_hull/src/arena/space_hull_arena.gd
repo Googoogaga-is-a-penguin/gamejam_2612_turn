@@ -839,19 +839,22 @@ static func build_layered_laser(parent: Node3D, length: float, radius: float) ->
 	return holder
 
 
-## 3 段防空激光阵列（内外三层高能激光束 + 炮口辉光与真实点光，无简陋红线）
+## 3 段防空激光阵列（重型装甲炮塔 + 同轴炮管炮口发射无限长内外三层激光束）
+const AA_BEAM_INF_LEN := 25000.0
+
 static func _build_aa_zones(root: Node3D, dark_steel: Material) -> Array:
 	var aa_root := Node3D.new()
 	aa_root.name = "AntiAirBeamZones"
 	root.add_child(aa_root)
 
+	var gunmetal := _metal_mat(Color(0.24, 0.27, 0.32), 0.88, 0.30)
 	var ranges := [
 		[AA1_Z_MIN_M, AA1_Z_MAX_M],
 		[AA2_Z_MIN_M, AA2_Z_MAX_M],
 		[AA3_Z_MIN_M, AA3_Z_MAX_M],
 	]
 	var zones: Array = []
-	var muzzle_mat := _emissive_mat(Color(1.0, 0.34, 0.10), 6.0)
+	var muzzle_mat := _emissive_mat(Color(1.0, 0.36, 0.10), 6.5)
 
 	for idx in ranges.size():
 		var z_min_m: float = ranges[idx][0]
@@ -861,47 +864,104 @@ static func _build_aa_zones(root: Node3D, dark_steel: Material) -> Array:
 		aa_root.add_child(zone_node)
 
 		var turrets: Array[Node3D] = []
+		var barrels: Array[Node3D] = []
+		var muzzles: Array[Node3D] = []
 		var beams: Array[Node3D] = []
 		var lights: Array[OmniLight3D] = []
 
-		# 每段布置 4 座重型防空激光炮塔（前沿左右各 1 座 + 中后段左右各 1 座），发射稳定、厚重、内外分层的交叉拦截激光
+		# 每段布置 4 座重型双联装防空激光炮塔，炮管与无限长三层激光束严格同轴
 		for k in 4:
 			var side := -1.0 if (k % 2 == 0) else 1.0
 			var tz_m := z_max_m - 12.0 if k < 2 else lerpf(z_max_m, z_min_m, 0.65)
 			var tx_m := side * lerpf(62.0, 108.0, float(idx) * 0.42)
-			var ty_m := dorsal_y_at_z_m(tz_m) + 18.0 + float(idx) * 20.0
+			var deck_tops := [48.0, 74.0, 102.0]
+			var ty_m: float = deck_tops[idx]
 			var tpos := Vector3(tx_m, ty_m, tz_m) * U
 
 			var turret := Node3D.new()
+			turret.name = "AATurret_%d_%d" % [idx, k]
 			turret.position = tpos
 			zone_node.add_child(turret)
-			_box(turret, "TurretBase", Vector3(13.0, 9.0, 15.0) * U, Vector3.ZERO, dark_steel)
 
-			# 炮口能量球与真实光照
-			var muzzle := MeshInstance3D.new()
+			# 八角重装甲炮座 + 旋转炮塔壳体
+			var plinth := MeshInstance3D.new()
+			var pm := CylinderMesh.new()
+			pm.top_radius = 7.5 * U
+			pm.bottom_radius = 9.8 * U
+			pm.height = 6.5 * U
+			pm.radial_segments = 8
+			plinth.mesh = pm
+			plinth.position = Vector3(0.0, 3.25 * U, 0.0)
+			plinth.material_override = dark_steel
+			turret.add_child(plinth)
+
+			_box(turret, "TurretHousing", Vector3(11.5, 6.2, 13.5) * U,
+				Vector3(0.0, 8.8 * U, 0.0), gunmetal)
+			_box(turret, "TurretCowl", Vector3(8.2, 3.6, 9.6) * U,
+				Vector3(0.0, 12.8 * U, -0.8 * U), dark_steel)
+
+			# 炮管俯仰万向节（+Y 为炮管炮口指向，与激光束严格同轴！）
+			var barrel_pivot := Node3D.new()
+			barrel_pivot.name = "BarrelPivot"
+			barrel_pivot.position = Vector3(0.0, 11.8 * U, 0.0)
+			barrel_pivot.rotation.z = side * 0.40
+			turret.add_child(barrel_pivot)
+
+			# 重型激光主炮管 + 两侧散热导轨 + 炮口箍环
+			var main_barrel := MeshInstance3D.new()
+			var bm := CylinderMesh.new()
+			bm.top_radius = 1.45 * U
+			bm.bottom_radius = 2.25 * U
+			bm.height = 16.0 * U
+			bm.radial_segments = 12
+			main_barrel.mesh = bm
+			main_barrel.position = Vector3(0.0, 8.0 * U, 0.0)
+			main_barrel.material_override = dark_steel
+			barrel_pivot.add_child(main_barrel)
+
+			for rx in [-1.0, 1.0]:
+				_box(barrel_pivot, "BarrelRail_%d" % int(rx), Vector3(0.65, 14.5, 1.1) * U,
+					Vector3(rx * 2.05 * U, 7.6 * U, 0.0), gunmetal)
+
+			var collar := MeshInstance3D.new()
+			var cm_ring := CylinderMesh.new()
+			cm_ring.top_radius = 2.05 * U
+			cm_ring.bottom_radius = 2.05 * U
+			cm_ring.height = 2.0 * U
+			cm_ring.radial_segments = 12
+			collar.mesh = cm_ring
+			collar.position = Vector3(0.0, 15.2 * U, 0.0)
+			collar.material_override = gunmetal
+			barrel_pivot.add_child(collar)
+
+			# 炮口发射点（位于炮管最前端 y = +16.0 * U）
+			var muzzle_node := Node3D.new()
+			muzzle_node.name = "MuzzlePoint"
+			muzzle_node.position = Vector3(0.0, 16.0 * U, 0.0)
+			barrel_pivot.add_child(muzzle_node)
+
+			var muzzle_ball := MeshInstance3D.new()
 			var sm := SphereMesh.new()
-			sm.radius = 2.4 * U
-			sm.height = 4.8 * U
-			muzzle.mesh = sm
-			muzzle.position = Vector3(0.0, 5.2 * U, 0.0)
-			muzzle.material_override = muzzle_mat
-			muzzle.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-			turret.add_child(muzzle)
+			sm.radius = 1.95 * U
+			sm.height = 3.9 * U
+			muzzle_ball.mesh = sm
+			muzzle_ball.material_override = muzzle_mat
+			muzzle_ball.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			muzzle_node.add_child(muzzle_ball)
 
 			var mlight := OmniLight3D.new()
 			mlight.light_color = Color(1.0, 0.24, 0.08)
-			mlight.light_energy = 14.0
-			mlight.omni_range = 85.0 * U
-			mlight.position = Vector3(0.0, 8.0 * U, 0.0)
-			turret.add_child(mlight)
+			mlight.light_energy = 16.0
+			mlight.omni_range = 90.0 * U
+			muzzle_node.add_child(mlight)
 			lights.append(mlight)
 
-			# 稳定斜交的三层重型防空拦截激光（白热内核+橙红螺旋鞘+深红外光晕）
-			var beam := build_layered_laser(turret, 220.0 * U, 1.35 * U)
-			beam.position = Vector3(0.0, 5.2 * U, 0.0)
-			beam.rotation.z = side * 0.42
+			# 从炮口沿炮管轴向射向无限深空（25,000 u ≈ 13.7 km，直至视距尽头无截断）
+			var beam := build_layered_laser(muzzle_node, AA_BEAM_INF_LEN, 1.35 * U)
 			beams.append(beam)
 			turrets.append(turret)
+			barrels.append(barrel_pivot)
+			muzzles.append(muzzle_node)
 
 		zones.append({
 			"index": idx,
@@ -910,6 +970,8 @@ static func _build_aa_zones(root: Node3D, dark_steel: Material) -> Array:
 			"z_max": z_max_m * U,
 			"node": zone_node,
 			"turrets": turrets,
+			"barrels": barrels,
+			"muzzles": muzzles,
 			"beams": beams,
 			"lights": lights,
 			"curtain": null,

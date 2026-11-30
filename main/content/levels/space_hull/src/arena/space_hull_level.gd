@@ -367,16 +367,30 @@ func _update_aa_zones(ppos: Vector3, dt: float) -> void:
 
 
 func _fire_lethal_aa_laser(zone: Dictionary, ppos: Vector3) -> void:
-	var turrets: Array = zone.get("turrets", [])
-	var origin: Vector3 = turrets[0].global_position if not turrets.is_empty() else ppos - Vector3(0.0, 50.0 * U, 0.0)
-	if _kill_beam == null or not is_instance_valid(_kill_beam):
-		_kill_beam = SpaceArena.build_layered_laser(self, 1.0, 1.25 * U)
+	var muzzles: Array = zone.get("muzzles", [])
+	var barrels: Array = zone.get("barrels", [])
+	var best_idx := 0
+	var best_d := INF
+	for i in muzzles.size():
+		var m: Node3D = muzzles[i]
+		if is_instance_valid(m):
+			var d := m.global_position.distance_squared_to(ppos)
+			if d < best_d:
+				best_d = d
+				best_idx = i
+	var origin: Vector3 = muzzles[best_idx].global_position if not muzzles.is_empty() else ppos - Vector3(0.0, 50.0 * U, 0.0)
 	var span := ppos - origin
 	var dist := maxf(span.length(), 0.1)
 	var dir := span / dist
 	var up_ref := Vector3.RIGHT if absf(dir.dot(Vector3.UP)) > 0.95 else Vector3.UP
 	var b := Basis.looking_at(dir, up_ref) * Basis(Vector3.RIGHT, -PI * 0.5)
-	_kill_beam.global_transform = Transform3D(b * Basis.from_scale(Vector3(1.0, dist, 1.0)), origin)
+	# 最近的防空炮管实体转向锁定玩家，并从炮口发射穿透玩家延伸至深空尽头的无限长激光
+	if best_idx < barrels.size() and is_instance_valid(barrels[best_idx]):
+		barrels[best_idx].global_transform.basis = b
+		origin = muzzles[best_idx].global_position
+	if _kill_beam == null or not is_instance_valid(_kill_beam):
+		_kill_beam = SpaceArena.build_layered_laser(self, SpaceArena.AA_BEAM_INF_LEN, 1.35 * U)
+	_kill_beam.global_transform = Transform3D(b, origin)
 	_kill_beam.visible = true
 	_kill_beam_t = 0.85
 	Snd.play_at("laser", ppos, {"gain": 1.6, "rate": 0.72})
