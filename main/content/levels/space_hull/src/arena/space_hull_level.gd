@@ -19,7 +19,7 @@ var _hubs: Array = []
 var _wave_units: Array = [[], [], []]
 var _wave_activated: Array[bool] = [false, false, false]
 var _space_anchors: Array[Vector3] = []
-var _kill_beam: MeshInstance3D = null
+var _kill_beam: Node3D = null
 var _kill_beam_t := 0.0
 var _tutorial_timer := 0.0
 var _time := 0.0
@@ -184,9 +184,38 @@ func _spawn_phantom(pos: Vector3) -> Node:
 	return e
 
 
-## 无限外层空间：不夹紧敌人位置
-func _clamp_enemy(_enemy) -> void:
-	pass
+## 无限外层空间无空气墙，但严格阻止玩家与敌人穿透 3km 实心星舰外壳与舰桥
+func constrain_player(_previous: Vector3) -> void:
+	if player == null or player.rig == null or arena.is_empty():
+		return
+	var res: Dictionary = SpaceArena.resolve_hull_collision(
+		player.rig.global_position, 1.45 * U, arena.get("hull_boxes", []))
+	if bool(res["hit"]):
+		var old_p: Vector3 = player.rig.global_position
+		var new_p: Vector3 = res["pos"]
+		var nrm: Vector3 = res["normal"]
+		player.rig.global_position = new_p
+		var delta := new_p - old_p
+		player.rig.weapon_xf.origin += delta
+		player._swing_cur_xf.origin += delta
+		var vn: float = player.zero_g_velocity.dot(nrm)
+		if vn < 0.0:
+			player.zero_g_velocity -= nrm * vn * 1.15
+
+
+func _clamp_enemy(enemy) -> void:
+	if enemy == null or enemy.rig == null or String(enemy.get("kind")) == "hub" or arena.is_empty():
+		return
+	var res: Dictionary = SpaceArena.resolve_hull_collision(
+		enemy.rig.global_position, 1.55 * U, arena.get("hull_boxes", []))
+	if bool(res["hit"]):
+		enemy.rig.global_position = res["pos"]
+		if enemy.get("zero_g_vel") is Vector3:
+			var nrm: Vector3 = res["normal"]
+			var v: Vector3 = enemy.zero_g_vel
+			var vn := v.dot(nrm)
+			if vn < 0.0:
+				enemy.zero_g_vel = v - nrm * vn * 1.15
 
 
 ## 太空视野畅通
@@ -233,9 +262,9 @@ func _set_aa_zone_active(zone: Dictionary, active: bool) -> void:
 	for b in beams:
 		if is_instance_valid(b):
 			b.visible = active
-	var curtain: Node3D = zone.get("curtain")
-	if curtain != null and is_instance_valid(curtain):
-		curtain.visible = active
+	for l in zone.get("lights", []):
+		if is_instance_valid(l):
+			l.visible = active
 
 
 func on_enemy_died(_e) -> void:
@@ -267,6 +296,7 @@ func step(dt: float, ctx: Dictionary) -> void:
 		for e in _wave_units[wi]:
 			if is_instance_valid(e):
 				e.step(dt, ctx)
+				_clamp_enemy(e)
 
 	# 流程状态切换
 	match state:
@@ -325,14 +355,7 @@ func _update_aa_zones(ppos: Vector3, dt: float) -> void:
 	for z: Dictionary in arena.get("aa_zones", []):
 		if not bool(z["active"]):
 			continue
-		# 激光束微幅扫射动画
-		var beams: Array = z.get("beams", [])
-		for bi in beams.size():
-			var b: Node3D = beams[bi]
-			if is_instance_valid(b):
-				var side := -1.0 if (bi % 2 == 0) else 1.0
-				b.rotation.z = side * (0.34 + 0.14 * sin(_time * 1.9 + float(bi) * 1.3))
-				b.rotation.x = 0.12 * cos(_time * 1.4 + float(bi))
+		# 防空激光束保持稳定高能封锁态势（仅在着色器内流动脉动，不乱甩）
 
 		# 致命不可格挡防空激光区检测：只要玩家进入该段纵轴区间且对应能量枢纽仍存活，立即被防空激光击杀
 		if player != null and player.alive and state == "fight":
@@ -347,27 +370,13 @@ func _fire_lethal_aa_laser(zone: Dictionary, ppos: Vector3) -> void:
 	var turrets: Array = zone.get("turrets", [])
 	var origin: Vector3 = turrets[0].global_position if not turrets.is_empty() else ppos - Vector3(0.0, 50.0 * U, 0.0)
 	if _kill_beam == null or not is_instance_valid(_kill_beam):
-		_kill_beam = MeshInstance3D.new()
-		var cm := CylinderMesh.new()
-		cm.top_radius = 0.85 * U
-		cm.bottom_radius = 0.85 * U
-		cm.height = 1.0
-		_kill_beam.mesh = cm
-		var mat := StandardMaterial3D.new()
-		mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-		mat.albedo_color = Color(1.0, 0.15, 0.08)
-		mat.emission_enabled = true
-		mat.emission = Color(1.0, 0.12, 0.06)
-		mat.emission_energy_multiplier = 12.0
-		_kill_beam.material_override = mat
-		add_child(_kill_beam)
+		_kill_beam = SpaceArena.build_layered_laser(self, 1.0, 1.25 * U)
 	var span := ppos - origin
 	var dist := maxf(span.length(), 0.1)
-	var mid := (origin + ppos) * 0.5
 	var dir := span / dist
 	var up_ref := Vector3.RIGHT if absf(dir.dot(Vector3.UP)) > 0.95 else Vector3.UP
-	var b := Basis.looking_at(dir, up_ref) * Basis(Vector3.RIGHT, PI * 0.5)
-	_kill_beam.global_transform = Transform3D(b * Basis.from_scale(Vector3(1.0, dist, 1.0)), mid)
+	var b := Basis.looking_at(dir, up_ref) * Basis(Vector3.RIGHT, -PI * 0.5)
+	_kill_beam.global_transform = Transform3D(b * Basis.from_scale(Vector3(1.0, dist, 1.0)), origin)
 	_kill_beam.visible = true
 	_kill_beam_t = 0.85
 	Snd.play_at("laser", ppos, {"gain": 1.6, "rate": 0.72})

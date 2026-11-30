@@ -552,8 +552,10 @@ func _step_zero_g(dt: float) -> void:
 				_zg_dash_dir = dir3
 				Snd.play_at("swing_heavy", center(), {"gain": 0.72, "rate": 0.78})
 			_zg_opening_t += dt
-			var dash_vel := dir3 * 64.0
-			accel = (dash_vel - zero_g_vel).limit_length(120.0)
+			var pvel: Vector3 = player.zero_g_velocity if player.get("zero_g_velocity") != null else Vector3.ZERO
+			var lead_dir := ((target + pvel * clampf(dist / 98.0, 0.0, 0.45)) - center_at).normalized()
+			var dash_vel := lead_dir * 98.0
+			accel = (dash_vel - zero_g_vel).limit_length(250.0)
 			zero_g_vel += accel * dt
 			rig.global_position += zero_g_vel * dt
 			rig.rotation.y = rotate_toward(rig.rotation.y, atan2(-dir3.x, -dir3.z), dt * 12.0)
@@ -581,9 +583,11 @@ func _step_zero_g(dt: float) -> void:
 		accel = -zero_g_vel * 4.0
 		zero_g_vel += accel * dt
 	else:
-		var max_spd := 50.0 if dist > 16.0 else 28.0
-		var desired_vel := dir3 * max_spd
-		accel = (desired_vel - zero_g_vel).limit_length(62.0)
+		var pvel2: Vector3 = player.zero_g_velocity if player.get("zero_g_velocity") != null else Vector3.ZERO
+		var lead_dir2 := ((target + pvel2 * clampf(dist / 84.0, 0.0, 0.50)) - center_at).normalized()
+		var max_spd := 84.0 if dist > 14.0 else 64.0
+		var desired_vel := lead_dir2 * max_spd
+		accel = (desired_vel - zero_g_vel).limit_length(175.0)
 		zero_g_vel += accel * dt
 		rig.global_position += zero_g_vel * dt
 		rig.rotation.y = rotate_toward(rig.rotation.y, atan2(-dir3.x, -dir3.z), dt * 10.0)

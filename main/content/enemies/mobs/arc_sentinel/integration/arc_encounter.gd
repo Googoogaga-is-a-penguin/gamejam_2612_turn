@@ -534,10 +534,14 @@ func _step_zero_g(dt: float) -> void:
 				Snd.play_at("swing_light", center(), {"gain": 0.44})
 				accel = -zero_g_vel * 4.5
 			else:
-				var max_spd := 46.0 if dist > 18.0 else 24.0
-				var desired_dir := (dir3 + sep * 0.9).normalized()
+				var pvel: Vector3 = player.zero_g_velocity if player.get("zero_g_velocity") != null else Vector3.ZERO
+				var lead_t := clampf(dist / 78.0, 0.0, 0.55)
+				var intercept := (target + pvel * lead_t) - center_at
+				var idir := intercept.normalized() if intercept.length_squared() > 0.001 else dir3
+				var max_spd := 76.0 if dist > 14.0 else 58.0
+				var desired_dir := (idir + sep * 0.65).normalized()
 				var desired_vel := desired_dir * max_spd
-				var max_acc := 56.0
+				var max_acc := 155.0
 				accel = (desired_vel - zero_g_vel).limit_length(max_acc)
 				zero_g_vel += accel * dt
 				if clip != "run":

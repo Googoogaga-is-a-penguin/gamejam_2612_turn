@@ -712,9 +712,10 @@ func _navigate_zero_g(dt: float) -> float:
 		radial = -1.15
 	var vert_bob := sin(Time.get_ticks_msec() * 0.0018 + float(get_instance_id() % 17)) * 0.35
 	var desired_dir := (dir * radial + tangent * 0.85 + Vector3.UP * vert_bob).normalized()
-	var max_spd := 38.0 if dist > keep * 1.8 else 24.0
-	var desired_vel := desired_dir * max_spd
-	var accel := (desired_vel - zero_g_vel).limit_length(46.0)
+	var pvel: Vector3 = player.zero_g_velocity if player.get("zero_g_velocity") != null else Vector3.ZERO
+	var base_spd := 56.0 if dist > keep * 1.5 else 38.0
+	var desired_vel := (pvel * 0.92 + desired_dir * base_spd).limit_length(82.0)
+	var accel := (desired_vel - zero_g_vel).limit_length(145.0)
 	zero_g_vel += accel * dt
 	rig.global_position += zero_g_vel * dt
 	rig.wheel_frame.rotation.y = rotate_toward(rig.wheel_frame.rotation.y, atan2(-dir.x, -dir.z), dt * 6.5)

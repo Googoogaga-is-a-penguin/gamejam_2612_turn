@@ -14,6 +14,7 @@ const HULL_SHADER := preload("res://space_hull/gfx/starship_hull.gdshader")
 const LOGO_TEX := preload("res://assets/logos/aethel_global_stencil.svg")
 const PLUME_SHADER := preload("res://space_hull/gfx/thruster_plume.gdshader")
 const CONE_SHADER := preload("res://space_hull/gfx/volumetric_cone.gdshader")
+const AA_BEAM_SHADER := preload("res://space_hull/gfx/aa_laser_beam.gdshader")
 
 # 3 km 星舰尺度（真实米）
 const SHIP_LEN_M := 3000.0
@@ -70,8 +71,9 @@ static func build(origin := Vector3.ZERO) -> Dictionary:
 
 	_build_environment(root)
 	_build_celestial_bodies(root)
-	_build_wedge_hull(root, hull_mat, dark_hull_mat)
-	_build_command_bridge(root, hull_mat, dark_steel, window_cool, window_warm)
+	var hull_boxes: Array[AABB] = []
+	_build_wedge_hull(root, hull_mat, dark_hull_mat, hull_boxes)
+	_build_command_bridge(root, hull_mat, dark_steel, window_cool, window_warm, hull_boxes)
 	_build_greebles_and_antennas(root, steel_mat, dark_steel, window_warm, window_cool)
 	_build_corporate_logos(root)
 	_build_lab_breach(root, dark_steel)
@@ -123,6 +125,7 @@ static func build(origin := Vector3.ZERO) -> Dictionary:
 		"dock_center": dock_info["center"],
 		"dock_radius": dock_info["radius"],
 		"wave_z_m": [WAVE1_Z_M, WAVE2_Z_M, WAVE3_Z_M],
+		"hull_boxes": hull_boxes,
 	}
 
 
@@ -228,20 +231,22 @@ static func _build_celestial_bodies(root: Node3D) -> void:
 	root.add_child(sun_node)
 
 
-## 3,000 m 帝国歼星舰主楔形船体（分段多层阶梯装甲，棱角分明）
-static func _build_wedge_hull(root: Node3D, hull_mat: Material, dark_hull_mat: Material) -> void:
+## 3,000 m 帝国歼星舰主楔形船体（100% 封闭、所有面法线严格朝外的流形船体 + 阶梯装甲碰撞箱）
+static func _build_wedge_hull(root: Node3D, hull_mat: Material, dark_hull_mat: Material,
+		hull_boxes: Array[AABB]) -> void:
 	var hull_root := Node3D.new()
 	hull_root.name = "StarDestroyerHull"
 	root.add_child(hull_root)
 
-	# 使用 SurfaceTool 精确构建锋利多面体楔形主船体（背脊、双斜坡装甲翼、侧舷垂直装甲沟槽、腹面楔体、船尾横壁）
 	var st := SurfaceTool.new()
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)
 
-	var bow_tip := Vector3(0.0, 0.0, BOW_Z_M) * U
-	var bow_l := Vector3(-22.0, -4.0, BOW_Z_M - 35.0) * U
-	var bow_r := Vector3(22.0, -4.0, BOW_Z_M - 35.0) * U
-	var bow_keel := Vector3(0.0, -48.0, BOW_Z_M - 55.0) * U
+	# 船头截头棱角（封闭前端面，无开口）
+	var bow_top_l := Vector3(-16.0, 0.0, BOW_Z_M) * U
+	var bow_top_r := Vector3(16.0, 0.0, BOW_Z_M) * U
+	var bow_mid_l := Vector3(-22.0, -14.0, BOW_Z_M - 24.0) * U
+	var bow_mid_r := Vector3(22.0, -14.0, BOW_Z_M - 24.0) * U
+	var bow_keel := Vector3(0.0, -48.0, BOW_Z_M - 32.0) * U
 
 	var stern_spine := Vector3(0.0, 42.0, STERN_Z_M) * U
 	var stern_deck_l := Vector3(-STERN_HALF_W_M, -18.0, STERN_Z_M) * U
@@ -250,27 +255,36 @@ static func _build_wedge_hull(root: Node3D, hull_mat: Material, dark_hull_mat: M
 	var stern_trench_r := Vector3(STERN_HALF_W_M, -96.0, STERN_Z_M) * U
 	var stern_keel := Vector3(0.0, -HULL_DEPTH_M, STERN_Z_M) * U
 
-	# 背脊左/右主装甲面
-	_tri(st, bow_tip, stern_spine, stern_deck_l)
-	_tri(st, bow_tip, stern_deck_l, bow_l)
-	_tri(st, bow_tip, bow_r, stern_deck_r)
-	_tri(st, bow_tip, stern_deck_r, stern_spine)
+	# 船体内部参考点（确保每个三角面法线严格指向船体外侧）
+	var ref_in := Vector3(0.0, -80.0, 0.0) * U
 
-	# 侧舷垂直装甲沟槽（左右两侧）
-	_tri(st, bow_l, stern_deck_l, stern_trench_l)
-	_tri(st, bow_l, stern_trench_l, bow_keel)
-	_tri(st, bow_r, bow_keel, stern_trench_r)
-	_tri(st, bow_r, stern_trench_r, stern_deck_r)
+	# 背脊顶面（左/右两块楔形斜坡 + 中央脊线）
+	_tri_out(st, bow_top_l, bow_top_r, stern_spine, ref_in)
+	_tri_out(st, bow_top_l, stern_spine, stern_deck_l, ref_in)
+	_tri_out(st, bow_top_l, stern_deck_l, bow_mid_l, ref_in)
+	_tri_out(st, bow_top_r, bow_mid_r, stern_deck_r, ref_in)
+	_tri_out(st, bow_top_r, stern_deck_r, stern_spine, ref_in)
 
-	# 腹面楔体
-	_tri(st, bow_keel, stern_trench_l, stern_keel)
-	_tri(st, bow_keel, stern_keel, stern_trench_r)
+	# 船头封闭端面
+	_tri_out(st, bow_top_l, bow_mid_l, bow_keel, ref_in)
+	_tri_out(st, bow_top_l, bow_keel, bow_top_r, ref_in)
+	_tri_out(st, bow_top_r, bow_keel, bow_mid_r, ref_in)
 
-	# 船尾封口装甲壁
-	_tri(st, stern_spine, stern_deck_r, stern_trench_r)
-	_tri(st, stern_spine, stern_trench_r, stern_keel)
-	_tri(st, stern_spine, stern_keel, stern_trench_l)
-	_tri(st, stern_spine, stern_trench_l, stern_deck_l)
+	# 左/右侧舷垂直装甲沟槽（100% 封闭）
+	_tri_out(st, bow_mid_l, stern_deck_l, stern_trench_l, ref_in)
+	_tri_out(st, bow_mid_l, stern_trench_l, bow_keel, ref_in)
+	_tri_out(st, bow_mid_r, bow_keel, stern_trench_r, ref_in)
+	_tri_out(st, bow_mid_r, stern_trench_r, stern_deck_r, ref_in)
+
+	# 腹面双斜坡封闭船底
+	_tri_out(st, bow_keel, stern_trench_l, stern_keel, ref_in)
+	_tri_out(st, bow_keel, stern_keel, stern_trench_r, ref_in)
+
+	# 船尾完整封闭装甲横壁
+	_tri_out(st, stern_spine, stern_deck_r, stern_trench_r, ref_in)
+	_tri_out(st, stern_spine, stern_trench_r, stern_keel, ref_in)
+	_tri_out(st, stern_spine, stern_keel, stern_trench_l, ref_in)
+	_tri_out(st, stern_spine, stern_trench_l, stern_deck_l, ref_in)
 
 	st.generate_normals()
 	var hull_mi := MeshInstance3D.new()
@@ -279,11 +293,10 @@ static func _build_wedge_hull(root: Node3D, hull_mat: Material, dark_hull_mat: M
 	hull_mi.material_override = hull_mat
 	hull_root.add_child(hull_mi)
 
-	# 沿船身纵向叠建 3 层阶梯式上层装甲台（歼星舰标志性的层叠压迫轮廓）
+	# 沿船身纵向叠建 3 层完全封闭的阶梯式上层装甲台 + 登记碰撞箱
 	var terrace_specs := [
-		# [z_front, z_back, w_front, w_back, h_base, h_thick]
-		[920.0, -1440.0, 34.0, 440.0, 22.0, 26.0],
-		[380.0, -1420.0, 28.0, 310.0, 46.0, 28.0],
+		[920.0, -1440.0, 34.0, 440.0, 12.0, 36.0],
+		[380.0, -1420.0, 28.0, 310.0, 44.0, 30.0],
 		[-220.0, -1400.0, 26.0, 210.0, 72.0, 30.0],
 	]
 	for idx in terrace_specs.size():
@@ -304,21 +317,14 @@ static func _build_wedge_hull(root: Node3D, hull_mat: Material, dark_hull_mat: M
 		var fr1 := Vector3(wf * 0.88, y1, zf - 18.0) * U
 		var bl1 := Vector3(-wb * 0.90, y1, zb + 10.0) * U
 		var br1 := Vector3(wb * 0.90, y1, zb + 10.0) * U
-		# 顶面
-		_tri(tst, fl1, bl1, br1)
-		_tri(tst, fl1, br1, fr1)
-		# 前斜面
-		_tri(tst, fl0, fl1, fr1)
-		_tri(tst, fl0, fr1, fr0)
-		# 左斜面
-		_tri(tst, fl0, bl0, bl1)
-		_tri(tst, fl0, bl1, fl1)
-		# 右斜面
-		_tri(tst, fr0, fr1, br1)
-		_tri(tst, fr0, br1, br0)
-		# 后壁
-		_tri(tst, bl0, br0, br1)
-		_tri(tst, bl0, br1, bl1)
+		var tref := Vector3(0.0, (y0 + y1) * 0.5, (zf + zb) * 0.5) * U
+		# 6 个面全部封闭且法线严格朝外
+		_tri_out(tst, fl1, bl1, br1, tref); _tri_out(tst, fl1, br1, fr1, tref) # 顶
+		_tri_out(tst, fl0, br0, bl0, tref); _tri_out(tst, fl0, fr0, br0, tref) # 底
+		_tri_out(tst, fl0, fl1, fr1, tref); _tri_out(tst, fl0, fr1, fr0, tref) # 前
+		_tri_out(tst, fl0, bl0, bl1, tref); _tri_out(tst, fl0, bl1, fl1, tref) # 左
+		_tri_out(tst, fr0, fr1, br1, tref); _tri_out(tst, fr0, br1, br0, tref) # 右
+		_tri_out(tst, bl0, br0, br1, tref); _tri_out(tst, bl0, br1, bl1, tref) # 后
 		tst.generate_normals()
 		var tmi := MeshInstance3D.new()
 		tmi.name = "ArmorTerrace_%d" % idx
@@ -326,16 +332,106 @@ static func _build_wedge_hull(root: Node3D, hull_mat: Material, dark_hull_mat: M
 		tmi.material_override = dark_hull_mat if (idx % 2 == 1) else hull_mat
 		hull_root.add_child(tmi)
 
+		# 将阶梯装甲按纵轴切成 8 段梯形近似 AABB 碰撞体，精确贴合边缘
+		var segs := 8
+		for s in segs:
+			var t0 := float(s) / float(segs)
+			var t1 := float(s + 1) / float(segs)
+			var sz0 := lerpf(zb, zf, t0)
+			var sz1 := lerpf(zb, zf, t1)
+			var sw := lerpf(wb, wf, (t0 + t1) * 0.5) * 0.94
+			hull_boxes.append(AABB(
+				Vector3(-sw, y0, sz0) * U,
+				Vector3(sw * 2.0, y1 - y0, sz1 - sz0) * U))
 
-static func _tri(st: SurfaceTool, a: Vector3, b: Vector3, c: Vector3) -> void:
-	st.add_vertex(a)
-	st.add_vertex(b)
-	st.add_vertex(c)
+
+## 保证三角面法线严格背离参考内部点（杜绝任何背面翻转透视）
+static func _tri_out(st: SurfaceTool, a: Vector3, b: Vector3, c: Vector3, ref_inside: Vector3) -> void:
+	var n := (b - a).cross(c - a)
+	var center := (a + b + c) / 3.0
+	if n.dot(center - ref_inside) < 0.0:
+		st.add_vertex(a)
+		st.add_vertex(c)
+		st.add_vertex(b)
+	else:
+		st.add_vertex(a)
+		st.add_vertex(b)
+		st.add_vertex(c)
+
+
+## 实心星舰三维碰撞解算：覆盖 3km 楔形主船体 + 全部阶梯装甲 + 舰桥/分舰桥，杜绝任何穿模
+static func resolve_hull_collision(pos: Vector3, radius: float, hull_boxes: Array) -> Dictionary:
+	var p := pos
+	var hit := false
+	var out_n := Vector3.UP
+
+	# 1. 主楔形船体解析碰撞（z ∈ [-1500m, +1500m]）
+	var pm := p / U
+	var rm := radius / U
+	if pm.z >= STERN_Z_M - rm and pm.z <= BOW_Z_M + rm:
+		var hw := half_width_at_z_m(clampf(pm.z, STERN_Z_M, BOW_Z_M))
+		if absf(pm.x) <= hw + rm:
+			var frac_x := clampf(absf(pm.x) / maxf(hw, 1.0), 0.0, 1.0)
+			var y_spine := dorsal_y_at_z_m(clampf(pm.z, STERN_Z_M, BOW_Z_M))
+			var y_top := lerpf(y_spine, -18.0, frac_x)
+			var y_bot := lerpf(-HULL_DEPTH_M, -96.0, frac_x)
+			if pm.y <= y_top + rm and pm.y >= y_bot - rm:
+				var pen_top := (y_top + rm) - pm.y
+				var pen_bot := pm.y - (y_bot - rm)
+				var pen_side := (hw + rm) - absf(pm.x)
+				var pen_stern := pm.z - (STERN_Z_M - rm)
+				var pen_bow := (BOW_Z_M + rm) - pm.z
+				var best := pen_top
+				var push := Vector3(0.0, pen_top, 0.0)
+				var nrm := Vector3.UP
+				if pen_bot < best:
+					best = pen_bot; push = Vector3(0.0, -pen_bot, 0.0); nrm = Vector3.DOWN
+				if pen_side < best:
+					var sx := 1.0 if pm.x >= 0.0 else -1.0
+					best = pen_side; push = Vector3(sx * pen_side, 0.0, 0.0); nrm = Vector3(sx, 0.0, 0.0)
+				if pen_stern < best:
+					best = pen_stern; push = Vector3(0.0, 0.0, -pen_stern); nrm = Vector3(0.0, 0.0, -1.0)
+				if pen_bow < best:
+					best = pen_bow; push = Vector3(0.0, 0.0, pen_bow); nrm = Vector3(0.0, 0.0, 1.0)
+				p += push * U
+				out_n = nrm
+				hit = true
+
+	# 2. 阶梯装甲、主舰桥、分舰桥 AABB 实心碰撞
+	for box_v in hull_boxes:
+		var b: AABB = box_v
+		var expanded := b.grow(radius)
+		if not expanded.has_point(p):
+			continue
+		var dx0 := p.x - expanded.position.x
+		var dx1 := expanded.end.x - p.x
+		var dy0 := p.y - expanded.position.y
+		var dy1 := expanded.end.y - p.y
+		var dz0 := p.z - expanded.position.z
+		var dz1 := expanded.end.z - p.z
+		var best := dy1
+		var push := Vector3(0.0, dy1, 0.0)
+		var nrm := Vector3.UP
+		if dy0 < best:
+			best = dy0; push = Vector3(0.0, -dy0, 0.0); nrm = Vector3.DOWN
+		if dx0 < best:
+			best = dx0; push = Vector3(-dx0, 0.0, 0.0); nrm = Vector3.LEFT
+		if dx1 < best:
+			best = dx1; push = Vector3(dx1, 0.0, 0.0); nrm = Vector3.RIGHT
+		if dz0 < best:
+			best = dz0; push = Vector3(0.0, 0.0, -dz0); nrm = Vector3.FORWARD
+		if dz1 < best:
+			best = dz1; push = Vector3(0.0, 0.0, dz1); nrm = Vector3.BACK
+		p += push
+		out_n = nrm
+		hit = true
+
+	return {"pos": p, "hit": hit, "normal": out_n}
 
 
 ## 多层高耸主舰桥 + 两侧分舰桥 + 复杂通信塔尖
 static func _build_command_bridge(root: Node3D, hull_mat: Material, dark_steel: Material,
-		win_cool: Material, win_warm: Material) -> void:
+		win_cool: Material, win_warm: Material, hull_boxes: Array[AABB]) -> void:
 	var bridge := Node3D.new()
 	bridge.name = "CommandBridgeSuperstructure"
 	root.add_child(bridge)
@@ -355,6 +451,7 @@ static func _build_command_bridge(root: Node3D, hull_mat: Material, dark_steel: 
 		var sz: Vector3 = tiers[i][0] * U
 		var pos: Vector3 = tiers[i][1] * U
 		var mi := _box(bridge, "BridgeTier_%d" % i, sz, pos, hull_mat if i % 2 == 0 else dark_steel)
+		hull_boxes.append(AABB(pos - sz * 0.5, sz))
 		# 每层舰桥前方和侧面点亮舷窗光带
 		var wstrip := _box(bridge, "BridgeWin_%d" % i,
 			Vector3(sz.x * 0.84, 2.2 * U, 1.2 * U),
@@ -395,7 +492,9 @@ static func _build_command_bridge(root: Node3D, hull_mat: Material, dark_steel: 
 	]
 	for idx in sub_bridges.size():
 		var sb: Vector3 = sub_bridges[idx]
+		var sb_sz := Vector3(44.0, 42.0, 58.0) * U
 		_box(bridge, "SubBridgeBase_%d" % idx, Vector3(44.0, 24.0, 58.0) * U, sb * U, hull_mat)
+		hull_boxes.append(AABB(sb * U - Vector3(sb_sz.x * 0.5, 12.0 * U, sb_sz.z * 0.5), sb_sz))
 		_box(bridge, "SubBridgeTop_%d" % idx, Vector3(28.0, 18.0, 34.0) * U, (sb + Vector3(0.0, 21.0, -4.0)) * U, dark_steel)
 		_box(bridge, "SubBridgeWin_%d" % idx, Vector3(22.0, 2.0, 1.0) * U, (sb + Vector3(0.0, 24.0, 13.5)) * U, win_cool)
 
@@ -418,7 +517,7 @@ static func _build_greebles_and_antennas(root: Node3D, steel_mat: Material, dark
 		var z_m := rng.randf_range(STERN_Z_M + 40.0, BOW_Z_M - 80.0)
 		var hw := half_width_at_z_m(z_m)
 		var x_m := rng.randf_range(-hw * 0.90, hw * 0.90)
-		var y_base := dorsal_y_at_z_m(z_m) - absf(x_m) / maxf(hw, 1.0) * 48.0
+		var y_base := lerpf(dorsal_y_at_z_m(z_m), -18.0, absf(x_m) / maxf(hw, 1.0))
 		var sx := rng.randf_range(4.5, 22.0) * U
 		var sy := rng.randf_range(2.2, 12.0) * U
 		var sz := rng.randf_range(6.0, 36.0) * U
@@ -465,7 +564,7 @@ static func _build_greebles_and_antennas(root: Node3D, steel_mat: Material, dark
 		var z_m := lerpf(BOW_Z_M - 180.0, STERN_Z_M + 180.0, float(i) / float(ant_count - 1))
 		var hw := half_width_at_z_m(z_m)
 		var x_m := side * rng.randf_range(hw * 0.35, hw * 0.88)
-		var y_base := dorsal_y_at_z_m(z_m) - absf(x_m) / maxf(hw, 1.0) * 44.0
+		var y_base := lerpf(dorsal_y_at_z_m(z_m), -18.0, absf(x_m) / maxf(hw, 1.0))
 		var mast_h := rng.randf_range(36.0, 108.0)
 		var base := Vector3(x_m, y_base, z_m) * U
 		# 桁架主柱
@@ -704,7 +803,43 @@ static func _build_stern_dock(root: Node3D, dark_steel: Material, steel_mat: Mat
 	return {"center": dock_pos, "radius": 46.0 * U}
 
 
-## 3 段防空激光阵列（每段覆盖一片纵轴区间，摧毁对应能量枢纽后熄灭）
+static func _aa_beam_mat(col: Color, detail: float, strength := 1.0) -> ShaderMaterial:
+	var m := ShaderMaterial.new()
+	m.shader = AA_BEAM_SHADER
+	m.set_shader_parameter("color", col)
+	m.set_shader_parameter("detail", detail)
+	m.set_shader_parameter("strength", strength)
+	return m
+
+
+## 构建内外三层质感重型激光束（白热内核 + 橙红螺旋能量鞘 + 深红外层等离子辉光），对标 Wheel Sentry / Boss 激光
+static func build_layered_laser(parent: Node3D, length: float, radius: float) -> Node3D:
+	var holder := Node3D.new()
+	parent.add_child(holder)
+
+	var specs := [
+		[radius * 0.38, Color("fff5cb"), 0.0, 1.35],
+		[radius * 0.72, Color("ff5c24"), 0.58, 1.10],
+		[radius * 1.18, Color("ff180c"), 1.0, 0.85],
+	]
+	for sp in specs:
+		var mi := MeshInstance3D.new()
+		var cm := CylinderMesh.new()
+		cm.top_radius = float(sp[0])
+		cm.bottom_radius = float(sp[0])
+		cm.height = length
+		cm.radial_segments = 14
+		cm.cap_top = false
+		cm.cap_bottom = false
+		mi.mesh = cm
+		mi.position = Vector3(0.0, length * 0.5, 0.0)
+		mi.material_override = _aa_beam_mat(sp[1], float(sp[2]), float(sp[3]))
+		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		holder.add_child(mi)
+	return holder
+
+
+## 3 段防空激光阵列（内外三层高能激光束 + 炮口辉光与真实点光，无简陋红线）
 static func _build_aa_zones(root: Node3D, dark_steel: Material) -> Array:
 	var aa_root := Node3D.new()
 	aa_root.name = "AntiAirBeamZones"
@@ -716,89 +851,57 @@ static func _build_aa_zones(root: Node3D, dark_steel: Material) -> Array:
 		[AA3_Z_MIN_M, AA3_Z_MAX_M],
 	]
 	var zones: Array = []
+	var muzzle_mat := _emissive_mat(Color(1.0, 0.34, 0.10), 6.0)
+
 	for idx in ranges.size():
 		var z_min_m: float = ranges[idx][0]
 		var z_max_m: float = ranges[idx][1]
-		var z_mid_m := (z_min_m + z_max_m) * 0.5
-		var y_base_m := dorsal_y_at_z_m(z_mid_m)
-
 		var zone_node := Node3D.new()
 		zone_node.name = "AAZone_%d" % idx
 		aa_root.add_child(zone_node)
 
-		var laser_mat := StandardMaterial3D.new()
-		laser_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-		laser_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-		laser_mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
-		laser_mat.albedo_color = Color(1.0, 0.12, 0.08, 0.85)
-		laser_mat.emission_enabled = true
-		laser_mat.emission = Color(1.0, 0.10, 0.06)
-		laser_mat.emission_energy_multiplier = 6.5
-
-		var curtain_mat := StandardMaterial3D.new()
-		curtain_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-		curtain_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-		curtain_mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
-		curtain_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
-		curtain_mat.albedo_color = Color(1.0, 0.10, 0.06, 0.13)
-		curtain_mat.emission_enabled = true
-		curtain_mat.emission = Color(1.0, 0.08, 0.04)
-		curtain_mat.emission_energy_multiplier = 2.4
-
 		var turrets: Array[Node3D] = []
-		var beams: Array[MeshInstance3D] = []
+		var beams: Array[Node3D] = []
+		var lights: Array[OmniLight3D] = []
 
-		# 每段布置 6 座防空激光炮塔（左右各 3 座），发射交错红色致命激光束
-		for k in 6:
+		# 每段布置 4 座重型防空激光炮塔（前沿左右各 1 座 + 中后段左右各 1 座），发射稳定、厚重、内外分层的交叉拦截激光
+		for k in 4:
 			var side := -1.0 if (k % 2 == 0) else 1.0
-			var frac := float(k / 2) / 2.0
-			var tz_m := lerpf(z_max_m - 15.0, z_min_m + 15.0, frac)
-			var tx_m := side * lerpf(55.0, 95.0, float(idx) * 0.4)
-			var ty_m := dorsal_y_at_z_m(tz_m) + 4.0
+			var tz_m := z_max_m - 12.0 if k < 2 else lerpf(z_max_m, z_min_m, 0.65)
+			var tx_m := side * lerpf(62.0, 108.0, float(idx) * 0.42)
+			var ty_m := dorsal_y_at_z_m(tz_m) + 18.0 + float(idx) * 20.0
 			var tpos := Vector3(tx_m, ty_m, tz_m) * U
 
 			var turret := Node3D.new()
 			turret.position = tpos
 			zone_node.add_child(turret)
-			_box(turret, "TurretBase", Vector3(11.0, 7.5, 13.0) * U, Vector3.ZERO, dark_steel)
-			var emitter := _box(turret, "TurretEmitter", Vector3(3.2, 3.2, 12.0) * U,
-				Vector3(0.0, 5.0, 0.0) * U, laser_mat)
-			emitter.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-			turrets.append(turret)
+			_box(turret, "TurretBase", Vector3(13.0, 9.0, 15.0) * U, Vector3.ZERO, dark_steel)
 
-			# 防空激光束（向上空交错扫射，清晰标识致命防空区）
-			var beam := MeshInstance3D.new()
-			var bm := CylinderMesh.new()
-			bm.top_radius = 0.65 * U
-			bm.bottom_radius = 0.65 * U
-			bm.height = 240.0 * U
-			bm.radial_segments = 10
-			beam.mesh = bm
-			beam.material_override = laser_mat
-			beam.position = Vector3(0.0, 120.0 * U, 0.0)
-			beam.rotation.z = side * 0.36
-			beam.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-			turret.add_child(beam)
+			# 炮口能量球与真实光照
+			var muzzle := MeshInstance3D.new()
+			var sm := SphereMesh.new()
+			sm.radius = 2.4 * U
+			sm.height = 4.8 * U
+			muzzle.mesh = sm
+			muzzle.position = Vector3(0.0, 5.2 * U, 0.0)
+			muzzle.material_override = muzzle_mat
+			muzzle.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			turret.add_child(muzzle)
+
+			var mlight := OmniLight3D.new()
+			mlight.light_color = Color(1.0, 0.24, 0.08)
+			mlight.light_energy = 14.0
+			mlight.omni_range = 85.0 * U
+			mlight.position = Vector3(0.0, 8.0 * U, 0.0)
+			turret.add_child(mlight)
+			lights.append(mlight)
+
+			# 稳定斜交的三层重型防空拦截激光（白热内核+橙红螺旋鞘+深红外光晕）
+			var beam := build_layered_laser(turret, 220.0 * U, 1.35 * U)
+			beam.position = Vector3(0.0, 5.2 * U, 0.0)
+			beam.rotation.z = side * 0.42
 			beams.append(beam)
-
-		# 警戒激光边界标线（细红激光水平栅线，清晰标识防空区前沿而不遮挡舰体）
-		var wall_front := Node3D.new()
-		wall_front.name = "AABoundaryGrid_%d" % idx
-		wall_front.position = Vector3(0.0, y_base_m, z_max_m) * U
-		zone_node.add_child(wall_front)
-		for h_m in [35.0, 75.0, 115.0]:
-			var bar := MeshInstance3D.new()
-			var bm_grid := CylinderMesh.new()
-			bm_grid.top_radius = 0.28 * U
-			bm_grid.bottom_radius = 0.28 * U
-			bm_grid.height = 190.0 * U
-			bm_grid.radial_segments = 8
-			bar.mesh = bm_grid
-			bar.rotation.z = PI * 0.5
-			bar.position = Vector3(0.0, h_m * U, 0.0)
-			bar.material_override = laser_mat
-			bar.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-			wall_front.add_child(bar)
+			turrets.append(turret)
 
 		zones.append({
 			"index": idx,
@@ -808,13 +911,13 @@ static func _build_aa_zones(root: Node3D, dark_steel: Material) -> Array:
 			"node": zone_node,
 			"turrets": turrets,
 			"beams": beams,
-			"curtain": wall_front,
-			"laser_mat": laser_mat,
+			"lights": lights,
+			"curtain": null,
 		})
 	return zones
 
 
-## 10 组舰体强光聚光灯/探照灯（会在玩家所在的一定范围内动态摆动）
+## 10 组舰体强光探照灯（真实 SpotLight3D 强光照亮金属船壳、玩家与怪物 + 极淡近灯头体积光晕）
 static func _build_searchlights(root: Node3D, dark_steel: Material) -> Array:
 	var sl_root := Node3D.new()
 	sl_root.name = "SweepingSearchlightsAnim"
@@ -822,48 +925,53 @@ static func _build_searchlights(root: Node3D, dark_steel: Material) -> Array:
 
 	var cone_mat := ShaderMaterial.new()
 	cone_mat.shader = CONE_SHADER
-	cone_mat.set_shader_parameter("beam_color", Vector3(0.76, 0.88, 1.0))
-	cone_mat.set_shader_parameter("opacity", 0.14)
+	cone_mat.set_shader_parameter("beam_color", Vector3(0.82, 0.92, 1.0))
+	cone_mat.set_shader_parameter("opacity", 0.09)
 
-	var lens_mat := _emissive_mat(Color(0.95, 0.98, 1.0), 8.0)
+	var lens_mat := _emissive_mat(Color(0.96, 0.99, 1.0), 10.0)
 
 	var lights: Array = []
 	for i in 10:
 		var side := -1.0 if (i % 2 == 0) else 1.0
 		var z_m := lerpf(SPAWN_Z_M - 80.0, DOCK_Z_M + 120.0, float(i) / 9.0)
-		var x_m := side * lerpf(62.0, 150.0, float(i) / 9.0)
-		var y_m := dorsal_y_at_z_m(z_m) + 12.0
+		var x_m := side * lerpf(64.0, 155.0, float(i) / 9.0)
+		var y_m := dorsal_y_at_z_m(z_m) + 26.0
 		var pos := Vector3(x_m, y_m, z_m) * U
 
 		var pivot := Node3D.new()
 		pivot.position = pos
-		pivot.rotation = Vector3(0.68, side * 0.35, 0.0)
+		pivot.rotation = Vector3(0.42, side * 0.35, 0.0)
 		sl_root.add_child(pivot)
 		_box(pivot, "SLHousing_%d" % i, Vector3(4.5, 4.5, 6.0) * U, Vector3.ZERO, dark_steel)
 		var lens := _box(pivot, "SLLens_%d" % i, Vector3(3.4, 3.4, 0.8) * U, Vector3(0.0, 0.0, -3.2 * U), lens_mat)
 		lens.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 
-		# 体积光锥（沿 -Z 方向射出）
+		# 真实强光聚光灯（实际照亮星舰装甲与战斗空域）
+		var spot := SpotLight3D.new()
+		spot.light_color = Color(0.92, 0.96, 1.0)
+		spot.light_energy = 95.0
+		spot.spot_range = 380.0 * U
+		spot.spot_attenuation = 1.1
+		spot.spot_angle = 26.0
+		spot.spot_angle_attenuation = 0.65
+		spot.shadow_enabled = false
+		pivot.add_child(spot)
+
+		# 极淡的近灯口体积微光（不再出现硬边白三角）
 		var cone := MeshInstance3D.new()
 		var cm := CylinderMesh.new()
 		cm.top_radius = 1.6 * U
-		cm.bottom_radius = 34.0 * U
-		cm.height = 220.0 * U
+		cm.bottom_radius = 24.0 * U
+		cm.height = 140.0 * U
 		cm.radial_segments = 16
+		cm.cap_top = false
+		cm.cap_bottom = false
 		cone.mesh = cm
 		cone.rotation.x = -PI * 0.5
-		cone.position = Vector3(0.0, 0.0, -110.0 * U)
+		cone.position = Vector3(0.0, 0.0, -70.0 * U)
 		cone.material_override = cone_mat
 		cone.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		pivot.add_child(cone)
-
-		var spot := SpotLight3D.new()
-		spot.light_color = Color(0.90, 0.95, 1.0)
-		spot.light_energy = 12.0
-		spot.spot_range = 240.0 * U
-		spot.spot_angle = 20.0
-		spot.shadow_enabled = false
-		pivot.add_child(spot)
 
 		lights.append({
 			"pivot": pivot,

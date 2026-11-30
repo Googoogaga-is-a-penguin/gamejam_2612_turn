@@ -46,8 +46,8 @@ var _platform_grace := 0.0
 var _last_platform := 0.0
 var zero_g_mode := false
 var zero_g_velocity := Vector3.ZERO
-var zero_g_boost_speed := 58.0
-var zero_g_max_speed := 82.0
+var zero_g_boost_speed := 40.0
+var zero_g_max_speed := 48.0
 
 # 弹反拦截规划的运行状态
 var _intercept_on := false
