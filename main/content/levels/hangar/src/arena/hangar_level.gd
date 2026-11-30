@@ -176,7 +176,7 @@ func step(dt: float, ctx: Dictionary) -> void:
 			var pulse := 0.25 + 0.75 * pow(0.5 + 0.5 * sin(_alarm_t * 6.5), 2.0)
 			for c in p2.get_children():
 				if c is OmniLight3D and c.light_color.g < 0.15:
-					(c as OmniLight3D).light_energy = 2.6 * pulse
+					(c as OmniLight3D).light_energy = 14.0 * pulse
 
 	# 开场广播字幕（不阻塞战斗）
 	if _broadcast_idx >= 0 and _broadcast_idx < INTRO_LINES.size():

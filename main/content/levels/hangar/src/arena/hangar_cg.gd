@@ -451,7 +451,7 @@ func _restore_player_rig() -> void:
 		elif obj is StandardMaterial3D:
 			(obj as StandardMaterial3D).emission_energy_multiplier = float(entry["base"])
 		elif obj is ShaderMaterial:
-			(obj as ShaderMaterial).set_shader_parameter("glow", float(entry["base"]))
+			(obj as ShaderMaterial).set_shader_parameter(String(entry.get("param", "intensity")), float(entry["base"]))
 	_saved_head_mats.clear()
 
 
@@ -732,7 +732,7 @@ func _step_finale(dt: float) -> void:
 				bar_n.visible = false
 		_shot_cam.fov = 58.0
 		var cam_p := Vector3(16.0, 7.0, 22.0) * U
-		var look_p := Vector3(0.0, 10.0, -8.0).lerp(Vector3(18.0, 18.0, -110.0), smoothstep(0.42, 1.0, u)) * U
+		var look_p := Vector3(0.0, 10.0, -8.0).lerp(Vector3(24.0, 34.0, -242.0), smoothstep(0.42, 1.0, u)) * U
 		_shot_cam.look_at_from_position(cam_p, look_p, Vector3.UP)
 
 	elif t < 8.0:
@@ -776,7 +776,7 @@ func _step_finale(dt: float) -> void:
 			prig.set_first_person_view(false)
 			if prig.has_method("set_body_hidden"):
 				prig.set_body_hidden(false)
-			_dim_head_lights(smoothstep(0.05, 0.92, u3))
+			_dim_head_lights(smoothstep(0.05, 0.85, u3), true)
 			# 同步继续拉长剑刃至满充能 5.2x
 			var g2 := smoothstep(0.0, 1.0, u3)
 			_set_blade_only_scale(lerpf(2.4, 3.6, g2), lerpf(3.4, 5.2, g2))
@@ -802,6 +802,7 @@ func _step_finale(dt: float) -> void:
 			prig.set_first_person_view(false)
 			if prig.has_method("set_body_hidden"):
 				prig.set_body_hidden(false)
+			_dim_head_lights(1.0, true)
 			if prig.get("body") != null:
 				prig.body.position.y = _saved_body_y - 0.16 * whip
 				prig.body.rotation = Vector3(lerpf(0.14 * wind, -0.28, whip), 0.0, 0.0)
@@ -873,8 +874,8 @@ func _step_finale(dt: float) -> void:
 		_sword_trail_mi.visible = false
 		while _ship_boom_idx < SHIP_BOOM_STAGES.size() and t >= float(SHIP_BOOM_STAGES[_ship_boom_idx]["t"]):
 			var stg: Dictionary = SHIP_BOOM_STAGES[_ship_boom_idx]
-			var bpos := cur_ship_pos + (stg["off"] as Vector3) * U
-			var brad: float = float(stg["r"])
+			var bpos := cur_ship_pos + (stg["off"] as Vector3) * 1.90 * U
+			var brad: float = float(stg["r"]) * 1.75
 			_spawn_ship_burst(bpos, brad)
 			Snd.play_at(String(stg["snd"]), bpos, {"gain": 1.8, "prio": 4})
 			if _ship_flash_light != null:
@@ -895,12 +896,13 @@ func _step_finale(dt: float) -> void:
 
 		_shot_cam.fov = 58.0
 		var shake := Vector3(sin(t * 37.0), cos(t * 43.0), 0.0) * (maxf(0.0, 1.0 - (t - 22.5) * 0.11) * 0.55 * U)
-		_shot_cam.look_at_from_position(Vector3(34.0, 24.0, -18.0) * U + shake, cur_ship_pos + Vector3(12.0, 4.0, 0.0) * U, Vector3.UP)
+		_shot_cam.look_at_from_position(Vector3(68.0, 46.0, -52.0) * U + shake, cur_ship_pos + Vector3(24.0, 4.0, 0.0) * U, Vector3.UP)
 
 	else:
 		# 镜头 7 (31.5..42.0s): 警报骤停 + Nova0 终章对话 + 母舰白光引爆
 		var u7 := clampf((t - 31.5) / (FINALE_DUR - 31.5), 0.0, 1.0)
 		_shot_cam.fov = 52.0
+		_dim_head_lights(1.0, true)
 		var p_at2: Vector3 = prig.global_position if prig != null else Vector3(0.0, 0.0, 16.5 * U)
 		var orbit_cam: Vector3 = p_at2 + Vector3(lerpf(-5.0, 4.6, u7), 2.3, -4.5) * U
 		_shot_cam.look_at_from_position(orbit_cam, p_at2 + Vector3(0.0, 1.4, 2.0) * U, Vector3.UP)
@@ -1023,25 +1025,39 @@ func _step_ship_bursts(dt: float) -> void:
 	_ship_bursts = keep
 
 
-func _dim_head_lights(amount: float) -> void:
+func _dim_head_lights(amount: float, flicker := false) -> void:
 	if _player == null or _player.rig == null:
 		return
 	var prig = _player.rig
 	if _saved_head_mats.is_empty():
 		if prig.get("lens_light") != null and is_instance_valid(prig.lens_light):
-			_saved_head_mats.append({"obj": prig.lens_light, "base": float(prig.lens_light.light_energy)})
+			_saved_head_mats.append({"obj": prig.lens_light, "base": maxf(0.9, float(prig.lens_light.light_energy)), "param": ""})
 		if prig.get("chest_light") != null and is_instance_valid(prig.chest_light):
-			_saved_head_mats.append({"obj": prig.chest_light, "base": float(prig.chest_light.light_energy)})
+			_saved_head_mats.append({"obj": prig.chest_light, "base": maxf(0.8, float(prig.chest_light.light_energy)), "param": ""})
 		if prig.get("head_green_dot") != null and is_instance_valid(prig.head_green_dot):
 			var gm = prig.head_green_dot.get_active_material(0)
 			if gm is StandardMaterial3D:
-				_saved_head_mats.append({"obj": gm, "base": float((gm as StandardMaterial3D).emission_energy_multiplier)})
+				_saved_head_mats.append({"obj": gm, "base": maxf(1.5, float((gm as StandardMaterial3D).emission_energy_multiplier)), "param": ""})
 		if prig.get("lens_material") != null and prig.lens_material is ShaderMaterial:
 			var lm: ShaderMaterial = prig.lens_material
-			var g0 = lm.get_shader_parameter("glow")
-			if g0 != null:
-				_saved_head_mats.append({"obj": lm, "base": float(g0)})
-	var k := lerpf(1.0, 0.02, clampf(amount, 0.0, 1.0))
+			var i0 = lm.get_shader_parameter("intensity")
+			_saved_head_mats.append({"obj": lm, "base": float(i0) if i0 != null else 1.75, "param": "intensity"})
+		# 同时扫描头部其余带自发光的眼罩/灯珠网格
+		if prig.get("head") != null and is_instance_valid(prig.head):
+			for c in (prig.head as Node).get_children():
+				if c is MeshInstance3D:
+					var m = (c as MeshInstance3D).get_active_material(0)
+					if m is StandardMaterial3D and (m as StandardMaterial3D).emission_enabled:
+						_saved_head_mats.append({"obj": m, "base": maxf(1.0, float((m as StandardMaterial3D).emission_energy_multiplier)), "param": ""})
+	var a := clampf(amount, 0.0, 1.0)
+	# 衰减至极微弱且忽明忽暗的濒熄闪烁（最低仅剩 0.8%，脉冲最高 13%）
+	var k := lerpf(1.0, 0.04, a)
+	if flicker and a > 0.25:
+		var wave1 := 0.5 + 0.5 * sin(t * 21.0 + sin(t * 7.3) * 2.2)
+		var wave2 := 0.5 + 0.5 * sin(t * 37.0 + 1.4)
+		var dropout := 0.15 if fmod(t * 2.9 + sin(t * 1.7) * 0.2, 1.0) < 0.34 else 1.0
+		var sputter := (0.008 + 0.125 * pow(wave1 * 0.65 + wave2 * 0.35, 2.4)) * dropout
+		k = lerpf(k, sputter, smoothstep(0.25, 0.85, a))
 	for entry in _saved_head_mats:
 		var obj = entry["obj"]
 		if not is_instance_valid(obj):
@@ -1051,7 +1067,8 @@ func _dim_head_lights(amount: float) -> void:
 		elif obj is StandardMaterial3D:
 			(obj as StandardMaterial3D).emission_energy_multiplier = float(entry["base"]) * k
 		elif obj is ShaderMaterial:
-			(obj as ShaderMaterial).set_shader_parameter("glow", float(entry["base"]) * k)
+			var pname: String = String(entry.get("param", "intensity"))
+			(obj as ShaderMaterial).set_shader_parameter(pname, float(entry["base"]) * k)
 
 
 func _update_finale_dialogue(dt: float) -> void:

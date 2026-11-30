@@ -194,10 +194,10 @@ static func _mats() -> void:
 		"amber": Kit.emissive(Color(0.58, 0.64, 0.72), 0.45, 0.28),
 		"micro_amber": Kit.emissive(Color(0.82, 0.46, 0.16), 0.85, 0.22),
 		"cyan": Kit.emissive(Color(0.32, 0.58, 0.74), 0.75, 0.24),
-		"red_alarm": Kit.emissive(Color(0.95, 0.08, 0.04), 2.4, 0.18),
+		"red_alarm": Kit.emissive(Color(1.0, 0.08, 0.04), 4.2, 0.14),
 		"lamp": Kit.emissive(Color(0.84, 0.88, 0.94), 1.6, 0.16),
-		"ship_strip": Kit.emissive(Color(0.92, 0.84, 0.70), 0.85, 0.22),
-		"ship_console": Kit.emissive(Color(0.24, 0.50, 0.62), 0.55, 0.26),
+		"ship_strip": Kit.emissive(Color(0.96, 0.86, 0.68), 2.6, 0.18),
+		"ship_console": Kit.emissive(Color(0.32, 0.68, 0.86), 1.8, 0.20),
 		"ship_vent": Kit.emissive(Color(0.72, 0.34, 0.12), 0.60, 0.32),
 		"ship_lens": Kit.emissive(Color(0.90, 0.94, 1.0), 1.45, 0.14),
 		"ship_nav_r": Kit.emissive(Color(0.95, 0.14, 0.08), 1.5, 0.18),
@@ -435,7 +435,7 @@ static func _energy_barrier(root: Node3D) -> Dictionary:
 	var bmat := ShaderMaterial.new()
 	bmat.shader = _barrier_shader
 	bmat.set_shader_parameter("dissolve", 0.0)
-	bmat.set_shader_parameter("opacity", 0.12)
+	bmat.set_shader_parameter("opacity", 0.065)
 
 	var quad := Kit.quad(rig, Vector2((WALL_X * 2.0 - 12.0) * U, (ROOF_H - 4.0) * U),
 		Vector3(0.0, (ROOF_H - 4.0) * 0.5, BARRIER_Z) * U, bmat)
@@ -498,13 +498,14 @@ static func _escape_ship_bay(root: Node3D) -> Dictionary:
 		_b(ship, Vector3(2.8, 1.25, 1.4), Vector3(xf + 3.5, 2.15, 19.4), _M["wall_dark"])
 		_b(ship, Vector3(1.8, 0.14, 0.55), Vector3(xf + 3.5, 2.84, 19.35), _M["ship_console"])
 		_b(ship, Vector3(3.6, 0.10, 0.26), Vector3(xf + 3.5, 6.22, 19.55), _M["ship_strip"])
-	var cabin_light := OmniLight3D.new()
-	cabin_light.position = Vector3(-10.0, 4.5, 19.8) * U
-	cabin_light.light_color = Color(0.96, 0.86, 0.72)
-	cabin_light.light_energy = 4.2
-	cabin_light.omni_range = 28.0 * U
-	cabin_light.shadow_enabled = false
-	ship.add_child(cabin_light)
+	for cx_l: float in [-22.0, -10.0, 2.0]:
+		var cabin_light := OmniLight3D.new()
+		cabin_light.position = Vector3(cx_l, 4.4, 19.8) * U
+		cabin_light.light_color = Color(0.98, 0.88, 0.72)
+		cabin_light.light_energy = 11.5
+		cabin_light.omni_range = 26.0 * U
+		cabin_light.shadow_enabled = false
+		ship.add_child(cabin_light)
 	var q_win := _quad(ship, Vector2(44.0, 5.0), Vector3(-10.0, 3.9, 21.6), _M["canopy"])
 	q_win.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	_b(ship, Vector3(45.0, 0.55, 0.7), Vector3(-10.0, 6.5, 21.6), _M["silver_metal"])
@@ -525,6 +526,13 @@ static func _escape_ship_bay(root: Node3D) -> Dictionary:
 	_b(ship, Vector3(9.2, 1.05, 1.3), Vector3(-12.0, 16.6, 9.4), _M["wall_dark"])
 	_b(ship, Vector3(7.5, 0.16, 0.45), Vector3(-12.0, 17.22, 9.4), _M["ship_console"])
 	_b(ship, Vector3(11.0, 0.10, 0.28), Vector3(-12.0, 19.25, 9.4), _M["ship_strip"])
+	var bridge_light := OmniLight3D.new()
+	bridge_light.position = Vector3(-12.0, 18.0, 9.6) * U
+	bridge_light.light_color = Color(0.92, 0.88, 0.78)
+	bridge_light.light_energy = 12.0
+	bridge_light.omni_range = 22.0 * U
+	bridge_light.shadow_enabled = false
+	ship.add_child(bridge_light)
 	var q_bwin := _quad(ship, Vector2(16.0, 3.6), Vector3(-12.0, 17.7, 10.9), _M["canopy"])
 	q_bwin.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	for bx_m in range(-19, -4, 5):
@@ -600,59 +608,57 @@ static func _escape_ship_bay(root: Node3D) -> Dictionary:
 		Geo.lathe(ship, bell_prof, 22, noff * U, _M["steel_hot"], Vector3(0.0, 0.0, -PI * 0.5))
 		_cyl(ship, 3.2, 3.2, 1.0, noff + Vector3(5.8, 0.0, 0.0), _M["wall_dark"], Vector3(0.0, 0.0, -PI * 0.5), 18)
 
-	# 8. 可点火推进器尾焰组（Boss 死后点火强行逃跑时开启）
+	# 8. 可点火推进器尾焰组（移植自 feat/space-exterior-zerog 写实菲涅尔湍流双层橙红/白热尾焰）
 	var plumes := Node3D.new()
 	plumes.name = "ShipThrusterPlumesRig"
 	plumes.visible = false
 	ship.add_child(plumes)
-	var pmat_core := StandardMaterial3D.new()
-	pmat_core.albedo_color = Color(0.82, 0.94, 1.0, 0.90)
-	pmat_core.emission_enabled = true
-	pmat_core.emission = Color(0.45, 0.86, 1.0)
-	pmat_core.emission_energy_multiplier = 6.5
-	pmat_core.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	pmat_core.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
-	pmat_core.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	pmat_core.cull_mode = BaseMaterial3D.CULL_DISABLED
-	var pmat_outer := StandardMaterial3D.new()
-	pmat_outer.albedo_color = Color(1.0, 0.50, 0.14, 0.58)
-	pmat_outer.emission_enabled = true
-	pmat_outer.emission = Color(1.0, 0.42, 0.08)
-	pmat_outer.emission_energy_multiplier = 4.0
-	pmat_outer.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	pmat_outer.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
-	pmat_outer.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	pmat_outer.cull_mode = BaseMaterial3D.CULL_DISABLED
+	if _thruster_shader == null:
+		_thruster_shader = load(THRUSTER_SHADER_PATH)
+	var outer_flame_mat := ShaderMaterial.new()
+	outer_flame_mat.shader = _thruster_shader
+	outer_flame_mat.set_shader_parameter("core_color", Vector3(1.0, 0.72, 0.22))
+	outer_flame_mat.set_shader_parameter("outer_color", Vector3(1.0, 0.26, 0.03))
+	outer_flame_mat.set_shader_parameter("intensity", 3.6)
+	outer_flame_mat.set_shader_parameter("speed", 14.0)
+	var inner_flame_mat := ShaderMaterial.new()
+	inner_flame_mat.shader = _thruster_shader
+	inner_flame_mat.set_shader_parameter("core_color", Vector3(1.0, 0.96, 0.74))
+	inner_flame_mat.set_shader_parameter("outer_color", Vector3(1.0, 0.56, 0.12))
+	inner_flame_mat.set_shader_parameter("intensity", 4.8)
+	inner_flame_mat.set_shader_parameter("speed", 18.0)
 	for noff: Vector3 in nozzle_offs:
-		var cm := CylinderMesh.new()
-		cm.top_radius = 0.4 * U
-		cm.bottom_radius = 3.6 * U
-		cm.height = 38.0 * U
-		cm.radial_segments = 18
-		var cmi := MeshInstance3D.new()
-		cmi.mesh = cm
-		cmi.material_override = pmat_core
-		cmi.position = (noff + Vector3(26.0, 0.0, 0.0)) * U
-		cmi.rotation = Vector3(0.0, 0.0, -PI * 0.5)
-		cmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		plumes.add_child(cmi)
+		# 外焰锥：CylinderMesh 顶(+Y, UV.y=0)旋转 -PI/2 后朝 +X 远端尖消散，底(-Y, UV.y=1)紧贴喷口根部
 		var om := CylinderMesh.new()
-		om.top_radius = 1.2 * U
-		om.bottom_radius = 5.2 * U
-		om.height = 48.0 * U
-		om.radial_segments = 18
+		om.top_radius = 0.25 * U
+		om.bottom_radius = 5.4 * U
+		om.height = 56.0 * U
+		om.radial_segments = 20
 		var omi := MeshInstance3D.new()
 		omi.mesh = om
-		omi.material_override = pmat_outer
-		omi.position = (noff + Vector3(31.0, 0.0, 0.0)) * U
+		omi.material_override = outer_flame_mat
+		omi.position = (noff + Vector3(36.0, 0.0, 0.0)) * U
 		omi.rotation = Vector3(0.0, 0.0, -PI * 0.5)
 		omi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		plumes.add_child(omi)
+		# 白热内焰锥
+		var im := CylinderMesh.new()
+		im.top_radius = 0.12 * U
+		im.bottom_radius = 3.0 * U
+		im.height = 34.0 * U
+		im.radial_segments = 16
+		var imi := MeshInstance3D.new()
+		imi.mesh = im
+		imi.material_override = inner_flame_mat
+		imi.position = (noff + Vector3(25.0, 0.0, 0.0)) * U
+		imi.rotation = Vector3(0.0, 0.0, -PI * 0.5)
+		imi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		plumes.add_child(imi)
 	var thrust_l := OmniLight3D.new()
-	thrust_l.position = Vector3(84.0, 0.0, 0.0) * U
-	thrust_l.light_color = Color(0.55, 0.85, 1.0)
-	thrust_l.light_energy = 42.0
-	thrust_l.omni_range = 130.0 * U
+	thrust_l.position = Vector3(88.0, 0.0, 0.0) * U
+	thrust_l.light_color = Color(1.0, 0.56, 0.18)
+	thrust_l.light_energy = 58.0
+	thrust_l.omni_range = 135.0 * U
 	thrust_l.shadow_enabled = false
 	plumes.add_child(thrust_l)
 
@@ -735,16 +741,37 @@ static func _lighting(root: Node3D) -> Dictionary:
 			ol.shadow_enabled = false
 			p1.add_child(ol)
 
-	for sz: float in [-135.0, -235.0]:
-		var sl := OmniLight3D.new()
-		sl.position = Vector3(0.0, 86.0, sz) * U
-		sl.light_color = Color(0.70, 0.84, 1.0)
-		sl.light_energy = 20.0
-		sl.omni_range = 280.0 * U
-		sl.shadow_enabled = false
-		p1.add_child(sl)
+	# 船坞深处泊位常驻环境/泛光照明（全程常亮，专照 270m 逃生飞船，射程严格止于 z=-90m 之前，绝不照亮战斗平台！）
+	var ship_bay_lights := Node3D.new()
+	ship_bay_lights.name = "ShipBayLightsRig"
+	root.add_child(ship_bay_lights)
+	for sp_cfg in [
+		{"p": Vector3(-110.0, 88.0, -155.0), "t": Vector3(-55.0, 34.0, -242.0), "e": 72.0, "c": Color(0.76, 0.86, 0.98)},
+		{"p": Vector3(   0.0, 96.0, -150.0), "t": Vector3(  0.0, 38.0, -242.0), "e": 82.0, "c": Color(0.84, 0.90, 0.98)},
+		{"p": Vector3( 110.0, 88.0, -155.0), "t": Vector3( 65.0, 34.0, -242.0), "e": 76.0, "c": Color(0.86, 0.88, 0.94)},
+		{"p": Vector3(   0.0, 14.0, -158.0), "t": Vector3(  0.0, 32.0, -238.0), "e": 48.0, "c": Color(0.70, 0.82, 0.96)},
+	]:
+		var bsl := SpotLight3D.new()
+		bsl.position = (sp_cfg["p"] as Vector3) * U
+		bsl.look_at_from_position(bsl.position, (sp_cfg["t"] as Vector3) * U, Vector3.UP)
+		bsl.light_color = sp_cfg["c"]
+		bsl.light_energy = float(sp_cfg["e"])
+		bsl.spot_range = 175.0 * U
+		bsl.spot_angle = 44.0
+		bsl.spot_attenuation = 0.48
+		bsl.shadow_enabled = false
+		ship_bay_lights.add_child(bsl)
+	for ox: float in [-85.0, 85.0]:
+		var bay_o := OmniLight3D.new()
+		bay_o.position = Vector3(ox, 56.0, -242.0) * U
+		bay_o.light_color = Color(0.74, 0.84, 0.96)
+		bay_o.light_energy = 26.0
+		bay_o.omni_range = 128.0 * U
+		bay_o.omni_attenuation = 0.75
+		bay_o.shadow_enabled = false
+		ship_bay_lights.add_child(bay_o)
 
-	# 二阶段灯光组：全暗背景，仅留一盏自 -X 侧打向 +X 投影巨墙的单向聚光灯 + 微弱局部红警报灯！
+	# 二阶段灯光组：平台区域常规灯全灭，留一盏自 -X 侧打向 +X 投影巨墙的单向聚光灯 + 高亮脉冲红色警报灯！
 	var p2 := Node3D.new()
 	p2.name = "Phase2LightsRig"
 	p2.visible = false
@@ -764,16 +791,16 @@ static func _lighting(root: Node3D) -> Dictionary:
 
 	var alarms: Array = []
 	for side: float in [-1.0, 1.0]:
-		for az: float in [-38.0, 38.0]:
+		for az: float in [-42.0, 0.0, 42.0]:
 			var al := OmniLight3D.new()
-			al.position = Vector3(side * (WALL_X - 6.0), 18.0, az) * U
+			al.position = Vector3(side * (WALL_X - 6.0), 20.0, az) * U
 			al.light_color = Color(1.0, 0.06, 0.03)
-			al.light_energy = 2.6
-			al.omni_range = 36.0 * U
+			al.light_energy = 14.0
+			al.omni_range = 72.0 * U
 			al.shadow_enabled = false
 			p2.add_child(al)
-			Geo.smooth_cylinder(p2, 0.75 * U, 0.75 * U, 1.8 * U, 12,
-				Vector3(side * (WALL_X - 3.2), 18.0, az) * U, _M["red_alarm"])
+			Geo.smooth_cylinder(p2, 0.85 * U, 0.85 * U, 2.2 * U, 12,
+				Vector3(side * (WALL_X - 3.2), 20.0, az) * U, _M["red_alarm"])
 			alarms.append(al)
 
 	return {"p1": p1, "p2": p2, "alarms": alarms, "spot": spot}

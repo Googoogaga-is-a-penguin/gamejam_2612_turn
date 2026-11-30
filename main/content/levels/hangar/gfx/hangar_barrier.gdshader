@@ -43,7 +43,7 @@ void fragment() {
 	col += vec3(1.0, 0.82, 0.48) * burn * 3.0;
 
 	// 中央极低透明度（若隐若现），波纹扫过与细六边形丝线处轻微浮现
-	float a = opacity * (0.14 + edge_line * 0.72 * (0.35 + 0.65 * wave) + wave * 0.25 + fres * 0.55 + frame * 1.4);
+	float a = opacity * (0.05 + edge_line * 0.85 * (0.30 + 0.70 * wave) + wave * 0.16 + fres * 0.45 + frame * 1.6);
 	a *= (1.0 - dissolve * 0.7);
 
 	ALBEDO = col * (0.95 + wave * 0.45);
