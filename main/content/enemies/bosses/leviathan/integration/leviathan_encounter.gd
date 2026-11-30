@@ -77,13 +77,17 @@ func _init_limb_state() -> void:
 
 
 func _on_respawn() -> void:
+	visible = true
 	set_health(8.0)
 	_init_limb_state()
 	if boss != null:
+		boss.visible = true
+		boss.manual = true
 		boss.auto_laser = false
 		boss.external_laser_control = true
 		boss.idle_keepout_r = IDLE_KEEPOUT_M / BOSS_SCALE_MUL
 		boss.reset_boss()
+		boss.sim_step(0.016)
 
 
 func blocks_when_seen() -> bool:

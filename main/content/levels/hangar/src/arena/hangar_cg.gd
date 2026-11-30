@@ -280,6 +280,11 @@ func reset() -> void:
 	if _wind_mesh != null:
 		_wind_mesh.clear_surfaces()
 	_restore_player_rig()
+	if _boss != null and is_instance_valid(_boss):
+		_boss.visible = true
+		var bc_r = _boss.get("boss")
+		if bc_r != null and is_instance_valid(bc_r):
+			bc_r.visible = true
 	if _wind_mi != null:
 		_wind_mi.visible = false
 	if _spark_mesh != null:
@@ -887,14 +892,33 @@ func _step_finale(dt: float) -> void:
 			_shot_cam.look_at_from_position(cam_c, cur_p.lerp(engine_hit_pos, 0.65), Vector3.UP)
 
 	elif t < 31.5:
-		# 镜头 6 (22.5..31.5s, 9s): 发动机中剑爆炸 -> 推进器熄灭 -> 体积火焰向全舰缓慢扩散解体
+		# 镜头 6 (22.5..31.5s, 9s): 先更新前后两半截分离沉降，再在沉降中的船体局部坐标上生成并跟随爆炸！
 		_thrown_sword_rig.visible = false
 		_sword_trail_mi.visible = false
+		var sep := smoothstep(22.55, 28.8, t)
+		var fh: Node3D = null
+		var rh: Node3D = null
+		if ship_n != null and is_instance_valid(ship_n):
+			fh = ship_n.get_node_or_null("ShipFrontHalf") as Node3D
+			rh = ship_n.get_node_or_null("ShipRearHalf") as Node3D
+			if t >= 28.9 and not _ship_hidden:
+				_ship_hidden = true
+				ship_n.visible = false
+			elif not _ship_hidden:
+				if fh != null:
+					fh.position = Vector3(-sep * 14.0, -sep * sep * 22.0, 0.0) * U
+					fh.rotation = Vector3(0.06 * sep, -0.04 * sep, 0.32 * sep)
+				if rh != null:
+					rh.position = Vector3(sep * 16.0, -sep * sep * 28.0, 0.0) * U
+					rh.rotation = Vector3(-0.08 * sep, 0.05 * sep, -0.42 * sep)
+
 		while _ship_boom_idx < SHIP_BOOM_STAGES.size() and t >= float(SHIP_BOOM_STAGES[_ship_boom_idx]["t"]):
 			var stg: Dictionary = SHIP_BOOM_STAGES[_ship_boom_idx]
-			var bpos := cur_ship_pos + (stg["off"] as Vector3) * 1.68 * U
+			var loff: Vector3 = (stg["off"] as Vector3) * U
+			var host_half: Node3D = fh if (stg["off"] as Vector3).x < 26.0 else rh
+			var bpos: Vector3 = host_half.to_global(loff) if (host_half != null and is_instance_valid(host_half)) else (cur_ship_pos + loff * 1.68)
 			var brad: float = float(stg["r"]) * 1.75
-			_spawn_ship_burst(bpos, brad)
+			_spawn_ship_burst(bpos, brad, host_half, loff)
 			Snd.play_at(String(stg["snd"]), bpos, {"gain": 1.8, "prio": 4})
 			if _ship_flash_light != null:
 				_ship_flash_light.global_position = bpos
@@ -903,25 +927,10 @@ func _step_finale(dt: float) -> void:
 				Fx.shake(1.1 + float(_ship_boom_idx) * 0.14)
 			_ship_boom_idx += 1
 
-		if ship_n != null and is_instance_valid(ship_n):
-			if t >= 28.9 and not _ship_hidden:
-				_ship_hidden = true
-				ship_n.visible = false
-			elif not _ship_hidden:
-				# 第一段：前后两半截自斩断口向相反方向裂开并向下沉降，随后被越来越大的双向连环爆炸完全吞没遮蔽
-				var sep := smoothstep(22.55, 28.8, t)
-				var fh := ship_n.get_node_or_null("ShipFrontHalf") as Node3D
-				var rh := ship_n.get_node_or_null("ShipRearHalf") as Node3D
-				if fh != null:
-					fh.position = Vector3(-sep * 14.0, -sep * sep * 22.0, 0.0) * U
-					fh.rotation = Vector3(0.06 * sep, -0.04 * sep, 0.32 * sep)
-				if rh != null:
-					rh.position = Vector3(sep * 16.0, -sep * sep * 28.0, 0.0) * U
-					rh.rotation = Vector3(-0.08 * sep, 0.05 * sep, -0.42 * sep)
-
 		_shot_cam.fov = 58.0
 		var shake := Vector3(sin(t * 37.0), cos(t * 43.0), 0.0) * (maxf(0.0, 1.0 - (t - 22.5) * 0.11) * 0.55 * U)
-		_shot_cam.look_at_from_position(Vector3(68.0, 46.0, -52.0) * U + shake, cur_ship_pos + Vector3(24.0, 4.0, 0.0) * U, Vector3.UP)
+		var sink_track_y := -sep * sep * 34.0 * U
+		_shot_cam.look_at_from_position(Vector3(68.0, 46.0, -52.0) * U + shake, cur_ship_pos + Vector3(18.0, 4.0 * U + sink_track_y, 0.0), Vector3.UP)
 
 	else:
 		# 镜头 7 (31.5..42.0s): 警报骤停 + Nova0 终章对话 + 母舰白光引爆
@@ -998,7 +1007,7 @@ func _clear_ship_bursts() -> void:
 	_ship_bursts.clear()
 
 
-func _spawn_ship_burst(world_pos: Vector3, radius_m: float) -> void:
+func _spawn_ship_burst(world_pos: Vector3, radius_m: float, attach_node: Node3D = null, local_off: Vector3 = Vector3.ZERO) -> void:
 	if _fx_root == null:
 		return
 	var bcore = _boss.get("boss") if _boss != null else null
@@ -1026,6 +1035,8 @@ func _spawn_ship_burst(world_pos: Vector3, radius_m: float) -> void:
 		"rad": radius_m * U * 0.58,
 		"age": 0.0,
 		"life": 4.6,
+		"attach": attach_node,
+		"local_off": local_off,
 	})
 
 
@@ -1044,6 +1055,9 @@ func _step_ship_bursts(dt: float) -> void:
 		var mat: ShaderMaterial = b["mat"]
 		mat.set_shader_parameter("lt", float(b["age"]))
 		mat.set_shader_parameter("fade", f)
+		var att = b.get("attach")
+		if att is Node3D and is_instance_valid(att) and not _ship_hidden:
+			mi.global_position = (att as Node3D).to_global(b["local_off"] as Vector3)
 		var k: float = 0.58 + 0.48 * smoothstep(0.0, 0.38, u)
 		mi.scale = Vector3.ONE * (float(b["rad"]) * 2.42 * k)
 		keep.append(b)

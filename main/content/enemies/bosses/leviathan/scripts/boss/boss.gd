@@ -1223,6 +1223,9 @@ func set_auto(v: bool) -> void:
 
 
 func reset_boss() -> void:
+	visible = true
+	if rig != null:
+		rig.visible = true
 	_stop_cut_fx()
 	live = N_TENT
 	_fallen = false
@@ -1246,6 +1249,10 @@ func reset_boss() -> void:
 		var tn = tents[i]
 		tn.alive = true
 		tn.mi.visible = true
+		if tn.tip_ring:
+			tn.tip_ring.visible = true
+		if tn.cut_ember:
+			tn.cut_ember.visible = false
 		if tn.root:
 			tn.root.visible = true
 		tn.role = "idle"
