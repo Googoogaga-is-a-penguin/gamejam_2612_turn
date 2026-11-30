@@ -40,6 +40,28 @@ func _ready() -> void:
 	rig.set_process(false)
 
 
+var _guard_broken := 0.0
+
+
+func break_guard(_source: Vector3) -> void:
+	_guard_broken = 1.2
+
+
+func blocks_when_seen() -> bool:
+	return _guard_broken <= 0.0
+
+
+## 视野内近战格挡：发射格挡能量弹挡开玩家的刀
+func on_seen_block(source: Vector3) -> void:
+	var origin := center()
+	var target := source + Vector3.UP * 1.4
+	if Fx != null:
+		Fx.beam(origin, target, 0.14, Color(1.0, 0.56, 0.18), 0.14)
+		Fx.spark(target, (origin - target).normalized(), 1.15)
+		Fx.clang(target, (origin - target).normalized())
+	Snd.play_at("ping", origin, {"gain": 0.65, "rate": 1.4})
+
+
 func hurt(amount: float, normal := Vector3.UP, _knock := 0.0) -> void:
 	if _destination < 0 and rig.is_assembled():
 		super.hurt(amount, normal, 0.0)
@@ -68,6 +90,7 @@ func step(dt: float, ctx: Dictionary) -> void:
 	if not alive:
 		finish_death(dt)
 		return
+	_guard_broken = maxf(0.0, _guard_broken - dt)
 	_phase_cd = maxf(0.0, _phase_cd - dt)
 	_attack_cd = maxf(0.0, _attack_cd - dt)
 	if _destination >= 0:
@@ -77,7 +100,7 @@ func step(dt: float, ctx: Dictionary) -> void:
 			_destination = -1
 			rig.reform()
 			_rebase_pending = true
-			_phase_cd = 2.6
+			_phase_cd = 3.8 if zero_g_mode else 2.6
 		rig._process(dt)
 		return
 	if _rebase_pending and rig.is_assembled():

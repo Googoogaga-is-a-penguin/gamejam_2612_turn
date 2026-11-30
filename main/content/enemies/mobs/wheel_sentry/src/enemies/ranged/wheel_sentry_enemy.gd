@@ -145,6 +145,28 @@ func counter_origin() -> Vector3:
 	return rig.intercept_origin.global_position
 
 
+var _guard_broken := 0.0
+
+
+func break_guard(_source: Vector3) -> void:
+	_guard_broken = 1.2
+
+
+func blocks_when_seen() -> bool:
+	return _guard_broken <= 0.0
+
+
+## 视野内近战格挡：发射一发格挡拦截弹直接挡开玩家的刀
+func on_seen_block(source: Vector3) -> void:
+	var origin := counter_origin()
+	var target := source + Vector3.UP * 1.4
+	if Fx != null:
+		Fx.beam(origin, target, 0.14, Color(1.0, 0.42, 0.14), 0.14)
+		Fx.spark(target, (origin - target).normalized(), 1.15)
+		Fx.clang(target, (origin - target).normalized())
+	_play_sound("laser_small", "laser", origin, {"gain": 0.65, "rate": 1.35})
+
+
 func can_counter() -> bool:
 	return P.getb("archer.parry_counter")
 
@@ -179,6 +201,7 @@ func step(dt: float, ctx: Dictionary) -> void:
 		return
 	if player == null or dt <= 0.0:
 		return
+	_guard_broken = maxf(0.0, _guard_broken - dt)
 	_fire_cd = maxf(0.0, _fire_cd - dt)
 	_steer_delay = maxf(0.0, _steer_delay - dt)
 	phase_age += dt
@@ -428,9 +451,8 @@ func _charge_light(dt: float) -> void:
 		_enter(Phase.PATROL)
 		return
 	var origin := fire_origin()
-	var target := _target_point()
 	var speed := P.getf("archer.arrow_speed")
-	target += player.rig.move_command * (origin.distance_to(target) / maxf(speed, 1.0)) * P.getf("archer.aim_lead")
+	var target := _predict_player_intercept(origin, speed)
 	_aim_at(target, 1.0 - exp(-12.0 * dt))
 	var progress := clampf(phase_age / _light_duration, 0.0, 1.0)
 	rig.set_attack_charge(progress, false)
@@ -721,10 +743,10 @@ func _navigate_zero_g(dt: float) -> float:
 		radial = -1.15
 	var vert_bob := sin(Time.get_ticks_msec() * 0.0018 + float(get_instance_id() % 17)) * 0.35
 	var desired_dir := (dir * radial + tangent * 0.85 + Vector3.UP * vert_bob).normalized()
-	var pvel: Vector3 = player.zero_g_velocity if player.get("zero_g_velocity") != null else Vector3.ZERO
-	var base_spd := 56.0 if dist > keep * 1.5 else 38.0
-	var desired_vel := (pvel * 0.92 + desired_dir * base_spd).limit_length(82.0)
-	var accel := (desired_vel - zero_g_vel).limit_length(145.0)
+	# 太空远程怪机动性低于玩家，便于玩家冲刺追上近战击破
+	var max_spd := 20.0 if dist > keep * 1.4 else 14.0
+	var desired_vel := desired_dir * max_spd
+	var accel := (desired_vel - zero_g_vel).limit_length(28.0)
 	zero_g_vel += accel * dt
 	rig.global_position += zero_g_vel * dt
 	rig.wheel_frame.rotation.y = rotate_toward(rig.wheel_frame.rotation.y, atan2(-dir.x, -dir.z), dt * 6.5)
@@ -733,3 +755,31 @@ func _navigate_zero_g(dt: float) -> float:
 	if space_thruster != null and is_instance_valid(space_thruster):
 		space_thruster.update_thrust(accel, dt)
 	return dist
+
+
+## 迭代法精确求解弹道交点（耦合炮口旋转偏移与目标匀速直线运动，全关卡通用）：
+## 每轮按当前预测落点反算炮塔俯仰/偏航后的真实炮口位置，再更新飞行时间 t = |T(t) - muzzle| / v_bullet，
+## 迭代收敛至炮口射出的弹道与目标匀速轨迹精确重合。
+func _predict_player_intercept(origin: Vector3, bullet_speed: float) -> Vector3:
+	var t0 := _target_point()
+	if player == null or bullet_speed <= 0.1:
+		return t0
+	var pvel: Vector3 = player.zero_g_velocity if bool(player.get("zero_g_mode")) else (
+		player.measured_velocity if player.get("measured_velocity") is Vector3 else player.rig.move_command)
+	if pvel.length_squared() < 1e-5:
+		return t0
+	var muzzle := origin
+	var t := clampf(muzzle.distance_to(t0) / bullet_speed, 0.0, 4.0)
+	var predicted := t0
+	for _iter in 8:
+		predicted = t0 + pvel * t
+		var aim := _gun_angles(predicted)
+		var pitch := clampf(aim.x, -MAX_GUN_PITCH, MAX_GUN_PITCH)
+		var axes := Basis.from_euler(Vector3(pitch, aim.y, 0.0))
+		muzzle = rig.global_position + Vector3.UP * rig.gun_height(pitch) + axes * rig.shot_origin.position
+		var t_next := clampf(muzzle.distance_to(predicted) / bullet_speed, 0.0, 4.0)
+		if absf(t_next - t) < 0.0005:
+			t = t_next
+			break
+		t = t_next
+	return t0 + pvel * t

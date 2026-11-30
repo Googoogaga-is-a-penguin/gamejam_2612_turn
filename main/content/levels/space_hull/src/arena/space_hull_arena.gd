@@ -15,6 +15,7 @@ const LOGO_TEX := preload("res://assets/logos/aethel_global_stencil.svg")
 const PLUME_SHADER := preload("res://space_hull/gfx/thruster_plume.gdshader")
 const CONE_SHADER := preload("res://space_hull/gfx/volumetric_cone.gdshader")
 const AA_BEAM_SHADER := preload("res://space_hull/gfx/aa_laser_beam.gdshader")
+const PanopticonAirlock := preload("res://panopticon/src/arena/panopticon_airlock.gd")
 
 # 3 km 星舰尺度（真实米）
 const SHIP_LEN_M := 3000.0
@@ -98,7 +99,7 @@ static func build(origin := Vector3.ZERO) -> Dictionary:
 		},
 	]
 
-	var spawn_pos := Vector3(0.0, dorsal_y_at_z_m(SPAWN_Z_M) + 52.0, SPAWN_Z_M) * U
+	var spawn_pos := Vector3(0.0, dorsal_y_at_z_m(SPAWN_Z_M) + 12.0, SPAWN_Z_M) * U
 	# 面向船尾 (-Z)，Basis.IDENTITY 默认前向即为 -Z
 	var spawn := Transform3D(Basis.IDENTITY, spawn_pos)
 
@@ -126,6 +127,7 @@ static func build(origin := Vector3.ZERO) -> Dictionary:
 		"dock_radius": dock_info["radius"],
 		"wave_z_m": [WAVE1_Z_M, WAVE2_Z_M, WAVE3_Z_M],
 		"hull_boxes": hull_boxes,
+		"airlock_mouth": Vector3(0.0, dorsal_y_at_z_m(SPAWN_Z_M) + 6.0, SPAWN_Z_M) * U,
 	}
 
 
@@ -699,32 +701,48 @@ static func _build_corporate_logos(root: Node3D) -> void:
 		root.add_child(mi)
 
 
-## 船头实验室爆炸破口（玩家起点后方）
+## 复用第三关回廊实验舱的舷外气闸（PanopticonAirlock），垂直朝船外 (+Y) 挂载在船头背脊
 static func _build_lab_breach(root: Node3D, dark_steel: Material) -> void:
-	var breach := Node3D.new()
-	breach.name = "LabExplosionBreach"
-	breach.position = Vector3(0.0, dorsal_y_at_z_m(SPAWN_Z_M) + 6.0, SPAWN_Z_M + 48.0) * U
-	root.add_child(breach)
+	var deck_y_m := dorsal_y_at_z_m(SPAWN_Z_M)
+	var airlock_root := Node3D.new()
+	airlock_root.name = "PanopticonEjectionAirlock"
+	# 气闸外门出口精准贴合船背表面并垂直朝 +Y 指向外层空间
+	airlock_root.position = Vector3(0.0, deck_y_m + 1.2, SPAWN_Z_M) * U
+	root.add_child(airlock_root)
 
-	var glow_mat := _emissive_mat(Color(1.0, 0.42, 0.08), 5.5)
-	_box(breach, "BreachGlowCore", Vector3(26.0, 12.0, 18.0) * U, Vector3.ZERO, glow_mat)
+	# 复用 PanopticonAirlock 配色材质字典
+	var palette := {
+		"floor": _metal_mat(Color(0.20, 0.23, 0.27), 0.75, 0.42),
+		"frame": dark_steel,
+		"teal": _metal_mat(Color(0.14, 0.24, 0.28), 0.68, 0.36),
+		"dark": _metal_mat(Color(0.10, 0.12, 0.15), 0.80, 0.45),
+		"metal": _metal_mat(Color(0.32, 0.36, 0.42), 0.88, 0.28),
+		"cyan": _emissive_mat(Color(0.35, 0.88, 1.0), 3.6),
+		"amber": _emissive_mat(Color(1.0, 0.56, 0.14), 4.2),
+		"amber_paint": _metal_mat(Color(0.76, 0.48, 0.12), 0.25, 0.55),
+		"glass": _emissive_mat(Color(0.28, 0.65, 0.85), 1.4),
+		"red": _emissive_mat(Color(1.0, 0.16, 0.10), 4.5),
+	}
+	var airlock := PanopticonAirlock.new()
+	airlock.name = "LabAirlockShaft"
+	# PanopticonAirlock 原本沿 -Z 朝外；绕 X 轴旋转 +90° 后，原 -Z 通道严格垂直指向 +Y（船表面法向朝外）
+	airlock.rotation.x = PI * 0.5
+	airlock.position = Vector3(0.0, -11.5, 0.0)
+	airlock_root.add_child(airlock)
+	var dummy_solids: Array[AABB] = []
+	airlock.build(palette, dummy_solids)
+	airlock.set_doors(1.0, 1.0, null)
+	airlock.set_override(true)
+	if airlock.get("_exterior") != null:
+		airlock._exterior.visible = false
 
-	var rng := RandomNumberGenerator.new()
-	rng.seed = 9001
-	for i in 14:
-		var ang := float(i) / 14.0 * TAU
-		var r := rng.randf_range(12.0, 22.0) * U
-		var shard := _box(breach, "TornPlate_%d" % i,
-			Vector3(rng.randf_range(4.0, 9.5), rng.randf_range(1.2, 2.8), rng.randf_range(5.0, 12.0)) * U,
-			Vector3(cos(ang) * r, rng.randf_range(2.0, 10.0) * U, sin(ang) * r), dark_steel)
-		shard.rotation = Vector3(rng.randf_range(-0.9, 0.9), ang, rng.randf_range(-0.7, 0.7))
-
+	# 气闸外口应急红橙警示光
 	var bl := OmniLight3D.new()
-	bl.light_color = Color(1.0, 0.48, 0.14)
-	bl.light_energy = 14.0
-	bl.omni_range = 95.0 * U
-	bl.position = Vector3(0.0, 8.0, 0.0) * U
-	breach.add_child(bl)
+	bl.light_color = Color(1.0, 0.44, 0.12)
+	bl.light_energy = 18.0
+	bl.omni_range = 70.0 * U
+	bl.position = Vector3(0.0, 6.0 * U, 0.0)
+	airlock_root.add_child(bl)
 
 
 ## 船尾巨型推进器阵列 + 超长炽热橙红色尾焰

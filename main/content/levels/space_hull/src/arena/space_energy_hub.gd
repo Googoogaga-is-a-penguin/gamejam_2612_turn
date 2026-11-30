@@ -9,8 +9,8 @@ var kind := "hub"
 var enemy_id := "energy_hub"
 var display_name := "防空能量枢纽"
 var weapon_name := ""
-var max_hp := 15.0
-var hp := 15.0
+var max_hp := 14.0
+var hp := 14.0
 var alive := true
 var damage := 0.0
 var scale_factor := 1.0
@@ -206,7 +206,7 @@ func hit_parts() -> Array:
 		return []
 	var c := global_position
 	return [
-		{"a": c - Vector3.UP * 2.8 * U, "b": c + Vector3.UP * 2.8 * U, "r": 2.95 * U},
+		{"a": c - Vector3.UP * 3.2 * U, "b": c + Vector3.UP * 3.2 * U, "r": 3.4 * U},
 	]
 
 
