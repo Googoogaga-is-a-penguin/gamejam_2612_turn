@@ -189,7 +189,7 @@ func constrain_player(_previous: Vector3) -> void:
 	if player == null or player.rig == null or arena.is_empty():
 		return
 	var res: Dictionary = SpaceArena.resolve_hull_collision(
-		player.rig.global_position, 1.45 * U, arena.get("hull_boxes", []))
+		player.rig.global_position, 2.60 * U, arena.get("hull_boxes", []))
 	if bool(res["hit"]):
 		var old_p: Vector3 = player.rig.global_position
 		var new_p: Vector3 = res["pos"]
