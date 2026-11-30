@@ -11,8 +11,8 @@ const PLAT_R := 21.5
 const WALL_X := 162.0
 const ROOF_H := 112.0
 const BARRIER_Z := -26.0
-const SHIP_POS_M := Vector3(0.0, 34.0, -242.0)
-const SHIP_SCALE := 1.90
+const SHIP_POS_M := Vector3(-26.0, 34.0, -242.0)
+const SHIP_SCALE := 1.68
 const SPAWN_M := Vector3(0.0, 0.0, 16.5)
 
 const METAL_SHADER_PATH := "res://hangar/gfx/hangar_metal.gdshader"
@@ -608,7 +608,7 @@ static func _escape_ship_bay(root: Node3D) -> Dictionary:
 		Geo.lathe(ship, bell_prof, 22, noff * U, _M["steel_hot"], Vector3(0.0, 0.0, -PI * 0.5))
 		_cyl(ship, 3.2, 3.2, 1.0, noff + Vector3(5.8, 0.0, 0.0), _M["wall_dark"], Vector3(0.0, 0.0, -PI * 0.5), 18)
 
-	# 8. 可点火推进器尾焰组（移植自 feat/space-exterior-zerog 写实菲涅尔湍流双层橙红/白热尾焰）
+	# 8. 可点火推进器尾焰组（1:1 复刻 feat/space-exterior-zerog 船尾巨型推进器：燃烧室火核 + 细长锥形白热内焰 + 橙红湍流外焰，完整悬空绝不穿墙！）
 	var plumes := Node3D.new()
 	plumes.name = "ShipThrusterPlumesRig"
 	plumes.visible = false
@@ -617,47 +617,63 @@ static func _escape_ship_bay(root: Node3D) -> Dictionary:
 		_thruster_shader = load(THRUSTER_SHADER_PATH)
 	var outer_flame_mat := ShaderMaterial.new()
 	outer_flame_mat.shader = _thruster_shader
-	outer_flame_mat.set_shader_parameter("core_color", Vector3(1.0, 0.72, 0.22))
+	outer_flame_mat.set_shader_parameter("core_color", Vector3(1.0, 0.74, 0.22))
 	outer_flame_mat.set_shader_parameter("outer_color", Vector3(1.0, 0.26, 0.03))
-	outer_flame_mat.set_shader_parameter("intensity", 3.6)
-	outer_flame_mat.set_shader_parameter("speed", 14.0)
+	outer_flame_mat.set_shader_parameter("intensity", 3.0)
+	outer_flame_mat.set_shader_parameter("speed", 6.5)
 	var inner_flame_mat := ShaderMaterial.new()
 	inner_flame_mat.shader = _thruster_shader
-	inner_flame_mat.set_shader_parameter("core_color", Vector3(1.0, 0.96, 0.74))
-	inner_flame_mat.set_shader_parameter("outer_color", Vector3(1.0, 0.56, 0.12))
-	inner_flame_mat.set_shader_parameter("intensity", 4.8)
-	inner_flame_mat.set_shader_parameter("speed", 18.0)
+	inner_flame_mat.set_shader_parameter("core_color", Vector3(1.0, 0.96, 0.72))
+	inner_flame_mat.set_shader_parameter("outer_color", Vector3(1.0, 0.56, 0.10))
+	inner_flame_mat.set_shader_parameter("intensity", 4.2)
+	inner_flame_mat.set_shader_parameter("speed", 9.0)
+	var core_glow := Kit.emissive(Color(1.0, 0.48, 0.10), 6.5, 0.12)
+	var rad_p := 5.6
+	var plen := 35.0
 	for noff: Vector3 in nozzle_offs:
-		# 外焰锥：CylinderMesh 顶(+Y, UV.y=0)旋转 -PI/2 后朝 +X 远端尖消散，底(-Y, UV.y=1)紧贴喷口根部
+		# 燃烧室炽热内核盘
+		var dm := CylinderMesh.new()
+		dm.top_radius = rad_p * 0.76 * U
+		dm.bottom_radius = rad_p * 0.76 * U
+		dm.height = 0.9 * U
+		dm.radial_segments = 18
+		var dmi := MeshInstance3D.new()
+		dmi.mesh = dm
+		dmi.material_override = core_glow
+		dmi.position = (noff + Vector3(11.6, 0.0, 0.0)) * U
+		dmi.rotation = Vector3(0.0, 0.0, -PI * 0.5)
+		dmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		plumes.add_child(dmi)
+		# 细长橙红湍流外焰锥（完整位于船尾与 +X 巨壁之间的 61m 净空内，尖端自然消散绝不截断！）
 		var om := CylinderMesh.new()
-		om.top_radius = 0.25 * U
-		om.bottom_radius = 5.4 * U
-		om.height = 56.0 * U
+		om.top_radius = rad_p * 0.04 * U
+		om.bottom_radius = rad_p * 0.88 * U
+		om.height = plen * U
 		om.radial_segments = 20
 		var omi := MeshInstance3D.new()
 		omi.mesh = om
 		omi.material_override = outer_flame_mat
-		omi.position = (noff + Vector3(36.0, 0.0, 0.0)) * U
+		omi.position = (noff + Vector3(12.6 + plen * 0.5, 0.0, 0.0)) * U
 		omi.rotation = Vector3(0.0, 0.0, -PI * 0.5)
 		omi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		plumes.add_child(omi)
-		# 白热内焰锥
+		# 白热内焰锥（长度 = 0.58 * 外焰）
 		var im := CylinderMesh.new()
-		im.top_radius = 0.12 * U
-		im.bottom_radius = 3.0 * U
-		im.height = 34.0 * U
+		im.top_radius = rad_p * 0.02 * U
+		im.bottom_radius = rad_p * 0.50 * U
+		im.height = (plen * 0.58) * U
 		im.radial_segments = 16
 		var imi := MeshInstance3D.new()
 		imi.mesh = im
 		imi.material_override = inner_flame_mat
-		imi.position = (noff + Vector3(25.0, 0.0, 0.0)) * U
+		imi.position = (noff + Vector3(12.6 + plen * 0.29, 0.0, 0.0)) * U
 		imi.rotation = Vector3(0.0, 0.0, -PI * 0.5)
 		imi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		plumes.add_child(imi)
 	var thrust_l := OmniLight3D.new()
-	thrust_l.position = Vector3(88.0, 0.0, 0.0) * U
-	thrust_l.light_color = Color(1.0, 0.56, 0.18)
-	thrust_l.light_energy = 58.0
+	thrust_l.position = Vector3(92.0, 0.0, 0.0) * U
+	thrust_l.light_color = Color(1.0, 0.44, 0.10)
+	thrust_l.light_energy = 42.0
 	thrust_l.omni_range = 135.0 * U
 	thrust_l.shadow_enabled = false
 	plumes.add_child(thrust_l)

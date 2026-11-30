@@ -685,7 +685,7 @@ func _flight_time_warp(s: float) -> float:
 
 func _step_finale(dt: float) -> void:
 	var prig = _player.rig if _player != null else null
-	var base_ship_pos := Vector3(0.0, 34.0, -242.0) * U
+	var base_ship_pos := Vector3(-26.0, 34.0, -242.0) * U
 	_update_finale_dialogue(dt)
 	_step_ship_bursts(dt)
 	if _ship_flash_light != null:
@@ -708,7 +708,7 @@ func _step_finale(dt: float) -> void:
 			ship_n.position = base_ship_pos + Vector3(_ship_escape_x, 0.0, 0.0)
 
 	var cur_ship_pos := base_ship_pos + Vector3(_ship_escape_x, 0.0, 0.0)
-	var engine_hit_pos := cur_ship_pos + Vector3(38.0, 2.0, 14.0) * 1.90 * U
+	var engine_hit_pos := cur_ship_pos + Vector3(38.0, 2.0, 14.0) * 1.68 * U
 
 	if t < 4.2:
 		# 镜头 1 (0.0..4.2s): Boss 5 段实体解体 + 屏障溶解 + 145m 参数化飞船推进器点火起飞
@@ -874,7 +874,7 @@ func _step_finale(dt: float) -> void:
 		_sword_trail_mi.visible = false
 		while _ship_boom_idx < SHIP_BOOM_STAGES.size() and t >= float(SHIP_BOOM_STAGES[_ship_boom_idx]["t"]):
 			var stg: Dictionary = SHIP_BOOM_STAGES[_ship_boom_idx]
-			var bpos := cur_ship_pos + (stg["off"] as Vector3) * 1.90 * U
+			var bpos := cur_ship_pos + (stg["off"] as Vector3) * 1.68 * U
 			var brad: float = float(stg["r"]) * 1.75
 			_spawn_ship_burst(bpos, brad)
 			Snd.play_at(String(stg["snd"]), bpos, {"gain": 1.8, "prio": 4})
