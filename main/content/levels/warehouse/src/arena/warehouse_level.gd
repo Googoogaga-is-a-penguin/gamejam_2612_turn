@@ -1,0 +1,553 @@
+extends "res://src/game/level.gd"
+
+const Market := preload("res://warehouse/src/arena/warehouse_arena.gd")
+const Freight := preload("res://warehouse/src/arena/warehouse_freight.gd")
+const Sentinel := preload("res://src/game/arc_encounter.gd")
+const Phantom := preload("res://src/game/shard_encounter.gd")
+const MoveSolver := preload("res://core/move_solver.gd")
+const Fixtures := preload("res://warehouse/src/arena/warehouse_fixtures.gd")
+const Wall := preload("res://warehouse/src/arena/warehouse_wall.gd")
+const Style := preload("res://ui/turn_style.gd")
+const Opening := preload("res://warehouse/src/arena/warehouse_intro.gd")
+const BODY_RADIUS := 1.10
+const BODY_HEIGHT := 3.80
+const DOOR_OPEN := 8.43
+const ARRIVAL_START := 9.34
+const DOOR_CLOSE := 12.32
+
+var _opening: Node
+var _scene_clock := 0.0
+var _ride_solid := -1
+var _gate_open := 0.0
+var _entry_started := [false, false, false]
+var _rng := RandomNumberGenerator.new()
+var _spilled: Node3D
+var _debug_badge: Label
+var _debug_previous := false
+var _floor_chop: Variant = null
+var _interaction_requested := false
+
+
+func start_level() -> void:
+	super.start_level()
+	arena["camera_geometry"] = geometry
+	player.rig.follow_platform_height = false
+	projectiles.clear_all()
+	_scene_clock = 0.0
+	_ride_solid = -1
+	_entry_started.fill(false)
+	_floor_chop = null
+	_interaction_requested = false
+	_reset_interactions()
+	if not Freight.update_traffic(arena, 0.0, geometry):
+		_refresh_geometry()
+	for lamp: MeshInstance3D in arena["gate_lamps"]:
+		lamp.hide()
+	_move_gate(0.0)
+	enemies[2].anchor_index = 0
+	if _opening != null:
+		_begin_combat()
+		return
+	_opening = Opening.new()
+	add_child(_opening)
+	_opening.setup(arena, player.rig, cam, get_parent().get("hud"))
+	for enemy in enemies:
+		enemy.hide()
+	_opening.begin()
+
+
+func step_cinematic(dt: float) -> bool:
+	if state != "intro":
+		return false
+	_update_traffic(dt)
+	_opening.step(dt)
+	var t: float = _opening.time
+	_move_gate(_ease(DOOR_OPEN, ARRIVAL_START + 0.18, t)
+		* (1.0 - _ease(DOOR_CLOSE, Opening.COMBAT_READY, t)))
+	for index in enemies.size():
+		_stage_arrival(index, t, dt)
+	if t >= Opening.COMBAT_READY:
+		_begin_combat()
+	return true
+
+
+func _begin_combat() -> void:
+	_opening.finish()
+	player.reset(arena["player_spawn"])
+	player.rig.follow_platform_height = false
+	cam.pitch = -0.065
+	cam.snap(arena)
+	for enemy in enemies:
+		enemy.show()
+	state = "fight"
+	state_t = 0.0
+
+
+func _ease(start: float, end: float, t: float) -> float:
+	var x := clampf(inverse_lerp(start, end, t), 0.0, 1.0)
+	return x * x * (3.0 - 2.0 * x)
+
+
+func _spawn_enemies() -> void:
+	for finish in [Vector3(-2.8, 0, -4.7), Vector3(2.5, 0, -6.2)]:
+		var enemy := Sentinel.new()
+		add_child(enemy)
+		enemy.use_ground_routes(sentinel_ground_move, sentinel_support_floor, sentinel_waypoint)
+		_register_enemy(enemy, finish * Market.U)
+	var phantom := Phantom.new()
+	add_child(phantom)
+	_register_enemy(phantom, arena["anchors"][0])
+
+
+func _register_enemy(enemy, at: Vector3) -> void:
+	enemy.level = self
+	enemy.position = at
+	enemy.spawn_xf = enemy.global_transform
+	enemy.spawn_rig_xf = enemy.rig.transform
+	enemies.append(enemy)
+
+
+func _stage_arrival(index: int, t: float, dt: float) -> void:
+	var start_t := ARRIVAL_START + index * 0.38
+	if t < start_t:
+		return
+	var enemy = enemies[index]
+	var duration := 2.08
+	var finish: Vector3 = enemy.spawn_xf.origin
+	var start := Vector3(finish.x * 0.42, 0.0, -18.7 * Market.U)
+	var progress := _ease(start_t - 0.26, start_t + duration, t)
+	enemy.show()
+	var old: Vector3 = enemy.global_position
+	enemy.global_position = start.lerp(finish, progress)
+	if index < 2:
+		var pace := old.distance_to(enemy.global_position) / maxf(dt, 0.001)
+		if not _entry_started[index]:
+			pace = 5.0
+			_entry_started[index] = true
+		var clip := "run" if pace > 0.28 and progress < 1.0 else "idle"
+		if enemy.rig.current_anim != clip:
+			enemy.rig.play_anim(clip)
+		var heading := finish - start
+		enemy.rig.rotation.y = atan2(heading.x, heading.z) * (1.0 - _ease(0.63, 1.0, progress))
+		enemy.rig.set_track_speed(pace / Sentinel.SCALE, pace / Sentinel.SCALE)
+	enemy.rig._process(dt)
+
+
+func sentinel_ground_move(from: Vector3, goal: Vector3) -> Vector3:
+	var planned := super.sentinel_ground_move(from, goal)
+	var near: Array = []
+	for flow: Dictionary in arena["cargo_traffic"]:
+		for flight: Dictionary in flow["lanes"]:
+			var box: AABB = arena["solids"][flight["solid"]]
+			if box.has_volume() and box.position.y < from.y + 2.8 and box.grow(2.2).has_point(planned):
+				near.append(box)
+	if near.is_empty():
+		return planned
+	return MoveSolver.solve(from, planned, {"solids": near,
+		"radius": NAV_SENTINEL_RADIUS, "height": 2.8, "step_up": 0.0})
+
+
+func _clamp_enemy(_enemy) -> void:
+	pass
+
+
+func context() -> Dictionary:
+	var ctx := super.context()
+	ctx["projectile_geometry"] = geometry
+	return ctx
+
+
+func melee_clear(a: Vector3, b: Vector3) -> bool:
+	return geometry.segment_clear(a, b)
+
+
+func phase_visible(enemy) -> bool:
+	for offset: Vector3 in [Vector3.ZERO, Vector3.UP, Vector3.LEFT * 0.62, Vector3.RIGHT * 0.62]:
+		var sample: Vector3 = enemy.center() + offset
+		if cam.camera.is_position_in_frustum(sample) and melee_clear(cam.camera.global_position, sample):
+			return true
+	return false
+
+
+func choose_phase_point(enemy) -> int:
+	var choices: Array[int] = []
+	var target: Vector3 = player.rig.global_position
+	for i in arena["anchors"].size():
+		var at: Vector3 = arena["anchors"][i]
+		if i == enemy.anchor_index or at.distance_to(target) < 4.2 or at.distance_to(target) > 48.0:
+			continue
+		if nav.can_stand(at, BODY_RADIUS) and melee_clear(enemy.center(), at + Vector3.UP * 2.4):
+			choices.append(i)
+	return -1 if choices.is_empty() else choices[_rng.randi_range(0, choices.size() - 1)]
+
+
+func on_enemy_died(_enemy) -> void:
+	if state == "fight" and alive_count() == 0:
+		state = "egress"
+		state_t = 0.0
+		for lamp: MeshInstance3D in arena["gate_lamps"]:
+			lamp.show()
+
+
+func can_advance() -> bool:
+	return state == "finished"
+
+
+func player_can_act() -> bool:
+	return state in ["fight", "egress"]
+
+
+func step(dt: float, ctx: Dictionary) -> void:
+	if player_can_act():
+		_step_interactions(dt)
+		var rig = player.rig
+		var impact: Dictionary = player.blade_terrain.impact
+		if rig.in_hit_window() and not impact.is_empty():
+			var blade_probe := Vector3.UP * float(rig.blade_span().y)
+			var direction: Vector3 = rig.weapon_xf * blade_probe - rig.weapon_prev_xf * blade_probe
+			_apply_freight_hit(impact, direction)
+	else:
+		arena["cabinet_hint"].hide()
+	_update_traffic(dt)
+	ctx["projectile_geometry"] = geometry
+	super.step(dt, ctx)
+	if state != "egress":
+		return
+	_move_gate(_ease(0.26, 1.58, state_t))
+	var at: Vector3 = player.rig.global_position / Market.U
+	if at.x >= 18.25 and at.y >= 4.68 and absf(at.z - Market.RAMP_END.z) < 2.85:
+		state = "finished"
+		state_t = 0.0
+
+
+func _move_gate(amount: float) -> void:
+	if is_equal_approx(_gate_open, amount):
+		return
+	var was_open := _gate_open > 0.95
+	var gate: Node3D = arena["gate"]
+	var delta := Vector3.UP * (amount - _gate_open) * Market.GATE_TRAVEL * Market.U
+	var index: int = arena["gate_solid"]
+	var prev: AABB = arena["solids"][index]
+	gate.position.y = (Market.GATE_CENTER.y + amount * Market.GATE_TRAVEL) * Market.U
+	arena["solids"][index] = AABB(prev.position + delta, prev.size)
+	if not geometry.translate_box(prev, delta):
+		_refresh_geometry()
+	_gate_open = amount
+	if was_open != (_gate_open > 0.95):
+		nav = NavField.build(arena, Market.nav_spec(arena))
+
+
+func _update_traffic(dt: float) -> void:
+	var before := AABB()
+	if _ride_solid >= 0 and player_can_act() and player.alive:
+		before = arena["solids"][_ride_solid]
+	_scene_clock += dt
+	if not Freight.update_traffic(arena, _scene_clock, geometry, dt):
+		_refresh_geometry()
+	if before.has_volume():
+		_ride_traffic(before)
+
+
+func _ride_traffic(before: AABB) -> void:
+	var rig = player.rig
+	var old: Vector3 = rig.global_position
+	if rig.jump_state not in ["GROUND", "LANDING"] or not _on_deck(old, before):
+		_ride_solid = -1
+		return
+	var deck: AABB = arena["solids"][_ride_solid]
+	var carry := deck.get_center() - before.get_center()
+	var other_solids: Array = arena["solids"].duplicate()
+	other_solids[_ride_solid] = AABB()
+	var target := old + carry
+	var resolved := MoveSolver.solve(old, target, _player_motion_spec(other_solids))
+	_move_rig(rig, resolved)
+	if not _on_deck(resolved, deck):
+		_ride_solid = -1
+		rig.jump_state = "AIR"
+		rig.jump_t = 0.0
+		rig.vertical_velocity = minf(0.0, rig.vertical_velocity)
+	else:
+		rig.ground_height = deck.end.y
+
+
+func _on_deck(feet: Vector3, deck: AABB) -> bool:
+	var x := clampf(feet.x, deck.position.x, deck.end.x)
+	var z := clampf(feet.z, deck.position.z, deck.end.z)
+	return absf(feet.y - deck.end.y) < 0.085 and Vector2(feet.x - x, feet.z - z).length() < BODY_RADIUS * 0.82
+
+
+func _capture_deck(rig) -> void:
+	_ride_solid = -1
+	if rig.jump_state not in ["GROUND", "LANDING"]:
+		return
+	for flow: Dictionary in arena["cargo_traffic"]:
+		for flight: Dictionary in flow["lanes"]:
+			var id: int = flight["solid"]
+			var deck: AABB = arena["solids"][id]
+			if deck.has_volume() and _on_deck(rig.global_position, deck):
+				_ride_solid = id
+				return
+
+
+func _player_motion_spec(solids: Array) -> Dictionary:
+	return {"solids": solids, "radius": BODY_RADIUS, "height": BODY_HEIGHT,
+		"step_up": 0.45, "clamp_y": Vector2(0.0, INF)}
+
+
+func _move_rig(rig, resolved: Vector3) -> void:
+	var delta: Vector3 = resolved - rig.global_position
+	rig.global_position = resolved
+	rig.weapon_xf.origin += delta
+	player._swing_cur_xf.origin += delta
+
+
+func _refresh_geometry() -> void:
+	geometry = LevelGeometry.build(arena)
+	arena["camera_geometry"] = geometry
+
+
+func _reset_interactions() -> void:
+	var changed := false
+	for entry: Dictionary in arena["breakable_freight"]:
+		if not entry["broken"]:
+			continue
+		entry["broken"] = false
+		arena["solids"][entry["solid"]] = entry["bounds"]
+		var crate: Node3D = entry["crate"]
+		var shape: CollisionShape3D = entry["shape"]
+		crate.show()
+		if not entry["flying"]:
+			entry["remnant"].hide()
+			entry["remnant_shape"].set_deferred("disabled", true)
+		shape.set_deferred("disabled", false)
+		changed = true
+	for cabinet: Dictionary in arena["wall_cabinets"]:
+		cabinet["target"] = false
+		if not is_zero_approx(cabinet["travel"]):
+			Fixtures.move(cabinet, arena, geometry, 0.0)
+			changed = true
+	for device: Dictionary in arena["wall_devices"]:
+		device["target"] = false
+		device["travel"] = 0.0
+		Wall.update(device, 0.0)
+	arena["cabinet_hint"].hide()
+	if is_instance_valid(_spilled):
+		_spilled.free()
+		_spilled = null
+	if changed:
+		_refresh_geometry()
+		nav = NavField.build(arena, Market.nav_spec(arena))
+
+
+func _step_interactions(dt: float) -> void:
+	var activate := _interaction_requested
+	_interaction_requested = false
+	var hint: Label3D = arena["cabinet_hint"]
+	hint.hide()
+	var indexed := true
+	for cabinet: Dictionary in arena["wall_cabinets"]:
+		var travel: float = cabinet["travel"]
+		var step_to := move_toward(travel, 1.0 if cabinet["target"] else 0.0, dt * 1.65)
+		if not is_equal_approx(travel, step_to) and not Fixtures.move(cabinet, arena, geometry, step_to):
+			indexed = false
+	for device: Dictionary in arena["wall_devices"]:
+		Wall.update(device, dt)
+	if not indexed:
+		_refresh_geometry()
+	if not player.alive:
+		return
+	var chosen := {}
+	var best := INF
+	var look: Vector3 = -cam.camera.global_basis.z
+	var eye: Vector3 = cam.camera.global_position
+	for fixture: Dictionary in arena["wall_cabinets"] + arena["wall_devices"]:
+		var target := 1.0 if fixture["target"] else 0.0
+		if not is_equal_approx(fixture["travel"], target):
+			continue
+		var button: Marker3D = fixture["control"]
+		var point := button.global_position
+		var toward := point - eye
+		var distance: float = player.rig.global_position.distance_to(point)
+		if distance > 2.58 * Market.U or look.dot(toward.normalized()) < 0.74:
+			continue
+		if distance < best and geometry.segment_clear(eye, point):
+			best = distance
+			chosen = fixture
+	if chosen.is_empty():
+		return
+	var control: Marker3D = chosen["control"]
+	if activate:
+		chosen["target"] = not chosen["target"]
+		Snd.play_at("ping", control.global_position, {"gain": 0.36, "rate": 0.79 if chosen["target"] else 0.64})
+	else:
+		hint.global_position = control.global_position
+		hint.text = B.event_text("interact")
+		hint.show()
+
+
+func _apply_freight_hit(hit: Dictionary, direction: Vector3) -> bool:
+	var bounds: Variant = hit.get("bounds")
+	if bounds is not AABB:
+		return false
+	for entry: Dictionary in arena["breakable_freight"]:
+		if entry["broken"] or not (entry["bounds"] as AABB).is_equal_approx(bounds):
+			continue
+		entry["broken"] = true
+		var id: int = entry["solid"]
+		var flying: bool = entry["flying"]
+		arena["solids"][id] = AABB() if flying else entry["remains"]
+		var cargo: Node3D = entry["crate"]
+		var shape: CollisionShape3D = entry["shape"]
+		cargo.hide()
+		shape.set_deferred("disabled", true)
+		if not flying:
+			entry["remnant"].show()
+			entry["remnant_shape"].set_deferred("disabled", false)
+			nav = NavField.build(arena, Market.nav_spec(arena))
+		if _ride_solid == id:
+			_ride_solid = -1
+			var rig = player.rig
+			rig.jump_state = "AIR"
+			rig.jump_t = 0.0
+			rig.vertical_velocity = minf(0.0, rig.vertical_velocity)
+		if _floor_chop != null and _floor_chop["solid"] == id:
+			_floor_chop = null
+		_refresh_geometry()
+		if not is_instance_valid(_spilled):
+			_spilled = Node3D.new()
+			_spilled.name = "FreightSalvage"
+			add_child(_spilled)
+		var tangent := direction.slide(Vector3.UP).normalized()
+		if tangent.is_zero_approx():
+			var normal: Vector3 = hit["normal"]
+			tangent = -normal.slide(Vector3.UP).normalized()
+		var materials: Dictionary = arena["freight_drop_materials"]
+		var velocity: Vector3 = entry.get("velocity", Vector3.ZERO)
+		Fixtures.spill(_spilled, materials, cargo.global_position, tangent, velocity)
+		if flying:
+			Fixtures.drop_carrier(_spilled, materials, cargo.global_transform, velocity, tangent)
+		Snd.play_at("clang", hit["point"], {"gain": 0.85, "rate": 0.62})
+		Fx.spark(hit["point"], hit["normal"], 0.85)
+		return true
+	return false
+
+
+func _input(event: InputEvent) -> void:
+	if event.is_action_pressed("interact") and player_can_act() and not get_parent()._menus_open():
+		_interaction_requested = true
+		return
+	if event.is_action_pressed("attack_light") and player_can_act():
+		_start_floor_chop()
+		return
+	if event is not InputEventKey or not event.pressed or event.echo:
+		return
+	if event.keycode != KEY_F8 and event.physical_keycode != KEY_F8:
+		return
+	if _debug_badge == null:
+		_debug_previous = P.getb("rules.god_mode")
+		var layer := CanvasLayer.new()
+		layer.layer = 18
+		add_child(layer)
+		_debug_badge = Style.label("F8  无敌调试", 17, Style.BATTLE_CUE)
+		_debug_badge.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		layer.add_child(_debug_badge)
+		_debug_badge.set_anchors_and_offsets_preset(Control.PRESET_TOP_RIGHT)
+		_debug_badge.offset_left = -156
+		_debug_badge.offset_right = -16
+		_debug_badge.offset_top = 58
+		_debug_badge.offset_bottom = 86
+	var enabled := not P.getb("rules.god_mode")
+	P.set_value("rules.god_mode", enabled)
+	_debug_badge.visible = enabled
+	get_viewport().set_input_as_handled()
+
+
+func _start_floor_chop() -> void:
+	var scene := get_parent()
+	if not cam.first_person or cam.pitch > -0.70 or scene._menus_open():
+		return
+	if scene.get("_mouse_capture_enabled") and not scene.get("_owns_mouse_capture"):
+		return
+	var rig = player.rig
+	if rig.jump_state not in ["GROUND", "LANDING"]:
+		return
+	var eye := cam.camera.global_position
+	var hit: Dictionary = geometry.raycast(eye, eye - cam.camera.global_basis.z * (3.7 * Market.U))
+	if hit.is_empty() or (hit["normal"] as Vector3).y < 0.95:
+		return
+	var bounds: AABB = hit["bounds"]
+	var feet: Vector3 = rig.global_position
+	if absf(feet.y - bounds.end.y) > 0.10:
+		return
+	for entry: Dictionary in arena["breakable_freight"]:
+		if entry["broken"] or not (entry["bounds"] as AABB).is_equal_approx(bounds):
+			continue
+		var serial: int = player.swing_serial
+		player._attack("heavy", 0.0)
+		if player.swing_serial != serial:
+			# The short downward action starts from a planted stance on the lid.
+			rig.move_command = Vector3.ZERO
+			rig._vel_h = Vector3.ZERO
+			_floor_chop = {"solid": entry["solid"], "offset": (hit["point"] as Vector3) - bounds.get_center()}
+			get_viewport().set_input_as_handled()
+		return
+
+
+func _aim_floor_chop() -> void:
+	if _floor_chop == null:
+		return
+	var rig = player.rig
+	if not rig.is_attacking:
+		_floor_chop = null
+		return
+	var elapsed: float = rig.attack_elapsed
+	var strike: float = (rig.attack_hit_from + rig.attack_hit_to) * 0.5
+	var weight := smoothstep(rig.attack_hit_from * 0.40, strike, elapsed)
+	weight *= 1.0 - smoothstep(strike + 0.018, rig.attack_hit_to + 0.17, elapsed)
+	if weight <= 0.001:
+		return
+	rig.body.position.y -= 0.13 * weight
+	rig._update_legs(0.0, 0.0)
+	var authored: Transform3D = rig.weapon_spin.global_transform
+	var deck: AABB = arena["solids"][_floor_chop["solid"]]
+	var target_point: Vector3 = deck.get_center() + _floor_chop["offset"]
+	var toward := target_point - Vector3.UP * 0.12 - authored.origin
+	var axis := toward.normalized()
+	var x := authored.basis.x.slide(axis).normalized()
+	if x.is_zero_approx():
+		x = rig.global_basis.x.slide(axis).normalized()
+	var target := authored
+	target.basis = Basis(x, axis, x.cross(axis).normalized()).scaled(authored.basis.get_scale())
+	var blade_length: float = rig.blade_span().y * authored.basis.get_scale().y
+	target.origin += axis * clampf(toward.length() - blade_length + 0.05, 0.0, 0.42 * Market.U)
+	rig.apply_terrain_blade(authored.interpolate_with(target, weight), Vector3.ZERO)
+
+
+func _exit_tree() -> void:
+	if is_instance_valid(_debug_badge) and is_instance_valid(P):
+		P.set_value("rules.god_mode", _debug_previous)
+
+
+func constrain_player(previous: Vector3) -> void:
+	var rig = player.rig
+	var target: Vector3 = rig.global_position
+	var resolved := MoveSolver.solve(previous, target, _player_motion_spec(arena["solids"]))
+	var ramp := Market.support(resolved)
+	var support := maxf(ramp, MoveSolver.floor_at(resolved, arena["solids"], BODY_RADIUS))
+	if target.y > previous.y and resolved.y < target.y - 0.025:
+		rig.vertical_velocity = 0.0
+	if rig.jump_state in ["GROUND", "LANDING"] and absf(previous.y - Market.support(previous)) <= 0.14:
+		resolved.y = support
+	elif rig.jump_state == "AIR" and rig.vertical_velocity <= 0.0 and resolved.y <= support + 0.025:
+		resolved.y = support
+		rig.jump_state = "LANDING"
+		rig.jump_t = 0.0
+		rig.vertical_velocity = 0.0
+	elif rig.jump_state in ["GROUND", "LANDING"] and resolved.y > support + 0.025:
+		rig.jump_state = "AIR"
+		rig.jump_t = 0.0
+		rig.vertical_velocity = 0.0
+	rig.ground_height = support
+	_move_rig(rig, resolved)
+	_capture_deck(rig)
+	_aim_floor_chop()

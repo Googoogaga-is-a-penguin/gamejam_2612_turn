@@ -996,7 +996,7 @@ func _interrupt_swing(break_guard: bool) -> void:
 		best.break_guard(rig.global_position)
 
 
-func _attack(move_id: String) -> void:
+func _attack(move_id: String, lunge_override := -1.0) -> void:
 	if not alive or rig.is_attacking or blade_terrain.recovering:
 		return
 	# "slash_fwd:CLIP" = 按敌人位置细分出的前向 clip（slash_fwd_xx 系列）
@@ -1004,10 +1004,11 @@ func _attack(move_id: String) -> void:
 	if move_id.begins_with("slash_fwd:"):
 		clip = move_id.split(":", true, 1)[1]
 		move_id = "slash_fwd"
+	var lunge: float = P.getf("attack.%s.lunge" % move_id) if lunge_override < 0.0 else lunge_override
 	if clip != "":
-		rig.play_action_clip(move_id, clip, P.getf("attack.%s.lunge" % move_id))
+		rig.play_action_clip(move_id, clip, lunge)
 	else:
-		rig.play_action(move_id, P.getf("attack.%s.lunge" % move_id))
+		rig.play_action(move_id, lunge)
 	last_attack = move_id
 	swing_serial += 1
 

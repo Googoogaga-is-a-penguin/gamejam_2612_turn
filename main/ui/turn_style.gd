@@ -1,5 +1,7 @@
 extends RefCounted
 
+const RECALL_DARK := Color(0.016, 0.026, 0.041)
+
 const NeonPanel = preload("res://ui/neon_panel.gd")
 const INK := Color("#100e1d")
 const TEXT := Color("#f1effa")

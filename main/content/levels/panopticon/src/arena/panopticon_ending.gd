@@ -9,7 +9,7 @@ const RECALL_DURATION := 12.2
 const RETURN_DURATION := 5.65
 const PRESS_TIME := 3.20
 const AIRLOCK_DURATION := 7.45
-const DARK := Color(0.016, 0.026, 0.041)
+const DARK := Style.RECALL_DARK
 
 var running := false
 var _sequence := Shot.RECALL

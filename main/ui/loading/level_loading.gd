@@ -7,6 +7,7 @@ const TRACK_WIDTH := 360.0
 const PULSE_WIDTH := 88.0
 
 var level_title := ""
+var recall_fade := false
 var _pulse: Control
 var _fill: ColorRect
 var _status_label: Label
@@ -40,6 +41,13 @@ class _LoadingSpinner extends Control:
 func _ready() -> void:
 	layer = 90
 	process_mode = Node.PROCESS_MODE_ALWAYS
+	if recall_fade:
+		var veil := ColorRect.new()
+		veil.color = Style.RECALL_DARK
+		veil.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+		add_child(veil)
+		set_process(false)
+		return
 	var background := Style.shade(
 		PackedColorArray([Style.INK, Color("#221536"), Color("#171325")]),
 		PackedFloat32Array([0.0, 0.62, 1.0]), Vector2(1.0, 0.65))

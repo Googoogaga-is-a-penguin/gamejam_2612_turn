@@ -620,8 +620,13 @@ func _switch(index: int) -> void:
 				if _active >= 0 and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
 					recapture = true
 					old.call("_release_mouse")
+			var previous_level: Node = old.get("level") if is_instance_valid(old) and _active >= 0 else null
 			_loading = LevelLoading.new()
 			_loading.level_title = entry[0]
+			_loading.recall_fade = (index == Catalog.index_for_id("warehouse")
+				and _active == Catalog.index_for_id("panopticon")
+				and progress.panopticon_story == "flashback"
+				and previous_level != null and previous_level.get("state") == "finished")
 			add_child(_loading)
 			_loading.set_stage("正在载入关卡场景", 0.08)
 			await RenderingServer.frame_post_draw

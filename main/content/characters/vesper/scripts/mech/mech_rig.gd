@@ -875,7 +875,8 @@ func _update_arms(pose: Dictionary) -> void:
 	_offhand_cur = offhand
 
 
-func _solve_arm(arm: Dictionary, target: Vector3, hilt_y: Vector3, hilt_x: Vector3, perp_w := 0.0) -> void:
+func _solve_arm(arm: Dictionary, target: Vector3, hilt_y: Vector3, hilt_x: Vector3,
+		perp_w := 0.0, elbow_pole := Vector3.ZERO, elbow_weight := 0.0) -> void:
 	var shoulder: Node3D = arm["shoulder"]
 	var upper: float = arm["upper"]
 	var fore: float = arm["fore"]
@@ -910,6 +911,7 @@ func _solve_arm(arm: Dictionary, target: Vector3, hilt_y: Vector3, hilt_x: Vecto
 		if side > 0.0:
 			var rec := smoothstep(0.86, 0.96, attack_time)
 			pole = pole.lerp(Vector3(1.05, 0.60, -0.80), sw * rec)
+	pole = pole.lerp(elbow_pole, elbow_weight)
 	var perp := pole - dir * pole.dot(dir)
 	if perp.length_squared() < 0.001:
 		perp = Vector3(side, 0, 0)

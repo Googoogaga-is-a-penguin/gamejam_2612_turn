@@ -66,6 +66,7 @@ func advance_player(rig, dt: float, _serial: int, sound: Node, fx: Node,
 			if hit.is_empty():
 				hit = _geometry.raycast(_prev_mid, mid)
 		if not hit.is_empty():
+			impact = hit
 			var point: Vector3 = hit["point"]
 			var normal: Vector3 = hit["normal"]
 			var tang: Vector3 = (tip - _prev_tip).slide(normal) if _has_prev else (tip - base).slide(normal)

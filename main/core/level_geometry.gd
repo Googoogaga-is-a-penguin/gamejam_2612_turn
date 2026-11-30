@@ -53,6 +53,11 @@ static func build(arena: Dictionary) -> RefCounted:
 			Vector3(bounds.size.x * 0.5 + 4.0, 0.2, bounds.size.z * 0.5 + 4.0),
 			"floor")
 
+	for surface: Dictionary in arena.get("ramp_surfaces", []):
+		var frame: Transform3D = surface["transform"]
+		var size: Vector3 = surface["size"]
+		geo._add_obb(frame.origin, frame.basis, size * 0.5, "solid")
+
 	# ---- AABB 盒：solids（含 walkables）与 blade_boxes ----
 	for box: AABB in arena.get("solids", []):
 		if box.size.x < 0.02 or box.size.y < 0.02 or box.size.z < 0.02:
@@ -514,7 +519,7 @@ func segment_clear(a: Vector3, b: Vector3, radius := 0.0) -> bool:
 	return true
 
 
-## 射线/线段命中：返回 {point, normal, t} 或 {}。
+## 射线/线段命中：返回 {point, normal, t, bounds} 或 {}。
 ## hit_from_inside 等价旧语义（起点在障碍内也算命中起点）。
 func raycast(a: Vector3, b: Vector3, radius := 0.0) -> Dictionary:
 	var best := {}
@@ -533,7 +538,7 @@ func raycast(a: Vector3, b: Vector3, radius := 0.0) -> Dictionary:
 		var t := float(hit["t0"])
 		if t < best_t:
 			best_t = t
-			best = {"t": t, "point": a.lerp(b, t), "normal": hit["n0"]}
+			best = {"t": t, "point": a.lerp(b, t), "normal": hit["n0"], "bounds": oaabb}
 	return best
 
 
