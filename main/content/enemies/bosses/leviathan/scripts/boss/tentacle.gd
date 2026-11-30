@@ -116,6 +116,10 @@ var plant_wait := 0.0
 
 # --- attack
 var attack_kind := 0
+var attack_serial := 0
+var stagger_t := 0.0
+var stagger_dur := 1.35
+var stagger_pose := PackedVector3Array()
 var attack_t := -1.0
 var attack_dur := 0.0
 var attack_start_tip := Vector3.ZERO
@@ -262,8 +266,38 @@ func setup(index: int, dir_body: Vector3, seed_value: float) -> void:
 
 # ======================================================================= state
 
+func set_stagger(dur := 1.35) -> void:
+	if not alive or role == "explode" or role == "dead":
+		return
+	role = "stagger"
+	stagger_t = dur
+	stagger_dur = maxf(dur, 0.1)
+	attack_t = -1.0
+	attack_kind = 0
+	attack_hit = false
+	attack_hit_fired = true
+	planted = false
+	foot_valid = false
+	trans_t = -1.0
+	dyn_ready = false
+	stagger_pose = pts.duplicate()
+
+
+func is_attack_strike_active() -> bool:
+	if not alive or role != "attack" or attack_t < 0.0:
+		return false
+	match attack_kind:
+		1:
+			return attack_t >= 0.62 and attack_t <= attack_rec_t
+		2:
+			return attack_t >= 1.20 and attack_t <= attack_rec_t
+		3:
+			return attack_t >= 1.75 and attack_t <= 5.35
+	return false
+
+
 func set_idle() -> void:
-	if role == "attack" or role == "retract":
+	if role == "attack" or role == "retract" or role == "stagger":
 		return
 	if role == "support" and planted:
 		prev_role = "support"
@@ -277,7 +311,7 @@ func set_idle() -> void:
 
 
 func set_support(world_center: Vector3, len_hint: float) -> void:
-	if role == "attack" or role == "retract" or not alive:
+	if role == "attack" or role == "retract" or role == "stagger" or not alive:
 		return
 	center = world_center
 	var u := base - world_center
@@ -294,8 +328,7 @@ func set_support(world_center: Vector3, len_hint: float) -> void:
 	foot_valid = true
 	planted = false
 	role = "support"
-	L_target = maxf(foot.distance_to(base) + 2.4, len_hint)
-	L_target = clampf(L_target, 7.0, 13.0)
+	L_target = clampf(foot.distance_to(base) + 0.72, 6.2, 10.6)
 	_start_transition(tip, foot, 0.85, 2.6)
 	plant_wait = 0.0
 	dyn_ready = false
@@ -340,8 +373,9 @@ func set_explode() -> void:
 
 
 func start_attack(kind: int, target: Vector3, world_center: Vector3) -> void:
-	if not alive or role == "attack" or role == "retract":
+	if not alive or role == "attack" or role == "retract" or role == "stagger":
 		return
+	attack_serial += 1
 	center = world_center
 	prev_role = role
 	role = "attack"
@@ -359,7 +393,13 @@ func start_attack(kind: int, target: Vector3, world_center: Vector3) -> void:
 	attack_dir = attack_dir.normalized()
 	attack_sweep_dir = 1.0 if (idx % 2 == 0) else -1.0
 	var c_az := atan2(attack_start_tip.x - world_center.x, attack_start_tip.z - world_center.z)
-	attack_az0 = c_az
+	if kind == 3:
+		var p_az := atan2(target.x - world_center.x, target.z - world_center.z)
+		# Start 70 deg before player and sweep directly through player azimuth
+		attack_az0 = p_az - attack_sweep_dir * 1.22
+		attack3_height = clampf(target.y, 0.72, 1.35)
+	else:
+		attack_az0 = c_az
 	attack_over = target + Vector3(0.0, 5.4, 0.0)
 	attack_arc_end = Vector3.ZERO
 	planted = false
@@ -480,6 +520,31 @@ func update(dt: float, ctx: Dictionary) -> void:
 				boss_ref.call("emit_cut_fx", idx, base, false, 0.0)
 		return
 
+	# ---------------------------------------------------------------- stagger
+	# Blocked by player guard: freeze in place with electric tremor so player can counter-attack.
+	if role == "stagger":
+		stagger_t -= dt
+		if stagger_pose.size() == N:
+			var tremor := 0.045 * clampf(stagger_t / stagger_dur, 0.2, 1.0)
+			for i in N:
+				var f := float(i) / float(N - 1)
+				var jitter := Vector3(sin(time * 52.0 + float(i) * 1.7), cos(time * 61.0 + float(i) * 2.3), sin(time * 47.0 - float(i) * 1.3)) * (tremor * f)
+				pts[i] = stagger_pose[i] + jitter
+			pts[0] = base
+			_snap_socket()
+			tip = pts[N - 1]
+		if ring_mat != null:
+			var flash := 0.5 + 0.5 * sin(time * 32.0)
+			ring_mat.emission = Color(0.28, 0.90, 1.0).lerp(BM_AMBER_D, flash)
+			ring_mat.emission_energy_multiplier = 4.6
+		if stagger_t <= 0.0:
+			role = "idle"
+			L_target = idle_len
+			dyn_ready = false
+			if boss_ref != null:
+				boss_ref.call("_on_attack_finished", idx, 1)
+		return
+
 	# ------------------------------------------------------------- role tick
 	if role == "support":
 		if trans_t >= 0.0:
@@ -505,8 +570,19 @@ func update(dt: float, ctx: Dictionary) -> void:
 	var tgt_approach := approach
 	var tgt_bow := bow_dir
 	var tgt_wave := 0.0
+	var keepout_r: float = float(ctx.get("idle_keepout_r", 2.0))
 	if role == "idle":
 		var idle := _idle_plan(center, u_base, lat_h, time, idle_scale)
+		# Keep idle waving tip strictly outside 3m real-space radius around player
+		var tip_i: Vector3 = idle["tip"]
+		var diff_i := tip_i - target
+		var diff_xz := Vector3(diff_i.x, 0.0, diff_i.z)
+		if diff_xz.length() < keepout_r:
+			var away := diff_xz.normalized() if diff_xz.length_squared() > 0.001 else u_base
+			tip_i.x = target.x + away.x * (keepout_r + 0.45)
+			tip_i.z = target.z + away.z * (keepout_r + 0.45)
+			tip_i.y = maxf(tip_i.y, target.y + 2.2)
+			idle["tip"] = tip_i
 		tgt_tip = idle["tip"]
 		tgt_L = idle["L"]
 		tgt_approach = idle["approach"]
@@ -516,8 +592,8 @@ func update(dt: float, ctx: Dictionary) -> void:
 		if foot_valid:
 			tgt_tip = foot
 		tgt_L = L_target
-		tgt_approach = (Vector3.DOWN * 0.85 + u_base * 0.35).normalized()
-		tgt_bow = u_base
+		tgt_approach = (Vector3.DOWN * 0.94 - u_base * 0.14).normalized()
+		tgt_bow = (u_base * 0.42 + Vector3.UP * 0.91).normalized()
 		tgt_wave = 0.12 * idle_scale
 	elif role == "attack":
 		var atk := _attack_plan(time, u_base)
@@ -578,12 +654,40 @@ func update(dt: float, ctx: Dictionary) -> void:
 	wave_amp = lerpf(wave_amp, tgt_wave, sh)
 
 	# -------------------------------------------------------------- the curve
-	_build_curve(u_base, lat_h, time)
-	pts = _limit_curvature(pts)
-	# attack 3 is a scripted 360° sweep: drive the spine directly so the whole
-	# distal limb stays exactly at the sweep height while it rotates
-	if not (role == "attack" and attack_kind == 3):
-		_apply_dynamics(dt, u_base, lat_h)
+	if role == "support" and foot_valid:
+		# 光滑机械蜘蛛拱弧：从球体插槽斜向上拱起至高膝位，再以 ~65° 自然斜角平稳落入地面锚点，彻底消除贴地 90° 弯折
+		var chord := base.distance_to(tip)
+		var out_xz := Vector3(tip.x - base.x, 0.0, tip.z - base.z)
+		var out_dir := out_xz.normalized() if out_xz.length_squared() > 1e-4 else u_base
+		var sway_lat := lat_h * (sin(time * 1.35 + float(idx) * 1.7) * 0.14)
+		var knee_h := maxf(base.y + 1.85, chord * 0.46)
+		var p0 := base
+		var p1 := base + out_dir * (chord * 0.34) + Vector3.UP * (knee_h - base.y) * 1.12 + sway_lat
+		var p2 := tip - out_dir * (chord * 0.24) + Vector3.UP * (knee_h * 0.88) + sway_lat * 0.5
+		var p3 := tip
+		if pts.size() != N:
+			pts.resize(N)
+		for i in N:
+			var u := float(i) / float(N - 1)
+			var omt := 1.0 - u
+			pts[i] = (omt * omt * omt) * p0 				+ (3.0 * omt * omt * u) * p1 				+ (3.0 * omt * u * u) * p2 				+ (u * u * u) * p3
+		actual_len = 0.0
+		for i in range(1, N):
+			actual_len += pts[i].distance_to(pts[i - 1])
+		if radii.size() != N:
+			radii.resize(N)
+		var s_acc := 0.0
+		for i in N:
+			if i > 0:
+				s_acc += pts[i].distance_to(pts[i - 1])
+			radii[i] = _radius_at(s_acc, maxf(actual_len, 0.1))
+	else:
+		_build_curve(u_base, lat_h, time)
+		pts = _limit_curvature(pts)
+		# attack 3 is a scripted 360° sweep: drive the spine directly so the whole
+		# distal limb stays exactly at the sweep height while it rotates
+		if not (role == "attack" and attack_kind == 3):
+			_apply_dynamics(dt, u_base, lat_h)
 	# attacks present the end of the chain straight along the strike/plunge
 	# direction: the last two links are aligned with `approach` so the thrust is
 	# a point-first stab, not a sideways slap
@@ -599,6 +703,17 @@ func update(dt: float, ctx: Dictionary) -> void:
 		radii.resize(N)
 		for i in N:
 			radii[i] = _radius_at(actual_len * float(i) / float(N - 1), actual_len)
+	# Also push idle spine points away from player 3m keepout zone
+	if role == "idle" and alive and keepout_r > 0.1:
+		for ki in range(2, N):
+			var d_pl := pts[ki] - target
+			var d_xz := Vector3(d_pl.x, 0.0, d_pl.z)
+			var dl := d_xz.length()
+			if dl < keepout_r and absf(d_pl.y) < keepout_r:
+				var aw := d_xz / maxf(dl, 0.001) if dl > 0.01 else u_base
+				pts[ki].x = target.x + aw.x * (keepout_r + 0.25)
+				pts[ki].z = target.z + aw.z * (keepout_r + 0.25)
+				pts[ki].y = maxf(pts[ki].y, target.y + 1.8)
 	_snap_socket()
 	# ------------------------------------------------------------- joint glow
 	if ring_mat != null:
@@ -653,7 +768,8 @@ func _thrash_explode() -> void:
 		p.y = maxf(p.y, 0.12)
 		pts[i] = p
 	pts[0] = base
-	pts = _project(pts)
+	if role != "support":
+		pts = _project(pts)
 	_snap_socket()
 
 
@@ -867,7 +983,7 @@ func _idle_plan(c: Vector3, u: Vector3, lat: Vector3, time: float, scale: float)
 	var uu: Vector3 = (u * cos(lean) + lat * sin(lean)).normalized()
 	var radial: Vector3 = uu * cos(swing) + Vector3.UP * sin(swing)
 	var tip_p: Vector3 = base + radial * reach + lat * (0.26 * sin(t * 0.27 + ph["h4"])) * scale
-	tip_p.y = maxf(tip_p.y, 1.65)
+	tip_p.y = maxf(tip_p.y, 2.35)
 	var ang_vel := cos(t * w1 + ph["h1"])
 	var tangent: Vector3 = (uu * (-sin(swing)) + Vector3.UP * cos(swing)) * signf(ang_vel)
 	if tangent.length_squared() < 0.01:
@@ -875,7 +991,7 @@ func _idle_plan(c: Vector3, u: Vector3, lat: Vector3, time: float, scale: float)
 	var appr: Vector3 = (tangent * 0.85 + radial * 0.35 + lat * 0.12 * sin(t * 0.52 + ph["h2"])).normalized()
 	# Excess length is spent as a lateral S, not a vertical arch: the limb
 	# leaves the socket flowing down and outward.
-	var bow: Vector3 = (lat * 0.88 + Vector3.UP * 0.12).normalized()
+	var bow: Vector3 = (lat * 0.62 + Vector3.UP * 0.78).normalized()
 	var Ld := idle_len + 0.30 * sin(t * 0.31 + ph["h5"])
 	var wav := (0.60 + 0.20 * sin(t * 0.23 + ph["h6"])) * scale
 	return {"tip": tip_p, "L": Ld, "approach": appr, "bow": bow, "wave": wav}
@@ -1277,11 +1393,14 @@ func _project(arr: PackedVector3Array) -> PackedVector3Array:
 		var minr := R + rr + 0.02
 		if dl < minr and dl > 1e-5:
 			out[i] = cin + d / dl * minr
-	# floor (never the pinned tip - it already sits on the floor)
+	# floor clearance with smooth arch envelope so limbs never flatten into a 90-deg floor kink
 	for i in range(1, N - 1):
 		var r2 := radii_at_index(i)
-		if out[i].y < r2 + 0.075:
-			out[i].y = r2 + 0.075
+		var frac_i := float(i) / float(N - 1)
+		var arch_lift := 0.85 * sin(PI * frac_i) if role == "support" else (1.10 * sin(PI * frac_i) if role == "idle" else 0.08)
+		var min_y := r2 + 0.10 + arch_lift
+		if out[i].y < min_y:
+			out[i].y = min_y
 	# gentle smoothing of the projections
 	for pass_i in 2:
 		var tmp := out.duplicate()
@@ -1295,8 +1414,11 @@ func _project(arr: PackedVector3Array) -> PackedVector3Array:
 		var dl2 := d2.length()
 		if dl2 < R + rr2 + 0.02 and dl2 > 1e-5:
 			out[i] = cin + d2 / dl2 * (R + rr2 + 0.02)
-		if out[i].y < rr2 + 0.075:
-			out[i].y = rr2 + 0.075
+		var frac_i2 := float(i) / float(N - 1)
+		var arch_lift2 := 0.75 * sin(PI * frac_i2) if role == "support" else (0.95 * sin(PI * frac_i2) if role == "idle" else 0.08)
+		var min_y2 := rr2 + 0.10 + arch_lift2
+		if out[i].y < min_y2:
+			out[i].y = min_y2
 	return out
 
 

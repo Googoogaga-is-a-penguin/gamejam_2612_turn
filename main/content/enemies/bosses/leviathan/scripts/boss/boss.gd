@@ -51,6 +51,7 @@ var manual := false
 var paused := false
 var auto_roles := true
 var auto_laser := true
+var external_laser_control := false
 var time_scale := 1.0
 var motion_mode := "free"
 var _circle_r := 1.2
@@ -64,10 +65,15 @@ var target_ground := Vector3(0.0, 0.0, 14.0)
 var target_node: Node3D
 var body_center := Vector3(0.0, 6.00, 0.0)
 var body_h := 6.00
+var body_yaw := 0.0
+var idle_keepout_r := 2.0
+var _step_turn_cd := 0.0
 var shell_t := 0.30
 var phase2_t := 0.0
 var duck := 0.0
 var role_timer := 0.0
+var _next_role_t := 1.4
+var _pending_attacks: Array = []
 var since_attack := 0.0
 var laser_state := "idle"
 var laser_t := 0.0
@@ -78,7 +84,7 @@ var last_hit := ""
 var steps := 0
 
 var _fallen := false
-var _rest_h := 2.06
+var _rest_h := 1.60
 var _stand_h := 6.00
 var _trails: Array = []
 var _tip_hist: Array = []
@@ -126,6 +132,8 @@ func _ready() -> void:
 		else:
 			tents[i].set_idle()
 	role_timer = 0.0
+	_next_role_t = rng.randf_range(1.0, 2.0)
+	_pending_attacks.clear()
 	sim_step(0.016)
 	set_process(true)
 
@@ -335,7 +343,7 @@ func spawn_burst(pos: Vector3, radius: float, life: float) -> void:
 	slot["rad"] = radius
 	slot["seed"] = _fx_rng.randf() * TAU
 	slot["ts"] = 2.40 + _fx_rng.randf() * 1.30
-	slot["mi"].global_position = pos
+	slot["mi"].position = pos
 	slot["mi"].scale = Vector3.ONE * (radius * 2.42 * 0.62)
 	slot["mi"].visible = true
 	var mat: ShaderMaterial = slot["mat"]
@@ -400,7 +408,7 @@ func emit_cut_fx(i: int, pos: Vector3, on: bool, fade: float) -> void:
 	if i < 0 or i >= _cut_fx.size():
 		return
 	var e = _cut_fx[i]
-	e["root"].global_position = pos
+	e["root"].position = pos
 	e["sparks"].emitting = on
 	e["frags"].emitting = on
 	if on:
@@ -452,7 +460,7 @@ func sim_step(dt: float) -> void:
 	_update_laser(dt)
 	# targets / roles per tentacle
 	var ctx := {
-		"body_xf": rig.body.global_transform,
+		"body_xf": rig.body.transform,
 		"center": body_center,
 		"target": target_chest,
 		"time": t,
@@ -469,6 +477,7 @@ func sim_step(dt: float) -> void:
 		"stand_height": float(P["stand_height"]),
 		"support_min": float(P["support_min"]),
 		"boss": self,
+		"idle_keepout_r": idle_keepout_r,
 	}
 	if not debug_no_tent:
 		for i in N_TENT:
@@ -488,7 +497,7 @@ func sim_step(dt: float) -> void:
 	_update_fx(dt)
 	rig.tick_core(dt)
 	var dirw := (target_chest - body_center).normalized()
-	var loc: Vector3 = rig.body.global_transform.basis.inverse() * dirw
+	var loc: Vector3 = rig.body.transform.basis.inverse() * dirw
 	rig.update_eye(loc, dt)
 
 
@@ -516,12 +525,40 @@ func _update_body(dt: float) -> void:
 		px = _circle_r * cos(w * tt)
 		pz = _circle_r * sin(w * tt)
 		py = body_h + 0.12 * sin(2.0 * w * tt)
+	# Always face the player: Phase 1 turns via support-leg stepping; Phase 2 turns directly.
+	var to_p := Vector2(target_ground.x - px, target_ground.z - pz)
+	if to_p.length_squared() > 0.04:
+		var desired_yaw := atan2(to_p.x, to_p.y)
+		var yaw_err := wrapf(desired_yaw - body_yaw, -PI, PI)
+		var turn_rate := 2.4 if phase == 2 else 0.85
+		body_yaw = wrapf(body_yaw + clampf(yaw_err, -turn_rate * dt, turn_rate * dt), -PI, PI)
+		_step_turn_cd = maxf(0.0, _step_turn_cd - dt)
+		if phase == 1 and absf(yaw_err) > 0.24 and _step_turn_cd <= 0.0:
+			# Lift and re-plant the support leg most drifted from its rotated sector
+			var worst_i := -1
+			var worst_ang := 0.30
+			for i in N_TENT:
+				var tn = tents[i]
+				if not tn.alive or tn.role != "support" or not tn.planted:
+					continue
+				var f_rel: Vector3 = tn.foot - body_center
+				f_rel.y = 0.0
+				var s_dir: Vector3 = Basis(Vector3.UP, body_yaw) * tn.dir_local
+				s_dir.y = 0.0
+				if f_rel.length_squared() > 0.1 and s_dir.length_squared() > 0.01:
+					var ang := absf(atan2(s_dir.normalized().cross(f_rel.normalized()).y, s_dir.normalized().dot(f_rel.normalized())))
+					if ang > worst_ang:
+						worst_ang = ang
+						worst_i = i
+			if worst_i >= 0:
+				tents[worst_i].set_support(body_center, 7.4)
+				_step_turn_cd = 0.42
 	var roll := 0.024 * sin(tt * 0.21 + 1.0)
 	var pitch := 0.018 * sin(tt * 0.27 + 2.4)
-	var yaw := 0.030 * sin(tt * 0.11 + 0.2)
+	var yaw := body_yaw + 0.022 * sin(tt * 0.11 + 0.2)
 	var b := Basis.from_euler(Vector3(pitch, yaw, roll)).scaled(Vector3.ONE * BODY_SCALE)
 	rig.body.transform = Transform3D(b, Vector3(px, py, pz))
-	body_center = rig.body.global_position
+	body_center = rig.body.position
 	# contact shadow follows
 	if _shadow_mi:
 		_shadow_mi.position = Vector3(body_center.x, 0.04, body_center.z)
@@ -575,20 +612,46 @@ func _update_phase(dt: float) -> void:
 		_charge_set = laser_charge
 		rig.set_phase2(phase2_t)
 		if rig.orb_mat:
-			rig.orb_mat.set_shader_parameter("charge", laser_charge)
-			rig.core_mat.set_shader_parameter("charge", laser_charge * 0.8)
+			rig.orb_mat.set_shader_parameter("charge", maxf(laser_charge, phase2_t * 0.45))
+			rig.core_mat.set_shader_parameter("charge", maxf(laser_charge * 0.85, phase2_t * 0.55))
+		if rig.core_light != null:
+			rig.core_light.light_color = Color(1.0, 0.08, 0.02)
+			rig.core_light.light_energy = lerpf(1.4, 7.2, phase2_t) * (1.0 + 0.45 * laser_charge)
+			rig.core_light.omni_range = lerpf(7.0, 14.0, phase2_t)
 	# attack 3 is independent of the other limbs: no ducking or retracting
 	duck = move_toward(duck, 0.0, dt * 3.0)
 
 
 func _update_scheduler(dt: float) -> void:
 	since_attack += dt
-	if not auto_roles:
+	# Tick staggered / paired pending attacks
+	if not _pending_attacks.is_empty():
+		var remain: Array = []
+		for item in _pending_attacks:
+			item["delay"] = float(item["delay"]) - dt
+			if float(item["delay"]) <= 0.0:
+				var pidx: int = int(item["idx"])
+				if pidx >= 0 and pidx < N_TENT:
+					var ptn = tents[pidx]
+					if ptn.alive and ptn.role != "attack" and ptn.role != "explode" and ptn.role != "stagger":
+						_start_attack_on(pidx, false)
+			else:
+				remain.append(item)
+		_pending_attacks = remain
+	if not auto_roles or _fallen:
 		return
 	role_timer += dt
-	if role_timer >= float(P["role_period"]):
+	if role_timer >= _next_role_t:
 		role_timer = 0.0
+		_next_role_t = rng.randf_range(1.0, 2.0)
 		_retask()
+
+
+func _is_pending_attack(idx: int) -> bool:
+	for item in _pending_attacks:
+		if int(item["idx"]) == idx:
+			return true
+	return false
 
 
 func _count_role(r: String) -> int:
@@ -599,44 +662,99 @@ func _count_role(r: String) -> int:
 	return n
 
 
+func on_support_hit(idx: int) -> void:
+	if idx < 0 or idx >= N_TENT:
+		return
+	var tn = tents[idx]
+	if not tn.alive or tn.role != "support":
+		return
+	if rng.randf() < 0.5:
+		tn.set_idle()
+		tn.role = "idle"
+	else:
+		_start_attack_on(idx, true)
+	state_changed.emit()
+
+
 func _retask() -> void:
 	var eligible: Array = []
 	var sup_now := _count_role("support")
 	var smin := _support_min()
 	for i in N_TENT:
 		var tn = tents[i]
-		if tn.alive and tn.role != "attack" and tn.role != "explode":
+		if tn.alive and tn.role != "attack" and tn.role != "explode" and tn.role != "stagger" and not _is_pending_attack(i):
 			if sup_now <= smin and tn.role == "support":
 				continue
 			eligible.append(i)
-	if eligible.size() < 2:
+	if eligible.is_empty():
 		return
-	var a: int = eligible[rng.randi_range(0, eligible.size() - 1)]
-	var b := a
-	while b == a:
-		b = eligible[rng.randi_range(0, eligible.size() - 1)]
-	for idx in [a, b]:
-		_assign_random(idx)
+	# Every 1.0..2.0s randomly pick ONE arm to switch role
+	var pick: int = eligible[rng.randi_range(0, eligible.size() - 1)]
+	_assign_random(pick)
 	state_changed.emit()
+
+
+func _start_attack_on(idx: int, allow_pair: bool = true) -> void:
+	var tn = tents[idx]
+	if not tn.alive or tn.role == "attack" or tn.role == "explode" or tn.role == "stagger":
+		return
+	var kind := 1
+	var kr := rng.randf()
+	var has3 := false
+	for other in tents:
+		if other.alive and other.role == "attack" and other.attack_kind == 3:
+			has3 = true
+	if kr < 0.42:
+		kind = 1
+	elif kr < 0.84:
+		kind = 2
+	else:
+		kind = 3
+	if kind == 3 and has3:
+		kind = 1
+	if tn.role == "support":
+		tn.set_idle()
+	tn.start_attack(kind, target_chest, body_center)
+	tn.role = "attack"
+	since_attack = 0.0
+	# 50% chance to trigger a paired second arm staggered ~0.5s later
+	if allow_pair and not _fallen and rng.randf() < 0.50:
+		var atk_total := _count_role("attack") + _pending_attacks.size()
+		if atk_total < maxi(2, int(P["attack_max"])):
+			var sup_now := _count_role("support")
+			var smin := _support_min()
+			var cands: Array = []
+			for j in N_TENT:
+				if j == idx or _is_pending_attack(j):
+					continue
+				var tj = tents[j]
+				if not tj.alive or tj.role == "attack" or tj.role == "explode" or tj.role == "stagger":
+					continue
+				if tj.role == "support" and sup_now <= smin:
+					continue
+				cands.append(j)
+			if not cands.is_empty():
+				var second_idx: int = cands[rng.randi_range(0, cands.size() - 1)]
+				_pending_attacks.append({"idx": second_idx, "delay": rng.randf_range(0.45, 0.58)})
 
 
 func _assign_random(idx: int) -> void:
 	var tn = tents[idx]
-	var atk := _count_role("attack")
+	var atk := _count_role("attack") + _pending_attacks.size()
 	var sup := _count_role("support")
 	# never pull a support if that would break the support floor
 	if tn.role == "support" and sup <= _support_min():
 		return
 	if tn.role == "attack":
 		return
-	var forced_attack := since_attack > 8.0 and atk < int(P["attack_max"])
+	var forced_attack := since_attack > 5.0 and atk < int(P["attack_max"])
 	var r := rng.randf()
 	var choice := "idle"
 	if forced_attack:
 		choice = "attack"
-	elif r < 0.16 and atk < int(P["attack_max"]):
+	elif r < 0.28 and atk < int(P["attack_max"]):
 		choice = "attack"
-	elif r < 0.52 and sup < int(P["support_max"]):
+	elif r < 0.62 and sup < int(P["support_max"]):
 		choice = "support"
 	else:
 		choice = "idle"
@@ -648,25 +766,7 @@ func _assign_random(idx: int) -> void:
 		elif choice == "attack" and sup < int(P["support_max"]):
 			choice = "support"
 	if choice == "attack":
-		var kind := 1
-		var kr := rng.randf()
-		var has3 := false
-		for other in tents:
-			if other.alive and other.role == "attack" and other.attack_kind == 3:
-				has3 = true
-		if kr < 0.42:
-			kind = 1
-		elif kr < 0.84:
-			kind = 2
-		else:
-			kind = 3
-		if kind == 3 and has3:
-			kind = 1
-		if tn.role == "support":
-			tn.set_idle()
-		tn.start_attack(kind, target_chest, body_center)
-		tn.role = "attack"
-		since_attack = 0.0
+		_start_attack_on(idx, true)
 		return
 	if choice == "support":
 		if tn.role == "support":
@@ -689,15 +789,20 @@ func _support_min() -> int:
 
 
 func _enforce_roles(_dt: float) -> void:
-	# below three limbs the body is down: this rule is part of the fight and
-	# applies even in manual/QA mode
-	if live < 3:
+	# Below 3 limbs (or body grounded): ALL remaining live legs attack with staggered timings
+	if live < 3 or _fallen:
 		if not _fallen:
 			_fallen = true
+			_pending_attacks.clear()
+		var stagger_slot := 0
 		for i in N_TENT:
 			var tn = tents[i]
-			if tn.alive and tn.role != "attack" and tn.role != "explode":
-				_start_fallen_attack(i)
+			if tn.alive and tn.role != "attack" and tn.role != "explode" and tn.role != "stagger" and not _is_pending_attack(i):
+				if stagger_slot == 0 and _count_role("attack") == 0:
+					_start_fallen_attack(i)
+				else:
+					_pending_attacks.append({"idx": i, "delay": 0.52 * float(stagger_slot) + rng.randf_range(0.10, 0.32)})
+				stagger_slot += 1
 		return
 	if not auto_roles:
 		return
@@ -710,7 +815,7 @@ func _enforce_roles(_dt: float) -> void:
 		if sup >= smin:
 			return
 		var tn = tents[i]
-		if tn.alive and tn.role == "idle":
+		if tn.alive and tn.role == "idle" and not _is_pending_attack(i):
 			tn.set_support(body_center, 7.4)
 			tn.role = "support"
 			sup += 1
@@ -718,11 +823,13 @@ func _enforce_roles(_dt: float) -> void:
 
 func _start_fallen_attack(i: int) -> void:
 	var tn = tents[i]
-	if not tn.alive or tn.role == "attack" or tn.role == "explode":
+	if not tn.alive or tn.role == "attack" or tn.role == "explode" or tn.role == "stagger":
 		return
 	var kind := 1 + (i % 2)
 	if i % 3 == 2:
 		kind = 3
+	if tn.role == "support":
+		tn.set_idle()
 	tn.start_attack(kind, target_chest, body_center)
 	tn.role = "attack"
 
@@ -730,8 +837,9 @@ func _start_fallen_attack(i: int) -> void:
 func _on_attack_finished(idx: int, kind: int) -> void:
 	if kind == 3:
 		_spawn_impact(body_center + Vector3(0, -1.2, 0), 1.2)
-	if live < 3 and auto_roles:
-		_start_fallen_attack(idx)
+	if (live < 3 or _fallen) and auto_roles:
+		if not _is_pending_attack(idx):
+			_pending_attacks.append({"idx": idx, "delay": rng.randf_range(0.38, 0.72)})
 	state_changed.emit()
 
 
@@ -852,7 +960,8 @@ func _laser_ready() -> bool:
 func _update_laser(dt: float) -> void:
 	laser_timer += dt
 	if laser_state == "idle":
-		laser_charge = maxf(0.0, laser_charge - dt * 2.0)
+		if not external_laser_control:
+			laser_charge = maxf(0.0, laser_charge - dt * 2.0)
 		if _laser_ready() and auto_laser and laser_timer >= float(P["laser_interval"]):
 			laser_state = "charge"
 			laser_t = 0.0
@@ -888,6 +997,14 @@ func fire_laser() -> void:
 	laser_state = "charge"
 	laser_t = 0.0
 	laser_timer = 0.0
+
+
+func fire_laser_instant() -> void:
+	laser_state = "fire"
+	laser_t = 0.0
+	laser_timer = 0.0
+	laser_charge = 1.0
+	_fire_beam()
 
 
 func _fire_beam() -> void:
@@ -1101,9 +1218,14 @@ func set_phase_force(p: int) -> void:
 func set_auto(v: bool) -> void:
 	auto_roles = v
 	role_timer = 0.0
+	_next_role_t = rng.randf_range(1.0, 2.0)
+	_pending_attacks.clear()
 
 
 func reset_boss() -> void:
+	visible = true
+	if rig != null:
+		rig.visible = true
 	_stop_cut_fx()
 	live = N_TENT
 	_fallen = false
@@ -1116,6 +1238,8 @@ func reset_boss() -> void:
 	laser_charge = 0.0
 	_hide_beam()
 	body_h = _stand_h
+	body_yaw = 0.0
+	_step_turn_cd = 0.0
 	body_center = Vector3(0, _stand_h, 0)
 	rig.body.transform = Transform3D(Basis.IDENTITY, body_center)
 	phase = 1
@@ -1125,11 +1249,16 @@ func reset_boss() -> void:
 		var tn = tents[i]
 		tn.alive = true
 		tn.mi.visible = true
+		if tn.tip_ring:
+			tn.tip_ring.visible = true
+		if tn.cut_ember:
+			tn.cut_ember.visible = false
 		if tn.root:
 			tn.root.visible = true
 		tn.role = "idle"
 		tn.attack_t = -1.0
 		tn.attack_kind = 0
+		tn.stagger_t = 0.0
 		tn.retract_t = 0.0
 		tn.dyn_ready = false
 		tn.planted = false
@@ -1151,6 +1280,8 @@ func reset_boss() -> void:
 	_p2_set = phase2_t
 	_charge_set = laser_charge
 	role_timer = 0.0
+	_next_role_t = rng.randf_range(1.0, 2.0)
+	_pending_attacks.clear()
 	since_attack = 0.0
 	sim_step(0.016)
 	state_changed.emit()

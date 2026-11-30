@@ -346,6 +346,14 @@ static func samples(kind: String, variant: int) -> PackedFloat32Array:
 				{"osc": "sine", "f0": 1320.0, "filt": "none", "env": _exp_env(1.2, 0.22, 0.20), "gain": 1.0},
 				{"osc": "sine", "f0": 1760.0, "filt": "none", "env": _exp_env(1.2, 0.14, 0.14), "gain": 1.0},
 			], seed_i)
+		# ---------------- 二阶段直视警报：高频双音脉冲锁定告警
+		"gaze_alert":
+			buf = render_layers(0.16, [
+				{"osc": "saw", "f0": 1760.0, "f1": 2480.0, "fmode": "lin", "filt": "bp", "q": 5.5,
+					"env": [[0.0, 0.0], [0.008, 1.0], [0.065, 0.85], [0.08, 0.08], [0.095, 1.0], [0.15, 0.0]], "gain": 0.85},
+				{"osc": "sine", "f0": 3520.0, "f1": 4180.0, "fmode": "lin", "filt": "none",
+					"env": [[0.0, 0.0], [0.006, 0.55], [0.07, 0.0], [0.09, 0.65], [0.15, 0.0]], "gain": 0.70},
+			], seed_i)
 		# ---------------- 调试定位音
 		"ping":
 			buf = render_layers(0.30, [

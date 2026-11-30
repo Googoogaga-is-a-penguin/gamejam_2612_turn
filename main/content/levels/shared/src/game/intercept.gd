@@ -24,6 +24,8 @@ const COVER := 0.62
 static func melee_threat(player, enemy, margin: float) -> Dictionary:
 	if player == null or enemy == null or not player.alive or not enemy.alive:
 		return {"ok": false}
+	if enemy.has_method("melee_threat"):
+		return enemy.melee_threat(player, margin)
 	# An encounter adapter can supply the weapon trajectory for a custom rig.
 	var rig = enemy if enemy.has_method("predict_weapon_xf") else enemy.rig
 	var prig = player.rig

@@ -20,7 +20,7 @@ const ShaderPrewarmer = preload("res://core/shader_prewarmer.gd")
 const AUDIO_EPISODES := {
 	"act": ["step", "swing_light", "swing_heavy", "arrow_whistle", "arrow_hit",
 		"clang", "parry", "hit", "qi", "qi_loop", "shuriken_fly", "sentry_charge",
-		"sentry_break", "laser", "slam", "death", "player_death", "chime", "ping"],
+		"sentry_break", "laser", "slam", "death", "player_death", "chime", "ping", "gaze_alert"],
 	"cargo": ["step", "swing_light", "swing_heavy", "arrow_whistle", "arrow_hit",
 		"clang", "parry", "hit", "qi", "qi_loop", "shuriken_fly", "sentry_charge",
 		"laser", "slam", "death", "player_death", "chime", "ping",
