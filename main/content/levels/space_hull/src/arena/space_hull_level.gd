@@ -430,7 +430,8 @@ func _update_aa_zones(ppos: Vector3, dt: float) -> void:
 				var best_d := INF
 				for i in muzzles.size():
 					if is_instance_valid(muzzles[i]):
-						var d := muzzles[i].global_position.distance_squared_to(ppos)
+						var m_node: Node3D = muzzles[i]
+						var d: float = m_node.global_position.distance_squared_to(ppos)
 						if d < best_d:
 							best_d = d
 							best_bi = i
