@@ -184,6 +184,10 @@ func spawn_shard(pos: Vector3, direction: Vector3, speed: float, damage: float, 
         source = (wheel / relative).read_text(encoding="utf-8-sig")
         for name in ("spawn_arrow", "spawn_interceptor", "_reflect"):
             text = text.replace(function(text, name), function(source, name))
+        # The imported reflection handler uses the wheel sentry's intercept solver.
+        helper = "_predict_intercept_dir"
+        if not re.search(rf"(?m)^func {helper}\(", text):
+            text = text.rstrip() + "\n\n\n" + function(source, helper) + "\n"
         text = text.replace('"被箭射穿" if String(it["kind"]) == "arrow" else "被刀气切开"',
             'String(it.get("cause", "死于敌方单位"))')
     return text
