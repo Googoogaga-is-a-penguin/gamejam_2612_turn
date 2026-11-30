@@ -12,6 +12,7 @@
 | `slam.wav` | 重砸和冲击 |
 | `death.wav`、`player_death.wav` | 通用敌人、主角的击倒声 |
 | `chime.wav`、`ping.wav` | 提示音 |
+| `gaze_alert.wav` | 三号船坞的注视预警，也用于该关演出 |
 | `laser.wav` | 通用激光声 |
 | `arrow_whistle.wav`、`arrow_hit.wav` | 投射物飞行、命中 |
 | `shuriken_fly.wav` | 相位投射物飞行 |

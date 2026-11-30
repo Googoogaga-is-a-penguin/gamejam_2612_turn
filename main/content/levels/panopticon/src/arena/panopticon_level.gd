@@ -14,6 +14,8 @@ var _reader_hud_visible := false
 var _scan_inside := false
 var _scan_clock := -1.0
 var _armed := false
+var _recorded_audio: Node
+var _energy_hum: AudioStreamPlayer3D
 var _rng := RandomNumberGenerator.new()
 
 
@@ -38,6 +40,9 @@ func start_level() -> void:
 		add_child(_reader)
 	_reader.hide()
 	_ending.reset(arena)
+	_recorded_audio = get_node_or_null("/root/TurnEnemyAudio")
+	if _recorded_audio != null and _energy_hum == null:
+		_energy_hum = _recorded_audio.make_level_loop(arena["energy_eye"], "energy_eye_hum_loop")
 	arena["experiment_panel"]["prompt_label"].hide()
 	arena["experiment_panel"]["experiment"].reset_experiment()
 	if "--panopticon-after-flashback" in TurnSession.level_arguments():
@@ -188,6 +193,9 @@ func step(dt: float, ctx: Dictionary) -> void:
 
 
 func step_cinematic(real_dt: float) -> bool:
+	if _energy_hum != null:
+		Snd.sync_params()
+		_recorded_audio.update_level_loop(_energy_hum, Snd, 0.48)
 	if _reader.visible:
 		_reader.step(real_dt)
 		if B.just("interact") and _reader.next():

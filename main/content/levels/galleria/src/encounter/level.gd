@@ -51,6 +51,9 @@ func start_level(_idx: int) -> void:
 		if arena["height_test"]:
 			preload("res://src/encounter/neon_gi.gd").install(arena_node, false)
 	else:
+		var recordings := get_node_or_null("/root/TurnEnemyAudio")
+		if recordings != null:
+			recordings.stop_one_shots(self)
 		_set_lab_lift(0.0)
 		if arena.has("controls"):
 			arena["controls"].reset()
@@ -170,7 +173,13 @@ func approach_hint() -> String:
 
 
 func _step_lab_exit() -> void:
+	var was_closed := is_zero_approx(_lab_lift)
 	_set_lab_lift(SceneArena.LAB_GATE_STROKE * smoothstep(0.36, 1.54, state_t))
+	if was_closed and not is_zero_approx(_lab_lift):
+		var recordings := get_node_or_null("/root/TurnEnemyAudio")
+		if recordings != null:
+			var gate: Node3D = arena["lab"]["shutter"]
+			recordings.play_level_at(self, "research_gate_open", gate.global_position + Vector3.UP * 3.0, Snd, 0.90)
 	var at: Vector3 = player.rig.global_position
 	if (_lab_lift >= 4.65 and player.alive and at.y < 1.2
 			and SceneArena.LAB_EXIT.has_point(Vector2(at.x, at.z))):

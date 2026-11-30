@@ -1,5 +1,5 @@
 extends Node
-## Optional recordings for campaign audio. Missing cues use the existing synthesizers.
+## Optional recordings for campaign audio, with fallback handled by the caller.
 
 const Catalog := preload("res://core/level_catalog.gd")
 const AUDIO_ROOT := "res://runtime/audio/recordings/"
@@ -98,18 +98,52 @@ func play_at(owner: Node3D, enemy: String, cue: String, kind: String, at: Vector
 	var sample := stream(enemy, cue)
 	if sample == null:
 		return false
+	_play_one_shot(owner, sample, kind, at, sound_bus, float(options.get("gain", 1.0)),
+		float(options.get("rate", 1.0)))
+	return true
+
+
+func play_level_at(owner: Node3D, cue: String, at: Vector3, sound_bus: Node, gain := 1.0) -> void:
+	var sample := level_stream(cue)
+	if sample != null:
+		_play_one_shot(owner, sample, cue, at, sound_bus, gain, 1.0)
+
+
+func make_level_loop(source: Node3D, cue: String) -> AudioStreamPlayer3D:
+	var sample := level_stream(cue, true)
+	if sample == null:
+		return null
+	var player := AudioStreamPlayer3D.new()
+	player.stream = sample
+	source.add_child(player)
+	return player
+
+
+func update_level_loop(player: AudioStreamPlayer3D, sound_bus: Node, gain: float, active := true) -> void:
+	if player == null:
+		return
+	if not active or sound_bus.master <= 0.001:
+		if player.playing:
+			player.stop()
+		return
+	mix(player, sound_bus, "", gain, 1.0)
+	if not player.playing:
+		player.play()
+
+
+func _play_one_shot(owner: Node3D, sample: AudioStream, kind: String, at: Vector3,
+		sound_bus: Node, gain: float, rate: float) -> void:
 	if sound_bus.master <= 0.001:
-		return true
+		return
 	var player := AudioStreamPlayer3D.new()
 	player.stream = sample
 	player.add_to_group(EMITTER_GROUP)
 	owner.add_child(player)
 	player.top_level = true
 	player.global_position = at
-	mix(player, sound_bus, kind, float(options.get("gain", 1.0)), float(options.get("rate", 1.0)))
+	mix(player, sound_bus, kind, gain, rate)
 	player.finished.connect(player.queue_free)
 	player.play()
-	return true
 
 
 func mix(player: AudioStreamPlayer3D, sound_bus: Node, kind: String, gain: float, rate: float) -> void:

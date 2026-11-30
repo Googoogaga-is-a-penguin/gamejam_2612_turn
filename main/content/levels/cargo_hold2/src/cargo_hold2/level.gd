@@ -39,6 +39,8 @@ var _inner_hatch_time := 0.0
 var _lift_phase := LiftPhase.IDLE
 var _lift_destination := 0
 var _lift_reserved_dock := -1
+var _recorded_audio: Node
+var _crane_motor: AudioStreamPlayer3D
 var _interaction_prompt := ""
 
 
@@ -48,6 +50,11 @@ func start_level(_idx: int) -> void:
 		arena = CargoArena.build()
 		arena_node = arena["node"]
 		add_child(arena_node)
+		_recorded_audio = get_node_or_null("/root/TurnEnemyAudio")
+		if _recorded_audio != null:
+			_crane_motor = _recorded_audio.make_level_loop(arena["crane"]["bridge"], "crane_motor_loop")
+			if _crane_motor != null:
+				_crane_motor.position = Vector3(CargoArena.LIFT_CENTER.x, 13.5, 0.0)
 		_spawn_encounters()
 	else:
 		enemies[0].respawn()
@@ -71,6 +78,10 @@ func start_level(_idx: int) -> void:
 	_alarm_due = 0.0
 	_inner_hatch_time = 0.0
 	_stop_alarm()
+	if _crane_motor != null:
+		_crane_motor.stop()
+	if _recorded_audio != null:
+		_recorded_audio.stop_one_shots(self)
 	LevelDeathField.install(self)
 	var lift_was_blocked := _lift_reserved_dock >= 0
 	_lift_phase = LiftPhase.IDLE
@@ -309,6 +320,7 @@ func _step_crane(dt: float) -> bool:
 	var near := (player.alive and state in ["fight", "evacuate"] and absf(at.y - station.y) < 1.0
 		and at.z >= station.z - 0.22 and distance <= LIFT_INTERACTION_RANGE * LIFT_INTERACTION_RANGE)
 	var arrived: Vector3 = crane["docks"][_lift_destination]
+	var previous_position := load.position
 	var bay := "A" if _lift_destination == 0 else "B"
 	var status: String
 	match _lift_phase:
@@ -339,14 +351,21 @@ func _step_crane(dt: float) -> bool:
 				if is_equal_approx(height, LIFT_REST_Y):
 					_lift_phase = LiftPhase.IDLE
 					status = "%s 位已落货" % bay
+					if _recorded_audio != null:
+						_recorded_audio.play_level_at(self, "crane_cargo_land", load.global_position, Snd, 0.85)
 		_:
 			var raised := is_equal_approx(load.position.y, CargoArena.LIFT_PARK_Y)
 			_set_lift_status("%s 位%s" % [bay, "悬停" if raised else "已落货"], false)
 			if near and B.just("interact"):
+				if _recorded_audio != null:
+					_recorded_audio.play_level_at(self, "crane_button", crane["interact_at"], Snd, 0.68)
 				_lift_destination = 1 - _lift_destination
 				_lift_phase = LiftPhase.TRAVEL if raised else LiftPhase.HOIST
 				return false
 			return near
+	if _crane_motor != null:
+		var moving := _lift_phase != LiftPhase.IDLE and not load.position.is_equal_approx(previous_position)
+		_recorded_audio.update_level_loop(_crane_motor, Snd, 0.70, moving)
 	_set_lift_status(status, true)
 	return false
 
@@ -437,6 +456,8 @@ func _step_inspection_crates(dt: float) -> Variant:
 		if can_interact and crate.standing_at_control(at, facing):
 			if B.just("interact"):
 				crate.start_opening()
+				if _recorded_audio != null:
+					_recorded_audio.play_level_at(self, "inspection_crate_latch", crate.interact_at, Snd, 0.75)
 			else:
 				anchor = crate.interact_at
 	if geometry_changed:
