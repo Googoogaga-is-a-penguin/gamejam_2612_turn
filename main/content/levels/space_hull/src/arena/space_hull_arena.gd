@@ -967,6 +967,7 @@ static func _build_aa_zones(root: Node3D, dark_steel: Material) -> Array:
 
 		var turrets: Array[Node3D] = []
 		var barrels: Array[Node3D] = []
+		var barrel_rests: Array[Basis] = []
 		var muzzles: Array[Node3D] = []
 		var beams: Array[Node3D] = []
 		var lights: Array[OmniLight3D] = []
@@ -1063,6 +1064,7 @@ static func _build_aa_zones(root: Node3D, dark_steel: Material) -> Array:
 			beams.append(beam)
 			turrets.append(turret)
 			barrels.append(barrel_pivot)
+			barrel_rests.append(barrel_pivot.transform.basis.orthonormalized())
 			muzzles.append(muzzle_node)
 
 		zones.append({
@@ -1073,6 +1075,7 @@ static func _build_aa_zones(root: Node3D, dark_steel: Material) -> Array:
 			"node": zone_node,
 			"turrets": turrets,
 			"barrels": barrels,
+			"barrel_rests": barrel_rests,
 			"muzzles": muzzles,
 			"beams": beams,
 			"lights": lights,

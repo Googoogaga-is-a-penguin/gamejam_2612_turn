@@ -387,83 +387,60 @@ func _update_stern_thrusters() -> void:
 
 
 func _update_aa_zones(ppos: Vector3, dt: float) -> void:
-	if _kill_beam_t > 0.0:
-		_kill_beam_t = maxf(0.0, _kill_beam_t - dt)
-		if _kill_beam_t <= 0.0 and _kill_beam != null and is_instance_valid(_kill_beam):
-			_kill_beam.visible = false
+	var player_center := ppos
+	if player != null and player.rig != null and cam != null:
+		player_center = ppos + cam.zero_g_basis.y * (1.25 * U)
+	var hit_radius := (1.35 + 1.15) * U # 激光束半径 + 机甲受击半径
 
-	var in_danger_zone := -1
 	for z: Dictionary in arena.get("aa_zones", []):
 		if not bool(z["active"]):
 			continue
-		var z_idx: int = int(z["index"])
 		var z_min: float = float(z["z_min"])
 		var z_max: float = float(z["z_max"])
 		var barrels: Array = z.get("barrels", [])
+		var rests: Array = z.get("barrel_rests", [])
 		var muzzles: Array = z.get("muzzles", [])
+		var in_zone := player != null and player.alive and state == "fight" and ppos.z <= z_max and ppos.z >= z_min
 
-		# 当玩家接近该防空区（180m 内）或进入区间时，重型防空炮管平滑旋转跟踪玩家（绝不瞬移）
-		var near_zone := ppos.z <= z_max + 180.0 * U and ppos.z >= z_min - 120.0 * U
-		if near_zone and player != null and player.alive:
-			for bi in barrels.size():
-				var br: Node3D = barrels[bi]
-				if not is_instance_valid(br):
+		for bi in barrels.size():
+			var br: Node3D = barrels[bi]
+			if not is_instance_valid(br):
+				continue
+			var cur_q := br.transform.basis.orthonormalized().get_rotation_quaternion()
+			if in_zone:
+				# 仅在进入该防空覆盖区间后，炮管快速转向玩家（每帧按角速度平滑转动）
+				var span := player_center - br.global_position
+				if span.length_squared() > 1.0:
+					var dir := span.normalized()
+					var up_ref := Vector3.RIGHT if absf(dir.dot(Vector3.UP)) > 0.95 else Vector3.UP
+					var want_world_b := Basis.looking_at(dir, up_ref) * Basis(Vector3.RIGHT, -PI * 0.5)
+					var parent_b := (br.get_parent() as Node3D).global_transform.basis.orthonormalized()
+					var want_local_q := (parent_b.inverse() * want_world_b).orthonormalized().get_rotation_quaternion()
+					var ang := cur_q.angle_to(want_local_q)
+					var max_step := 4.8 * dt # 快速转炮角速度（约 275°/s）
+					var frac := clampf(max_step / maxf(ang, 0.0001), 0.0, 1.0)
+					br.transform.basis = Basis(cur_q.slerp(want_local_q, frac))
+			elif bi < rests.size():
+				# 未进入覆盖区间：保持/平滑回到默认警戒指向，不提前照射玩家
+				var rest_q := (rests[bi] as Basis).get_rotation_quaternion()
+				br.transform.basis = Basis(cur_q.slerp(rest_q, 1.0 - exp(-3.5 * dt)))
+
+			# 真实激光束几何命中判定：只有当可见光束实际扫到玩家身体时才致死（不可格挡）
+			if player != null and player.alive and state == "fight" and bi < muzzles.size():
+				var m: Node3D = muzzles[bi]
+				if not is_instance_valid(m):
 					continue
-				var span := ppos - br.global_position
-				if span.length_squared() < 1.0:
-					continue
-				var dir := span.normalized()
-				var up_ref := Vector3.RIGHT if absf(dir.dot(Vector3.UP)) > 0.95 else Vector3.UP
-				var want_b := Basis.looking_at(dir, up_ref) * Basis(Vector3.RIGHT, -PI * 0.5)
-				var cur_q := br.global_transform.basis.orthonormalized().get_rotation_quaternion()
-				var want_q := want_b.orthonormalized().get_rotation_quaternion()
-				var rate := 11.0 if (ppos.z <= z_max and ppos.z >= z_min) else 3.2
-				br.global_transform.basis = Basis(cur_q.slerp(want_q, 1.0 - exp(-rate * dt)))
-
-		# 玩家闯入未断电防空区间：平滑转炮锁敌 0.32s 后发射无限长三层致命激光
-		if player != null and player.alive and state == "fight" and ppos.z <= z_max and ppos.z >= z_min:
-			in_danger_zone = z_idx
-			if _aa_lock_zone != z_idx:
-				_aa_lock_zone = z_idx
-				_aa_lock_t = 0.0
-				var best_bi := 0
-				var best_d := INF
-				for i in muzzles.size():
-					if is_instance_valid(muzzles[i]):
-						var m_node: Node3D = muzzles[i]
-						var d: float = m_node.global_position.distance_squared_to(ppos)
-						if d < best_d:
-							best_d = d
-							best_bi = i
-				_aa_lock_barrel = best_bi
-				Snd.play_at("ping", ppos, {"gain": 1.15, "rate": 1.45})
-			_aa_lock_t += dt
-			if _aa_lock_t >= AA_LOCK_DURATION:
-				_fire_lethal_aa_laser(z, ppos, _aa_lock_barrel)
-				_aa_lock_zone = -1
-				_aa_lock_t = 0.0
-			break
-	if in_danger_zone < 0:
-		_aa_lock_zone = -1
-		_aa_lock_t = 0.0
-
-
-func _fire_lethal_aa_laser(zone: Dictionary, ppos: Vector3, barrel_idx := 0) -> void:
-	var muzzles: Array = zone.get("muzzles", [])
-	var origin: Vector3 = muzzles[barrel_idx].global_position if barrel_idx < muzzles.size() and is_instance_valid(muzzles[barrel_idx]) else ppos - Vector3(0.0, 50.0 * U, 0.0)
-	var span := ppos - origin
-	var dist := maxf(span.length(), 0.1)
-	var dir := span / dist
-	var up_ref := Vector3.RIGHT if absf(dir.dot(Vector3.UP)) > 0.95 else Vector3.UP
-	var b := Basis.looking_at(dir, up_ref) * Basis(Vector3.RIGHT, -PI * 0.5)
-	if _kill_beam == null or not is_instance_valid(_kill_beam):
-		_kill_beam = SpaceArena.build_layered_laser(self, SpaceArena.AA_BEAM_INF_LEN, 1.35 * U)
-	_kill_beam.global_transform = Transform3D(b, origin)
-	_kill_beam.visible = true
-	_kill_beam_t = 0.85
-	Snd.play_at("laser", ppos, {"gain": 1.6, "rate": 0.72})
-	player.invuln = 0.0
-	player.hurt(9999.0, -dir, "死于舰体防空激光阵列（未先摧毁对应能量枢纽）")
+				var beam_origin := m.global_position
+				var beam_dir := m.global_transform.basis.y.normalized()
+				var to_p := player_center - beam_origin
+				var along := to_p.dot(beam_dir)
+				if along > 0.0:
+					var closest := beam_origin + beam_dir * along
+					if closest.distance_to(player_center) <= hit_radius:
+						Snd.play_at("laser", player_center, {"gain": 1.6, "rate": 0.72})
+						player.invuln = 0.0
+						player.hurt(9999.0, -beam_dir, "死于舰体防空激光阵列（未先摧毁对应能量枢纽）")
+						return
 
 
 func _update_dock_goal(ppos: Vector3) -> void:
