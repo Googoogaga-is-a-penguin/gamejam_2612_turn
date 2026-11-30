@@ -444,7 +444,7 @@ static func _energy_barrier(root: Node3D) -> Dictionary:
 	return {"node": rig, "mesh": quad, "mat": bmat}
 
 
-# ================================================================== 270m 巨型参数化逃生飞船（写实工业灯光）
+# ================================================================== 270m 巨型参数化逃生飞船（前后两半截独立结构 + 写实工业灯光 + 喷口锁定尾焰）
 static func _escape_ship_bay(root: Node3D) -> Dictionary:
 	var ship := Node3D.new()
 	ship.name = "EscapeShipRig"
@@ -453,8 +453,17 @@ static func _escape_ship_bay(root: Node3D) -> Dictionary:
 	ship.rotation = Vector3(0.02, 0.05, 0.0)
 	root.add_child(ship)
 
-	# 1. 参数化超椭圆放样主船体（基础 142m × 1.9 = 270m 巨型逃生巡洋舰）
-	var hull_secs := [
+	# 前后两半截以发动机舱前端 x = +26m 为斩断平面，战前无缝拼合，斩断后向两侧分离沉降！
+	var front := Node3D.new()
+	front.name = "ShipFrontHalf"
+	ship.add_child(front)
+
+	var rear := Node3D.new()
+	rear.name = "ShipRearHalf"
+	ship.add_child(rear)
+
+	# 1a. 前半截参数化超椭圆主船体（-76m 舰首 -> +26m 斩断截面）
+	var front_hull_secs := [
 		[-76.0 * U,  0.4 * U,  0.4 * U,  0.0 * U, 2.0],
 		[-68.0 * U,  3.8 * U,  2.8 * U,  0.2 * U, 2.2],
 		[-56.0 * U,  9.2 * U,  5.8 * U,  0.4 * U, 2.5],
@@ -462,42 +471,63 @@ static func _escape_ship_bay(root: Node3D) -> Dictionary:
 		[-24.0 * U, 17.5 * U, 10.6 * U,  0.4 * U, 3.0],
 		[  0.0 * U, 18.2 * U, 11.2 * U,  0.2 * U, 3.0],
 		[ 22.0 * U, 17.0 * U, 10.4 * U,  0.0 * U, 2.8],
+		[ 26.0 * U, 16.4 * U, 10.0 * U,  0.0 * U, 2.7],
+	]
+	Geo.superellipse_loft(front, front_hull_secs, 28, Vector3.ZERO, _M["exec_hull"])
+	# 前半截切口处内部金属隔舱封板（分离时露出暗钢断面）
+	_cyl(front, 10.2, 10.2, 1.2, Vector3(25.4, 0.0, 0.0), _M["wall_dark"], Vector3(0.0, 0.0, PI * 0.5), 20)
+
+	# 1b. 后半截参数化主船体（+26m 斩断截面 -> +60m 尾端）
+	var rear_hull_secs := [
+		[ 26.0 * U, 16.4 * U, 10.0 * U,  0.0 * U, 2.7],
 		[ 38.0 * U, 14.2 * U,  9.0 * U,  0.0 * U, 2.6],
 		[ 54.0 * U, 12.6 * U,  8.4 * U,  0.0 * U, 2.4],
 		[ 60.0 * U,  9.8 * U,  7.2 * U,  0.0 * U, 2.2],
 	]
-	Geo.superellipse_loft(ship, hull_secs, 28, Vector3.ZERO, _M["exec_hull"])
+	Geo.superellipse_loft(rear, rear_hull_secs, 28, Vector3.ZERO, _M["exec_hull"])
+	_cyl(rear, 10.0, 10.0, 1.2, Vector3(26.6, 0.0, 0.0), _M["wall_dark"], Vector3(0.0, 0.0, PI * 0.5), 20)
 
-	var spine_secs := [
+	# 背部拉丝银色脊背（前后两段无缝衔接）
+	var spine_front := [
 		[-54.0 * U,  4.2 * U, 1.8 * U,  6.2 * U, 2.4],
 		[-36.0 * U, 10.8 * U, 4.2 * U,  9.4 * U, 2.8],
 		[-12.0 * U, 12.6 * U, 5.0 * U, 10.8 * U, 3.0],
 		[ 14.0 * U, 11.8 * U, 4.6 * U, 10.2 * U, 2.8],
+		[ 26.0 * U,  9.8 * U, 3.8 * U,  9.2 * U, 2.6],
+	]
+	Geo.superellipse_loft(front, spine_front, 24, Vector3.ZERO, _M["silver_metal"])
+	var spine_rear := [
+		[ 26.0 * U,  9.8 * U, 3.8 * U,  9.2 * U, 2.6],
 		[ 32.0 * U,  8.5 * U, 3.2 * U,  8.6 * U, 2.4],
 	]
-	Geo.superellipse_loft(ship, spine_secs, 24, Vector3.ZERO, _M["silver_metal"])
+	Geo.superellipse_loft(rear, spine_rear, 24, Vector3.ZERO, _M["silver_metal"])
 
-	var keel_secs := [
+	# 下腹部龙骨装甲曲面（前后两段）
+	var keel_front := [
 		[-52.0 * U,  4.8 * U, 2.2 * U, -5.8 * U, 2.2],
 		[-20.0 * U, 11.2 * U, 4.0 * U, -9.8 * U, 2.6],
 		[ 16.0 * U, 10.4 * U, 3.8 * U, -9.4 * U, 2.6],
+		[ 26.0 * U,  9.2 * U, 3.4 * U, -8.8 * U, 2.5],
+	]
+	Geo.superellipse_loft(front, keel_front, 20, Vector3.ZERO, _M["wall_dark"])
+	var keel_rear := [
+		[ 26.0 * U,  9.2 * U, 3.4 * U, -8.8 * U, 2.5],
 		[ 44.0 * U,  7.2 * U, 2.8 * U, -7.8 * U, 2.4],
 	]
-	Geo.superellipse_loft(ship, keel_secs, 20, Vector3.ZERO, _M["wall_dark"])
+	Geo.superellipse_loft(rear, keel_rear, 20, Vector3.ZERO, _M["wall_dark"])
 
-	# 2. 透明玻璃观景舷窗 + 真实克制照明的内部内饰（去塑料大发光块！）
-	_b(ship, Vector3(44.0, 0.65, 4.2), Vector3(-10.0, 1.2, 19.6), _M["interior_wall"])
-	_b(ship, Vector3(44.0, 0.65, 4.2), Vector3(-10.0, 6.6, 19.6), _M["steel"])
-	_b(ship, Vector3(44.0, 5.6, 0.5), Vector3(-10.0, 3.9, 17.8), _M["interior_wall"])
-	_b(ship, Vector3(0.7, 5.8, 4.2), Vector3(-32.0, 3.9, 19.6), _M["steel"])
-	_b(ship, Vector3(0.7, 5.8, 4.2), Vector3( 12.0, 3.9, 19.6), _M["steel"])
+	# 2. 透明玻璃观景舷窗 + 真实照明内部内饰（挂在前半截）
+	_b(front, Vector3(44.0, 0.65, 4.2), Vector3(-10.0, 1.2, 19.6), _M["interior_wall"])
+	_b(front, Vector3(44.0, 0.65, 4.2), Vector3(-10.0, 6.6, 19.6), _M["steel"])
+	_b(front, Vector3(44.0, 5.6, 0.5), Vector3(-10.0, 3.9, 17.8), _M["interior_wall"])
+	_b(front, Vector3(0.7, 5.8, 4.2), Vector3(-32.0, 3.9, 19.6), _M["steel"])
+	_b(front, Vector3(0.7, 5.8, 4.2), Vector3( 12.0, 3.9, 19.6), _M["steel"])
 	for ix in range(-29, 10, 7):
 		var xf := float(ix)
-		_b(ship, Vector3(0.50, 5.2, 3.8), Vector3(xf, 3.9, 19.6), _M["steel"])
-		# 暗金属控制台 + 纤细低饱和战术屏微光 + 嵌入式纤细暖白舱顶灯槽
-		_b(ship, Vector3(2.8, 1.25, 1.4), Vector3(xf + 3.5, 2.15, 19.4), _M["wall_dark"])
-		_b(ship, Vector3(1.8, 0.14, 0.55), Vector3(xf + 3.5, 2.84, 19.35), _M["ship_console"])
-		_b(ship, Vector3(3.6, 0.10, 0.26), Vector3(xf + 3.5, 6.22, 19.55), _M["ship_strip"])
+		_b(front, Vector3(0.50, 5.2, 3.8), Vector3(xf, 3.9, 19.6), _M["steel"])
+		_b(front, Vector3(2.8, 1.25, 1.4), Vector3(xf + 3.5, 2.15, 19.4), _M["wall_dark"])
+		_b(front, Vector3(1.8, 0.14, 0.55), Vector3(xf + 3.5, 2.84, 19.35), _M["ship_console"])
+		_b(front, Vector3(3.6, 0.10, 0.26), Vector3(xf + 3.5, 6.22, 19.55), _M["ship_strip"])
 	for cx_l: float in [-22.0, -10.0, 2.0]:
 		var cabin_light := OmniLight3D.new()
 		cabin_light.position = Vector3(cx_l, 4.4, 19.8) * U
@@ -505,85 +535,83 @@ static func _escape_ship_bay(root: Node3D) -> Dictionary:
 		cabin_light.light_energy = 11.5
 		cabin_light.omni_range = 26.0 * U
 		cabin_light.shadow_enabled = false
-		ship.add_child(cabin_light)
-	var q_win := _quad(ship, Vector2(44.0, 5.0), Vector3(-10.0, 3.9, 21.6), _M["canopy"])
+		front.add_child(cabin_light)
+	var q_win := _quad(front, Vector2(44.0, 5.0), Vector3(-10.0, 3.9, 21.6), _M["canopy"])
 	q_win.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	_b(ship, Vector3(45.0, 0.55, 0.7), Vector3(-10.0, 6.5, 21.6), _M["silver_metal"])
-	_b(ship, Vector3(45.0, 0.55, 0.7), Vector3(-10.0, 1.3, 21.6), _M["silver_metal"])
+	_b(front, Vector3(45.0, 0.55, 0.7), Vector3(-10.0, 6.5, 21.6), _M["silver_metal"])
+	_b(front, Vector3(45.0, 0.55, 0.7), Vector3(-10.0, 1.3, 21.6), _M["silver_metal"])
 	for ix2 in range(-29, 12, 7):
-		_b(ship, Vector3(0.42, 5.2, 0.6), Vector3(float(ix2), 3.9, 21.65), _M["silver_metal"])
+		_b(front, Vector3(0.42, 5.2, 0.6), Vector3(float(ix2), 3.9, 21.65), _M["silver_metal"])
 
-	# 2b. 顶部全景流线舰桥（写实暗调内饰，不再是高亮发光方块）
+	# 2b. 顶部全景流线舰桥（挂在前半截）
 	var bridge_secs := [
 		[-28.0 * U, 4.5 * U, 2.0 * U, 15.2 * U, 2.4],
 		[-18.0 * U, 8.6 * U, 4.6 * U, 17.2 * U, 2.8],
 		[ -4.0 * U, 8.2 * U, 4.4 * U, 16.8 * U, 2.8],
 		[  6.0 * U, 4.2 * U, 2.0 * U, 15.0 * U, 2.4],
 	]
-	Geo.superellipse_loft(ship, bridge_secs, 20, Vector3.ZERO, _M["silver_metal"])
-	_b(ship, Vector3(16.0, 0.55, 3.6), Vector3(-12.0, 15.8, 9.2), _M["interior_wall"])
-	_b(ship, Vector3(16.0, 0.55, 3.6), Vector3(-12.0, 19.6, 9.2), _M["steel"])
-	_b(ship, Vector3(9.2, 1.05, 1.3), Vector3(-12.0, 16.6, 9.4), _M["wall_dark"])
-	_b(ship, Vector3(7.5, 0.16, 0.45), Vector3(-12.0, 17.22, 9.4), _M["ship_console"])
-	_b(ship, Vector3(11.0, 0.10, 0.28), Vector3(-12.0, 19.25, 9.4), _M["ship_strip"])
+	Geo.superellipse_loft(front, bridge_secs, 20, Vector3.ZERO, _M["silver_metal"])
+	_b(front, Vector3(16.0, 0.55, 3.6), Vector3(-12.0, 15.8, 9.2), _M["interior_wall"])
+	_b(front, Vector3(16.0, 0.55, 3.6), Vector3(-12.0, 19.6, 9.2), _M["steel"])
+	_b(front, Vector3(9.2, 1.05, 1.3), Vector3(-12.0, 16.6, 9.4), _M["wall_dark"])
+	_b(front, Vector3(7.5, 0.16, 0.45), Vector3(-12.0, 17.22, 9.4), _M["ship_console"])
+	_b(front, Vector3(11.0, 0.10, 0.28), Vector3(-12.0, 19.25, 9.4), _M["ship_strip"])
 	var bridge_light := OmniLight3D.new()
 	bridge_light.position = Vector3(-12.0, 18.0, 9.6) * U
 	bridge_light.light_color = Color(0.92, 0.88, 0.78)
 	bridge_light.light_energy = 12.0
 	bridge_light.omni_range = 22.0 * U
 	bridge_light.shadow_enabled = false
-	ship.add_child(bridge_light)
-	var q_bwin := _quad(ship, Vector2(16.0, 3.6), Vector3(-12.0, 17.7, 10.9), _M["canopy"])
+	front.add_child(bridge_light)
+	var q_bwin := _quad(front, Vector2(16.0, 3.6), Vector3(-12.0, 17.7, 10.9), _M["canopy"])
 	q_bwin.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	for bx_m in range(-19, -4, 5):
-		_b(ship, Vector3(0.36, 3.8, 0.5), Vector3(float(bx_m), 17.7, 10.95), _M["silver_metal"])
+		_b(front, Vector3(0.36, 3.8, 0.5), Vector3(float(bx_m), 17.7, 10.95), _M["silver_metal"])
 
-	# 3. 雷达锅（Lathe 抛物面）、多天线阵列与精细航行灯（小灯罩 + 小透镜）
+	# 3. 雷达锅、多天线阵列与精细航行灯（挂在前半截）
 	var dish_prof := [
 		[0.0 * U, 0.0 * U], [1.4 * U, 0.25 * U], [2.8 * U, 0.9 * U], [4.0 * U, 1.9 * U],
 	]
-	Geo.lathe(ship, dish_prof, 20, Vector3(-6.0, 23.2, -1.5) * U, _M["silver_metal"], Vector3(0.35, 0.2, 0.45))
-	_cyl(ship, 0.28, 0.65, 14.0, Vector3(-10.0, 28.0, 0.0), _M["steel"], Vector3.ZERO, 10)
-	_cyl(ship, 0.14, 0.32, 10.5, Vector3(-15.5, 26.2, 3.2), _M["silver_metal"], Vector3(0.0, 0.0, 0.12), 8)
-	_cyl(ship, 0.12, 0.24, 9.0, Vector3(-2.0, 25.0, -3.5), _M["silver_metal"], Vector3(0.0, 0.0, -0.15), 8)
-	_cyl(ship, 0.10, 0.42, 12.0, Vector3(-80.0, 0.0, 0.0), _M["silver_metal"], Vector3(0.0, 0.0, PI * 0.5), 10)
+	Geo.lathe(front, dish_prof, 20, Vector3(-6.0, 23.2, -1.5) * U, _M["silver_metal"], Vector3(0.35, 0.2, 0.45))
+	_cyl(front, 0.28, 0.65, 14.0, Vector3(-10.0, 28.0, 0.0), _M["steel"], Vector3.ZERO, 10)
+	_cyl(front, 0.14, 0.32, 10.5, Vector3(-15.5, 26.2, 3.2), _M["silver_metal"], Vector3(0.0, 0.0, 0.12), 8)
+	_cyl(front, 0.12, 0.24, 9.0, Vector3(-2.0, 25.0, -3.5), _M["silver_metal"], Vector3(0.0, 0.0, -0.15), 8)
+	_cyl(front, 0.10, 0.42, 12.0, Vector3(-80.0, 0.0, 0.0), _M["silver_metal"], Vector3(0.0, 0.0, PI * 0.5), 10)
 	for cross_y: float in [24.0, 27.5, 31.0]:
-		_b(ship, Vector3(5.8, 0.28, 0.28), Vector3(-10.0, cross_y, 0.0), _M["silver_metal"])
-	# 小型写实防撞航标灯（暗金属灯座 + 小透镜）
-	_cyl(ship, 0.32, 0.38, 0.35, Vector3(-10.0, 35.1, 0.0), _M["wall_dark"], Vector3.ZERO, 10)
-	_cyl(ship, 0.20, 0.20, 0.22, Vector3(-10.0, 35.38, 0.0), _M["ship_nav_r"], Vector3.ZERO, 10)
+		_b(front, Vector3(5.8, 0.28, 0.28), Vector3(-10.0, cross_y, 0.0), _M["silver_metal"])
+	_cyl(front, 0.32, 0.38, 0.35, Vector3(-10.0, 35.1, 0.0), _M["wall_dark"], Vector3.ZERO, 10)
+	_cyl(front, 0.20, 0.20, 0.22, Vector3(-10.0, 35.38, 0.0), _M["ship_nav_r"], Vector3.ZERO, 10)
 
-	# 4. 参数化 NACA 翼型后掠主翼 + 尾部稳定尾翼
+	# 4. 参数化 NACA 翼型后掠主翼（前半截）+ 尾部稳定尾翼（后半截）
 	for sz: float in [-1.0, 1.0]:
-		Geo.airfoil_wing(ship, 30.0 * U, 11.0 * U, 24.0 * U, 16.0 * U, 0.11, -2.5 * U, sz,
+		Geo.airfoil_wing(front, 30.0 * U, 11.0 * U, 24.0 * U, 16.0 * U, 0.11, -2.5 * U, sz,
 			Vector3(14.0, -1.8, sz * 15.5) * U, _M["ship_white"], 6, 14)
-		Geo.chamfer_box(ship, Vector3(11.0, 7.8, 1.2) * U, Vector3(20.0, 0.8, sz * 39.2) * U, _M["exec_hull"], 0.25 * U, Vector3(0.0, 0.0, -0.22))
-		# 精细翼尖航行灯
-		_b(ship, Vector3(0.55, 0.45, 0.45), Vector3(16.0, 4.65, sz * 39.3), _M["wall_dark"])
-		_b(ship, Vector3(0.24, 0.24, 0.24), Vector3(15.7, 4.72, sz * 39.55), _M["ship_nav_w"] if sz > 0 else _M["ship_nav_r"])
-	Geo.chamfer_box(ship, Vector3(22.0, 16.5, 2.2) * U, Vector3(44.0, 16.5, 0.0) * U, _M["exec_hull"], 0.55 * U, Vector3(0.0, 0.0, -0.32))
-	Geo.chamfer_box(ship, Vector3(16.0, 2.2, 2.5) * U, Vector3(46.0, 22.8, 0.0) * U, _M["silver_metal"], 0.30 * U, Vector3(0.0, 0.0, -0.32))
+		Geo.chamfer_box(front, Vector3(11.0, 7.8, 1.2) * U, Vector3(20.0, 0.8, sz * 39.2) * U, _M["exec_hull"], 0.25 * U, Vector3(0.0, 0.0, -0.22))
+		_b(front, Vector3(0.55, 0.45, 0.45), Vector3(16.0, 4.65, sz * 39.3), _M["wall_dark"])
+		_b(front, Vector3(0.24, 0.24, 0.24), Vector3(15.7, 4.72, sz * 39.55), _M["ship_nav_w"] if sz > 0 else _M["ship_nav_r"])
+	Geo.chamfer_box(rear, Vector3(22.0, 16.5, 2.2) * U, Vector3(44.0, 16.5, 0.0) * U, _M["exec_hull"], 0.55 * U, Vector3(0.0, 0.0, -0.32))
+	Geo.chamfer_box(rear, Vector3(16.0, 2.2, 2.5) * U, Vector3(46.0, 22.8, 0.0) * U, _M["silver_metal"], 0.30 * U, Vector3(0.0, 0.0, -0.32))
 
-	# 5. 推进器前方反应堆与主发动机舱（x = +24..+56m）：全金属冷却环 + 深嵌微弱散热格栅（彻底去掉刺眼塑料青圆盘！）
+	# 5. 推进器前方反应堆与主发动机舱（后半截 x = +28..+54m）
 	for ex: float in [28.0, 36.0, 44.0, 52.0]:
 		var ring_prof := [
 			[10.2 * U, -1.2 * U], [11.6 * U, -0.6 * U], [11.6 * U, 0.6 * U], [10.2 * U, 1.2 * U],
 		]
-		Geo.lathe(ship, ring_prof, 24, Vector3(ex, 0.0, 0.0) * U, _M["silver_metal"], Vector3(0.0, 0.0, PI * 0.5))
-		_cyl(ship, 9.6, 9.6, 1.4, Vector3(ex + 3.4, 0.0, 0.0), _M["wall_dark"], Vector3(0.0, 0.0, PI * 0.5), 24)
-		_cyl(ship, 9.75, 9.75, 0.22, Vector3(ex + 3.4, 0.0, 0.0), _M["ship_vent"], Vector3(0.0, 0.0, PI * 0.5), 24)
+		Geo.lathe(rear, ring_prof, 24, Vector3(ex, 0.0, 0.0) * U, _M["silver_metal"], Vector3(0.0, 0.0, PI * 0.5))
+		_cyl(rear, 9.6, 9.6, 1.4, Vector3(ex + 3.4, 0.0, 0.0), _M["wall_dark"], Vector3(0.0, 0.0, PI * 0.5), 24)
+		_cyl(rear, 9.75, 9.75, 0.22, Vector3(ex + 3.4, 0.0, 0.0), _M["ship_vent"], Vector3(0.0, 0.0, PI * 0.5), 24)
 	for sz: float in [-1.0, 1.0]:
-		_b(ship, Vector3(32.0, 0.85, 0.85), Vector3(40.0, 7.2, sz * 12.8), _M["steel"])
-		_b(ship, Vector3(32.0, 0.85, 0.85), Vector3(40.0, -7.2, sz * 12.8), _M["steel"])
-		for tx in range(26, 54, 8):
-			_b(ship, Vector3(0.75, 14.8, 0.75), Vector3(float(tx), 0.0, sz * 12.8), _M["silver_metal"])
-			_b(ship, Vector3(0.55, 16.5, 0.55), Vector3(float(tx) + 4.0, 0.0, sz * 12.8), _M["steel"], Vector3(0.0, 0.0, 0.48))
-			_b(ship, Vector3(0.55, 16.5, 0.55), Vector3(float(tx) + 4.0, 0.0, sz * 12.8), _M["steel"], Vector3(0.0, 0.0, -0.48))
+		_b(rear, Vector3(30.0, 0.85, 0.85), Vector3(41.0, 7.2, sz * 12.8), _M["steel"])
+		_b(rear, Vector3(30.0, 0.85, 0.85), Vector3(41.0, -7.2, sz * 12.8), _M["steel"])
+		for tx in range(28, 55, 8):
+			_b(rear, Vector3(0.75, 14.8, 0.75), Vector3(float(tx), 0.0, sz * 12.8), _M["silver_metal"])
+			_b(rear, Vector3(0.55, 16.5, 0.55), Vector3(float(tx) + 4.0, 0.0, sz * 12.8), _M["steel"], Vector3(0.0, 0.0, 0.48))
+			_b(rear, Vector3(0.55, 16.5, 0.55), Vector3(float(tx) + 4.0, 0.0, sz * 12.8), _M["steel"], Vector3(0.0, 0.0, -0.48))
 
-	# 6. 写实嵌入式云台探照灯（深色防护罩 + 克制透镜 + 定向冷白 SpotLight3D）
+	# 6. 写实嵌入式云台探照灯（挂在前半截）
 	for sl_pos: Vector3 in [Vector3(-48.0, -4.5, 10.5), Vector3(18.0, -6.5, 14.5)]:
-		_cyl(ship, 0.95, 1.15, 2.0, sl_pos, _M["wall_dark"], Vector3(PI * 0.5, 0.0, 0.0), 14)
-		_cyl(ship, 0.72, 0.72, 0.14, sl_pos + Vector3(0.0, 0.0, 0.95), _M["ship_lens"], Vector3(PI * 0.5, 0.0, 0.0), 14)
+		_cyl(front, 0.95, 1.15, 2.0, sl_pos, _M["wall_dark"], Vector3(PI * 0.5, 0.0, 0.0), 14)
+		_cyl(front, 0.72, 0.72, 0.14, sl_pos + Vector3(0.0, 0.0, 0.95), _M["ship_lens"], Vector3(PI * 0.5, 0.0, 0.0), 14)
 		var sl := SpotLight3D.new()
 		sl.position = (sl_pos + Vector3(0.0, 0.0, 1.4)) * U
 		sl.look_at_from_position(sl.position, Vector3(sl_pos.x * 0.35, -18.0, 130.0) * U, Vector3.UP)
@@ -592,9 +620,9 @@ static func _escape_ship_bay(root: Node3D) -> Dictionary:
 		sl.spot_range = 160.0 * U
 		sl.spot_angle = 20.0
 		sl.shadow_enabled = false
-		ship.add_child(sl)
+		front.add_child(sl)
 
-	# 7. 尾部 4 联参数化拉瓦尔钟形主推进器喷管（熄火时为暗黑耐热内膛，绝非发光塑料圆盘！）
+	# 7. 尾部 4 联参数化拉瓦尔钟形主推进器喷管（挂在后半截）
 	var nozzle_offs := [
 		Vector3(62.0, 5.8, 8.2),
 		Vector3(62.0, 5.8, -8.2),
@@ -605,14 +633,14 @@ static func _escape_ship_bay(root: Node3D) -> Dictionary:
 		[3.2 * U, 0.0 * U], [2.6 * U, 2.2 * U], [4.2 * U, 6.5 * U], [5.8 * U, 12.0 * U], [6.1 * U, 13.2 * U],
 	]
 	for noff: Vector3 in nozzle_offs:
-		Geo.lathe(ship, bell_prof, 22, noff * U, _M["steel_hot"], Vector3(0.0, 0.0, -PI * 0.5))
-		_cyl(ship, 3.2, 3.2, 1.0, noff + Vector3(5.8, 0.0, 0.0), _M["wall_dark"], Vector3(0.0, 0.0, -PI * 0.5), 18)
+		Geo.lathe(rear, bell_prof, 22, noff * U, _M["steel_hot"], Vector3(0.0, 0.0, -PI * 0.5))
+		_cyl(rear, 3.2, 3.2, 1.0, noff + Vector3(5.8, 0.0, 0.0), _M["wall_dark"], Vector3(0.0, 0.0, -PI * 0.5), 18)
 
-	# 8. 可点火推进器尾焰组（1:1 复刻 feat/space-exterior-zerog 船尾巨型推进器：燃烧室火核 + 细长锥形白热内焰 + 橙红湍流外焰，完整悬空绝不穿墙！）
+	# 8. 可点火推进器尾焰组（每个喷口以喷口端面为原点建 PlumePivot，缩放只沿轴向伸长，绝不前后位移或与飞船分体！）
 	var plumes := Node3D.new()
 	plumes.name = "ShipThrusterPlumesRig"
 	plumes.visible = false
-	ship.add_child(plumes)
+	rear.add_child(plumes)
 	if _thruster_shader == null:
 		_thruster_shader = load(THRUSTER_SHADER_PATH)
 	var outer_flame_mat := ShaderMaterial.new()
@@ -630,46 +658,54 @@ static func _escape_ship_bay(root: Node3D) -> Dictionary:
 	var core_glow := Kit.emissive(Color(1.0, 0.48, 0.10), 6.5, 0.12)
 	var rad_p := 5.6
 	var plen := 35.0
-	for noff: Vector3 in nozzle_offs:
-		# 燃烧室炽热内核盘
+	for n_i in nozzle_offs.size():
+		var noff: Vector3 = nozzle_offs[n_i]
+		# 燃烧室内核盘：内嵌在喷管内膛深处，绝不浮在喷管前面
 		var dm := CylinderMesh.new()
-		dm.top_radius = rad_p * 0.76 * U
-		dm.bottom_radius = rad_p * 0.76 * U
-		dm.height = 0.9 * U
+		dm.top_radius = rad_p * 0.72 * U
+		dm.bottom_radius = rad_p * 0.72 * U
+		dm.height = 0.8 * U
 		dm.radial_segments = 18
 		var dmi := MeshInstance3D.new()
 		dmi.mesh = dm
 		dmi.material_override = core_glow
-		dmi.position = (noff + Vector3(11.6, 0.0, 0.0)) * U
+		dmi.position = (noff + Vector3(11.2, 0.0, 0.0)) * U
 		dmi.rotation = Vector3(0.0, 0.0, -PI * 0.5)
 		dmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		plumes.add_child(dmi)
-		# 细长橙红湍流外焰锥（完整位于船尾与 +X 巨壁之间的 61m 净空内，尖端自然消散绝不截断！）
+
+		# 喷口锚定枢轴（原点精确钉在喷管出口 x = noff.x + 13.2m）
+		var piv := Node3D.new()
+		piv.name = "PlumePivot%d" % n_i
+		piv.position = (noff + Vector3(13.2, 0.0, 0.0)) * U
+		plumes.add_child(piv)
+
 		var om := CylinderMesh.new()
 		om.top_radius = rad_p * 0.04 * U
-		om.bottom_radius = rad_p * 0.88 * U
+		om.bottom_radius = rad_p * 0.86 * U
 		om.height = plen * U
 		om.radial_segments = 20
 		var omi := MeshInstance3D.new()
 		omi.mesh = om
 		omi.material_override = outer_flame_mat
-		omi.position = (noff + Vector3(12.6 + plen * 0.5, 0.0, 0.0)) * U
+		omi.position = Vector3(plen * 0.5, 0.0, 0.0) * U
 		omi.rotation = Vector3(0.0, 0.0, -PI * 0.5)
 		omi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		plumes.add_child(omi)
-		# 白热内焰锥（长度 = 0.58 * 外焰）
+		piv.add_child(omi)
+
 		var im := CylinderMesh.new()
 		im.top_radius = rad_p * 0.02 * U
-		im.bottom_radius = rad_p * 0.50 * U
+		im.bottom_radius = rad_p * 0.48 * U
 		im.height = (plen * 0.58) * U
 		im.radial_segments = 16
 		var imi := MeshInstance3D.new()
 		imi.mesh = im
 		imi.material_override = inner_flame_mat
-		imi.position = (noff + Vector3(12.6 + plen * 0.29, 0.0, 0.0)) * U
+		imi.position = Vector3(plen * 0.29, 0.0, 0.0) * U
 		imi.rotation = Vector3(0.0, 0.0, -PI * 0.5)
 		imi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		plumes.add_child(imi)
+		piv.add_child(imi)
+
 	var thrust_l := OmniLight3D.new()
 	thrust_l.position = Vector3(92.0, 0.0, 0.0) * U
 	thrust_l.light_color = Color(1.0, 0.44, 0.10)
@@ -695,7 +731,7 @@ static func _escape_ship_bay(root: Node3D) -> Dictionary:
 			_b(clamps, Vector3(28.0, 5.2, 5.2), Vector3(sx * (WALL_X - 15.0), 38.0, bz), _M["steel"], Vector3(0.0, 0.0, -sx * 0.12))
 			_cyl(clamps, 1.6, 2.0, 38.0, Vector3(sx * (WALL_X - 42.0), 36.0, bz), beam_mat, Vector3(0.0, 0.0, PI * 0.5), 14)
 
-	return {"ship": ship, "clamps": clamps, "plumes": plumes}
+	return {"ship": ship, "front": front, "rear": rear, "clamps": clamps, "plumes": plumes}
 
 
 static func _maintenance_drones(root: Node3D) -> Array:

@@ -34,15 +34,19 @@ const FINALE_DIALOGUE := [
 	{"t": 40.4, "dur": 1.6, "speaker": "Nova0", "text": "会，但和你一起。"},
 ]
 
-# 145m 逃生飞船自推进器前方发动机舱(+38m)向舰首缓慢扩散的 7 段体积火焰爆炸
+# 270m 逃生飞船自斩断口(+28m)起爆 -> 向前后两半截双向扩散 -> 巨型连环火球完全吞没遮蔽整艘飞船！
 const SHIP_BOOM_STAGES := [
-	{"t": 22.55, "off": Vector3(38.0, 2.0, 18.0),  "r": 20.0, "snd": "slam"},
-	{"t": 23.65, "off": Vector3(46.0, 4.0, 16.0),  "r": 22.0, "snd": "slam"},
-	{"t": 24.80, "off": Vector3(22.0, 5.0, 20.0),  "r": 24.0, "snd": "slam"},
-	{"t": 26.00, "off": Vector3(2.0, 8.0, 20.0),   "r": 26.0, "snd": "death"},
-	{"t": 27.20, "off": Vector3(-20.0, 4.0, 18.0), "r": 28.0, "snd": "death"},
-	{"t": 28.35, "off": Vector3(-42.0, 2.0, 16.0), "r": 30.0, "snd": "death"},
-	{"t": 29.45, "off": Vector3(0.0, 6.0, 14.0),   "r": 40.0, "snd": "death"},
+	{"t": 22.55, "off": Vector3( 28.0,  2.0, 20.0), "r": 20.0, "snd": "slam"},
+	{"t": 23.35, "off": Vector3( 14.0,  1.0, 22.0), "r": 24.0, "snd": "slam"},
+	{"t": 23.85, "off": Vector3( 46.0, -2.0, 20.0), "r": 26.0, "snd": "slam"},
+	{"t": 24.55, "off": Vector3( -6.0,  3.0, 22.0), "r": 32.0, "snd": "slam"},
+	{"t": 25.10, "off": Vector3( 64.0, -6.0, 20.0), "r": 34.0, "snd": "death"},
+	{"t": 25.75, "off": Vector3(-30.0,  2.0, 22.0), "r": 40.0, "snd": "death"},
+	{"t": 26.35, "off": Vector3( 30.0, -4.0, 24.0), "r": 48.0, "snd": "death"},
+	{"t": 26.95, "off": Vector3(-52.0, -2.0, 22.0), "r": 50.0, "snd": "death"},
+	{"t": 27.55, "off": Vector3(  2.0,  0.0, 26.0), "r": 64.0, "snd": "death"},
+	{"t": 28.10, "off": Vector3( 42.0, -6.0, 26.0), "r": 68.0, "snd": "death"},
+	{"t": 28.55, "off": Vector3(-24.0, -2.0, 28.0), "r": 74.0, "snd": "death"},
 ]
 
 var mode: int = Mode.NONE
@@ -297,6 +301,17 @@ func reset() -> void:
 	var plumes := _get_ship_plumes_node()
 	if plumes != null:
 		plumes.visible = false
+	var sn_r := _get_ship_node()
+	if sn_r != null:
+		sn_r.visible = true
+		var fh_r := sn_r.get_node_or_null("ShipFrontHalf") as Node3D
+		var rh_r := sn_r.get_node_or_null("ShipRearHalf") as Node3D
+		if fh_r != null:
+			fh_r.position = Vector3.ZERO
+			fh_r.rotation = Vector3.ZERO
+		if rh_r != null:
+			rh_r.position = Vector3.ZERO
+			rh_r.rotation = Vector3.ZERO
 	if is_instance_valid(_play_cam):
 		_play_cam.make_current()
 	if is_instance_valid(_hud):
@@ -695,10 +710,13 @@ func _step_finale(dt: float) -> void:
 	var plumes_n := _get_ship_plumes_node()
 	if t >= 2.2 and not _ship_hidden:
 		if plumes_n != null:
-			plumes_n.visible = (t < 23.6)
+			plumes_n.visible = (t < 23.4)
+			plumes_n.scale = Vector3.ONE
 			if plumes_n.visible:
-				var fl := 0.92 + 0.14 * sin(t * 42.0)
-				plumes_n.scale = Vector3(fl, 1.0, 1.0)
+				var flick := 0.96 + 0.05 * sin(t * 21.0) + 0.025 * cos(t * 37.0)
+				for pc in plumes_n.get_children():
+					if String(pc.name).begins_with("PlumePivot"):
+						(pc as Node3D).scale = Vector3(flick, 1.0, 1.0)
 		var cl := _get_clamps_node()
 		if cl != null and t >= 3.0:
 			cl.visible = false
@@ -886,13 +904,20 @@ func _step_finale(dt: float) -> void:
 			_ship_boom_idx += 1
 
 		if ship_n != null and is_instance_valid(ship_n):
-			if t >= 29.6 and not _ship_hidden:
+			if t >= 28.9 and not _ship_hidden:
 				_ship_hidden = true
 				ship_n.visible = false
 			elif not _ship_hidden:
-				var tilt := smoothstep(23.2, 29.5, t)
-				ship_n.rotation = Vector3(0.02 + tilt * 0.24, 0.05, -tilt * 0.28)
-				ship_n.position = cur_ship_pos + Vector3(0.0, -tilt * 11.0 * U, 0.0)
+				# 第一段：前后两半截自斩断口向相反方向裂开并向下沉降，随后被越来越大的双向连环爆炸完全吞没遮蔽
+				var sep := smoothstep(22.55, 28.8, t)
+				var fh := ship_n.get_node_or_null("ShipFrontHalf") as Node3D
+				var rh := ship_n.get_node_or_null("ShipRearHalf") as Node3D
+				if fh != null:
+					fh.position = Vector3(-sep * 14.0, -sep * sep * 22.0, 0.0) * U
+					fh.rotation = Vector3(0.06 * sep, -0.04 * sep, 0.32 * sep)
+				if rh != null:
+					rh.position = Vector3(sep * 16.0, -sep * sep * 28.0, 0.0) * U
+					rh.rotation = Vector3(-0.08 * sep, 0.05 * sep, -0.42 * sep)
 
 		_shot_cam.fov = 58.0
 		var shake := Vector3(sin(t * 37.0), cos(t * 43.0), 0.0) * (maxf(0.0, 1.0 - (t - 22.5) * 0.11) * 0.55 * U)
@@ -1000,7 +1025,7 @@ func _spawn_ship_burst(world_pos: Vector3, radius_m: float) -> void:
 		"mat": mat,
 		"rad": radius_m * U * 0.58,
 		"age": 0.0,
-		"life": 3.6,
+		"life": 4.6,
 	})
 
 
