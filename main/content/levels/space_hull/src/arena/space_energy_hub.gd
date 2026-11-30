@@ -9,8 +9,8 @@ var kind := "hub"
 var enemy_id := "energy_hub"
 var display_name := "防空能量枢纽"
 var weapon_name := ""
-var max_hp := 14.0
-var hp := 14.0
+var max_hp := 5.0
+var hp := 5.0
 var alive := true
 var damage := 0.0
 var scale_factor := 1.0
@@ -27,6 +27,11 @@ var _bar_mats: Array[StandardMaterial3D] = []
 var _light: OmniLight3D
 var _t := 0.0
 var _hit_flash := 0.0
+var _jolt_t := 0.0
+var _pillars: Array[MeshInstance3D] = []
+var _shards: Array[Dictionary] = []
+var _shard_mat: StandardMaterial3D
+var _core_shard_mat: StandardMaterial3D
 var _on_destroyed: Callable = Callable()
 
 
@@ -128,6 +133,7 @@ func _build_geometry(anchor_local: Vector3) -> void:
 		pillar.rotation.y = -ang
 		pillar.material_override = armor_mat
 		add_child(pillar)
+		_pillars.append(pillar)
 
 	# 3. 核心能量球与双旋转约束环
 	_core_mesh = MeshInstance3D.new()
@@ -178,6 +184,13 @@ func _build_geometry(anchor_local: Vector3) -> void:
 		bar.material_override = bm
 		add_child(bar)
 
+	_shard_mat = armor_mat.duplicate()
+	_core_shard_mat = StandardMaterial3D.new()
+	_core_shard_mat.albedo_color = Color(1.0, 0.72, 0.25)
+	_core_shard_mat.emission_enabled = true
+	_core_shard_mat.emission = Color(1.0, 0.48, 0.10)
+	_core_shard_mat.emission_energy_multiplier = 6.0
+
 	_light = OmniLight3D.new()
 	_light.light_color = Color(1.0, 0.55, 0.18)
 	_light.light_energy = 8.0
@@ -217,14 +230,54 @@ func hurt_by_blade(amount: float, normal: Vector3, _knock: float, _travel: Vecto
 func hurt(amount: float, normal := Vector3.UP, _knock := 0.0) -> void:
 	if not alive or amount <= 0.0:
 		return
-	hp = maxf(0.0, hp - amount)
-	_hit_flash = 0.22
+	# 每次有效挥砍固定扣除 1 格耐久，共 5 刀斩爆
+	hp = maxf(0.0, hp - 1.0)
+	_hit_flash = 0.36
+	_jolt_t = 0.24
+	var hit_dir := normal.normalized() if normal.length_squared() > 0.001 else Vector3.UP
+	var hit_pos := global_position + hit_dir * 2.0 * U
+	# 明显破裂特效：金属与炽热碎片爆裂飞溅 + 冲击波环 + 强火花 + 镜头震动 + 碎裂音效
+	_spawn_hit_shards(hit_pos, hit_dir, 14 if hp > 0.0 else 32)
+	var hits_taken := int(roundf(max_hp - hp))
+	if hits_taken >= 1 and hits_taken <= _pillars.size():
+		_pillars[hits_taken - 1].visible = false
 	if Fx != null:
-		Fx.spark(global_position + normal * 2.2 * U, normal, 1.35)
-	Snd.play_at("clang", global_position, {"gain": 0.95, "rate": lerpf(0.85, 1.35, 1.0 - hp / max_hp)})
+		Fx.spark(hit_pos, hit_dir, 1.95)
+		Fx.impact_ring(hit_pos, 4.2 * U, 1.55)
+		Fx.clang(hit_pos, hit_dir)
+		Fx.shake(0.34)
+	Snd.play_at("hit", hit_pos, {"gain": 1.15, "rate": lerpf(0.90, 1.30, 1.0 - hp / max_hp)})
+	Snd.play_at("clang", hit_pos, {"gain": 1.05, "rate": lerpf(0.82, 1.42, 1.0 - hp / max_hp)})
 	_update_visuals()
 	if hp <= 0.0:
 		_destroy()
+
+
+func _spawn_hit_shards(origin: Vector3, normal: Vector3, count: int) -> void:
+	var rng := RandomNumberGenerator.new()
+	rng.randomize()
+	for i in count:
+		var mi := MeshInstance3D.new()
+		var bm := BoxMesh.new()
+		var is_core := (i % 3 == 0)
+		bm.size = Vector3(
+			rng.randf_range(0.28, 0.78),
+			rng.randf_range(0.18, 0.55),
+			rng.randf_range(0.32, 0.92)
+		) * U * (0.75 if is_core else 1.0)
+		mi.mesh = bm
+		mi.material_override = _core_shard_mat if is_core else _shard_mat
+		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		add_child(mi)
+		mi.global_position = origin + Vector3(rng.randf_range(-1.2, 1.2), rng.randf_range(-1.2, 1.2), rng.randf_range(-1.2, 1.2)) * U
+		var spread := (normal + Vector3(rng.randf_range(-1.1, 1.1), rng.randf_range(-1.1, 1.1), rng.randf_range(-1.1, 1.1))).normalized()
+		_shards.append({
+			"node": mi,
+			"vel": spread * rng.randf_range(12.0, 34.0) * U,
+			"spin": Vector3(rng.randf_range(-9.0, 9.0), rng.randf_range(-9.0, 9.0), rng.randf_range(-9.0, 9.0)),
+			"life": rng.randf_range(0.75, 1.45),
+			"max_life": 1.45,
+		})
 
 
 func _destroy() -> void:
@@ -247,6 +300,13 @@ func _destroy() -> void:
 func respawn() -> void:
 	alive = true
 	hp = max_hp
+	for pil in _pillars:
+		if is_instance_valid(pil):
+			pil.visible = true
+	for s in _shards:
+		if is_instance_valid(s["node"]):
+			s["node"].queue_free()
+	_shards.clear()
 	last_hit_serial = -1
 	_hit_flash = 0.0
 	_update_visuals()
@@ -270,8 +330,28 @@ func _update_visuals() -> void:
 
 func step(dt: float, _ctx: Dictionary) -> void:
 	_t += dt
+	# 更新爆裂飞溅的碎片（零重力旋转飞散并渐缩消散）
+	for i in range(_shards.size() - 1, -1, -1):
+		var s: Dictionary = _shards[i]
+		var n: Node3D = s["node"]
+		s["life"] = float(s["life"]) - dt
+		if float(s["life"]) <= 0.0 or not is_instance_valid(n):
+			if is_instance_valid(n):
+				n.queue_free()
+			_shards.remove_at(i)
+			continue
+		n.global_position += s["vel"] * dt
+		n.rotation += s["spin"] * dt
+		var f := clampf(float(s["life"]) / float(s["max_life"]), 0.0, 1.0)
+		n.scale = Vector3.ONE * clampf(f * 1.4, 0.05, 1.0)
 	if not alive:
 		return
+	if _jolt_t > 0.0:
+		_jolt_t = maxf(0.0, _jolt_t - dt)
+		var amp := (_jolt_t / 0.24) * 0.65 * U
+		_core_mesh.position = Vector3(sin(_t * 95.0), cos(_t * 113.0), sin(_t * 81.0)) * amp
+	else:
+		_core_mesh.position = Vector3.ZERO
 	var unstable := 1.0 - clampf(hp / maxf(max_hp, 0.001), 0.0, 1.0)
 	var spin := 0.7 + unstable * 3.4
 	_ring_a.rotation.y += dt * spin
