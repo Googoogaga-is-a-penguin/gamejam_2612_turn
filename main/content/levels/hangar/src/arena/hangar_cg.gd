@@ -1,46 +1,48 @@
 extends Node
-## 三号船坞完整电影过场演出（Intro 太空高速入场插剑刹车 + Finale 慢节奏蓄力真剑旋转投掷 + 大船扩散爆炸）。
-##
-## 修复要点：
-##   1. Intro CG 强制开启第三人称全身（set_body_hidden(false)）并每帧同步头发/骨骼（杜绝双头发/头发离体）；
-##   2. 开头高速→急停减速曲线（115m→22m→16.5m），插入地面剑姿 + 下蹲四足冲击姿态 + 背包反推喷口向前猛喷 + 地面灼痕与密集火花；
-##   3. Finale CG 放慢至 32.5s：Boss 实体连环引爆解体（无巨型白光球）→ 屏障瓦解 → 真实 head_green_dot 变暗 + 真实 weapon_root 剑刃变长变粗 →
-##      隐藏手中剑并扔出真实复制的旋转巨剑与月牙剑气 → 145m 逃生飞船从撞击点向全舰逐段扩散爆炸 → Nova0 对话 → 整船白光引爆。
+## 三号船坞电影过场演出（v3 深度重构）：
+##   - Intro CG (5.4s): 统一驱动 body + torso + 4腿IK（彻底消除身体分离）、太空俯冲自然姿态入坞（+108m->+22.5m）、
+##     插剑滑行急停（22.5m->16.5m，后仰下蹲缓冲、双手实握剑柄、前喷反推与炽热灼痕）；
+##   - Finale CG (42.0s 慢动作节奏):
+##     1. Boss 连环解体 + 屏障瓦解 + 145m 逃生飞船点燃 4 联主推进器强行起飞逃跑；
+##     2. 慢动作蓄力：脸部/头灯能量暗淡特写 → 仅剑刃大幅变长变粗（5.2x长/3.6x粗，剑柄 1.0x 不变）；
+##     3. 慢动作角色过顶甩臂投掷动画 → 剑脱手且旋转方向与挥臂完全一致（前翻纵转），零剑气，伴随半透明线状尾迹；
+##     4. 旋转巨剑沿高抛弧线精准斩中飞船推进器前方的发动机舱；
+##     5. 光线步进体积火焰从发动机舱缓慢向全舰扩散爆炸，推进器熄灭、舰体倾斜解体；
+##     6. 警报骤停 + Nova0 终章对话 + 母舰白光引爆。
 
 const Style := preload("res://ui/turn_style.gd")
-const Geo := preload("res://hangar/src/arena/hangar_geo.gd")
-const THRUSTER_SHADER_PATH := "res://hangar/gfx/hangar_thruster.gdshader"
 const U := 1.0 / 0.547
 
 enum Mode { NONE, INTRO, FINALE }
 
 const INTRO_DUR := 5.4
-const FINALE_DUR := 32.5
+const FINALE_DUR := 42.0
 
 const FINALE_DIALOGUE := [
-	{"t": 12.6, "dur": 2.2, "speaker": "AETHEL 董事局 · 逃生舰桥", "text": "飞船怎么还没启动？！"},
-	{"t": 15.2, "dur": 2.4, "speaker": "AETHEL 董事局 · 逃生舰桥", "text": "护盾被劈穿了——来不及了！！"},
-	{"t": 20.8, "dur": 2.4, "speaker": "自由号 · 舰载警报", "text": "警报：反应堆临界，飞船即将爆炸。", "alarm": true},
-	{"t": 23.2, "dur": 1.4, "speaker": "系统广播", "text": "（警报骤停）"},
-	{"t": 24.6, "dur": 2.0, "speaker": "电子音", "text": "其实我不想你来的。"},
-	{"t": 26.6, "dur": 1.3, "speaker": "Sivi", "text": "你是谁？"},
-	{"t": 27.9, "dur": 2.0, "speaker": "Nova0", "text": "我是 Nova0，也许你在实验室里看到过。"},
-	{"t": 29.9, "dur": 1.1, "speaker": "Sivi", "text": "你会死吗？"},
-	{"t": 31.0, "dur": 1.8, "speaker": "Nova0", "text": "会，但和你一起。"},
+	{"t": 2.6,  "dur": 2.4, "speaker": "AETHEL 董事局 · 逃生舰桥", "text": "Nova-05 失效了！主引擎紧急点火——强行起飞！"},
+	{"t": 17.5, "dur": 2.4, "speaker": "AETHEL 董事局 · 逃生舰桥", "text": "那是什么飞过来了？！规避——来不及了！！"},
+	{"t": 22.0, "dur": 2.6, "speaker": "AETHEL 董事局 · 逃生舰桥", "text": "发动机舱被劈穿了！推进器失控！！"},
+	{"t": 30.5, "dur": 2.1, "speaker": "自由号 · 舰载警报", "text": "警报：反应堆临界，飞船即将爆炸。", "alarm": true},
+	{"t": 32.6, "dur": 1.3, "speaker": "系统广播", "text": "（警报骤停）"},
+	{"t": 33.9, "dur": 1.9, "speaker": "电子音", "text": "其实我不想你来的。"},
+	{"t": 35.8, "dur": 1.2, "speaker": "Sivi", "text": "你是谁？"},
+	{"t": 37.0, "dur": 1.9, "speaker": "Nova0", "text": "我是 Nova0，也许你在实验室里看到过。"},
+	{"t": 38.9, "dur": 1.1, "speaker": "Sivi", "text": "你会死吗？"},
+	{"t": 40.0, "dur": 2.0, "speaker": "Nova0", "text": "会，但和你一起。"},
 ]
 
-# 145m 逃生飞船逐段扩散爆炸时间表（从右舷中弹点向舰首/舰尾/主反应堆缓慢蔓延）
+# 145m 逃生飞船自推进器前方发动机舱(+38m)向舰首缓慢扩散的 7 段体积火焰爆炸
 const SHIP_BOOM_STAGES := [
-	{"t": 12.85, "off": Vector3(20.0, 4.0, 24.0),  "r": 18.0, "snd": "slam"},
-	{"t": 14.05, "off": Vector3(4.0, 7.0, 26.0),   "r": 22.0, "snd": "slam"},
-	{"t": 15.20, "off": Vector3(-16.0, 2.0, 24.0), "r": 24.0, "snd": "slam"},
-	{"t": 16.35, "off": Vector3(36.0, -3.0, 20.0), "r": 26.0, "snd": "death"},
-	{"t": 17.40, "off": Vector3(-38.0, 5.0, 20.0), "r": 28.0, "snd": "death"},
-	{"t": 18.30, "off": Vector3(0.0, 10.0, 22.0),  "r": 34.0, "snd": "death"},
-	{"t": 19.35, "off": Vector3(0.0, 2.0, 14.0),   "r": 42.0, "snd": "death"},
+	{"t": 21.55, "off": Vector3(38.0, 2.0, 18.0),  "r": 20.0, "snd": "slam"},
+	{"t": 22.65, "off": Vector3(46.0, 4.0, 16.0),  "r": 22.0, "snd": "slam"},
+	{"t": 23.80, "off": Vector3(22.0, 5.0, 20.0),  "r": 24.0, "snd": "slam"},
+	{"t": 25.00, "off": Vector3(2.0, 8.0, 20.0),   "r": 26.0, "snd": "death"},
+	{"t": 26.20, "off": Vector3(-20.0, 4.0, 18.0), "r": 28.0, "snd": "death"},
+	{"t": 27.35, "off": Vector3(-42.0, 2.0, 16.0), "r": 30.0, "snd": "death"},
+	{"t": 28.45, "off": Vector3(0.0, 6.0, 14.0),   "r": 40.0, "snd": "death"},
 ]
 
-var mode := Mode.NONE
+var mode: int = Mode.NONE
 var running := false
 var t := 0.0
 
@@ -50,40 +52,47 @@ var _boss: Node
 var _play_cam: Camera3D
 var _hud: CanvasLayer
 var _arena: Dictionary = {}
+
 var _shot_cam: Camera3D
+var _fx_root: Node3D
+var _retro_plumes: Node3D
+var _dive_plumes: Node3D
+var _scorch_groove: MeshInstance3D
+var _thrown_sword_rig: Node3D
+var _sword_trail_mi: MeshInstance3D
+var _sword_trail_mesh: ImmediateMesh
+var _trail_pts: Array = [] # Array of [tip_world, base_world]
+
+var _ship_flash_light: OmniLight3D
 var _sub_layer: CanvasLayer
 var _sub_panel: PanelContainer
 var _sub_speaker: Label
 var _sub_text: Label
 var _fade_rect: ColorRect
 
-var _fx_root: Node3D
-var _retro_plumes: Node3D
-var _scorch_groove: MeshInstance3D
-var _thrown_sword_rig: Node3D
-var _sword_qi: MeshInstance3D
-var _ship_flash_light: OmniLight3D
-var _spark_cd := 0.0
-var _alarm_cd := 0.0
 var _boss_boom_idx := 0
 var _ship_boom_idx := 0
 var _ship_hidden := false
 var _mothership_blown := false
-var _saved_weapon_scale := Vector3.ONE
+var _spark_cd := 0.0
+var _alarm_cd := 0.0
+var _ship_escape_x := 0.0
+
+var _saved_body_y := 0.0
 var _saved_weapon_parent: Node = null
 var _weapon_thrown := false
-var _ship_bursts: Array = []
-var _saved_lower_y := 0.0
+var _blade_entries: Array = [] # [{node, base_scale}]
 var _saved_head_mats: Array = []
+var _ship_bursts: Array = []
 
 
 func _ensure_nodes() -> void:
 	if _shot_cam == null or not is_instance_valid(_shot_cam):
 		_shot_cam = Camera3D.new()
 		_shot_cam.name = "HangarCGCamera"
-		_shot_cam.far = 1400.0
-		_shot_cam.near = 0.08
-		_shot_cam.set_cull_mask_value(2, false)
+		_shot_cam.far = 1600.0
+		_shot_cam.near = 0.06
+		_shot_cam.set_cull_mask_value(2, false) # 绝不渲染 WallShadow 的 Layer 2 白色投影代理
 		add_child(_shot_cam)
 	if _fx_root == null or not is_instance_valid(_fx_root):
 		_fx_root = Node3D.new()
@@ -110,7 +119,7 @@ func _ensure_nodes() -> void:
 		_sub_panel.anchor_bottom = 0.93
 		_sub_panel.theme = Style.theme()
 		var sb := StyleBoxFlat.new()
-		sb.bg_color = Color(0.025, 0.035, 0.055, 0.82)
+		sb.bg_color = Color(0.025, 0.035, 0.055, 0.84)
 		sb.border_color = Color(0.95, 0.62, 0.22, 0.72)
 		sb.border_width_left = 3
 		sb.border_width_top = 1
@@ -125,47 +134,71 @@ func _ensure_nodes() -> void:
 		_sub_layer.add_child(_sub_panel)
 
 		var vb := VBoxContainer.new()
-		vb.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		vb.add_theme_constant_override("separation", 6)
+		vb.add_theme_constant_override("separation", 4)
 		_sub_panel.add_child(vb)
-		_sub_speaker = Style.label("", 15, Color(0.96, 0.68, 0.28))
+
+		_sub_speaker = Label.new()
+		_sub_speaker.add_theme_font_size_override("font_size", 13)
+		_sub_speaker.add_theme_color_override("font_color", Color(0.96, 0.72, 0.34))
 		vb.add_child(_sub_speaker)
-		_sub_text = Style.label("", 22, Color(0.95, 0.97, 1.0))
+
+		_sub_text = Label.new()
+		_sub_text.add_theme_font_size_override("font_size", 19)
 		_sub_text.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		_sub_text.add_theme_color_override("font_color", Color(0.94, 0.96, 0.99))
 		vb.add_child(_sub_text)
 
 
 func _build_cg_props() -> void:
-	# 1. 反推减速喷口向前喷射尾焰（紧贴背包双喷口、细长聚焦青白火焰）
-	_retro_plumes = Node3D.new()
-	_retro_plumes.visible = false
-	_fx_root.add_child(_retro_plumes)
 	var pmat := StandardMaterial3D.new()
 	pmat.albedo_color = Color(0.55, 0.92, 1.0, 0.78)
 	pmat.emission_enabled = true
 	pmat.emission = Color(0.32, 0.85, 1.0)
-	pmat.emission_energy_multiplier = 4.5
+	pmat.emission_energy_multiplier = 4.8
 	pmat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	pmat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
 	pmat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	pmat.cull_mode = BaseMaterial3D.CULL_DISABLED
-	for sx: float in [-0.36, 0.36]:
+
+	# 1a. 太空高速俯冲向后喷射尾焰（Intro 镜头 1）
+	_dive_plumes = Node3D.new()
+	_dive_plumes.visible = false
+	_fx_root.add_child(_dive_plumes)
+	for sx: float in [-0.30, 0.30]:
 		var cone := CylinderMesh.new()
 		cone.top_radius = 0.02 * U
-		cone.bottom_radius = 0.14 * U
-		cone.height = 1.65 * U
-		cone.radial_segments = 16
+		cone.bottom_radius = 0.13 * U
+		cone.height = 2.4 * U
+		cone.radial_segments = 14
 		var mi := MeshInstance3D.new()
 		mi.mesh = cone
 		mi.material_override = pmat
-		mi.position = Vector3(sx, 1.38, -1.05) * U
-		mi.rotation_degrees = Vector3(-90.0, 0.0, 0.0)
+		mi.position = Vector3(sx, 1.25, 1.45) * U
+		mi.rotation_degrees = Vector3(90.0, 0.0, 0.0)
 		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		_retro_plumes.add_child(mi)
+		_dive_plumes.add_child(mi)
 
-	# 2. 插剑滑行地面炽热熔融灼痕（高亮度橙红长条沟槽）
+	# 1b. 反推减速向前喷射尾焰（Intro 镜头 2 刹车）
+	_retro_plumes = Node3D.new()
+	_retro_plumes.visible = false
+	_fx_root.add_child(_retro_plumes)
+	for sx: float in [-0.34, 0.34]:
+		var cone2 := CylinderMesh.new()
+		cone2.top_radius = 0.02 * U
+		cone2.bottom_radius = 0.13 * U
+		cone2.height = 1.65 * U
+		cone2.radial_segments = 14
+		var mi2 := MeshInstance3D.new()
+		mi2.mesh = cone2
+		mi2.material_override = pmat
+		mi2.position = Vector3(sx, 1.28, -1.05) * U
+		mi2.rotation_degrees = Vector3(-90.0, 0.0, 0.0)
+		mi2.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		_retro_plumes.add_child(mi2)
+
+	# 2. 插剑滑行地面炽热熔融灼痕
 	var sm := BoxMesh.new()
-	sm.size = Vector3(0.22, 0.05, 6.2) * U
+	sm.size = Vector3(0.20, 0.05, 6.2) * U
 	var smat := StandardMaterial3D.new()
 	smat.albedo_color = Color(1.0, 0.55, 0.15)
 	smat.emission_enabled = true
@@ -179,84 +212,78 @@ func _build_cg_props() -> void:
 	_scorch_groove.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	_fx_root.add_child(_scorch_groove)
 
-	# 3. 旋转飞出的真实光剑容器（运行时克隆主角真实 weapon_root 放进来）
+	# 3. 脱手旋转巨剑容器（直接挂载主角真实 weapon_root）
 	_thrown_sword_rig = Node3D.new()
 	_thrown_sword_rig.visible = false
 	_fx_root.add_child(_thrown_sword_rig)
 	var tl := OmniLight3D.new()
 	tl.light_color = Color(0.38, 0.88, 1.0)
-	tl.light_energy = 18.0
-	tl.omni_range = 42.0 * U
+	tl.light_energy = 24.0
+	tl.omni_range = 32.0 * U
+	tl.shadow_enabled = false
 	_thrown_sword_rig.add_child(tl)
 
-	# 4. 锐利弯曲的巨型月牙剑气波（宽 42m，紧随旋转巨剑斩向 145m 逃生飞船）
-	var qi_mat := StandardMaterial3D.new()
-	qi_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	qi_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	qi_mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
-	qi_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
-	qi_mat.albedo_color = Color(0.36, 0.88, 1.0, 0.82)
-	var st := SurfaceTool.new()
-	st.begin(Mesh.PRIMITIVE_TRIANGLES)
-	var segs := 32
-	var r_out := 22.0 * U
-	var r_in := 17.5 * U
-	for i in segs:
-		var f0 := float(i) / float(segs)
-		var f1 := float(i + 1) / float(segs)
-		var a0 := lerpf(-0.95, 0.95, f0)
-		var a1 := lerpf(-0.95, 0.95, f1)
-		var w0 := sin(PI * f0)
-		var w1 := sin(PI * f1)
-		var ro0 := r_out
-		var ri0 := lerpf(r_out, r_in, w0)
-		var ro1 := r_out
-		var ri1 := lerpf(r_out, r_in, w1)
-		var o0 := Vector3(sin(a0) * ro0, 0.0, -cos(a0) * ro0 + r_out * 0.72)
-		var o1 := Vector3(sin(a1) * ro1, 0.0, -cos(a1) * ro1 + r_out * 0.72)
-		var i0 := Vector3(sin(a0) * ri0, 0.0, -cos(a0) * ri0 + r_out * 0.72)
-		var i1 := Vector3(sin(a1) * ri1, 0.0, -cos(a1) * ri1 + r_out * 0.72)
-		st.add_vertex(i0); st.add_vertex(o0); st.add_vertex(o1)
-		st.add_vertex(i0); st.add_vertex(o1); st.add_vertex(i1)
-	st.generate_normals()
-	_sword_qi = MeshInstance3D.new()
-	_sword_qi.mesh = st.commit()
-	_sword_qi.material_override = qi_mat
-	_sword_qi.visible = false
-	_fx_root.add_child(_sword_qi)
+	# 4. 旋转飞剑空中半透明线状/丝带尾迹（ImmediateMesh 动态生成，无剑气）
+	_sword_trail_mesh = ImmediateMesh.new()
+	var tr_mat := StandardMaterial3D.new()
+	tr_mat.albedo_color = Color(0.42, 0.90, 1.0, 0.52)
+	tr_mat.emission_enabled = true
+	tr_mat.emission = Color(0.30, 0.85, 1.0)
+	tr_mat.emission_energy_multiplier = 4.2
+	tr_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	tr_mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+	tr_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	tr_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	tr_mat.vertex_color_use_as_albedo = true
+	_sword_trail_mi = MeshInstance3D.new()
+	_sword_trail_mi.mesh = _sword_trail_mesh
+	_sword_trail_mi.material_override = tr_mat
+	_sword_trail_mi.visible = false
+	_sword_trail_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_fx_root.add_child(_sword_trail_mi)
 
-	# 5. 大船爆炸闪光点光源
+	# 5. 飞船爆炸照明脉冲灯
 	_ship_flash_light = OmniLight3D.new()
-	_ship_flash_light.light_color = Color(1.0, 0.56, 0.18)
+	_ship_flash_light.light_color = Color(1.0, 0.65, 0.25)
 	_ship_flash_light.light_energy = 0.0
-	_ship_flash_light.omni_range = 180.0 * U
+	_ship_flash_light.omni_range = 160.0 * U
+	_ship_flash_light.shadow_enabled = false
 	_fx_root.add_child(_ship_flash_light)
 
 
 func reset() -> void:
-	mode = Mode.NONE
 	running = false
+	mode = Mode.NONE
 	t = 0.0
 	_boss_boom_idx = 0
 	_ship_boom_idx = 0
 	_ship_hidden = false
 	_mothership_blown = false
+	_ship_escape_x = 0.0
 	_clear_ship_bursts()
+	_trail_pts.clear()
+	if _sword_trail_mesh != null:
+		_sword_trail_mesh.clear_surfaces()
 	_restore_player_rig()
 	if _retro_plumes != null:
 		_retro_plumes.visible = false
+	if _dive_plumes != null:
+		_dive_plumes.visible = false
 	if _scorch_groove != null:
 		_scorch_groove.visible = false
 	if _thrown_sword_rig != null:
 		_thrown_sword_rig.visible = false
-	if _sword_qi != null:
-		_sword_qi.visible = false
+	if _sword_trail_mi != null:
+		_sword_trail_mi.visible = false
 	if _ship_flash_light != null:
 		_ship_flash_light.light_energy = 0.0
 	if _sub_panel != null:
 		_sub_panel.visible = false
 	if _fade_rect != null:
 		_fade_rect.color = Color(1.0, 0.95, 0.88, 0.0)
+	var plumes := _get_ship_plumes_node()
+	if plumes != null:
+		plumes.visible = false
 	if is_instance_valid(_play_cam):
 		_play_cam.make_current()
 	if is_instance_valid(_hud):
@@ -277,7 +304,7 @@ func start_intro(level: Node, player: Node, boss: Node, play_cam: Camera3D, hud:
 	_spark_cd = 0.0
 	if is_instance_valid(_hud):
 		_hud.visible = false
-	_prepare_third_person_rig(Vector3(0.0, 26.0, 115.0) * U)
+	_prepare_third_person_rig(Vector3(0.0, 18.0, 108.0) * U)
 	_shot_cam.make_current()
 	_step_intro(0.001)
 
@@ -297,9 +324,13 @@ func start_finale(level: Node, player: Node, boss: Node, play_cam: Camera3D, hud
 	_ship_boom_idx = 0
 	_ship_hidden = false
 	_mothership_blown = false
-	_clear_ship_bursts()
 	_weapon_thrown = false
+	_ship_escape_x = 0.0
 	_alarm_cd = 0.0
+	_trail_pts.clear()
+	if _sword_trail_mesh != null:
+		_sword_trail_mesh.clear_surfaces()
+	_clear_ship_bursts()
 	if _level != null and _level.get("shadow") != null and is_instance_valid(_level.shadow):
 		_level.shadow.set_enabled(false)
 	var bcore = _boss.get("boss") if _boss != null else null
@@ -314,12 +345,11 @@ func start_finale(level: Node, player: Node, boss: Node, play_cam: Camera3D, hud
 			bcore._muzzle.visible = false
 	if is_instance_valid(_hud):
 		_hud.visible = false
-	_prepare_third_person_rig(Vector3(0.0, 0.0, 12.0) * U)
+	_prepare_third_person_rig(Vector3(0.0, 0.0, 11.5) * U)
 	_shot_cam.make_current()
 	_step_finale(0.001)
 
 
-## 确保第三人称 CG 中主角全身可见、无重复头发且头发紧贴头部。
 func _prepare_third_person_rig(start_pos: Vector3) -> void:
 	if _player == null or _player.rig == null:
 		return
@@ -331,15 +361,39 @@ func _prepare_third_person_rig(start_pos: Vector3) -> void:
 	prig.heading = 0.0
 	prig.rotation.y = 0.0
 	prig.move_command = Vector3.ZERO
+	if prig.get("body") != null:
+		_saved_body_y = float(prig.body.position.y)
+		prig.body.rotation = Vector3.ZERO
+	if prig.get("torso") != null:
+		prig.torso.rotation = Vector3.ZERO
 	if prig.weapon_root != null:
-		_saved_weapon_scale = prig.weapon_root.scale
 		if _saved_weapon_parent == null:
 			_saved_weapon_parent = prig.weapon_root.get_parent()
 		prig.weapon_root.visible = true
-	if prig.get("lower_body") != null:
-		_saved_lower_y = prig.lower_body.position.y
-	# 清理烘焙可能残留的多余 Hair 节点，确保仅保留一个且立刻重置到头部位置
+	_cache_blade_meshes(prig)
 	_dedupe_and_snap_hair(prig)
+
+
+## 精确识别 weapon_spin 下属于剑刃的网格（y >= 0.238），保持剑柄/护手 1.0x 严格不变
+func _cache_blade_meshes(prig: Node) -> void:
+	_blade_entries.clear()
+	if prig == null or prig.get("weapon_spin") == null:
+		return
+	var spin: Node3D = prig.weapon_spin
+	for c in spin.get_children():
+		if c is MeshInstance3D:
+			var mi := c as MeshInstance3D
+			if mi.position.y >= 0.238 or mi.name == "BladeGlow1" or mi.name == "BladeAura":
+				_blade_entries.append({"node": mi, "base_scale": mi.scale})
+
+
+func _set_blade_only_scale(thick_mul: float, len_mul: float) -> void:
+	for entry in _blade_entries:
+		var mi: MeshInstance3D = entry["node"]
+		if not is_instance_valid(mi):
+			continue
+		var bs: Vector3 = entry["base_scale"]
+		mi.scale = Vector3(bs.x * thick_mul, bs.y * len_mul, bs.z * thick_mul)
 
 
 func _dedupe_and_snap_hair(prig: Node) -> void:
@@ -364,15 +418,18 @@ func _restore_player_rig() -> void:
 	if _player == null or _player.rig == null:
 		return
 	var prig = _player.rig
+	_set_blade_only_scale(1.0, 1.0)
 	if prig.weapon_root != null:
 		if _weapon_thrown and _saved_weapon_parent != null and is_instance_valid(_saved_weapon_parent):
 			if prig.weapon_root.get_parent() != _saved_weapon_parent:
 				prig.weapon_root.reparent(_saved_weapon_parent, false)
 		_weapon_thrown = false
 		prig.weapon_root.visible = true
-		prig.weapon_root.scale = _saved_weapon_scale
-	if prig.get("lower_body") != null:
-		prig.lower_body.position.y = _saved_lower_y
+	if prig.get("body") != null and _saved_body_y > 0.01:
+		prig.body.position.y = _saved_body_y
+		prig.body.rotation = Vector3.ZERO
+	if prig.get("torso") != null:
+		prig.torso.rotation = Vector3.ZERO
 	for entry in _saved_head_mats:
 		var obj = entry["obj"]
 		if not is_instance_valid(obj):
@@ -381,6 +438,8 @@ func _restore_player_rig() -> void:
 			(obj as Light3D).light_energy = float(entry["base"])
 		elif obj is StandardMaterial3D:
 			(obj as StandardMaterial3D).emission_energy_multiplier = float(entry["base"])
+		elif obj is ShaderMaterial:
+			(obj as ShaderMaterial).set_shader_parameter("glow", float(entry["base"]))
 	_saved_head_mats.clear()
 
 
@@ -396,82 +455,100 @@ func step(dt: float) -> bool:
 
 
 # ================================================================== INTRO CG (5.4s)
-## 镜头 1 (0.0..1.5s): 外太空高速俯冲切入船坞（115m -> 22.5m，真实高初速）
-## 镜头 2 (1.5..3.8s): 剑尖猛插钢甲板 + 四足下蹲冲击刹停姿态 + 背包反推喷口向前猛喷 + 灼痕火星
-## 镜头 3 (3.8..5.4s): 拔剑起身过肩广角揭示 162m 巨型船坞、1.5x Boss、若隐若现能量屏障与 145m 逃生飞船
 func _step_intro(dt: float) -> void:
 	var prig = _player.rig if _player != null else null
 	if prig == null:
 		_finish_intro()
 		return
-
 	prig.set_first_person_view(false)
 	if prig.has_method("set_body_hidden"):
 		prig.set_body_hidden(false)
 
-	if t < 1.5:
-		var u := clampf(t / 1.5, 0.0, 1.0)
-		# 高初速俯冲（115m -> 22.5m，紧贴跟拍清楚展现机甲全身高速飞入船坞）
+	if t < 1.55:
+		# 镜头 1: 外太空飞入 +115m 延伸船坞发射通道（统一 body 俯冲前倾姿态，无身体分离）
+		var u := clampf(t / 1.55, 0.0, 1.0)
 		var e := 1.0 - pow(1.0 - u, 1.85)
-		var p_from := Vector3(0.0, 22.0, 115.0) * U
+		var p_from := Vector3(0.0, 18.0, 108.0) * U
 		var p_land := Vector3(0.0, 0.0, 22.5) * U
 		prig.global_position = p_from.lerp(p_land, e)
 		prig.heading = 0.0
 		prig.rotation.y = 0.0
 		prig.move_command = Vector3(0.0, 0.0, -1.0)
 		prig.dash_time = 0.35
+		if prig.get("body") != null:
+			prig.body.position.y = _saved_body_y
+			# 俯冲流线前倾姿态（随接近地面逐渐抬头拉平）
+			prig.body.rotation = Vector3(lerpf(-0.54, -0.18, u), 0.0, 0.0)
+		if prig.get("torso") != null:
+			prig.torso.rotation = Vector3(lerpf(-0.18, 0.0, u), 0.0, 0.0)
+		if prig.weapon_root != null:
+			prig.weapon_root.visible = true
+			prig.weapon_root.position = Vector3(0.32, 0.24, -0.22)
+			prig.weapon_root.rotation = Vector3(-1.85, 0.25, -0.42)
+			if prig.has_method("_update_arms"):
+				prig._update_arms({})
+		if prig.has_method("_update_legs"):
+			prig._update_legs(dt, 0.85)
 		prig._update_thrusters(dt)
 		if prig.get("hair") != null:
 			prig.hair.update(dt, prig)
+
+		_dive_plumes.visible = true
+		_dive_plumes.global_position = prig.global_position
+		_dive_plumes.rotation = Vector3(lerpf(-0.54, -0.18, u), 0.0, 0.0)
 		_retro_plumes.visible = false
 		_scorch_groove.visible = false
-		_shot_cam.fov = 62.0
-		var cam_p: Vector3 = prig.global_position + Vector3(lerpf(-4.2, -3.2, u), lerpf(1.6, 1.2, u), lerpf(-4.8, -3.6, u)) * U
-		_shot_cam.look_at_from_position(cam_p, prig.global_position + Vector3(0.0, 1.05, 0.0) * U, Vector3.UP)
 
-	elif t < 3.8:
-		var u2 := clampf((t - 1.5) / 2.3, 0.0, 1.0)
-		# 急减速曲线：前段高速冲滑，后段骤停（22.5m -> 16.5m）
+		_shot_cam.fov = 62.0
+		var cam_p: Vector3 = prig.global_position + Vector3(lerpf(-4.2, -3.4, u), lerpf(1.4, 1.15, u), lerpf(-4.4, -3.8, u)) * U
+		_shot_cam.look_at_from_position(cam_p, prig.global_position + Vector3(0.0, 1.0, 0.0) * U, Vector3.UP)
+
+	elif t < 3.85:
+		# 镜头 2: 高速→急停滑行刹车（统一 body 下蹲后仰 + 四足 IK 抓地 + 双手握真剑斜插甲板 + 前喷反推）
+		var u2 := clampf((t - 1.55) / 2.30, 0.0, 1.0)
 		var e2 := 1.0 - pow(1.0 - u2, 3.6)
 		var p_start := Vector3(0.0, 0.0, 22.5) * U
 		var p_stop := Vector3(0.0, 0.0, 16.5) * U
 		prig.global_position = p_start.lerp(p_stop, e2)
 		prig.heading = 0.0
 		prig.rotation.y = 0.0
-
-		# 触发 Vesper 真实向后冲刺反推（喷口向前 -Z 猛喷减速）
 		prig.move_command = Vector3(0.0, 0.0, 1.0)
 		prig.dash_time = 0.28 * (1.0 - u2)
+
+		var brace := sin(PI * clampf(u2 * 1.08, 0.0, 1.0))
+		if prig.get("body") != null:
+			# 移动统一根 body.position.y（躯干与下盘整体下沉，绝不分离！）
+			prig.body.position.y = _saved_body_y - brace * 0.24
+			prig.body.rotation = Vector3(0.18 * brace, 0.0, 0.0)
+		if prig.get("torso") != null:
+			prig.torso.rotation = Vector3(0.16 * brace, -0.22 * brace, 0.0)
+		if prig.weapon_root != null:
+			prig.weapon_root.visible = true
+			# 双手将剑柄压低前伸、剑尖斜插入钢甲板制动
+			prig.weapon_root.position = Vector3(0.22, 0.16, -0.44)
+			prig.weapon_root.rotation = Vector3(-2.38, 0.18, 0.12)
+			if prig.has_method("_update_arms"):
+				prig._update_arms({})
+		if prig.has_method("_update_legs"):
+			prig._update_legs(dt, 0.0)
 		prig._update_thrusters(dt)
 		if prig.get("hair") != null:
 			prig.hair.update(dt, prig)
 
-		# 压低底盘做冲击缓冲下蹲 + 真实巨剑斜插入甲板 + 双手实握剑柄
-		if prig.get("lower_body") != null:
-			var crouch := sin(PI * clampf(u2 * 1.05, 0.0, 1.0)) * 0.28
-			prig.lower_body.position.y = _saved_lower_y - crouch
-		if prig.weapon_root != null:
-			prig.weapon_root.visible = true
-			prig.weapon_root.position = Vector3(0.24, 0.34, -0.44)
-			prig.weapon_root.rotation = Vector3(-2.55, 0.0, 0.14)
-			if prig.has_method("_update_arms"):
-				prig._update_arms({})
-
-		# 向前喷射的强力反推尾焰
-		_retro_plumes.visible = u2 < 0.86
+		_dive_plumes.visible = false
+		_retro_plumes.visible = u2 < 0.85
 		_retro_plumes.global_position = prig.global_position
-		_retro_plumes.scale = Vector3.ONE * lerpf(1.35, 0.25, u2)
+		_retro_plumes.scale = Vector3.ONE * lerpf(1.25, 0.22, u2)
 
-		# 剑尖在甲板上犁出的炽热灼痕 + 密集火星
 		_scorch_groove.visible = true
-		var slide_len: float = maxf(0.15, (22.5 - float(prig.global_position.z) / U))
+		var slide_len: float = maxf(0.20, (22.5 - float(prig.global_position.z) / U))
 		_scorch_groove.scale = Vector3(1.0, 1.0, slide_len / 6.2)
-		_scorch_groove.global_position = Vector3(0.32, 0.04, 22.5 - slide_len * 0.5) * U
+		_scorch_groove.global_position = Vector3(0.26, 0.04, 22.5 - slide_len * 0.5) * U
 
 		_spark_cd -= dt
 		if _spark_cd <= 0.0 and u2 < 0.85:
 			_spark_cd = 0.045
-			var sp_pos: Vector3 = prig.global_position + Vector3(0.32, 0.10, -0.75) * U
+			var sp_pos: Vector3 = prig.global_position + Vector3(0.26, 0.10, -0.70) * U
 			if Fx != null:
 				Fx.spark(sp_pos, Vector3(0.25, 0.85, 0.5).normalized(), 1.8)
 			if u2 < 0.08:
@@ -480,15 +557,27 @@ func _step_intro(dt: float) -> void:
 					Fx.shake(0.75)
 
 		_shot_cam.fov = 50.0
-		var cam_side: Vector3 = prig.global_position + Vector3(3.4, 1.15, -2.6) * U
-		_shot_cam.look_at_from_position(cam_side, prig.global_position + Vector3(0.0, 0.95, -0.3) * U, Vector3.UP)
+		var cam_side: Vector3 = prig.global_position + Vector3(3.2, 1.15, -2.5) * U
+		_shot_cam.look_at_from_position(cam_side, prig.global_position + Vector3(0.0, 0.90, -0.25) * U, Vector3.UP)
 
 	else:
-		var u3 := clampf((t - 3.8) / 1.6, 0.0, 1.0)
+		# 镜头 3: 拔剑起身，过肩广角揭示 162m 船坞、Boss、若隐若现屏障与 145m 逃生飞船
+		var u3 := clampf((t - 3.85) / (INTRO_DUR - 3.85), 0.0, 1.0)
+		_dive_plumes.visible = false
 		_retro_plumes.visible = false
 		prig.global_position = Vector3(0.0, 0.0, 16.5) * U
-		if prig.get("lower_body") != null:
-			prig.lower_body.position.y = lerpf(prig.lower_body.position.y, _saved_lower_y, clampf(dt * 8.0, 0.0, 1.0))
+		if prig.get("body") != null:
+			prig.body.position.y = lerpf(float(prig.body.position.y), _saved_body_y, clampf(dt * 8.0, 0.0, 1.0))
+			prig.body.rotation = prig.body.rotation.lerp(Vector3.ZERO, clampf(dt * 8.0, 0.0, 1.0))
+		if prig.get("torso") != null:
+			prig.torso.rotation = prig.torso.rotation.lerp(Vector3.ZERO, clampf(dt * 8.0, 0.0, 1.0))
+		if prig.weapon_root != null:
+			prig.weapon_root.position = Vector3(0.28, 0.36, -0.37)
+			prig.weapon_root.rotation = Vector3(-1.22, 0.0, 0.08)
+			if prig.has_method("_update_arms"):
+				prig._update_arms({})
+		if prig.has_method("_update_legs"):
+			prig._update_legs(dt, 0.0)
 		if prig.get("hair") != null:
 			prig.hair.update(dt, prig)
 		_shot_cam.fov = lerpf(56.0, 74.0, u3)
@@ -504,6 +593,7 @@ func _step_intro(dt: float) -> void:
 func _finish_intro() -> void:
 	running = false
 	mode = Mode.NONE
+	_dive_plumes.visible = false
 	_retro_plumes.visible = false
 	_scorch_groove.visible = false
 	_restore_player_rig()
@@ -518,26 +608,42 @@ func _finish_intro() -> void:
 		_level.call("on_intro_cg_finished")
 
 
-# ================================================================== FINALE CG (32.5s，从容紧张的慢节奏)
-## 镜头 1 (0.0..3.8s): Boss 实体连环引爆解体（无巨型白球）+ 能量屏障瓦解
-## 镜头 2 (3.8..8.2s): 主角后撤蓄力特写 —— 真实头部灯光变暗，真实 weapon_root 剑刃变长变粗
-## 镜头 3 (8.2..12.8s): 隐藏手中剑，扔出真实旋转巨剑 + 42m 弯曲月牙剑气划破百米深渊
-## 镜头 4 (12.8..20.8s): 145m 逃生飞船从撞击点逐段缓慢扩散爆炸、船体倾斜解体
-## 镜头 5 (20.8..32.5s): 警报骤停 + Nova0 终章对话 + 整艘自由号白光引爆
+# ================================================================== FINALE CG (42.0s 慢动作电影级演出)
 func _step_finale(dt: float) -> void:
 	var prig = _player.rig if _player != null else null
-	var ship_pos := Vector3(0.0, 18.0, -128.0) * U
+	var base_ship_pos := Vector3(0.0, 19.0, -126.0) * U
 	_update_finale_dialogue(dt)
 	_step_ship_bursts(dt)
 	if _ship_flash_light != null:
-		_ship_flash_light.light_energy = maxf(0.0, _ship_flash_light.light_energy - dt * 28.0)
+		_ship_flash_light.light_energy = maxf(0.0, _ship_flash_light.light_energy - dt * 24.0)
 
-	if t < 3.8:
-		# 镜头 1: Boss 实体连环引爆解体 + 能量屏障溶解
-		var u := clampf(t / 3.8, 0.0, 1.0)
+	# Boss 死后飞船点燃 4 联主推进器并开始缓慢加速向 -X 方向强行起飞逃跑（直至发动机被斩中）
+	var ship_n := _get_ship_node()
+	var plumes_n := _get_ship_plumes_node()
+	if t >= 2.4 and not _ship_hidden:
+		if plumes_n != null:
+			plumes_n.visible = (t < 23.0)
+			if plumes_n.visible:
+				var fl := 0.92 + 0.14 * sin(t * 42.0)
+				plumes_n.scale = Vector3(fl, 1.0, 1.0)
+		var cl := _get_clamps_node()
+		if cl != null and t >= 3.2:
+			cl.visible = false
+		if t < 21.6:
+			_ship_escape_x -= dt * 1.15 * U # 缓缓启动加速逃离泊位
+		if ship_n != null and is_instance_valid(ship_n):
+			ship_n.position = base_ship_pos + Vector3(_ship_escape_x, 0.0, 0.0)
+
+	var cur_ship_pos := base_ship_pos + Vector3(_ship_escape_x, 0.0, 0.0)
+	# 飞船推进器前方的发动机舱世界坐标（飞剑弧线精确斩击点）
+	var engine_hit_pos := cur_ship_pos + Vector3(38.0, 2.0, 14.0) * U
+
+	if t < 4.5:
+		# 镜头 1 (0.0..4.5s): Boss 实体 5 段连环解体 + 屏障溶解 + 145m 逃生飞船推进器猛烈点火逃跑
+		var u := clampf(t / 4.5, 0.0, 1.0)
 		var bcore = _boss.get("boss") if _boss != null else null
 		if bcore != null:
-			var boss_burst_times := [0.2, 0.85, 1.45, 2.05, 2.65]
+			var boss_burst_times := [0.2, 0.85, 1.45, 2.05, 2.60]
 			var boss_offs := [Vector3(1.6, 0.8, 1.2), Vector3(-1.8, -0.5, 0.9), Vector3(0.4, 1.5, -1.4), Vector3(-0.9, 0.2, 1.6), Vector3.ZERO]
 			while _boss_boom_idx < boss_burst_times.size() and t >= float(boss_burst_times[_boss_boom_idx]):
 				bcore.spawn_burst(bcore.body_center + boss_offs[_boss_boom_idx], 2.4 + float(_boss_boom_idx) * 0.35, 2.4)
@@ -547,123 +653,166 @@ func _step_finale(dt: float) -> void:
 				bcore.visible = false
 		var bar_mat := _get_barrier_mat()
 		if bar_mat != null:
-			bar_mat.set_shader_parameter("dissolve", smoothstep(0.30, 0.98, u))
-		if u > 0.96:
+			bar_mat.set_shader_parameter("dissolve", smoothstep(0.25, 0.92, u))
+		if u > 0.94:
 			var bar_n := _get_barrier_node()
 			if bar_n != null:
 				bar_n.visible = false
 		_shot_cam.fov = 60.0
-		var cam_p := Vector3(14.5, 6.2, 20.0) * U
-		_shot_cam.look_at_from_position(cam_p, Vector3(0.0, 10.0, -8.0) * U, Vector3.UP)
+		var cam_p := Vector3(16.0, 7.0, 22.0) * U
+		var look_p := Vector3(0.0, 10.0, -8.0).lerp(Vector3(18.0, 18.0, -110.0), smoothstep(0.45, 1.0, u)) * U
+		_shot_cam.look_at_from_position(cam_p, look_p, Vector3.UP)
 
-	elif t < 8.2:
-		# 镜头 2: 主角后撤蓄力特写 —— 真实头灯变暗，真实手中剑变长变粗
-		var u2 := clampf((t - 3.8) / 4.4, 0.0, 1.0)
+	elif t < 11.5:
+		# 镜头 2 (4.5..11.5s, 7s 慢动作蓄力):
+		#   4.5..7.8s 脸部/头部特写 —— 清晰展现头灯与面罩能量缓缓暗淡下去；
+		#   7.8..11.5s 缓拉全景 —— 仅剑刃大幅变长变粗（5.2x长 / 3.6x粗，剑柄 1.0x 不变）！
+		var u2 := clampf((t - 4.5) / 7.0, 0.0, 1.0)
 		if prig != null:
 			prig.set_first_person_view(false)
 			if prig.has_method("set_body_hidden"):
 				prig.set_body_hidden(false)
-			var z_m := lerpf(11.5, 16.8, smoothstep(0.0, 0.38, u2))
+			var z_m := lerpf(11.5, 16.5, smoothstep(0.0, 0.22, u2))
 			prig.global_position = Vector3(0.0, 0.0, z_m) * U
 			prig.heading = 0.0
 			prig.rotation.y = 0.0
+			if prig.get("body") != null:
+				prig.body.position.y = _saved_body_y
+				prig.body.rotation = Vector3.ZERO
+			if prig.get("torso") != null:
+				prig.torso.rotation = Vector3(-0.08 * u2, 0.0, 0.0)
+			if prig.has_method("_update_legs"):
+				prig._update_legs(dt, 0.0)
 			if prig.get("hair") != null:
 				prig.hair.update(dt, prig)
-			_dim_head_lights(smoothstep(0.15, 0.85, u2))
+			# 头部能量缓慢暗淡（前 3.3s 脸部特写中全程清晰可见）
+			_dim_head_lights(smoothstep(0.06, 0.52, u2))
 			if prig.weapon_root != null:
 				prig.weapon_root.visible = true
-				var grow := smoothstep(0.12, 0.95, u2)
-				prig.weapon_root.scale = Vector3(
-					_saved_weapon_scale.x * lerpf(1.0, 2.4, grow),
-					_saved_weapon_scale.y * lerpf(1.0, 2.75, grow),
-					_saved_weapon_scale.z * lerpf(1.0, 2.4, grow))
-				prig.weapon_root.position = Vector3(0.32, 0.56, -0.44)
-				prig.weapon_root.rotation = Vector3(-0.32, 0.14, -0.16)
+				# 仅放大剑刃（5.2倍长、3.6倍粗），剑柄与护手严格保持 1.0x！
+				var grow := smoothstep(0.28, 0.96, u2)
+				_set_blade_only_scale(lerpf(1.0, 3.6, grow), lerpf(1.0, 5.2, grow))
+				var raise_w := smoothstep(7.4, 8.6, t)
+				prig.weapon_root.position = Vector3(lerpf(0.46, 0.26, raise_w), lerpf(0.24, 0.48, raise_w), -0.42)
+				prig.weapon_root.rotation = Vector3(lerpf(-0.55, -0.22, raise_w), 0.12, lerpf(-0.26, -0.10, raise_w))
 				if prig.has_method("_update_arms"):
 					prig._update_arms({})
-		_shot_cam.fov = lerpf(46.0, 38.0, u2)
-		var p_at: Vector3 = prig.global_position if prig != null else Vector3(0, 0, 16.8 * U)
-		var cam_c: Vector3 = p_at + Vector3(2.4, 1.55, -2.9) * U
-		_shot_cam.look_at_from_position(cam_c, p_at + Vector3(0.22, 1.15, -0.25) * U, Vector3.UP)
+		var p_at: Vector3 = prig.global_position if prig != null else Vector3(0.0, 0.0, 16.5 * U)
+		if t < 7.8:
+			# 紧贴脸部/头部的慢动作能量暗淡特写（剑身移至侧下方，完全不遮挡面部与头灯）
+			var uf := clampf((t - 4.5) / 3.3, 0.0, 1.0)
+			_shot_cam.fov = lerpf(30.0, 26.0, uf)
+			var cam_face: Vector3 = p_at + Vector3(lerpf(-0.55, -0.35, uf), 1.98, -1.28) * U
+			_shot_cam.look_at_from_position(cam_face, p_at + Vector3(0.0, 1.88, -0.06) * U, Vector3.UP)
+		else:
+			# 缓缓拉远仰拍：清晰展示不变的剑柄与暴涨至 5.2x 的巨型光剑剑刃！
+			var ub := clampf((t - 7.8) / 3.7, 0.0, 1.0)
+			_shot_cam.fov = lerpf(42.0, 58.0, ub)
+			var cam_b: Vector3 = p_at + Vector3(lerpf(2.2, 4.8, ub), lerpf(1.6, 2.2, ub), lerpf(-2.6, -5.8, ub)) * U
+			_shot_cam.look_at_from_position(cam_b, p_at + Vector3(0.2, 2.4 * lerpf(0.7, 1.25, ub), -0.3) * U, Vector3.UP)
 
-	elif t < 12.8:
-		# 镜头 3: 直接将主角真实巨剑脱手挂载到飞行节点旋转飞向 145m 逃生飞船（手部真正空手，零重复实例）
-		var u3 := clampf((t - 8.2) / 4.6, 0.0, 1.0)
+	elif t < 14.5:
+		# 镜头 3 (11.5..14.5s, 3s 慢动作投掷剑动画):
+		#   11.5..13.1s 转身后拉蓄势举剑 -> 13.1..13.9s 过顶全力前甩挥臂 -> 13.55s 脱手前翻飞出！
+		var u_th := clampf((t - 11.5) / 3.0, 0.0, 1.0)
+		var wind := smoothstep(0.0, 0.52, u_th)
+		var whip := smoothstep(0.52, 0.80, u_th)
 		if prig != null:
 			prig.set_first_person_view(false)
+			if prig.has_method("set_body_hidden"):
+				prig.set_body_hidden(false)
+			if prig.get("body") != null:
+				prig.body.position.y = _saved_body_y - 0.14 * whip
+				prig.body.rotation = Vector3(lerpf(0.14 * wind, -0.26, whip), 0.0, 0.0)
+			if prig.get("torso") != null:
+				# 蓄势右转后仰 -> 爆发性左转前压甩臂投掷
+				prig.torso.rotation = Vector3(
+					lerpf(-0.32 * wind, 0.42, whip),
+					lerpf(-0.85 * wind, 0.65, whip),
+					lerpf(-0.18 * wind, 0.16, whip))
 			if prig.weapon_root != null and not _weapon_thrown:
-				_weapon_thrown = true
-				prig.weapon_root.reparent(_thrown_sword_rig, false)
-				prig.weapon_root.position = Vector3.ZERO
-				prig.weapon_root.rotation = Vector3.ZERO
-				prig.weapon_root.visible = true
-				Snd.play_at("swing_heavy", prig.global_position, {"gain": 1.6, "prio": 4})
-				Snd.play_at("qi", prig.global_position, {"gain": 1.5, "prio": 4})
-		var start_p := Vector3(0.0, 2.4, 15.0) * U
-		var target_p := ship_pos + Vector3(20.0, 4.0, 24.0) * U
-		var cur_p := start_p.lerp(target_p, pow(u3, 1.15))
-		_thrown_sword_rig.visible = true
-		_thrown_sword_rig.global_position = cur_p
-		_thrown_sword_rig.scale = Vector3.ONE * lerpf(1.25, 2.6, u3)
-		# 真实沿投掷轴高速翻滚旋转（20 rad/s）
-		_thrown_sword_rig.rotation = Vector3(t * 20.0, 0.0, 0.24)
-		_sword_qi.visible = true
-		_sword_qi.global_position = cur_p + Vector3(0.0, 0.0, -2.2) * U
-		var qi_s := lerpf(0.35, 1.75, u3)
-		_sword_qi.scale = Vector3(qi_s, qi_s * 0.72, qi_s)
+				# 剑随蓄势举高后拉 -> 过顶猛甩至正前方脱手点
+				var w_pos := Vector3(0.26, 0.48, -0.44).lerp(Vector3(0.42, 0.82, 0.18), wind).lerp(Vector3(0.10, 0.72, -0.68), whip)
+				var w_rot := Vector3(-0.22, 0.10, -0.10).lerp(Vector3(0.68, -0.20, -0.30), wind).lerp(Vector3(-1.45, 0.15, 0.08), whip)
+				prig.weapon_root.position = w_pos
+				prig.weapon_root.rotation = w_rot
+				if prig.has_method("_update_arms"):
+					prig._update_arms({})
+				# t >= 13.55s：挥臂至最高前甩瞬间，真实剑脱手进入高抛弧线！
+				if t >= 13.55:
+					_weapon_thrown = true
+					prig.weapon_root.reparent(_thrown_sword_rig, false)
+					prig.weapon_root.position = Vector3.ZERO
+					prig.weapon_root.rotation = Vector3.ZERO
+					prig.weapon_root.visible = true
+					_thrown_sword_rig.visible = true
+					_thrown_sword_rig.scale = Vector3.ONE * 1.45
+					Snd.play_at("swing_heavy", prig.global_position, {"gain": 1.65, "prio": 4})
+					Snd.play_at("qi", prig.global_position, {"gain": 1.45, "prio": 4})
+			if prig.has_method("_update_legs"):
+				prig._update_legs(dt, 0.0)
+			if prig.get("hair") != null:
+				prig.hair.update(dt, prig)
 
-		_shot_cam.fov = 58.0
-		if u3 < 0.30:
-			# 投出瞬间过肩特写（清楚看到主角空手脱剑 + 巨剑旋转飞出）
-			_shot_cam.look_at_from_position(Vector3(-3.8, 2.6, 19.8) * U, cur_p, Vector3.UP)
-		else:
-			# 贴近侧方高速跟拍旋转巨剑与月牙剑气划破百米深渊
-			_shot_cam.look_at_from_position(cur_p + Vector3(11.0, 4.5, 11.5) * U, cur_p + Vector3(0.0, 0.0, -4.0) * U, Vector3.UP)
+		if _weapon_thrown:
+			# 脱手后 13.55..14.5s 慢动作起飞初段（与镜头 4 弧线无缝衔接）
+			var uf0 := clampf((t - 13.55) / (21.5 - 13.55), 0.0, 1.0)
+			_update_thrown_sword_arc(uf0, Vector3(0.0, 2.8, 15.2) * U, engine_hit_pos)
 
-	elif t < 20.8:
-		# 镜头 4: 145m 逃生飞船缓慢扩散式连环爆炸解体（历时 8 秒）
+		var p_at_t: Vector3 = prig.global_position if prig != null else Vector3(0.0, 0.0, 16.5 * U)
+		_shot_cam.fov = 54.0
+		var cam_th: Vector3 = p_at_t + Vector3(lerpf(4.6, -4.4, whip), lerpf(2.2, 2.8, whip), lerpf(-2.8, 4.6, whip)) * U
+		var look_th: Vector3 = _thrown_sword_rig.global_position if _weapon_thrown else (p_at_t + Vector3(0.2, 1.7, -0.3) * U)
+		_shot_cam.look_at_from_position(cam_th, look_th, Vector3.UP)
+
+	elif t < 21.5:
+		# 镜头 4 (14.5..21.5s, 7s 慢动作弧线旋转飞行 + 半透明线状尾迹 -> 精准斩中推进器前方发动机舱！)
+		var uf := clampf((t - 13.55) / (21.5 - 13.55), 0.0, 1.0)
+		var cur_p := _update_thrown_sword_arc(uf, Vector3(0.0, 2.8, 15.2) * U, engine_hit_pos)
+		_shot_cam.fov = 56.0
+		# 慢动作侧上方跟拍：清晰展现高抛弧线、前翻旋转方向与拖曳的半透明线状尾迹，以及前方喷火逃跑的 145m 飞船
+		var cam_side_off := Vector3(lerpf(14.0, 26.0, uf), lerpf(6.5, 10.0, uf), lerpf(12.0, 24.0, uf)) * U
+		_shot_cam.look_at_from_position(cur_p + cam_side_off, cur_p.lerp(engine_hit_pos, 0.35), Vector3.UP)
+
+	elif t < 30.5:
+		# 镜头 5 (21.5..30.5s, 9s 缓慢扩散体积火焰爆炸): 从发动机舱向整艘 145m 飞船逐段引爆解体
 		_thrown_sword_rig.visible = false
-		_sword_qi.visible = false
-		var ship_n := _get_ship_node()
+		_sword_trail_mi.visible = false
 		while _ship_boom_idx < SHIP_BOOM_STAGES.size() and t >= float(SHIP_BOOM_STAGES[_ship_boom_idx]["t"]):
 			var stg: Dictionary = SHIP_BOOM_STAGES[_ship_boom_idx]
-			var bpos := ship_pos + (stg["off"] as Vector3) * U
+			var bpos := cur_ship_pos + (stg["off"] as Vector3) * U
 			var brad: float = float(stg["r"])
 			_spawn_ship_burst(bpos, brad)
 			Snd.play_at(String(stg["snd"]), bpos, {"gain": 1.8, "prio": 4})
 			if _ship_flash_light != null:
 				_ship_flash_light.global_position = bpos
-				_ship_flash_light.light_energy = 48.0
+				_ship_flash_light.light_energy = 52.0
 			if Fx != null:
-				Fx.shake(1.1 + float(_ship_boom_idx) * 0.15)
+				Fx.shake(1.1 + float(_ship_boom_idx) * 0.14)
 			_ship_boom_idx += 1
 
-		# 船体在中弹后缓慢倾斜解体，主核引爆后彻底湮灭
 		if ship_n != null and is_instance_valid(ship_n):
-			if t >= 18.6 and not _ship_hidden:
+			if t >= 28.6 and not _ship_hidden:
 				_ship_hidden = true
 				ship_n.visible = false
-				var cl := _get_clamps_node()
-				if cl != null:
-					cl.visible = false
 			elif not _ship_hidden:
-				var tilt := smoothstep(13.2, 18.5, t)
-				ship_n.rotation = Vector3(0.04 + tilt * 0.22, 0.08, -tilt * 0.26)
-				ship_n.position = ship_pos + Vector3(0.0, -tilt * 10.0 * U, 0.0)
+				var tilt := smoothstep(22.2, 28.5, t)
+				ship_n.rotation = Vector3(0.02 + tilt * 0.24, 0.05, -tilt * 0.28)
+				ship_n.position = cur_ship_pos + Vector3(0.0, -tilt * 11.0 * U, 0.0)
 
 		_shot_cam.fov = 58.0
-		var shake := Vector3(sin(t * 37.0), cos(t * 43.0), 0.0) * (maxf(0.0, 1.0 - (t - 12.8) * 0.12) * 0.55 * U)
-		_shot_cam.look_at_from_position(Vector3(28.0, 22.0, -18.0) * U + shake, ship_pos, Vector3.UP)
+		var shake := Vector3(sin(t * 37.0), cos(t * 43.0), 0.0) * (maxf(0.0, 1.0 - (t - 21.5) * 0.11) * 0.55 * U)
+		_shot_cam.look_at_from_position(Vector3(34.0, 24.0, -18.0) * U + shake, cur_ship_pos + Vector3(12.0, 4.0, 0.0) * U, Vector3.UP)
 
 	else:
-		# 镜头 5: 静谧的 Nova0 终章对话 + 整艘自由号白光引爆
-		var u5 := clampf((t - 20.8) / (FINALE_DUR - 20.8), 0.0, 1.0)
+		# 镜头 6 (30.5..42.0s): 警报骤停 + Nova0 终章对话 + 母舰白光引爆
+		var u6 := clampf((t - 30.5) / (FINALE_DUR - 30.5), 0.0, 1.0)
 		_shot_cam.fov = 52.0
-		var p_at2: Vector3 = prig.global_position if prig != null else Vector3(0, 0, 16.8 * U)
-		var orbit_cam: Vector3 = p_at2 + Vector3(lerpf(-5.2, 4.8, u5), 2.3, -4.6) * U
+		var p_at2: Vector3 = prig.global_position if prig != null else Vector3(0.0, 0.0, 16.5 * U)
+		var orbit_cam: Vector3 = p_at2 + Vector3(lerpf(-5.0, 4.6, u6), 2.3, -4.5) * U
 		_shot_cam.look_at_from_position(orbit_cam, p_at2 + Vector3(0.0, 1.4, 2.0) * U, Vector3.UP)
-		if t >= FINALE_DUR - 1.8:
-			var wf := smoothstep(FINALE_DUR - 1.8, FINALE_DUR, t)
+		if t >= FINALE_DUR - 1.9:
+			var wf := smoothstep(FINALE_DUR - 1.9, FINALE_DUR, t)
 			_fade_rect.color = Color(1.0, 0.94, 0.86, wf)
 			if not _mothership_blown and wf > 0.35:
 				_mothership_blown = true
@@ -680,17 +829,49 @@ func _step_finale(dt: float) -> void:
 			_level.call("on_finale_cg_finished")
 
 
-func _spawn_real_thrown_sword(src_weapon: Node3D) -> void:
-	for c in _thrown_sword_rig.get_children():
-		if not (c is OmniLight3D):
-			c.queue_free()
-	var dup := src_weapon.duplicate() as Node3D
-	if dup != null:
-		dup.position = Vector3.ZERO
-		dup.rotation = Vector3.ZERO
-		dup.scale = Vector3.ONE * 3.8
-		dup.visible = true
-		_thrown_sword_rig.add_child(dup)
+## 慢动作高抛弧线 + 与过顶甩臂方向一致的前翻旋转 + 半透明线状尾迹
+func _update_thrown_sword_arc(u: float, start_p: Vector3, target_p: Vector3) -> Vector3:
+	var base_p := start_p.lerp(target_p, u)
+	# 清晰高抛弧线（最高抬升 34m，越过深渊后下切斩入发动机舱）
+	var arc_y := sin(PI * u) * 34.0 * U
+	var cur_p := base_p + Vector3(0.0, arc_y, 0.0)
+	_thrown_sword_rig.visible = true
+	_thrown_sword_rig.global_position = cur_p
+	_thrown_sword_rig.scale = Vector3.ONE * lerpf(1.45, 2.35, u)
+
+	# 使旋转平面严格对齐飞行方向（yaw 对齐目标），并沿过顶前甩方向缓慢前翻（pitch = -u * TAU * 4.5）
+	var flat_dir := Vector3(target_p.x - start_p.x, 0.0, target_p.z - start_p.z).normalized()
+	var flight_yaw := atan2(-flat_dir.x, -flat_dir.z)
+	var spin_pitch := -u * TAU * 4.5
+	_thrown_sword_rig.rotation = Vector3(spin_pitch, flight_yaw, 0.0)
+
+	# 记录大剑剑尖与剑身中段世界坐标，生成空中半透明线状/丝带尾迹
+	var b_up: Vector3 = _thrown_sword_rig.global_transform.basis.y.normalized()
+	var tip_w: Vector3 = cur_p + b_up * (6.2 * U * lerpf(1.0, 1.35, u))
+	var mid_w: Vector3 = cur_p + b_up * (2.6 * U * lerpf(1.0, 1.35, u))
+	_trail_pts.append([tip_w, mid_w])
+	if _trail_pts.size() > 34:
+		_trail_pts.pop_front()
+	_rebuild_sword_trail()
+	return cur_p
+
+
+func _rebuild_sword_trail() -> void:
+	if _sword_trail_mesh == null or _trail_pts.size() < 2:
+		return
+	_sword_trail_mi.visible = true
+	_sword_trail_mesh.clear_surfaces()
+	_sword_trail_mesh.surface_begin(Mesh.PRIMITIVE_TRIANGLE_STRIP)
+	var n := _trail_pts.size()
+	for i in range(n):
+		var a := float(i) / float(n - 1)
+		var col := Color(0.45, 0.92, 1.0, a * a * 0.62)
+		var pair: Array = _trail_pts[i]
+		_sword_trail_mesh.surface_set_color(col)
+		_sword_trail_mesh.surface_add_vertex(pair[0] as Vector3)
+		_sword_trail_mesh.surface_set_color(Color(0.28, 0.78, 1.0, a * a * 0.22))
+		_sword_trail_mesh.surface_add_vertex(pair[1] as Vector3)
+	_sword_trail_mesh.surface_end()
 
 
 func _clear_ship_bursts() -> void:
@@ -726,9 +907,9 @@ func _spawn_ship_burst(world_pos: Vector3, radius_m: float) -> void:
 	_ship_bursts.append({
 		"root": mi,
 		"mat": mat,
-		"rad": radius_m * U * 0.55,
+		"rad": radius_m * U * 0.58,
 		"age": 0.0,
-		"life": 3.4,
+		"life": 3.6,
 	})
 
 
@@ -752,92 +933,111 @@ func _step_ship_bursts(dt: float) -> void:
 		keep.append(b)
 	_ship_bursts = keep
 
-func _update_finale_dialogue(dt: float) -> void:
-	var shown := false
-	for item in FINALE_DIALOGUE:
-		var t0 := float(item["t"])
-		var d := float(item["dur"])
-		if t >= t0 and t < t0 + d:
-			_sub_speaker.text = String(item["speaker"])
-			_sub_text.text = String(item["text"])
-			_sub_panel.visible = true
-			shown = true
-			if bool(item.get("alarm", false)):
-				_alarm_cd -= dt
-				if _alarm_cd <= 0.0:
-					_alarm_cd = 0.52
-					Snd.play_at("gaze_alert", Vector3.ZERO, {"gain": 1.0, "prio": 4})
-			break
-	if not shown and _sub_panel != null:
-		_sub_panel.visible = false
-
 
 func _dim_head_lights(amount: float) -> void:
 	if _player == null or _player.rig == null:
 		return
 	var prig = _player.rig
 	if _saved_head_mats.is_empty():
-		var dot = prig.get("head_green_dot")
-		if dot is MeshInstance3D and (dot as MeshInstance3D).material_override is StandardMaterial3D:
-			var m := (dot as MeshInstance3D).material_override as StandardMaterial3D
-			_saved_head_mats.append({"obj": m, "base": m.emission_energy_multiplier})
-		if prig.get("head") is Node:
-			_collect_head_emitters(prig.head, _saved_head_mats)
+		if prig.get("lens_light") != null and is_instance_valid(prig.lens_light):
+			_saved_head_mats.append({"obj": prig.lens_light, "base": float(prig.lens_light.light_energy)})
+		if prig.get("chest_light") != null and is_instance_valid(prig.chest_light):
+			_saved_head_mats.append({"obj": prig.chest_light, "base": float(prig.chest_light.light_energy)})
+		if prig.get("head_green_dot") != null and is_instance_valid(prig.head_green_dot):
+			var gm = prig.head_green_dot.get_active_material(0)
+			if gm is StandardMaterial3D:
+				_saved_head_mats.append({"obj": gm, "base": float((gm as StandardMaterial3D).emission_energy_multiplier)})
+		if prig.get("lens_material") != null and prig.lens_material is ShaderMaterial:
+			var lm: ShaderMaterial = prig.lens_material
+			var g0 = lm.get_shader_parameter("glow")
+			if g0 != null:
+				_saved_head_mats.append({"obj": lm, "base": float(g0)})
+	var k := lerpf(1.0, 0.02, clampf(amount, 0.0, 1.0))
 	for entry in _saved_head_mats:
 		var obj = entry["obj"]
 		if not is_instance_valid(obj):
 			continue
 		if obj is Light3D:
-			(obj as Light3D).light_energy = float(entry["base"]) * lerpf(1.0, 0.08, amount)
+			(obj as Light3D).light_energy = float(entry["base"]) * k
 		elif obj is StandardMaterial3D:
-			(obj as StandardMaterial3D).emission_energy_multiplier = float(entry["base"]) * lerpf(1.0, 0.08, amount)
+			(obj as StandardMaterial3D).emission_energy_multiplier = float(entry["base"]) * k
+		elif obj is ShaderMaterial:
+			(obj as ShaderMaterial).set_shader_parameter("glow", float(entry["base"]) * k)
 
 
-func _collect_head_emitters(n: Node, out: Array) -> void:
-	if n is Light3D:
-		out.append({"obj": n, "base": (n as Light3D).light_energy})
-	elif n is MeshInstance3D:
-		var mat := (n as MeshInstance3D).material_override
-		if mat is StandardMaterial3D and (mat as StandardMaterial3D).emission_enabled:
-			out.append({"obj": mat, "base": (mat as StandardMaterial3D).emission_energy_multiplier})
-	for c in n.get_children():
-		_collect_head_emitters(c, out)
+func _update_finale_dialogue(dt: float) -> void:
+	var active: Dictionary = {}
+	for line in FINALE_DIALOGUE:
+		var t0: float = float(line["t"])
+		var dur: float = float(line["dur"])
+		if t >= t0 and t < t0 + dur:
+			active = line
+			break
+	if active.is_empty():
+		_sub_panel.visible = false
+	else:
+		_sub_panel.visible = true
+		_sub_speaker.text = String(active["speaker"])
+		_sub_text.text = String(active["text"])
+		if bool(active.get("alarm", false)):
+			_alarm_cd -= dt
+			if _alarm_cd <= 0.0:
+				_alarm_cd = 0.72
+				Snd.play_at("gaze_alert", _shot_cam.global_position, {"gain": 1.35, "prio": 4})
 
 
 func _get_barrier_node() -> Node3D:
 	var b: Dictionary = _arena.get("barrier", {})
-	if b.get("node") is Node3D and is_instance_valid(b["node"]):
-		return b["node"]
-	if _level != null and _level.get("arena_node") != null:
-		return _level.get("arena_node").find_child("EnergyBarrierRig", true, false)
+	var n = b.get("node")
+	if n != null and is_instance_valid(n):
+		return n as Node3D
+	var root_n = _arena.get("node")
+	if root_n != null and is_instance_valid(root_n):
+		return (root_n as Node).find_child("EnergyBarrierRig", true, false) as Node3D
 	return null
 
 
 func _get_barrier_mat() -> ShaderMaterial:
 	var b: Dictionary = _arena.get("barrier", {})
-	if b.get("mat") is ShaderMaterial:
-		return b["mat"]
-	var bn := _get_barrier_node()
-	if bn != null:
-		for c in bn.get_children():
-			if c is MeshInstance3D and c.material_override is ShaderMaterial:
-				return c.material_override
+	var m = b.get("material")
+	if m is ShaderMaterial:
+		return m as ShaderMaterial
+	var n := _get_barrier_node()
+	if n != null:
+		for c in n.get_children():
+			if c is MeshInstance3D and (c as MeshInstance3D).material_override is ShaderMaterial:
+				return (c as MeshInstance3D).material_override as ShaderMaterial
 	return null
 
 
 func _get_ship_node() -> Node3D:
-	var es: Dictionary = _arena.get("escape_ship", {})
-	if es.get("node") is Node3D and is_instance_valid(es["node"]):
-		return es["node"]
-	if _level != null and _level.get("arena_node") != null:
-		return _level.get("arena_node").find_child("EscapeShipRig", true, false)
+	var s: Dictionary = _arena.get("escape_ship", {})
+	var n = s.get("ship")
+	if n != null and is_instance_valid(n):
+		return n as Node3D
+	var root_n = _arena.get("node")
+	if root_n != null and is_instance_valid(root_n):
+		return (root_n as Node).find_child("EscapeShipRig", true, false) as Node3D
+	return null
+
+
+func _get_ship_plumes_node() -> Node3D:
+	var s: Dictionary = _arena.get("escape_ship", {})
+	var n = s.get("plumes")
+	if n != null and is_instance_valid(n):
+		return n as Node3D
+	var root_n = _arena.get("node")
+	if root_n != null and is_instance_valid(root_n):
+		return (root_n as Node).find_child("ShipThrusterPlumesRig", true, false) as Node3D
 	return null
 
 
 func _get_clamps_node() -> Node3D:
-	var es: Dictionary = _arena.get("escape_ship", {})
-	if es.get("clamps") is Node3D and is_instance_valid(es["clamps"]):
-		return es["clamps"]
-	if _level != null and _level.get("arena_node") != null:
-		return _level.get("arena_node").find_child("ShipClampsRig", true, false)
+	var s: Dictionary = _arena.get("escape_ship", {})
+	var n = s.get("clamps")
+	if n != null and is_instance_valid(n):
+		return n as Node3D
+	var root_n = _arena.get("node")
+	if root_n != null and is_instance_valid(root_n):
+		return (root_n as Node).find_child("ShipClampsRig", true, false) as Node3D
 	return null

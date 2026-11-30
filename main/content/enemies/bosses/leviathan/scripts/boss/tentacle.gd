@@ -654,12 +654,40 @@ func update(dt: float, ctx: Dictionary) -> void:
 	wave_amp = lerpf(wave_amp, tgt_wave, sh)
 
 	# -------------------------------------------------------------- the curve
-	_build_curve(u_base, lat_h, time)
-	pts = _limit_curvature(pts)
-	# attack 3 is a scripted 360° sweep: drive the spine directly so the whole
-	# distal limb stays exactly at the sweep height while it rotates
-	if not (role == "attack" and attack_kind == 3):
-		_apply_dynamics(dt, u_base, lat_h)
+	if role == "support" and foot_valid:
+		# 光滑机械蜘蛛拱弧：从球体插槽斜向上拱起至高膝位，再以 ~65° 自然斜角平稳落入地面锚点，彻底消除贴地 90° 弯折
+		var chord := base.distance_to(tip)
+		var out_xz := Vector3(tip.x - base.x, 0.0, tip.z - base.z)
+		var out_dir := out_xz.normalized() if out_xz.length_squared() > 1e-4 else u_base
+		var sway_lat := lat_h * (sin(time * 1.35 + float(idx) * 1.7) * 0.14)
+		var knee_h := maxf(base.y + 1.85, chord * 0.46)
+		var p0 := base
+		var p1 := base + out_dir * (chord * 0.34) + Vector3.UP * (knee_h - base.y) * 1.12 + sway_lat
+		var p2 := tip - out_dir * (chord * 0.24) + Vector3.UP * (knee_h * 0.88) + sway_lat * 0.5
+		var p3 := tip
+		if pts.size() != N:
+			pts.resize(N)
+		for i in N:
+			var u := float(i) / float(N - 1)
+			var omt := 1.0 - u
+			pts[i] = (omt * omt * omt) * p0 				+ (3.0 * omt * omt * u) * p1 				+ (3.0 * omt * u * u) * p2 				+ (u * u * u) * p3
+		actual_len = 0.0
+		for i in range(1, N):
+			actual_len += pts[i].distance_to(pts[i - 1])
+		if radii.size() != N:
+			radii.resize(N)
+		var s_acc := 0.0
+		for i in N:
+			if i > 0:
+				s_acc += pts[i].distance_to(pts[i - 1])
+			radii[i] = _radius_at(s_acc, maxf(actual_len, 0.1))
+	else:
+		_build_curve(u_base, lat_h, time)
+		pts = _limit_curvature(pts)
+		# attack 3 is a scripted 360° sweep: drive the spine directly so the whole
+		# distal limb stays exactly at the sweep height while it rotates
+		if not (role == "attack" and attack_kind == 3):
+			_apply_dynamics(dt, u_base, lat_h)
 	# attacks present the end of the chain straight along the strike/plunge
 	# direction: the last two links are aligned with `approach` so the thrust is
 	# a point-first stab, not a sideways slap
@@ -740,7 +768,8 @@ func _thrash_explode() -> void:
 		p.y = maxf(p.y, 0.12)
 		pts[i] = p
 	pts[0] = base
-	pts = _project(pts)
+	if role != "support":
+		pts = _project(pts)
 	_snap_socket()
 
 

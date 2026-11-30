@@ -152,6 +152,18 @@ static func _pbr_glass(tint: Color, rim: Color, alpha := 0.34) -> ShaderMaterial
 	return m
 
 
+
+static func _aethel_logo_mat() -> StandardMaterial3D:
+	var m := StandardMaterial3D.new()
+	m.albedo_texture = load("res://assets/logos/aethel_global_mark.svg")
+	m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	m.metallic = 0.65
+	m.roughness = 0.32
+	m.emission_enabled = true
+	m.emission = Color(0.28, 0.46, 0.58)
+	m.emission_energy_multiplier = 0.32
+	return m
+
 static func _mats() -> void:
 	_M = {
 		"deck": _pbr_deck(Color(0.138, 0.150, 0.166), Color(0.184, 0.194, 0.212), 0.56, 0.48, 2.8, 0.85, 0.48),
@@ -187,6 +199,16 @@ static func _mats() -> void:
 		"lamp": Kit.emissive(Color(0.84, 0.92, 1.0), 2.8, 0.10),
 		"warm": Kit.emissive(Color(1.0, 0.80, 0.48), 2.4, 0.12),
 		"rubber": Kit.std(Color(0.028, 0.028, 0.032), 0.90, 0.0),
+		"trim": _pbr_metal(Color(0.245, 0.265, 0.290), 0.36, 0.82,
+			{"panel": 0.65, "seam": 0.34, "brush": 0.44, "grime": 0.32, "wear": 0.50}),
+		"ship_hull": _pbr_metal(Color(0.072, 0.082, 0.102), 0.26, 0.86,
+			{"panel": 0.14, "seam": 0.46, "brush": 0.38, "grime": 0.12, "wear": 0.54,
+			"edge": Color(0.52, 0.60, 0.72)}),
+		"ship_white": _pbr_metal(Color(0.76, 0.80, 0.86), 0.28, 0.52,
+			{"panel": 0.18, "seam": 0.38, "brush": 0.26, "grime": 0.10, "wear": 0.36}),
+		"ship_win": Kit.emissive(Color(1.0, 0.86, 0.54), 3.6, 0.12),
+		"oil": Kit.std(Color(0.032, 0.036, 0.042), 0.18, 0.25),
+		"logo": _aethel_logo_mat(),
 	}
 
 
@@ -292,85 +314,120 @@ static func _abyss_structure(root: Node3D) -> void:
 
 # ================================================================== 162m 宽半开放太空船坞巨构与精细壁面机械
 static func _hangar_shell(root: Node3D, wall_slots: Array, lamps: Array) -> void:
+	# 船坞向外部太空大幅延伸至 +115m（平台外侧留出近 95m 巨型发射通道，不再平台外面直接就是太空）
+	var z_min := -185.0
+	var z_max := 115.0
+	var total_len := z_max - z_min
+	var z_mid := (z_min + z_max) * 0.5
+
 	for side: float in [-1.0, 1.0]:
 		var wx: float = side * WALL_X
-		# 作战区段主投影壁 + 深处泊位巨壁
-		_b(root, Vector3(2.4, ROOF_H, 68.0), Vector3(wx + side * 1.2, ROOF_H * 0.5, 0.0), _M["shadow_wall"])
-		_b(root, Vector3(2.8, ROOF_H + 14.0, 160.0), Vector3(wx + side * 1.4, (ROOF_H + 14.0) * 0.5 - 6.0, -114.0), _M["wall"])
-		# 底部重度油污防撞裙墙
-		_b(root, Vector3(0.8, 4.2, 220.0), Vector3(wx - side * 0.4, 2.1, -78.0), _M["rust"])
-		# 双层贯通青/琥珀侧灯带
-		_b(root, Vector3(0.32, 0.42, 215.0), Vector3(wx - side * 0.25, 6.5, -78.0), _M["cyan"])
-		_b(root, Vector3(0.32, 0.38, 215.0), Vector3(wx - side * 0.25, 36.0, -78.0), _M["amber"])
+		# 1. 主舱壁（作战区投影壁 + 深处泊位壁 + 外部延伸发射通道巨壁）
+		_b(root, Vector3(2.4, ROOF_H, 74.0), Vector3(wx + side * 1.2, ROOF_H * 0.5, 4.0), _M["shadow_wall"])
+		_b(root, Vector3(2.8, ROOF_H + 14.0, 152.0), Vector3(wx + side * 1.4, (ROOF_H + 14.0) * 0.5 - 6.0, -109.0), _M["wall"])
+		_b(root, Vector3(2.8, ROOF_H + 6.0, 78.0), Vector3(wx + side * 1.4, (ROOF_H + 6.0) * 0.5 - 2.0, 78.0), _M["wall"])
+		# 底部重度油污防撞裙墙贯穿全舱（-185m..+115m）
+		_b(root, Vector3(1.1, 4.8, total_len), Vector3(wx - side * 0.55, 2.4, z_mid), _M["rust"])
+		# 三层贯通青/琥珀引导侧灯带（一直延伸到 +112m 外口）
+		_b(root, Vector3(0.38, 0.50, total_len - 4.0), Vector3(wx - side * 0.25, 4.8, z_mid), _M["cyan"])
+		_b(root, Vector3(0.38, 0.50, total_len - 4.0), Vector3(wx - side * 0.25, 19.5, z_mid), _M["amber"])
+		_b(root, Vector3(0.38, 0.50, total_len - 4.0), Vector3(wx - side * 0.25, 34.5, z_mid), _M["amber"])
+		_b(root, Vector3(0.38, 0.55, total_len - 4.0), Vector3(wx - side * 0.25, 49.5, z_mid), _M["cyan"])
 
-		# 精细复杂壁面机械结构：巨型结构肋柱、三层悬挑检修栈桥、散热百叶舱、壁挂压力储罐、多管径弯管管廊、垂吊线缆
-		for rz in range(-176, 33, 20):
-			var fz := float(rz)
-			# 重型阶梯肋柱 + 斜撑拱肋
-			_b(root, Vector3(3.2, ROOF_H + 6.0, 3.0), Vector3(wx - side * 1.6, (ROOF_H + 4.0) * 0.5, fz), _M["hull"])
-			_b(root, Vector3(4.6, 8.0, 4.2), Vector3(wx - side * 2.3, 4.0, fz), _M["steel"])
-			Kit.tube(root, Vector3(wx - side * 2.4, ROOF_H - 12.0, fz) * U,
-				Vector3(side * 52.0, ROOF_H + 2.0, fz) * U, 1.15 * U, _M["steel"])
-			# 壁挂散热百叶舱与变压器箱组
-			if absf(fz) > 18.0:
-				_b(root, Vector3(2.2, 9.5, 11.0), Vector3(wx - side * 1.1, 16.0, fz + 10.0), _M["wall_dark"])
-				for lv in 6:
-					_b(root, Vector3(0.35, 0.55, 9.4),
-						Vector3(wx - side * 2.3, 12.2 + float(lv) * 1.35, fz + 10.0), _M["steel_hot"])
-				# 壁挂高压储罐（旋转曲面）
-				Geo.smooth_cylinder(root, 1.35 * U, 1.35 * U, 7.5 * U, 24,
-					Vector3(wx - side * 3.0, 29.0, fz + 10.0) * U, _M["steel"])
-				Kit.torus(root, 1.45 * U, 0.14 * U, Vector3(wx - side * 3.0, 27.0, fz + 10.0) * U, _M["paint"], 20)
-				Kit.torus(root, 1.45 * U, 0.14 * U, Vector3(wx - side * 3.0, 31.0, fz + 10.0) * U, _M["paint"], 20)
-			# 悬挑检修栈桥 + 栏杆
-			for cy: float in [11.0, 24.0, 40.0]:
-				_b(root, Vector3(3.6, 0.38, 19.6), Vector3(wx - side * 2.8, cy, fz + 10.0), _M["steel"])
-				_b(root, Vector3(0.18, 1.1, 19.6), Vector3(wx - side * 4.5, cy + 0.72, fz + 10.0), _M["paint"])
-			# 垂吊重型工业电缆
-			Kit.cable(root, Vector3(wx - side * 3.2, 42.0, fz) * U,
-				Vector3(wx - side * 3.2, 42.0, fz + 20.0) * U, 3.6 * U, 0.18 * U, _M["rubber"], 10)
+		# 2. 三层贯通金属检修栈桥 + 扶手栏杆（能量护盾外侧 -32m..+110m 玩家主视野区完整覆盖！）
+		for cy: float in [11.5, 25.5, 40.0]:
+			_b(root, Vector3(4.2, 0.45, total_len - 8.0), Vector3(wx - side * 2.1, cy, z_mid), _M["trim"])
+			_b(root, Vector3(0.16, 1.35, total_len - 8.0), Vector3(wx - side * 4.1, cy + 0.85, z_mid), _M["wall_dark"])
+			# 栈桥斜撑三角支架
+			for rz_b in range(-170, 112, 16):
+				_b(root, Vector3(3.8, 0.42, 0.55), Vector3(wx - side * 1.9, cy - 1.5, float(rz_b)), _M["hull"], Vector3(0.0, 0.0, side * 0.58))
 
-		# 贯通大口径冷却管束 + 90° 圆弧弯头
-		for py: float in [18.5, 20.8, 23.1, 44.5, 46.8]:
-			Geo.smooth_cylinder(root, 0.52 * U, 0.52 * U, 210.0 * U, 18,
-				Vector3(wx - side * 2.2, py, -76.0) * U, _M["steel_hot"], Vector3(PI * 0.5, 0.0, 0.0))
-			Geo.pipe_elbow(root, 2.0 * U, 0.52 * U, PI * 0.5, 10, 14,
-				Vector3(wx - side * 2.2, py - 2.0, 26.0) * U, _M["steel_hot"], Vector3(0.0, PI * 0.5, 0.0))
+		# 3. 能量护盾外侧（作战区与外延通道 -32m..+108m）高密度精细舱壁机械结构！
+		for rz in range(-176, 112, 16):
+			var zf := float(rz)
+			# 巨型工字钢结构主肋柱
+			_b(root, Vector3(4.4, ROOF_H + 14.0, 2.5), Vector3(wx - side * 2.2, (ROOF_H - 6.0) * 0.5, zf), _M["hull"])
+			_b(root, Vector3(2.8, 2.2, 2.9), Vector3(wx - side * 2.6, 5.2, zf), _M["trim"])
+			_b(root, Vector3(2.8, 2.2, 2.9), Vector3(wx - side * 2.6, 46.5, zf), _M["trim"])
+			# 柱间内凹冷却百叶格栅箱（上/下两排）
+			if rz < 104:
+				for bay_y: float in [15.8, 30.8]:
+					_b(root, Vector3(1.6, 7.6, 10.4), Vector3(wx - side * 0.8, bay_y, zf + 8.0), _M["wall_dark"])
+					for lv in range(5):
+						_b(root, Vector3(0.6, 0.35, 9.6), Vector3(wx - side * 1.65, bay_y - 2.6 + float(lv) * 1.3, zf + 8.0), _M["trim"], Vector3(0.0, 0.0, side * 0.32))
+				# 立式高压储液罐 + 金属抱箍（每隔一跨分布在作战区与外通道）
+				if (rz / 16) % 2 == 0:
+					for tz_off: float in [5.5, 10.5]:
+						_cyl(root, 1.35, 1.35, 11.5, Vector3(wx - side * 2.8, 17.5, zf + tz_off), _M["hull"], Vector3.ZERO, 16)
+						_cyl(root, 1.48, 1.48, 0.55, Vector3(wx - side * 2.8, 14.2, zf + tz_off), _M["amber"], Vector3.ZERO, 16)
+						_cyl(root, 1.48, 1.48, 0.55, Vector3(wx - side * 2.8, 20.8, zf + tz_off), _M["amber"], Vector3.ZERO, 16)
+				else:
+					# 液压检修臂基座 + 警示灯 + 油污滴痕
+					_b(root, Vector3(3.2, 5.5, 7.8), Vector3(wx - side * 1.8, 16.5, zf + 8.0), _M["trim"])
+					_b(root, Vector3(0.8, 3.2, 4.6), Vector3(wx - side * 3.4, 16.8, zf + 8.0), _M["oil"])
+					_b(root, Vector3(0.5, 0.9, 1.2), Vector3(wx - side * 3.6, 20.2, zf + 8.0), _M["amber"])
+				# 粗大管汇（双排水平管道 + 垂直弯头）
+				for py: float in [8.2, 9.5, 22.8, 37.5]:
+					_cyl(root, 0.42, 0.42, 14.5, Vector3(wx - side * 1.4, py, zf + 8.0), _M["trim"], Vector3(PI * 0.5, 0.0, 0.0), 10)
+				_cyl(root, 0.48, 0.48, 12.0, Vector3(wx - side * 1.9, 29.0, zf + 4.2), _M["rust"], Vector3.ZERO, 10)
+				# 顶部悬垂重型动力电缆
+				_cyl(root, 0.22, 0.22, 16.0, Vector3(wx - side * 4.6, 44.0, zf + 8.0), _M["wall_dark"], Vector3(0.18, 0.0, side * 0.25), 8)
+				# 重度油污与锈蚀块（突出在作战区外侧墙壁可见处）
+				_b(root, Vector3(0.28, 8.5, 6.2), Vector3(wx - side * 0.35, 7.2, zf + 8.0), _M["oil"])
+				# 舱壁竖向维修通道红/青指引灯条
+				_b(root, Vector3(0.32, 6.5, 0.32), Vector3(wx - side * 4.4, 24.0, zf), _M["cyan"] if (rz / 16) % 2 == 0 else _M["amber"])
 
-		# 巨型 Aethel Global 企业 Logo（印在左右 162m 巨墙中央）
-		var logo_mat := StandardMaterial3D.new()
-		logo_mat.albedo_texture = load("res://assets/logos/aethel_global_mark.svg")
-		logo_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-		logo_mat.metallic = 0.65
-		logo_mat.roughness = 0.32
-		logo_mat.emission_enabled = true
-		logo_mat.emission = Color(0.28, 0.46, 0.58)
-		logo_mat.emission_energy_multiplier = 0.30
-		var q_logo := Kit.quad(root, Vector2(24.0 * U, 24.0 * U),
-			Vector3(wx - side * 0.20, 28.0, -2.0) * U, logo_mat,
-			Vector3(0.0, -side * PI * 0.5, 0.0))
-		q_logo.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		# 4. 船坞巨型企业 Logo（作战区与外延区双处巨幅喷涂）
+		for lz: float in [-4.0, 56.0]:
+			var q_logo := _quad(root, Vector2(26.0, 26.0), Vector3(wx - side * 0.42, 26.0, lz), _M["logo"],
+				Vector3(0.0, -side * PI * 0.5, 0.0))
+			q_logo.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 
 		# 注册二阶段 WallShadow 投影墙面（覆盖整段作战区对侧巨墙）
 		var inward := Vector3(-side, 0.0, 0.0)
-		var wall_c := Vector3((wx - side * 0.22) * U, 22.0 * U, 0.0)
+		var wall_c := Vector3((wx - side * 0.55) * U, 22.0 * U, 0.0)
 		var bx := Vector3(0.0, 0.0, side)
 		var by := Vector3.UP
 		wall_slots.append({
 			"plane": Plane(inward, wall_c),
 			"xform": Transform3D(Basis(bx, by, inward), wall_c),
-			"size": Vector2(64.0 * U, 44.0 * U),
+			"size": Vector2(68.0 * U, 44.0 * U),
 		})
 		lamps.append(Transform3D(Basis(bx, by, -inward), Vector3(-wx * 0.8 * U, 22.0 * U, 0.0)))
 
-	# 顶部跨度 162m 半镂空巨型桁架天穹（透出上方轨道深空星海）
-	for rz in range(-176, 33, 20):
-		_b(root, Vector3(WALL_X * 2.0, 2.2, 2.2), Vector3(0.0, ROOF_H + 2.0, float(rz)), _M["hull"])
-	for rx: float in [-52.0, -24.0, 0.0, 24.0, 52.0]:
-		_b(root, Vector3(1.6, 1.5, 220.0), Vector3(rx, ROOF_H + 3.2, -76.0), _M["steel"])
+	# 5. 顶部跨度 162m 半镂空巨型桁架天穹 + 龙门行车横梁（贯穿 -182m..+114m）
+	for rz in range(-180, 116, 20):
+		var zf := float(rz)
+		_b(root, Vector3(WALL_X * 2.0 + 4.0, 2.2, 2.2), Vector3(0.0, ROOF_H, zf), _M["hull"])
+		for sx: float in [-1.0, 1.0]:
+			_b(root, Vector3(32.0, 1.8, 1.8), Vector3(sx * (WALL_X - 16.0), ROOF_H - 9.0, zf), _M["trim"], Vector3(0.0, 0.0, sx * 0.44))
+		# 外延通道每隔 40m 挂设黄色龙门行车大梁与引导灯
+		if rz > 20 and rz % 40 == 0:
+			_b(root, Vector3(WALL_X * 1.96, 2.8, 3.6), Vector3(0.0, ROOF_H - 4.5, zf), _M["amber"])
+			for lx: float in [-48.0, -18.0, 18.0, 48.0]:
+				_b(root, Vector3(4.5, 0.8, 1.2), Vector3(lx, ROOF_H - 6.2, zf), _M["cyan"])
+
+	for sx: float in [-60.0, -28.0, 0.0, 28.0, 60.0]:
+		_b(root, Vector3(1.9, 1.9, total_len), Vector3(sx, ROOF_H + 1.2, z_mid), _M["trim"])
+
+	# 6. 外部太空发射巨型闸门框（位于 z = +115m，形成极具压迫感的半开放宇宙船坞出入口！）
+	var gate_z := z_max
+	_b(root, Vector3(WALL_X * 2.0 + 16.0, 8.5, 6.5), Vector3(0.0, ROOF_H + 2.0, gate_z), _M["hull"])
+	_b(root, Vector3(WALL_X * 2.0 + 16.0, 4.5, 6.5), Vector3(0.0, -16.0, gate_z), _M["hull"])
+	for sx: float in [-1.0, 1.0]:
+		_b(root, Vector3(12.0, ROOF_H + 24.0, 7.5), Vector3(sx * (WALL_X + 2.0), 22.0, gate_z), _M["hull"])
+		_b(root, Vector3(1.6, ROOF_H + 12.0, 1.8), Vector3(sx * (WALL_X - 4.2), 22.0, gate_z - 3.0), _M["amber"])
+		# 闸门外侧进近跑道指引信标（延伸到 +112m）
+		for bz in range(36, 114, 14):
+			_b(root, Vector3(3.2, 1.4, 2.4), Vector3(sx * 24.0, -2.2, float(bz)), _M["trim"])
+			_b(root, Vector3(1.4, 0.8, 1.4), Vector3(sx * 24.0, -1.2, float(bz)), _M["amber"])
+
+	# 7. 最深处远端巨壁（z = -186m，逃生飞船后方）
+	_b(root, Vector3(WALL_X * 2.0 + 12.0, ROOF_H + 34.0, 3.2), Vector3(0.0, 24.0, -186.0), _M["wall_dark"])
+	for bx_r in range(-72, 73, 24):
+		_b(root, Vector3(2.8, ROOF_H + 30.0, 4.8), Vector3(float(bx_r), 24.0, -183.5), _M["hull"])
 
 
-# ================================================================== 若隐若现的高透光波动能量屏障
 static func _energy_barrier(root: Node3D) -> Dictionary:
 	var rig := Node3D.new()
 	rig.name = "EnergyBarrierRig"
@@ -396,125 +453,158 @@ static func _energy_barrier(root: Node3D) -> Dictionary:
 
 # ================================================================== 145m 巨型企业逃生飞船（几乎填满 162m 船坞宽度）
 static func _escape_ship_bay(root: Node3D) -> Dictionary:
-	var ship_rig := Node3D.new()
-	ship_rig.name = "EscapeShipRig"
-	var base_pos := SHIP_POS_M * U
-	ship_rig.position = base_pos
-	# 船身沿 X 轴横跨 145m（几乎填满 162m 宽度），略微俯仰面向船坞广场
-	ship_rig.rotation = Vector3(0.04, 0.08, 0.0)
-	root.add_child(ship_rig)
+	var ship_pos := Vector3(0.0, 19.0, -126.0)
+	var ship := Node3D.new()
+	ship.name = "EscapeShipRig"
+	ship.position = ship_pos * U
+	# 略微斜角停泊：左舷(-X)为流线型尖锐舰首与舰桥，右舷(+X)为中后部发动机与 4 联巨型主推进器
+	ship.rotation = Vector3(0.02, 0.05, 0.0)
+	root.add_child(ship)
 
-	var obs: Material = _M["exec_hull"]
-	var pearl: Material = _M["exec_white"]
-	var gold: Material = _M["exec_gold"]
-	var steel: Material = _M["steel_hot"]
-	var canopy: Material = _M["canopy"]
+	# 1. 主船体流线脊骨（全长 ~146m：-74m 尖锐舰首 -> +72m 尾部推进器舱）
+	# 1a. 尖锐流线舰首锥体（x = -74m..-44m，多段收窄圆锥/楔形）
+	_cyl(ship, 12.5, 2.2, 32.0, Vector3(-58.0, 0.5, 0.0), _M["ship_white"], Vector3(0.0, 0.0, -PI * 0.5), 24)
+	_cyl(ship, 2.4, 0.35, 10.0, Vector3(-76.5, 0.2, 0.0), _M["ship_hull"], Vector3(0.0, 0.0, -PI * 0.5), 16)
+	# 舰首下方装甲龙骨与探测雷达天线
+	_b(ship, Vector3(28.0, 5.5, 14.0), Vector3(-52.0, -4.5, 0.0), _M["ship_hull"])
+	_b(ship, Vector3(14.0, 1.2, 2.2), Vector3(-68.0, 3.2, 0.0), _M["amber"])
 
-	# 1. 主船体（总长 146m，宽 66m，高 44m，超椭圆流线放样）
-	var body_secs: Array = [
-		[-72.0 * U, 12.0 * U, 9.0 * U, 2.5 * U, 2.4],
-		[-58.0 * U, 24.0 * U, 16.5 * U, 1.5 * U, 2.8],
-		[-32.0 * U, 32.0 * U, 22.0 * U, 0.0, 3.0],
-		[8.0 * U, 33.0 * U, 22.5 * U, 0.0, 3.0],
-		[36.0 * U, 27.0 * U, 18.5 * U, -1.5 * U, 2.7],
-		[56.0 * U, 17.0 * U, 12.0 * U, -3.2 * U, 2.3],
-		[69.0 * U, 6.8 * U, 4.8 * U, -4.5 * U, 2.0],
-		[75.0 * U, 1.0 * U, 0.8 * U, -5.0 * U, 2.0],
+	# 1b. 中段主客舱/董事局豪华船身（x = -44m..+24m，宽 34m 高 22m 多层流线装甲）
+	_b(ship, Vector3(68.0, 16.5, 30.0), Vector3(-10.0, 0.0, 0.0), _M["ship_hull"])
+	_b(ship, Vector3(62.0, 8.0, 26.0), Vector3(-12.0, 10.2, 0.0), _M["ship_white"])
+	_b(ship, Vector3(64.0, 6.2, 24.0), Vector3(-10.0, -10.5, 0.0), _M["wall_dark"])
+	# 上下船身白色流线肩甲包覆
+	for sz: float in [-1.0, 1.0]:
+		_b(ship, Vector3(64.0, 4.8, 5.5), Vector3(-10.0, 6.8, sz * 15.8), _M["ship_white"], Vector3(sz * 0.28, 0.0, 0.0))
+		_b(ship, Vector3(60.0, 4.2, 4.8), Vector3(-10.0, -5.8, sz * 15.2), _M["trim"], Vector3(-sz * 0.24, 0.0, 0.0))
+		# 3 排清晰可辨的发光舷窗（上层观景窗 + 中层董事套房窗 + 下层甲板窗，朝向 +Z 玩家侧清晰可见！）
+		for wx_i in range(-40, 22, 6):
+			_b(ship, Vector3(3.6, 1.65, 0.55), Vector3(float(wx_i), 9.6, sz * 13.3), _M["ship_win"])
+			_b(ship, Vector3(4.0, 1.85, 0.55), Vector3(float(wx_i), 2.8, sz * 15.35), _M["ship_win"])
+			_b(ship, Vector3(3.2, 1.35, 0.55), Vector3(float(wx_i), -2.2, sz * 15.35), _M["cyan"])
+		# 贯穿船身侧面的琥珀色航空识别灯带
+		_b(ship, Vector3(96.0, 0.95, 0.65), Vector3(-6.0, 0.0, sz * 15.8), _M["amber"])
+
+	# 2. 顶部舰桥塔楼（x = -24m..-2m，全景发光玻璃窗 + 通信雷达桅杆）
+	_b(ship, Vector3(24.0, 9.5, 16.5), Vector3(-14.0, 17.5, 0.0), _M["ship_white"])
+	_b(ship, Vector3(16.0, 4.2, 17.4), Vector3(-18.5, 18.8, 0.0), _M["cyan"])
+	_b(ship, Vector3(18.0, 2.2, 15.0), Vector3(-14.0, 22.8, 0.0), _M["ship_hull"])
+	# 双通信天线桅杆 + 顶红防撞信标
+	_cyl(ship, 0.45, 0.85, 12.0, Vector3(-8.0, 29.0, 0.0), _M["trim"], Vector3.ZERO, 10)
+	_cyl(ship, 0.30, 0.55, 8.5, Vector3(-14.0, 27.5, 4.0), _M["trim"], Vector3.ZERO, 10)
+	_b(ship, Vector3(1.2, 1.2, 1.2), Vector3(-8.0, 35.2, 0.0), _M["red_alarm"])
+
+	# 3. 两侧后掠星际稳定机翼与翼尖航行灯（从船身中后部向前/后伸展，显著增强飞船剪影！）
+	for sz: float in [-1.0, 1.0]:
+		_b(ship, Vector3(32.0, 2.6, 20.0), Vector3(6.0, -1.5, sz * 23.0), _M["ship_white"], Vector3(sz * 0.14, -sz * 0.22, 0.0))
+		_b(ship, Vector3(18.0, 1.8, 12.0), Vector3(16.0, -3.2, sz * 34.0), _M["ship_hull"], Vector3(sz * 0.26, -sz * 0.32, 0.0))
+		# 垂直翼梢小翼 + 航行灯
+		_b(ship, Vector3(14.0, 9.5, 1.6), Vector3(18.0, 1.2, sz * 38.5), _M["ship_white"], Vector3(0.0, 0.0, -0.18))
+		_b(ship, Vector3(1.6, 1.6, 1.6), Vector3(14.0, 6.2, sz * 39.0), _M["cyan"] if sz > 0 else _M["red_alarm"])
+	# 尾部巨型垂直尾翼（x = +38m..+60m，让船尾一眼可辨！）
+	_b(ship, Vector3(24.0, 18.0, 2.8), Vector3(46.0, 18.0, 0.0), _M["ship_white"], Vector3(0.0, 0.0, -0.28))
+	_b(ship, Vector3(16.0, 2.2, 3.2), Vector3(48.0, 25.0, 0.0), _M["amber"])
+
+	# 4. 推进器前方的反应堆与主发动机舱（x = +24m..+56m，外露发光冷却盘管与进气格栅——飞剑弧线斩击目标！）
+	_b(ship, Vector3(32.0, 15.0, 26.0), Vector3(40.0, 0.0, 0.0), _M["wall_dark"])
+	for ex: float in [28.0, 36.0, 44.0, 52.0]:
+		# 发光反应堆散热环与能量导管
+		_cyl(ship, 11.2, 11.2, 2.2, Vector3(ex, 0.0, 0.0), _M["trim"], Vector3(0.0, 0.0, PI * 0.5), 24)
+		_cyl(ship, 10.2, 10.2, 1.0, Vector3(ex + 3.2, 0.0, 0.0), _M["cyan"], Vector3(0.0, 0.0, PI * 0.5), 24)
+	for sz: float in [-1.0, 1.0]:
+		_b(ship, Vector3(26.0, 5.2, 3.6), Vector3(40.0, 5.5, sz * 14.5), _M["amber"])
+		_b(ship, Vector3(26.0, 4.4, 3.2), Vector3(40.0, -5.5, sz * 14.5), _M["ship_hull"])
+
+	# 5. 尾部 4 联巨型主推进器喷口（x = +58m..+72m，硕大锥形金属喷管 + 内部灼热喷口核心）
+	var nozzle_offs := [
+		Vector3(64.0, 6.2, 8.8),
+		Vector3(64.0, 6.2, -8.8),
+		Vector3(64.0, -6.2, 8.8),
+		Vector3(64.0, -6.2, -8.8),
 	]
-	Geo.superellipse_loft(ship_rig, body_secs, 44, Vector3.ZERO, obs)
+	for noff: Vector3 in nozzle_offs:
+		_cyl(ship, 4.6, 6.4, 12.5, noff, _M["hull"], Vector3(0.0, 0.0, -PI * 0.5), 20)
+		_cyl(ship, 4.8, 4.8, 1.2, noff + Vector3(6.2, 0.0, 0.0), _M["trim"], Vector3(0.0, 0.0, -PI * 0.5), 20)
+		_cyl(ship, 4.1, 4.1, 0.8, noff + Vector3(5.8, 0.0, 0.0), _M["cyan"], Vector3(0.0, 0.0, -PI * 0.5), 18)
 
-	# 2. 白色陶瓷隔热背脊 + 舰桥塔楼 + 全景黑金观景窗
-	var spine_secs: Array = [
-		[-52.0 * U, 13.0 * U, 5.5 * U, 18.5 * U, 2.6],
-		[-16.0 * U, 20.0 * U, 8.8 * U, 22.0 * U, 2.8],
-		[20.0 * U, 18.0 * U, 7.6 * U, 21.0 * U, 2.6],
-		[44.0 * U, 10.5 * U, 4.0 * U, 16.5 * U, 2.2],
-	]
-	Geo.superellipse_loft(ship_rig, spine_secs, 32, Vector3.ZERO, pearl)
+	# 6. 可点火推进器尾焰组（Boss 死后点火强行起飞时开启！）
+	var plumes := Node3D.new()
+	plumes.name = "ShipThrusterPlumesRig"
+	plumes.visible = false
+	ship.add_child(plumes)
+	var pmat_core := StandardMaterial3D.new()
+	pmat_core.albedo_color = Color(0.85, 0.96, 1.0, 0.92)
+	pmat_core.emission_enabled = true
+	pmat_core.emission = Color(0.45, 0.88, 1.0)
+	pmat_core.emission_energy_multiplier = 7.0
+	pmat_core.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	pmat_core.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+	pmat_core.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	pmat_core.cull_mode = BaseMaterial3D.CULL_DISABLED
+	var pmat_outer := StandardMaterial3D.new()
+	pmat_outer.albedo_color = Color(1.0, 0.52, 0.14, 0.65)
+	pmat_outer.emission_enabled = true
+	pmat_outer.emission = Color(1.0, 0.45, 0.08)
+	pmat_outer.emission_energy_multiplier = 4.5
+	pmat_outer.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	pmat_outer.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+	pmat_outer.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	pmat_outer.cull_mode = BaseMaterial3D.CULL_DISABLED
+	for noff: Vector3 in nozzle_offs:
+		# 内核蓝白高能喷流
+		var cm := CylinderMesh.new()
+		cm.top_radius = 0.4 * U
+		cm.bottom_radius = 3.8 * U
+		cm.height = 38.0 * U
+		cm.radial_segments = 18
+		var cmi := MeshInstance3D.new()
+		cmi.mesh = cm
+		cmi.material_override = pmat_core
+		cmi.position = (noff + Vector3(25.0, 0.0, 0.0)) * U
+		cmi.rotation = Vector3(0.0, 0.0, -PI * 0.5)
+		cmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		plumes.add_child(cmi)
+		# 外层橙金激波羽流
+		var om := CylinderMesh.new()
+		om.top_radius = 1.2 * U
+		om.bottom_radius = 5.4 * U
+		om.height = 48.0 * U
+		om.radial_segments = 18
+		var omi := MeshInstance3D.new()
+		omi.mesh = om
+		omi.material_override = pmat_outer
+		omi.position = (noff + Vector3(30.0, 0.0, 0.0)) * U
+		omi.rotation = Vector3(0.0, 0.0, -PI * 0.5)
+		omi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		plumes.add_child(omi)
+	var thrust_l := OmniLight3D.new()
+	thrust_l.position = Vector3(84.0, 0.0, 0.0) * U
+	thrust_l.light_color = Color(0.55, 0.85, 1.0)
+	thrust_l.light_energy = 55.0
+	thrust_l.omni_range = 120.0 * U
+	thrust_l.shadow_enabled = false
+	plumes.add_child(thrust_l)
 
-	var bridge_secs: Array = [
-		[16.0 * U, 3.0 * U, 1.8 * U, 26.0 * U, 2.2],
-		[25.0 * U, 14.5 * U, 6.2 * U, 25.0 * U, 2.5],
-		[40.0 * U, 12.8 * U, 5.4 * U, 22.5 * U, 2.4],
-		[50.0 * U, 5.5 * U, 2.4 * U, 19.2 * U, 2.2],
-	]
-	Geo.superellipse_loft(ship_rig, bridge_secs, 28, Vector3.ZERO, canopy)
+	# 7. 固定飞船的巨型牵引能量束 + 悬臂机械夹爪（横跨 162m 船坞两侧）
+	var clamps := Node3D.new()
+	clamps.name = "ShipClampsRig"
+	root.add_child(clamps)
+	var beam_mat := StandardMaterial3D.new()
+	beam_mat.albedo_color = Color(0.25, 0.85, 1.0, 0.42)
+	beam_mat.emission_enabled = true
+	beam_mat.emission = Color(0.22, 0.78, 1.0)
+	beam_mat.emission_energy_multiplier = 3.2
+	beam_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	beam_mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+	beam_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	for sx: float in [-1.0, 1.0]:
+		for bz: float in [-112.0, -140.0]:
+			_b(clamps, Vector3(16.0, 3.2, 3.2), Vector3(sx * (WALL_X - 9.0), 22.0, bz), _M["trim"], Vector3(0.0, 0.0, -sx * 0.14))
+			_cyl(clamps, 1.15, 1.45, 22.0, Vector3(sx * (WALL_X - 24.0), 20.5, bz), beam_mat, Vector3(0.0, 0.0, PI * 0.5), 14)
 
-	# 3. 巨型 NACA 翼型安定翼 + 金色端板 + 舷窗灯带 + 8 座巨型拉瓦尔推进喷管
-	var nozzle_prof: Array = [
-		[6.0 * U, -11.0 * U], [5.2 * U, -7.5 * U], [4.2 * U, -3.5 * U],
-		[5.8 * U, 1.5 * U], [7.0 * U, 7.5 * U], [7.4 * U, 11.0 * U],
-	]
-	var plume_prof: Array = [
-		[5.2 * U, 0.0], [4.4 * U, 7.0 * U], [2.8 * U, 16.5 * U], [1.0 * U, 25.0 * U], [0.1 * U, 30.0 * U],
-	]
-	if _thruster_shader == null:
-		_thruster_shader = load(THRUSTER_SHADER_PATH)
-	var thruster_mats: Array = []
-	for side: float in [-1.0, 1.0]:
-		Geo.airfoil_wing(ship_rig, 46.0 * U, 18.0 * U, 28.0 * U, -16.0 * U, 0.13, -2.8 * U, side,
-			Vector3(6.0 * U, -1.5 * U, side * 25.0 * U), obs, 8, 16)
-		Geo.chamfer_box(ship_rig, Vector3(18.0, 13.5, 1.6) * U,
-			Vector3(-16.0, -2.0, side * 53.2) * U, gold, 0.45 * U)
-		Geo.chamfer_box(ship_rig, Vector3(92.0, 1.6, 1.1) * U,
-			Vector3(-2.0, 5.2, side * 32.8) * U, gold, 0.30 * U)
-		Geo.chamfer_box(ship_rig, Vector3(72.0, 1.2, 0.7) * U,
-			Vector3(4.0, 9.2, side * 32.4) * U, _M["warm"], 0.15 * U)
-		for ky: float in [-7.0, 4.8]:
-			var npos := Vector3(-73.0, ky, side * 14.0) * U
-			Geo.lathe(ship_rig, nozzle_prof, 28, npos, steel, Vector3(0.0, 0.0, PI * 0.5))
-			var tmat := ShaderMaterial.new()
-			tmat.shader = _thruster_shader
-			tmat.set_shader_parameter("throttle", 0.45)
-			thruster_mats.append(tmat)
-			var plume := Geo.lathe(ship_rig, plume_prof, 20,
-				Vector3(-81.0, ky, side * 14.0) * U, tmat, Vector3(0.0, 0.0, PI * 0.5))
-			plume.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-
-	# 4. 固定逃生飞船的 8 道牵引能量束 + 6 座巨型泊位机械臂
-	var clamp_rig := Node3D.new()
-	clamp_rig.name = "ShipClampsRig"
-	root.add_child(clamp_rig)
-	if _beam_shader == null:
-		_beam_shader = load(BEAM_SHADER_PATH)
-	var beam_mat := ShaderMaterial.new()
-	beam_mat.shader = _beam_shader
-
-	for side: float in [-1.0, 1.0]:
-		for bz: float in [-86.0, -112.0, -138.0, -162.0]:
-			var emit_p := Vector3(side * (WALL_X - 2.2), 26.0, bz) * U
-			var target_p := Vector3(side * 44.0, 18.0, bz) * U
-			_b(clamp_rig, Vector3(4.2, 5.2, 5.2), Vector3(side * (WALL_X - 2.4), 26.0, bz), _M["steel"])
-			var bm := Kit.tube(clamp_rig, emit_p, target_p, 0.85 * U, beam_mat)
-			if bm != null:
-				bm.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		for az: float in [-96.0, -128.0, -154.0]:
-			var shoulder := Vector3(side * (WALL_X - 2.0), 12.0, az) * U
-			var elbow := Vector3(side * 64.0, 34.0, az + 5.0) * U
-			var wrist := Vector3(side * 52.0, 22.0, az) * U
-			Kit.tube(clamp_rig, shoulder, elbow, 1.75 * U, _M["hull"])
-			Kit.tube(clamp_rig, elbow, wrist, 1.35 * U, _M["steel_hot"])
-			Geo.smooth_cylinder(clamp_rig, 2.4 * U, 2.4 * U, 3.2 * U, 20, elbow, _M["paint"])
-			Geo.smooth_cylinder(clamp_rig, 1.6 * U, 1.6 * U, 2.4 * U, 18, wrist, _M["amber"])
-
-	var ship_light := OmniLight3D.new()
-	ship_light.position = Vector3(0.0, 42.0, -96.0) * U
-	ship_light.light_color = Color(0.62, 0.82, 1.0)
-	ship_light.light_energy = 24.0
-	ship_light.omni_range = 155.0 * U
-	ship_light.shadow_enabled = false
-	root.add_child(ship_light)
-
-	return {
-		"node": ship_rig,
-		"clamps": clamp_rig,
-		"base_pos": base_pos,
-		"thruster_mats": thruster_mats,
-		"ship_light": ship_light,
-	}
+	return {"ship": ship, "clamps": clamps, "plumes": plumes}
 
 
-# ================================================================== 悬空巡航检修机器人
 static func _maintenance_drones(root: Node3D) -> Array:
 	var drones: Array = []
 	var specs := [
@@ -641,6 +731,35 @@ static func _platform_bounds(walls: Array, cover: Array) -> void:
 		for k in steps:
 			var pt: Vector2 = p0.lerp(p1, float(k) / float(steps))
 			cover.append({"c": Vector3(pt.x, 0.0, pt.y) * U, "r": 0.25 * U + BALL, "h": 4.0 * U, "cam": false})
+
+
+static func _cyl(parent: Node3D, top_r: float, bot_r: float, h: float, pos: Vector3, mat: Material,
+		rot: Vector3 = Vector3.ZERO, segs: int = 16) -> MeshInstance3D:
+	var cm := CylinderMesh.new()
+	cm.top_radius = top_r * U
+	cm.bottom_radius = bot_r * U
+	cm.height = h * U
+	cm.radial_segments = segs
+	var mi := MeshInstance3D.new()
+	mi.mesh = cm
+	mi.material_override = mat
+	mi.position = pos * U
+	mi.rotation = rot
+	parent.add_child(mi)
+	return mi
+
+
+static func _quad(parent: Node3D, sz: Vector2, pos: Vector3, mat: Material,
+		rot: Vector3 = Vector3.ZERO) -> MeshInstance3D:
+	var qm := QuadMesh.new()
+	qm.size = sz * U
+	var mi := MeshInstance3D.new()
+	mi.mesh = qm
+	mi.material_override = mat
+	mi.position = pos * U
+	mi.rotation = rot
+	parent.add_child(mi)
+	return mi
 
 
 static func _b(parent: Node3D, size: Vector3, pos: Vector3, mat: Material,
