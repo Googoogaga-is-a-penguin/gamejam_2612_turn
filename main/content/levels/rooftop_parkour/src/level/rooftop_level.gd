@@ -983,17 +983,7 @@ func _run_city_audit() -> void:
 		var ucar = flow.car_at_s(1200.0, "loop")
 		if ucar != null and is_instance_valid(ucar):
 			set_phase("upper_waves", false)
-			_place_at(_deck_stand_xf(ucar.deck_transform()), true)
-			if traffic.has_method("_update_platforms"):
-				traffic.call("_update_platforms")
-			if waves != null and waves.has_method("_sync_ride_platforms"):
-				waves.call("_sync_ride_platforms")
-			if "riding_car" in player:
-				player.riding_car = ucar
-			if "frame_velocity" in player and "world_velocity" in ucar:
-				player.frame_velocity = ucar.world_velocity
-			if traffic.has_method("_update_player_state"):
-				traffic.call("_update_player_state")
+			_mount_player_on_car(ucar, true)
 			await _autotest_wait(0.3)
 			var ecar = traffic.spawn_escort_police("police")
 			var escort_clips := 0
@@ -1010,10 +1000,47 @@ func _run_city_audit() -> void:
 							escort_clips += 1
 			var dist_m: float = (ecar.curr_transform.origin - ucar.curr_transform.origin).length() / U if (ecar != null and is_instance_valid(ecar)) else 999.0
 			var pcar_now = traffic.get_player_car() if traffic.has_method("get_player_car") else null
-			escort_ok = escort_clips == 0 and dist_m <= 24.0
-			print("[city-audit] aerial escort clips=%d final_dist=%.1fm pcar==ucar:%s %s" % [
-				escort_clips, dist_m, str(pcar_now == ucar), "OK" if escort_ok else "FAIL"])
+			escort_ok = escort_clips == 0 and dist_m <= 24.0 and pcar_now == ucar
+			print("[city-audit] aerial escort clips=%d final_dist=%.1fm pcar==ucar:%s (p=%s u=%s rcar=%s) %s" % [
+				escort_clips, dist_m, str(pcar_now == ucar),
+				str(player.rig.global_position / U), str(ucar.curr_transform.origin / U),
+				str(player.get("riding_car").name if player.get("riding_car") != null else "null"),
+				"OK" if escort_ok else "FAIL"])
 	ok = ok and escort_ok
+
+	# 4) Turning curve centripetal sync: standing on a FlowCar taking a sharp bend must NOT fling player.
+	var turn_ok := false
+	if flow != null and flow.has_method("car_at_s"):
+		var tcar_turn = flow.car_at_s(1380.0, "feeder")
+		if tcar_turn != null and is_instance_valid(tcar_turn):
+			set_phase("river_wave", false)
+			if traffic != null and traffic.get("paused") != null:
+				traffic.set("paused", false)
+			_mount_player_on_car(tcar_turn, true)
+			var start_fwd := Vector3(-tcar_turn.curr_transform.basis.z.x, 0.0, -tcar_turn.curr_transform.basis.z.z).normalized()
+			var start_yaw := atan2(-start_fwd.x, -start_fwd.z)
+			var max_drift := 0.0
+			var stayed := true
+			var t_turn := 0.0
+			while t_turn < 5.5:
+				await get_tree().physics_frame
+				t_turn += get_physics_process_delta_time()
+				if not is_instance_valid(tcar_turn):
+					stayed = false
+					break
+				var loc: Vector3 = (tcar_turn.curr_transform.affine_inverse() * player.rig.global_position) / U
+				var d_xz := Vector2(loc.x, loc.z).length()
+				max_drift = maxf(max_drift, d_xz)
+				if player.get("riding_car") != tcar_turn or d_xz >= 1.2:
+					stayed = false
+			var end_fwd := Vector3(-tcar_turn.curr_transform.basis.z.x, 0.0, -tcar_turn.curr_transform.basis.z.z).normalized()
+			var end_yaw := atan2(-end_fwd.x, -end_fwd.z)
+			var yaw_deg := absf(rad_to_deg(wrapf(end_yaw - start_yaw, -PI, PI)))
+			turn_ok = stayed and max_drift < 1.0 and yaw_deg > 18.0
+			print("[city-audit] turning curve carry drift=%.2fm yaw_delta=%.1fdeg stayed=%s %s" % [
+				max_drift, yaw_deg, str(stayed), "OK" if turn_ok else "FAIL"])
+	ok = ok and turn_ok
+
 	print("[city-audit] RESULT %s" % ("PASS" if ok else "FAIL"))
 	get_tree().quit(0 if ok else 1)
 
@@ -1065,31 +1092,52 @@ func _run_respawn_test() -> void:
 	ok = ok and case3
 	print("[respawn-test] roof_c fall->(%.2f, %.2f, %.2f) checkpoint=%s %s" % [
 		fall_c.x, fall_c.y, fall_c.z, checkpoint_phase, "OK" if case3 else "FAIL"])
-	# ---- 4) river：回当前乘坐车的甲板 ----
+	# ---- 3b) corridor (z=1932) must NOT trigger roof_c; only Building C (z=1955) triggers roof_c ----
+	_skip_to("parking", false)
+	await _autotest_wait(0.2)
+	_place_at(Transform3D(Basis(Vector3.UP, PI), Vector3(0.0, 76.2, 1932.0) * U), true)
+	_update_phase_from_player()
+	var corridor_stayed := (phase == "parking")
+	_place_at(Transform3D(Basis(Vector3.UP, PI), Vector3(0.0, 77.2, 1955.0) * U), true)
+	_update_phase_from_player()
+	var roofc_triggered := (phase == "roof_c")
+	var case3b := corridor_stayed and roofc_triggered
+	ok = ok and case3b
+	print("[respawn-test] corridor_no_trigger=%s roof_c_trigger=%s %s" % [
+		str(corridor_stayed), str(roofc_triggered), "OK" if case3b else "FAIL"])
+
+	# ---- 4) river：里程碑检查点随机回中立车流 + 敌方警车重置靠拢 ----
 	var traffic = _traffic_node()
 	if traffic != null and traffic.has_method("debug_set_convoy_x"):
 		traffic.debug_set_convoy_x(0.0, 62.0)
-		if traffic.get("paused") != null:
-			traffic.set("paused", true)
 	await _autotest_wait(0.2)
 	var car = traffic.get_main_car() if traffic != null and traffic.has_method("get_main_car") else null
 	var car_ok := car != null and is_instance_valid(car)
 	if car_ok:
-		_place_at(_car_stand_xf(car), true)
-		if traffic.has_method("_update_player_state"):
-			traffic.call("_update_player_state")
+		_mount_player_on_car(car, true)
 		set_phase("river_wave", false)
-		await _autotest_wait(0.2)
-		var deck: Vector3 = (car.deck_transform() if car.has_method("deck_transform") else car.global_transform).origin / U
-		var fall_r := _force_fall_respawn(Vector3(deck.x, -3.0, deck.z))
-		var case4 := fall_r.distance_to(Vector3(deck.x, deck.y + 0.08 * U / U, deck.z)) < 1.5 \
-			and checkpoint_phase == "river_wave"
+		if traffic.has_method("record_checkpoint_moment"):
+			traffic.record_checkpoint_moment("river_wave", true)
+		spawn_river_wave()
+		await _autotest_wait(0.25)
+		var escorts: Array = traffic.get_escorts() if traffic.has_method("get_escorts") else []
+		var escort_car = escorts[0] if not escorts.is_empty() else null
+		if escort_car != null and is_instance_valid(escort_car):
+			_mount_player_on_car(escort_car, true)
+			await _autotest_wait(0.15)
+		var fall_src_x: float = player.rig.global_position.x / U
+		var fall_src_z: float = player.rig.global_position.z / U
+		var fall_r := _force_fall_respawn(Vector3(fall_src_x, -3.0, fall_src_z))
+		var resp_car = player.get("riding_car")
+		var neutral_ok: bool = resp_car != null and is_instance_valid(resp_car) and resp_car != escort_car and String(resp_car.get("group")) == "flow"
+		var escort_dist := 999.0
+		if escort_car != null and is_instance_valid(escort_car):
+			escort_dist = (escort_car.curr_transform.origin / U).distance_to(fall_r)
+		var case4 := checkpoint_phase == "river_wave" and neutral_ok and escort_dist >= 60.0 and absf(fall_r.x) <= 130.0
 		ok = ok and case4
-		print("[respawn-test] river deck=(%.2f, %.2f, %.2f) fall->(%.2f, %.2f, %.2f) checkpoint=%s %s" % [
-			deck.x, deck.y, deck.z, fall_r.x, fall_r.y, fall_r.z, checkpoint_phase,
+		print("[respawn-test] river neutral=%s escort_reset_dist=%.1fm fall->(%.2f, %.2f, %.2f) checkpoint=%s %s" % [
+			str(neutral_ok), escort_dist, fall_r.x, fall_r.y, fall_r.z, checkpoint_phase,
 			"OK" if case4 else "FAIL"])
-		if traffic.get("paused") != null:
-			traffic.set("paused", false)
 	else:
 		ok = false
 		print("[respawn-test] river FAIL: no convoy car")

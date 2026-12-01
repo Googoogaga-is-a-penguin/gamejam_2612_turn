@@ -375,7 +375,8 @@ func _pause_on_focus_loss() -> void:
 	var args := OS.get_cmdline_user_args()
 	var unattended := "--play-bench" in args or "--rooftop-capture" in args \
 		or "--rooftop-autotest" in args or "--rooftop-c-jump-test" in args \
-		or "--rooftop-respawn-test" in args
+		or "--rooftop-respawn-test" in args or "--rooftop-city-audit" in args \
+		or "--rooftop-collision-check" in args
 	if DisplayServer.get_name() != "headless" and not unattended:
 		_open_pause(true)
 

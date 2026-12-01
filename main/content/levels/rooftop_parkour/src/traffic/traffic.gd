@@ -571,9 +571,10 @@ func _step_aerial_car(car: Node3D, goal_m: Vector3, goal_vel_m: Vector3, goal_fw
 	var to_goal := goal_m - pos_m
 	var dist := to_goal.length()
 	var desired_vel := Vector3.ZERO
+	var approach_side := float(car.get_meta("escort_side", 0.0))
 	if dist > 38.0:
-		# Corridor-guided long-range approach: follow open street spline around corners at 60 m/s
-		# so pursuing police/escorts never cut across city blocks into skyscrapers.
+		# Corridor-guided long-range approach: follow open street spline in a side lane around corners at 60+ m/s
+		# so pursuing police/escorts never cut across city blocks or fly over the player's current car.
 		var cor_rt: RefCounted = _routes["loop"] if (pos_m.z > 3060.0 and goal_m.z > 3060.0) else _routes["lower"]
 		var my_s: float = cor_rt.closest_s(pos_m)
 		var g_s: float = cor_rt.closest_s(goal_m)
@@ -586,7 +587,11 @@ func _step_aerial_car(car: Node3D, goal_m: Vector3, goal_vel_m: Vector3, goal_fw
 		else:
 			look_s = clampf(look_s, 0.0, rlen)
 		var wp_sm: Dictionary = cor_rt.sample_at(look_s)
-		var wp_m: Vector3 = wp_sm["pos"] + Vector3(0.0, clampf((dist - 35.0) * 0.12, 0.0, 8.0), 0.0)
+		var wp_tan := Vector3(wp_sm["tangent"].x, 0.0, wp_sm["tangent"].z).normalized()
+		if wp_tan.length_squared() < 1e-4:
+			wp_tan = goal_fwd
+		var wp_right := Vector3(-wp_tan.z, 0.0, wp_tan.x).normalized()
+		var wp_m: Vector3 = wp_sm["pos"] + wp_right * (approach_side * 16.0) + Vector3(0.0, clampf((dist - 25.0) * 0.14, 0.0, 9.0), 0.0)
 		var wp_dir := (wp_m - pos_m).normalized() if wp_m.distance_to(pos_m) > 0.5 else goal_fwd
 		desired_vel = wp_dir * maxf(goal_vel_m.length() + 30.0, 64.0)
 	else:
@@ -595,6 +600,16 @@ func _step_aerial_car(car: Node3D, goal_m: Vector3, goal_vel_m: Vector3, goal_fw
 		var max_spd := 64.0 if dist > 16.0 else maxf(goal_vel_m.length() + 20.0, 48.0)
 		if desired_vel.length() > max_spd:
 			desired_vel = desired_vel.normalized() * max_spd
+
+	# Prevent approaching aerial cars from flying directly across the player's current car deck.
+	if _player_car != null and is_instance_valid(_player_car) and _player_car != car:
+		var pxf: Transform3D = _player_car.curr_transform if "curr_transform" in _player_car else _player_car.global_transform
+		var pm := pxf.origin / U
+		var diff_xz := Vector2(pos_m.x - pm.x, pos_m.z - pm.z)
+		var min_sep := 11.5
+		if diff_xz.length() < min_sep and absf(pos_m.y - pm.y) < 6.0:
+			var push_xz := diff_xz.normalized() if diff_xz.length_squared() > 1e-4 else Vector2(-goal_fwd.z, goal_fwd.x).normalized()
+			desired_vel += Vector3(push_xz.x, 0.0, push_xz.y) * 32.0
 
 	var boxes := _get_city_boxes_m(pos_m, 95.0)
 	var car_half: Vector2 = car.deck_half_m if "deck_half_m" in car else Vector2(4.2, 6.7)
@@ -1774,9 +1789,11 @@ func debug_set_convoy_x(x_m: float, y_m := 62.0) -> void:
 			if not is_instance_valid(c) or String(c.route_kind) != "feeder":
 				continue
 			var cp: Vector3 = c.curr_transform.origin / U
-			if absf(cp.x - x_m) > 22.0 or cp.z < 1996.0 or cp.z > 2016.0:
+			if absf(cp.x - x_m) > 15.0 or cp.z < 1998.0 or cp.z > 2014.0:
 				continue
 			var sc := absf(cp.x - x_m) + absf(cp.z - 2006.0) * 0.6 + absf(cp.y - y_m) * 0.2
+			if String(c.vehicle_kind) in ["truck", "police"]:
+				sc -= 3.0
 			if sc < best_score:
 				best_score = sc
 				best = c

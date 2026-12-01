@@ -75,7 +75,7 @@ func _ready() -> void:
 			TurnSession.open_level.call_deferred(at_index)
 	# 独立 C 跳 / 重生自检：同样直接进关。
 	var direct_test := false
-	for flag in ["--rooftop-c-jump-test", "--rooftop-respawn-test"]:
+	for flag in ["--rooftop-c-jump-test", "--rooftop-respawn-test", "--rooftop-city-audit", "--rooftop-collision-check"]:
 		if flag in OS.get_cmdline_user_args():
 			direct_test = true
 	if direct_test and "--rooftop-capture" not in OS.get_cmdline_user_args():
