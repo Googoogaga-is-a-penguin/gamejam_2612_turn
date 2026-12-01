@@ -1,0 +1,15 @@
+[gd_scene load_steps=2 format=3]
+
+[ext_resource type="Script" path="res://rooftop_parkour/src/billboards/billboard.gd" id="1_board"]
+
+[node name="Billboard" type="Node3D"]
+script = ExtResource("1_board")
+poster_index = 0
+size_m = Vector2(48, 24)
+brightness = 3.2
+flicker = 0.35
+seed_value = 0
+emit_light = true
+supports = true
+detail = 1
+mount_depth = 3.6

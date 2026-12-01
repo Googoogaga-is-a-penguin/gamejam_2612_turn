@@ -1,0 +1,1192 @@
+extends RefCounted
+## 楼顶跑酷 —— 敌人波次模块（由 rooftop_level.gd 手动驱动，不挂 _process）。
+##
+## 接口（level-core 需要加的钩子见文件底部注释）：
+##   setup(level)                 保存 level/player/arena/traffic，缓存敌人 preload
+##   spawn_parking_wave()         B 坪 3 landing sentinel + 3 弯 × (phantom + sentinel)
+##   spawn_river_wave()           1 警车：1 刀客 + 2 wheel
+##   spawn_upper_waves()          2 警车：各 1 刀客 + 1 wheel + 2 sentinel
+##   spawn_final_wave()           3 车：2×(2 wheel + 1 sentinel) + 1×2 刀客
+##   spawn_wave_for_phase(phase)  按 phase 分发（含 debug_parking）
+##   wave_alive()                 当前波存活数
+##   current_wave_clear()         当前波是否清空
+##   current_wave_name()          当前波名
+##   poll_cleared_wave()          清空只返回一次，供 level-core 推进阶段
+##   kill_all()                   调试/自动验收
+##   get_wave_enemies()           当前波节点
+##   phase_visible / choose_phase_point  shard 相位（level-core 转发）
+##   clamp_enemy(e) -> bool       车顶敌人夹紧；返回 false 表示交给基类
+##   carry(dt)                    同步车平台 + 搬运玩家/未挂车的车顶敌人
+##   after_respawn()              重开后压掉已清波次、复位车顶敌人
+##
+## 坐标：本文件设计坐标全部是**米**；落到 Godot 乘 U。车辆包装节点 scale=1，
+## 敌人挂在 traffic_car 下，局部坐标 = 米 × U。不要挂到被 1/U 缩放的车辆场景根。
+
+const U := 1.0 / 0.547
+const BODY_RADIUS := 1.10          # world units（shard 相位 can_stand 半径）
+
+const ArcMob := preload("res://src/game/arc_encounter.gd")
+const ShardMob := preload("res://src/game/shard_encounter.gd")
+const WheelMob := preload("res://src/game/wheel_encounter.gd")
+const DuelistMob := preload("res://src/game/duelist_encounter.gd")
+
+const B_DECK_Y := 75.0
+const LANDING := Vector3(0.0, B_DECK_Y, 1841.0)
+const LANDING_SENTINELS := [
+	Vector3(-4.4, B_DECK_Y, 1842.5),
+	Vector3(3.6, B_DECK_Y, 1843.0),
+	Vector3(0.6, B_DECK_Y, 1846.5),
+]
+const TURNS := [
+	{"sentinel": Vector3(3.0, B_DECK_Y, 1851.0), "phantom": Vector3(4.6, B_DECK_Y, 1856.0)},
+	{"sentinel": Vector3(-3.0, B_DECK_Y, 1867.0), "phantom": Vector3(-4.6, B_DECK_Y, 1872.0)},
+	{"sentinel": Vector3(3.0, B_DECK_Y, 1883.0), "phantom": Vector3(4.6, B_DECK_Y, 1888.0)},
+]
+const PARKING_ANCHORS_M := [
+	Vector3(0.0, B_DECK_Y, 1842.0), Vector3(-2.8, B_DECK_Y, 1844.0),
+	Vector3(2.8, B_DECK_Y, 1844.0), Vector3(4.4, B_DECK_Y, 1852.0),
+	Vector3(4.6, B_DECK_Y, 1858.0), Vector3(3.2, B_DECK_Y, 1855.0),
+	Vector3(0.0, B_DECK_Y, 1863.0), Vector3(-4.4, B_DECK_Y, 1868.0),
+	Vector3(-4.6, B_DECK_Y, 1874.0), Vector3(-3.2, B_DECK_Y, 1871.0),
+	Vector3(0.0, B_DECK_Y, 1879.0), Vector3(4.4, B_DECK_Y, 1884.0),
+	Vector3(4.6, B_DECK_Y, 1890.0), Vector3(3.2, B_DECK_Y, 1887.0),
+	Vector3(0.0, B_DECK_Y, 1908.0), Vector3(-3.0, B_DECK_Y, 1912.0),
+	Vector3(3.0, B_DECK_Y, 1912.0),
+]
+
+var _level = null
+var _player = null
+var _arena: Dictionary = {}
+var _traffic = null
+
+var _groups: Dictionary = {}       # wave name -> Array[Node]
+var _cleared: Dictionary = {}      # wave name -> bool
+var _current := ""
+var _just_cleared := ""
+var _last_phase := ""
+var _last_state := ""
+var _last_final_wait := ""
+var _killing_all := false
+
+var _static_platforms: Array = []
+var _ride_platforms: Array = []
+var _platforms_captured := false
+
+
+# ================================================================== setup / refs
+func setup(level) -> void:
+	if level == null:
+		return
+	var new_level: bool = _level != level
+	_level = level
+	if new_level:
+		_groups.clear()
+		_cleared.clear()
+		_current = ""
+		_just_cleared = ""
+		_last_phase = ""
+		_last_state = ""
+		_static_platforms.clear()
+		_ride_platforms.clear()
+		_platforms_captured = false
+		_traffic = null
+	_ensure_refs()
+
+
+func _ensure_refs() -> void:
+	if _level == null:
+		return
+	var p = _level.get("player")
+	if p != null:
+		_player = p
+	var a = _level.get("arena")
+	if a is Dictionary:
+		if _arena != a:
+			_arena = a
+			_platforms_captured = false
+			_static_platforms.clear()
+
+
+func _get_traffic():
+	if _traffic != null and is_instance_valid(_traffic):
+		return _traffic
+	if _level == null:
+		return null
+	var mods = _level.get("modules")
+	if mods is Dictionary:
+		var t = mods.get("traffic")
+		if t != null and is_instance_valid(t):
+			_traffic = t
+			return t
+	return null
+
+
+func _enemies_array() -> Array:
+	if _level == null:
+		return []
+	var arr = _level.get("enemies")
+	return arr if arr is Array else []
+
+
+func _archers_array() -> Array:
+	if _level == null:
+		return []
+	var arr = _level.get("archers")
+	return arr if arr is Array else []
+
+
+func _append_enemy(e, archer := false) -> void:
+	if e == null:
+		return
+	var arr := _enemies_array()
+	if not arr.has(e):
+		arr.append(e)
+	if archer:
+		var archers := _archers_array()
+		if not archers.has(e):
+			archers.append(e)
+
+
+func _register(name: String, group: Array) -> void:
+	if group.is_empty():
+		print("[waves][debug] _register(%s) SKIP empty" % name)
+		return
+	# 只保留当前波在 level.enemies 里：level-core 每帧用 enemies.size() 同步
+	# total_enemies，旧波不清掉会把 HUD 变成累计数（3/12 而不是 3/3）。
+	# 节点本身不 queue_free（DeathField 还要管碎块/尸体），只是不再 step。
+	if _level != null:
+		var enemies_arr = _level.get("enemies")
+		if enemies_arr is Array:
+			for old_name in _groups.keys():
+				if old_name == name:
+					continue
+				var old_group = _groups[old_name]
+				if old_group is Array:
+					for old_e in old_group:
+						enemies_arr.erase(old_e)
+	_groups[name] = group
+	_cleared[name] = false
+	_current = name
+	if _level != null:
+		_level.set("total_enemies", group.size())
+	print("[waves][debug] _register(%s) size=%d total_enemies=%d current=%s all_groups=%s" % [
+		name, group.size(), group.size(), _current, str(_groups.keys())])
+
+
+func _add(group: Array, e) -> void:
+	if e != null:
+		group.append(e)
+
+
+# ================================================================== phase dispatch
+func spawn_wave_for_phase(phase: String) -> Array:
+	match phase:
+		"parking":
+			return spawn_parking_wave()
+		"river_wave":
+			return spawn_river_wave()
+		"upper_waves":
+			return spawn_upper_waves()
+		"target_appears", "final":
+			return spawn_final_wave()
+		"debug_parking":
+			return spawn_parking_wave()
+	return []
+
+
+func spawn_parking_wave() -> Array:
+	if _groups.has("parking"):
+		return _groups["parking"].duplicate()
+	_ensure_refs()
+	if _level == null:
+		return []
+	_arena["anchors"] = _parking_anchors()
+
+	var group: Array = []
+	for p in LANDING_SENTINELS:
+		_add(group, _spawn_arc_static(p, _yaw_face(p, LANDING)))
+	for t in TURNS:
+		var sentinel: Vector3 = t["sentinel"]
+		var phantom: Vector3 = t["phantom"]
+		_add(group, _spawn_arc_static(sentinel, PI))
+		_add(group, _spawn_phantom_static(phantom, _nearest_anchor(phantom)))
+	_register("parking", group)
+	return group
+
+
+func spawn_river_wave() -> Array:
+	if _groups.has("river"):
+		return _groups["river"].duplicate()
+	var car = _claim_car("river")
+	if car == null:
+		return []
+	var group := _layout_river(car)
+	if group.is_empty():
+		return []
+	_register("river", group)
+	return group
+
+
+func _upper_z_m() -> float:
+	var traffic = _get_traffic()
+	if traffic != null:
+		var car = null
+		if traffic.has_method("get_player_car"):
+			car = traffic.get_player_car()
+		if car == null and traffic.has_method("get_main_car"):
+			car = traffic.get_main_car()
+		if car != null and is_instance_valid(car):
+			var xf: Transform3D = car.curr_transform if car.get("curr_transform") is Transform3D \
+				else car.global_transform
+			return xf.origin.z / U
+	if _player != null and _player.rig != null:
+		return _player.rig.global_position.z / U
+	return 0.0
+
+
+func _in_upper_city() -> bool:
+	return _upper_z_m() > 3000.0
+
+
+## autotest / --rooftop-skip-to 显式调试时允许越过“上城 z>3000”门控。
+func _debug_force() -> bool:
+	for a in OS.call("get_cmdline_user_args"):
+		if a == "--rooftop-autotest" or a.begins_with("--rooftop-skip-to="):
+			return true
+	return false
+
+
+func _is_autotest() -> bool:
+	for a in OS.call("get_cmdline_user_args"):
+		if a == "--rooftop-autotest":
+			return true
+	return false
+
+
+func spawn_upper_waves() -> Array:
+	if _groups.has("upper"):
+		return _groups["upper"].duplicate()
+	if not _in_upper_city() and not _debug_force():
+		print("[waves][debug] spawn_upper_waves gated z=%.1fm (<3000)" % _upper_z_m())
+		return []
+	var group: Array = []
+	for plan in ["upper_a", "upper_b"]:
+		var car = _claim_car(plan)
+		if car == null:
+			continue
+		for e in _layout_upper(car):
+			_add(group, e)
+	if group.is_empty():
+		return []
+	_register("upper", group)
+	return group
+
+
+func spawn_final_wave() -> Array:
+	print("[waves][debug] spawn_final_wave enter phase=%s current=%s final_group=%s" % [
+		String(_level.get("phase")) if _level != null else "?", _current,
+		str(_groups.has("final"))])
+	if _groups.has("final"):
+		print("[waves][debug] spawn_final_wave already exists size=%d" % (_groups["final"] as Array).size())
+		return _groups["final"].duplicate()
+	_ensure_target_car()
+	var traffic = _get_traffic()
+	if not _debug_force() and traffic != null and traffic.has_method("get_target_car") \
+			and traffic.has_method("get_player_car"):
+		var player_car = traffic.get_player_car()
+		var target_car = traffic.get_target_car()
+		if player_car == null or target_car == null or player_car != target_car:
+			print("[waves][debug] spawn_final_wave gated: player not on target (player_car=%s target=%s)" % [
+				str(player_car), str(target_car)])
+			return []
+	if _debug_force() and not _is_autotest() and traffic != null and traffic.has_method("get_target_car"):
+		var forced_target = traffic.get_target_car()
+		if forced_target != null and is_instance_valid(forced_target):
+			_debug_place_on_target(forced_target)
+	if traffic != null and traffic.has_method("begin_target_high_loop"):
+		print("[waves][debug] spawn_final_wave -> begin_target_high_loop (pre)")
+		traffic.begin_target_high_loop()
+	var cars := _final_cars()
+	if traffic != null and traffic.has_method("begin_target_high_loop"):
+		print("[waves][debug] spawn_final_wave -> begin_target_high_loop (post cars)")
+		traffic.begin_target_high_loop()
+	print("[waves][debug] spawn_final_wave cars=%d" % cars.size())
+	if cars.is_empty():
+		print("[waves][debug] spawn_final_wave ABORT empty cars")
+		return []
+	var group: Array = []
+	for i in cars.size():
+		var car = cars[i]
+		if car == null or not is_instance_valid(car):
+			print("[waves][debug] final car[%d] invalid" % i)
+			continue
+		var plan := String(car.get("enemy_plan"))
+		if plan == "":
+			plan = "2wheel+1sentinel" if i < 2 else "2duelist"
+		print("[waves][debug] final car[%d] name=%s kind=%s plan=%s deck_half=%s" % [
+			i, str(car.name), String(car.get("vehicle_kind")), plan, str(car.get("deck_half"))])
+		var before_n := group.size()
+		match plan:
+			"2duelist":
+				print("[waves][debug] final car[%d] -> _layout_2duelists begin" % i)
+				for e in _layout_2duelists(car):
+					_add(group, e)
+			_:
+				print("[waves][debug] final car[%d] -> _layout_2wheel_1arc begin" % i)
+				for e in _layout_2wheel_1arc(car):
+					_add(group, e)
+		print("[waves][debug] final car[%d] layout done +%d -> group=%d" % [
+			i, group.size() - before_n, group.size()])
+	print("[waves][debug] spawn_final_wave group=%d" % group.size())
+	if group.is_empty():
+		print("[waves][debug] spawn_final_wave ABORT empty group")
+		return []
+	_register("final", group)
+	print("[waves][debug] spawn_final_wave registered current=%s" % _current)
+	return group
+
+
+# ================================================================== wave queries
+func wave_alive(wave_name := "") -> int:
+	var name := String(wave_name) if String(wave_name) != "" else _current
+	var n := 0
+	var arr = _groups.get(name, [])
+	if arr is Array:
+		for e in arr:
+			if e != null and is_instance_valid(e) and bool(e.get("alive")):
+				n += 1
+	if String(wave_name) != "":
+		print("[waves][debug] wave_alive(%s) current=%s n=%d groups=%s" % [
+			name, _current, n, str(_groups.keys())])
+	return n
+
+
+func current_wave_clear() -> bool:
+	if _current == "" or not _groups.has(_current):
+		return false
+	return wave_alive(_current) == 0
+
+
+func current_wave_name() -> String:
+	return _current
+
+
+func poll_cleared_wave() -> String:
+	if _current == "" or bool(_cleared.get(_current, false)):
+		return ""
+	if wave_alive(_current) > 0:
+		return ""
+	_cleared[_current] = true
+	return _current
+
+
+func get_wave_enemies() -> Array:
+	var arr = _groups.get(_current, [])
+	return arr.duplicate() if arr is Array else []
+
+
+func get_all_wave_enemies() -> Array:
+	var out: Array = []
+	for name in _groups:
+		var arr = _groups[name]
+		if arr is Array:
+			out.append_array(arr)
+	return out
+
+
+func kill_all() -> void:
+	print("[waves][debug] kill_all begin current=%s groups=%s" % [_current, str(_groups.keys())])
+	_killing_all = true
+	for name in _groups.keys():
+		var arr = _groups[name]
+		if not (arr is Array):
+			continue
+		for e in arr:
+			if e == null or not is_instance_valid(e):
+				continue
+			if not bool(e.get("alive")):
+				continue
+			if e.has_method("die"):
+				e.die()
+			if bool(e.get("alive")):
+				e.set("alive", false)
+				e.visible = false
+	_killing_all = false
+	_just_cleared = ""
+	print("[waves][debug] kill_all done current=%s" % _current)
+
+
+# ================================================================== shard phase
+func phase_visible(enemy) -> bool:
+	if enemy == null or not is_instance_valid(enemy):
+		return false
+	if enemy.has_meta(&"deck"):
+		return false
+	if _level == null:
+		return false
+	var cam = _level.get("cam")
+	if cam == null or cam.get("camera") == null:
+		return false
+	var camera: Camera3D = cam.get("camera")
+	for offset in [Vector3(0.0, 0.45, 0.0), Vector3(0.0, 1.6, 0.0),
+			Vector3(-0.75, 0.35, 0.0), Vector3(0.75, 0.35, 0.0)]:
+		var sample: Vector3 = enemy.center() + offset
+		if camera.is_position_in_frustum(sample) \
+				and _melee_clear(camera.global_position, sample):
+			return true
+	return false
+
+
+func choose_phase_point(enemy) -> int:
+	if enemy == null or not is_instance_valid(enemy):
+		return -1
+	if enemy.has_meta(&"deck"):
+		return -1
+	if _level == null or _player == null or _player.rig == null:
+		return -1
+	var nav = _level.get("nav")
+	var geo = _level.get("geometry")
+	if nav == null or geo == null or not nav.has_method("can_stand") \
+			or not geo.has_method("segment_clear"):
+		return -1
+	var anchors = _arena.get("anchors", [])
+	if not (anchors is Array) or anchors.is_empty():
+		return -1
+	var choices: Array[int] = []
+	var close: Vector3 = _player.rig.global_position
+	var start: Vector3 = enemy.ground_position() + Vector3.UP * 2.25
+	var self_anchor = enemy.get("anchor_index")
+	var self_index := int(self_anchor) if self_anchor != null else -1
+	for i in anchors.size():
+		var at: Vector3 = anchors[i]
+		var distance: float = at.distance_to(close)
+		if i == self_index or distance < 4.2 or distance > 48.0:
+			continue
+		if not bool(nav.can_stand(at, BODY_RADIUS)):
+			continue
+		if not bool(geo.segment_clear(start, at + Vector3.UP * 2.25, 0.85)):
+			continue
+		var occupied := false
+		for other in _all_enemies():
+			if other == enemy or other == null or not is_instance_valid(other):
+				continue
+			if not bool(other.get("alive")):
+				continue
+			var oa = other.get("anchor_index")
+			var od = other.get("_destination")
+			if (oa != null and int(oa) == i) or (od != null and int(od) == i):
+				occupied = true
+				break
+		if not occupied:
+			choices.append(i)
+	if choices.is_empty():
+		return -1
+	return choices[randi() % choices.size()]
+
+
+func _melee_clear(a: Vector3, b: Vector3) -> bool:
+	if _level == null or not _level.has_method("melee_clear"):
+		return true
+	return bool(_level.melee_clear(a, b))
+
+
+func _all_enemies() -> Array:
+	var out: Array = []
+	for name in _groups:
+		var arr = _groups[name]
+		if arr is Array:
+			out.append_array(arr)
+	return out
+
+
+# ================================================================== deck clamp / carry
+func clamp_enemy(e) -> bool:
+	if e == null or not is_instance_valid(e):
+		return false
+	if not e.has_meta(&"deck"):
+		return false
+	var car = e.get_meta(&"deck")
+	if car == null or not is_instance_valid(car):
+		return false
+	var rig = e.get("rig")
+	if rig == null or not is_instance_valid(rig):
+		return false
+	if not e.has_meta(&"deck_half"):
+		return false
+	var half = e.get_meta(&"deck_half")
+	if not (half is Vector2) or half.x <= 0.01 or half.y <= 0.01:
+		return false
+	var margin := float(e.get_meta(&"deck_margin")) if e.has_meta(&"deck_margin") else 0.35 * U
+	var inv: Transform3D = car.global_transform.affine_inverse()
+	var l: Vector3 = inv * rig.global_position
+	l.x = clampf(l.x, -half.x + margin, half.x - margin)
+	l.z = clampf(l.z, -half.y + margin, half.y - margin)
+	l.y = 0.0
+	rig.global_position = car.global_transform * l
+	return true
+
+
+func carry(dt: float) -> void:
+	if dt <= 0.0 or _level == null:
+		return
+	_ensure_refs()
+	_tick_level_state()
+	_tick_phase()
+	_tick_upper_gate()
+	_sync_ride_platforms()
+	_carry_player()
+	_carry_deck_enemies()
+	_maybe_spawn_final()
+
+
+func _tick_level_state() -> void:
+	var st := String(_level.get("state"))
+	if st == "intro" and _last_state != "intro":
+		after_respawn()
+	_last_state = st
+
+
+func _tick_phase() -> void:
+	var phase := String(_level.get("phase"))
+	if phase != _last_phase:
+		_last_phase = phase
+		_on_phase_changed(phase)
+	# traffic 可能还没就绪/escort 还没生成：每帧重试，spawn_* 自身幂等。
+	match phase:
+		"parking":
+			if not _groups.has("parking"):
+				spawn_parking_wave()
+		"river_wave":
+			if not _groups.has("river"):
+				spawn_river_wave()
+		"upper_waves":
+			if not _groups.has("upper"):
+				spawn_upper_waves()
+		"target_appears":
+			_ensure_target_car()
+		"ascent":
+			_begin_ascent()
+
+
+func _tick_upper_gate() -> void:
+	if String(_level.get("phase")) != "upper_waves":
+		return
+	if not _groups.has("upper") or wave_alive("upper") > 0:
+		return
+	if not _in_upper_city():
+		return
+	print("[waves][debug] upper gate open z=%.1fm -> target_appears" % _upper_z_m())
+	_ensure_target_car()
+	_level.call("set_phase", "target_appears", true)
+
+
+func _on_phase_changed(phase: String) -> void:
+	match phase:
+		"parking":
+			spawn_parking_wave()
+		"river_wave":
+			spawn_river_wave()
+		"upper_waves":
+			spawn_upper_waves()
+		"target_appears":
+			_ensure_target_car()
+		"ascent":
+			_begin_ascent()
+
+
+func _maybe_spawn_final() -> void:
+	if _groups.has("final"):
+		return
+	if String(_level.get("phase")) != "target_appears":
+		return
+	var traffic = _get_traffic()
+	if traffic == null:
+		return
+	var target = traffic.get_target_car() if traffic.has_method("get_target_car") else null
+	var player_car = traffic.get_player_car() if traffic.has_method("get_player_car") else null
+	var on_target: bool = target != null and is_instance_valid(target) and player_car == target
+	var key := "%s|%s|%s" % [str(target), str(player_car), str(on_target)]
+	if key != _last_final_wait:
+		_last_final_wait = key
+		print("[waves][debug] final wait target=%s player_car=%s on_target=%s player_y=%.2f" % [
+			str(target), str(player_car), str(on_target),
+			_player.rig.global_position.y if _player != null and _player.rig != null else -1.0])
+	if on_target:
+		print("[waves][debug] final trigger: player on target")
+		spawn_final_wave()
+
+
+func _ensure_target_car() -> void:
+	var traffic = _get_traffic()
+	if traffic == null or not traffic.has_method("spawn_target_car"):
+		return
+	if traffic.has_method("get_target_car"):
+		var existing = traffic.get_target_car()
+		if existing != null and is_instance_valid(existing):
+			return
+	if not _in_upper_city() and not _debug_force():
+		print("[waves][debug] target car gated z=%.1fm (<3000)" % _upper_z_m())
+		return
+	var force := _debug_force()
+	var car = traffic.spawn_target_car(force)
+	if force and not _is_autotest() and car != null and is_instance_valid(car):
+		_debug_place_on_target(car)
+
+
+func _debug_place_on_target(target) -> void:
+	if target == null or not is_instance_valid(target) or _player == null or _player.rig == null:
+		return
+	var xf: Transform3D = target.deck_transform() if target.has_method("deck_transform") else target.global_transform
+	var pos: Vector3 = xf.origin + Vector3.UP * 0.08 * U
+	_player.rig.global_position = pos
+	_player.rig.ground_height = xf.origin.y
+	_player.rig.vertical_velocity = 0.0
+	_player.rig.jump_state = "GROUND"
+	_player.invuln = maxf(_player.invuln, 0.35)
+	print("[waves][debug] debug place player on target %s pos=%s" % [str(target.name), str(pos)])
+
+
+func _begin_ascent() -> void:
+	var traffic = _get_traffic()
+	if traffic != null and traffic.has_method("begin_target_ascent"):
+		traffic.begin_target_ascent()
+
+
+# ================================================================== wave clear hooks
+## level-core 的 on_enemy_died() 转发到这里；只记录“本波刚清”一次。
+func on_enemy_died(_enemy) -> void:
+	_just_cleared = poll_cleared_wave()
+
+
+## level-core 在 on_enemy_died() 里紧接着调用；返回要切换到的下一个 phase，
+## 空字符串表示不切阶段（parking 清完由玩家走到连廊触发 roof_c）。
+func next_phase() -> String:
+	var name := _just_cleared
+	_just_cleared = ""
+	if _killing_all:
+		print("[waves][debug] next_phase suppressed during kill_all (cleared=%s)" % name)
+		return ""
+	match name:
+		"river":
+			# 不在 Combat.player_swing 的遍历栈里 append 下一波；只切 phase，
+			# 由下一帧 carry 的 _tick_phase 调 spawn_upper_waves()（幂等 + 上城门控）。
+			return "upper_waves"
+		"upper":
+			if not _in_upper_city() and not _debug_force():
+				print("[waves][debug] upper cleared at z=%.1fm; stay upper_waves until z>3000" % _upper_z_m())
+				return ""
+			_ensure_target_car()
+			return "target_appears"
+		"final":
+			_begin_ascent()
+			return "ascent"
+	return ""
+
+
+func on_target_car_ready() -> void:
+	_ensure_target_car()
+
+
+func _sync_ride_platforms() -> void:
+	if _arena.is_empty():
+		return
+	if not _platforms_captured:
+		_capture_static_platforms()
+	var ride: Array = []
+	var traffic = _get_traffic()
+	if traffic != null and traffic.has_method("get_ride_platforms"):
+		var plats = traffic.get_ride_platforms()
+		if plats is Array:
+			ride = plats
+	_ride_platforms = ride
+	var out: Array = _static_platforms.duplicate()
+	out.append_array(ride)
+	_arena["platforms"] = out
+
+
+func _capture_static_platforms() -> void:
+	_static_platforms.clear()
+	var plats = _arena.get("platforms", [])
+	if plats is Array:
+		for p in plats:
+			if p is Dictionary and not p.has("car"):
+				_static_platforms.append(p)
+	_platforms_captured = true
+
+
+func _carry_player() -> void:
+	var player = _player
+	if player == null or not is_instance_valid(player):
+		return
+	if player.rig == null or not player.alive:
+		return
+	if String(player.rig.jump_state) == "AIR":
+		return
+	var car = _ride_car_at(player.rig.global_position)
+	if car == null or not is_instance_valid(car):
+		return
+	var prev: Transform3D = car.prev_transform
+	var curr: Transform3D = car.curr_transform
+	if prev.is_equal_approx(curr):
+		return
+	var local: Vector3 = prev.affine_inverse() * player.rig.global_position
+	var new_pos: Vector3 = curr * local
+	var delta: Vector3 = new_pos - player.rig.global_position
+	if delta.length_squared() < 1e-10:
+		return
+	player.rig.global_position = new_pos
+	if player.rig.get("weapon_xf") is Transform3D:
+		player.rig.weapon_xf.origin += delta
+	if player.get("_swing_cur_xf") is Transform3D:
+		player._swing_cur_xf.origin += delta
+	player.rig.ground_height = (curr * Vector3(local.x, 0.0, local.z)).y
+
+
+func _ride_car_at(pos: Vector3):
+	var traffic = _get_traffic()
+	if traffic != null and traffic.has_method("get_ride_car_for_position"):
+		var car = traffic.get_ride_car_for_position(pos)
+		if car != null and is_instance_valid(car):
+			return car
+	for pl in _ride_platforms:
+		if not (pl is Dictionary):
+			continue
+		var car = pl.get("car")
+		if car == null or not is_instance_valid(car):
+			continue
+		if car.has_method("contains_point") and bool(car.contains_point(pos, 0.5)):
+			return car
+	return null
+
+
+func _carry_deck_enemies() -> void:
+	for name in _groups:
+		var arr = _groups[name]
+		if not (arr is Array):
+			continue
+		for e in arr:
+			if e == null or not is_instance_valid(e):
+				continue
+			if not e.has_meta(&"deck"):
+				continue
+			var car = e.get_meta(&"deck")
+			if car == null or not is_instance_valid(car):
+				continue
+			# 正常路径：敌人是 traffic_car 的子节点，已被父节点带着走。
+			if e.get_parent() == car:
+				continue
+			var prev: Transform3D = car.prev_transform
+			var curr: Transform3D = car.curr_transform
+			if prev.is_equal_approx(curr):
+				continue
+			var local: Vector3 = prev.affine_inverse() * e.global_position
+			e.global_position = curr * local
+
+
+# ================================================================== respawn
+func after_respawn() -> void:
+	# 下一次 carry 重新判定 phase（spawn_* 幂等）。
+	_last_phase = ""
+	# super.start_level() 已经 respawn 了 enemies 里的所有节点；把已清波次重新压掉。
+	for name in _cleared.keys():
+		if not bool(_cleared[name]):
+			continue
+		var arr = _groups.get(name, [])
+		if not (arr is Array):
+			continue
+		for e in arr:
+			if e == null or not is_instance_valid(e):
+				continue
+			e.set("alive", false)
+			e.visible = false
+			if e.has_method("finish_death"):
+				e.finish_death(1.0)
+	# 车顶敌人回局部 spawn（车辆可能已经开走）。
+	for name in _groups:
+		var arr = _groups[name]
+		if not (arr is Array):
+			continue
+		for e in arr:
+			if e == null or not is_instance_valid(e):
+				continue
+			if not e.has_meta(&"deck"):
+				continue
+			var car = e.get_meta(&"deck")
+			if car == null or not is_instance_valid(car):
+				continue
+			if e.has_meta(&"spawn_local"):
+				e.position = e.get_meta(&"spawn_local")
+			var rig = e.get("rig")
+			if rig != null and is_instance_valid(rig):
+				rig.position = Vector3.ZERO
+				e.spawn_rig_xf = rig.transform
+			e.spawn_xf = e.global_transform
+
+
+# ================================================================== B parking spawns
+func _parking_anchors() -> Array:
+	var out: Array = []
+	for p in PARKING_ANCHORS_M:
+		out.append(p * U)
+	return out
+
+
+func _nearest_anchor(pos_m: Vector3) -> int:
+	var best := 0
+	var best_d := INF
+	var anchors = _arena.get("anchors", [])
+	if not (anchors is Array):
+		return 0
+	for i in anchors.size():
+		var d: float = (anchors[i] - pos_m * U).length_squared()
+		if d < best_d:
+			best_d = d
+			best = i
+	return best
+
+
+func _yaw_face(from_m: Vector3, to_m: Vector3) -> float:
+	var d := to_m - from_m
+	return atan2(d.x, d.z)
+
+
+func _spawn_arc_static(pos_m: Vector3, yaw: float):
+	var e = ArcMob.new()
+	_level.add_child(e)
+	e.set("level", _level)
+	e.global_position = pos_m * U
+	if e.rig != null:
+		e.rig.rotation.y = yaw
+	e.use_ground_routes(Callable(_level, "sentinel_ground_move"),
+		Callable(_level, "sentinel_support_floor"),
+		Callable(_level, "sentinel_waypoint"))
+	e.spawn_xf = e.global_transform
+	if e.rig != null:
+		e.spawn_rig_xf = e.rig.transform
+	_append_enemy(e)
+	return e
+
+
+func _spawn_phantom_static(pos_m: Vector3, anchor_index: int):
+	var e = ShardMob.new()
+	e.set("level", _level)
+	e.set("anchor_index", anchor_index)
+	_level.add_child(e)
+	e.global_position = pos_m * U
+	e.spawn_xf = e.global_transform
+	if e.rig != null:
+		e.spawn_rig_xf = e.rig.transform
+	_append_enemy(e)
+	return e
+
+
+# ================================================================== car spawns
+func _layout_river(car) -> Array:
+	var half := _car_half(car)
+	var hm := _car_half_m(car)
+	var group: Array = []
+	var wheel_z := -hm.y * 0.38
+	var duel_z := hm.y * 0.34
+	_add(group, _spawn_wheel_deck(car, half, Vector3(-hm.x * 0.58, 0.0, wheel_z), 0.0))
+	_add(group, _spawn_wheel_deck(car, half, Vector3(hm.x * 0.58, 0.0, wheel_z), 0.0))
+	_add(group, _spawn_duelist_deck(car, half, Vector3(0.0, 0.0, duel_z), 0.0))
+	return group
+
+
+func _layout_upper(car) -> Array:
+	var half := _car_half(car)
+	var hm := _car_half_m(car)
+	var group: Array = []
+	# 刀客后、wheel 中、2 sentinel 前；按实际甲板（警车会被 traffic 放大 1.35×）铺。
+	_add(group, _spawn_arc_deck(car, half, Vector3(-hm.x * 0.42, 0.0, -hm.y * 0.55), PI))
+	_add(group, _spawn_arc_deck(car, half, Vector3(hm.x * 0.42, 0.0, -hm.y * 0.55), PI))
+	_add(group, _spawn_wheel_deck(car, half, Vector3(hm.x * 0.55, 0.0, hm.y * 0.10), 0.0))
+	_add(group, _spawn_duelist_deck(car, half, Vector3(-hm.x * 0.40, 0.0, hm.y * 0.52), 0.0))
+	return group
+
+
+func _layout_2wheel_1arc(car) -> Array:
+	var half := _car_half(car)
+	var hm := _car_half_m(car)
+	var kind := String(car.get("vehicle_kind"))
+	print("[waves][debug] _layout_2wheel_1arc begin car=%s kind=%s half=%s half_m=%s" % [
+		str(car.name) if car is Node else str(car), kind, str(half), str(hm)])
+	var group: Array = []
+	_add(group, _spawn_wheel_deck(car, half, Vector3(-hm.x * 0.58, 0.0, -hm.y * 0.28), 0.0))
+	_add(group, _spawn_wheel_deck(car, half, Vector3(hm.x * 0.58, 0.0, -hm.y * 0.28), 0.0))
+	_add(group, _spawn_arc_deck(car, half, Vector3(0.0, 0.0, hm.y * 0.52), PI))
+	print("[waves][debug] _layout_2wheel_1arc done n=%d" % group.size())
+	return group
+
+
+func _layout_2duelists(car) -> Array:
+	var half := _car_half(car)
+	var hm := _car_half_m(car)
+	var kind := String(car.get("vehicle_kind"))
+	print("[waves][debug] _layout_2duelists begin car=%s kind=%s half=%s half_m=%s" % [
+		str(car.name) if car is Node else str(car), kind, str(half), str(hm)])
+	var group: Array = []
+	var z := hm.y * (0.48 if kind == "truck" else 0.42)
+	_add(group, _spawn_duelist_deck(car, half, Vector3(0.0, 0.0, -z), 0.0))
+	_add(group, _spawn_duelist_deck(car, half, Vector3(0.0, 0.0, z), 0.0))
+	print("[waves][debug] _layout_2duelists done n=%d" % group.size())
+	return group
+
+
+func _spawn_arc_deck(car, half: Vector2, local_m: Vector3, yaw: float):
+	var e = ArcMob.new()
+	car.add_child(e)
+	e.set("level", _level)
+	e.set_meta(&"deck", car)
+	e.set_meta(&"deck_half", half)
+	e.set_meta(&"deck_margin", 0.7 * U)
+	e.position = local_m * U
+	if e.rig != null:
+		e.rig.rotation.y = yaw
+	e.use_ground_routes(_deck_move(car, half, 0.7 * U), _deck_floor(car),
+		Callable(self, "_waypoint"))
+	e.spawn_xf = e.global_transform
+	if e.rig != null:
+		e.spawn_rig_xf = e.rig.transform
+	e.set_meta(&"spawn_local", e.position)
+	_append_enemy(e)
+	print("[waves][debug]   spawn_arc_deck %s pos=%s" % [str(e.name), str(e.position)])
+	return e
+
+
+func _spawn_wheel_deck(car, half: Vector2, local_m: Vector3, yaw: float):
+	var e = WheelMob.new()
+	car.add_child(e)
+	e.set("level", _level)
+	e.setup_sentry(yaw, 0.95)
+	e.position = local_m * U
+	e.set_meta(&"deck", car)
+	e.set_meta(&"deck_half", half)
+	e.set_meta(&"deck_margin", 1.3 * U)
+	e._ground_roll = _deck_move(car, half, 1.3 * U)
+	e.rig.support_ground = _deck_floor(car)
+	e.spawn_xf = e.global_transform
+	e.spawn_rig_xf = e.rig.transform
+	e.set_meta(&"spawn_local", e.position)
+	_append_enemy(e, true)
+	print("[waves][debug]   spawn_wheel_deck %s pos=%s" % [str(e.name), str(e.position)])
+	return e
+
+
+func _spawn_duelist_deck(car, half: Vector2, local_m: Vector3, yaw: float, health := 3.0):
+	var p = _player
+	if p == null:
+		p = _level.get("player") if _level != null else null
+	if p == null:
+		print("[waves][debug]   spawn_duelist_deck SKIP player=null")
+		return null
+	var e = DuelistMob.new()
+	car.add_child(e)
+	e.set("level", _level)
+	e.setup_duelist(p, [], AABB(), Vector3.INF, health)
+	# setup_duelist 末尾的 advance_pacing(0) 会把 rig 挪到 PACE_CENTER 附近；清零。
+	e.rig.position = Vector3.ZERO
+	e.position = local_m * U
+	e.rig.rotation.y = yaw
+	e.set_meta(&"deck", car)
+	e.set_meta(&"deck_half", half)
+	e.set_meta(&"deck_margin", 1.1 * U)
+	var floor := _deck_floor(car)
+	var move := _deck_move(car, half, 1.1 * U)
+	e.rig.ground_sampler = floor
+	e.rig.attack_ground_move = move
+	e.rig.stair_lane = Callable()
+	e.rig.ground_support_normal = Callable()
+	e.sequence.can_strike_from = Callable()
+	e.sequence.patrol.route_point = Callable()
+	e.sequence.patrol.on_stairs = Callable()
+	e.sequence.patrol.ground_move = move
+	var center_world: Vector3 = car.global_transform * (local_m * U)
+	e.sequence.center = center_world
+	e._pace_center = center_world
+	e.spawn_xf = e.global_transform
+	e.spawn_rig_xf = e.rig.transform
+	e.set_meta(&"spawn_local", e.position)
+	_append_enemy(e)
+	print("[waves][debug]   spawn_duelist_deck %s pos=%s" % [str(e.name), str(e.position)])
+	return e
+
+
+func _spawn_phantom_deck(car, half: Vector2, local_m: Vector3):
+	var e = ShardMob.new()
+	e.set("level", _level)
+	car.add_child(e)
+	e.position = local_m * U
+	e.set_meta(&"deck", car)
+	e.set_meta(&"deck_half", half)
+	e.set_meta(&"deck_margin", 0.4 * U)
+	e._phase_cd = 1.0e9
+	e.spawn_xf = e.global_transform
+	if e.rig != null:
+		e.spawn_rig_xf = e.rig.transform
+	e.set_meta(&"spawn_local", e.position)
+	_append_enemy(e)
+	return e
+
+
+# ================================================================== car helpers
+func _car_half_m(car) -> Vector2:
+	var hm = car.get("deck_half_m")
+	if hm is Vector2 and hm.x > 0.01 and hm.y > 0.01:
+		return hm
+	return _car_half(car) / U
+
+
+func _car_half(car) -> Vector2:
+	var h = car.get("deck_half")
+	if h is Vector2 and h.x > 0.01 and h.y > 0.01:
+		return h
+	match String(car.get("vehicle_kind")):
+		"truck":
+			return Vector2(3.5, 8.0) * U
+		"police":
+			return Vector2(3.5, 2.0) * U
+		"sedan":
+			return Vector2(1.5, 1.1) * U
+		"luxury":
+			return Vector2(2.0, 1.2) * U
+	return Vector2(3.5, 2.0) * U
+
+
+func _deck_floor(car) -> Callable:
+	return func(at: Vector3, _ceiling: float = INF) -> float:
+		var inv: Transform3D = car.global_transform.affine_inverse()
+		var l: Vector3 = inv * at
+		return (car.global_transform * Vector3(l.x, 0.0, l.z)).y
+
+
+func _deck_move(car, half: Vector2, margin: float) -> Callable:
+	return func(_from: Vector3, to: Vector3) -> Vector3:
+		var inv: Transform3D = car.global_transform.affine_inverse()
+		var l: Vector3 = inv * to
+		l.x = clampf(l.x, -half.x + margin, half.x - margin)
+		l.z = clampf(l.z, -half.y + margin, half.y - margin)
+		l.y = 0.0
+		return car.global_transform * l
+
+
+func _waypoint(_from: Vector3, to: Vector3) -> Vector3:
+	return to
+
+
+# ================================================================== traffic car lookup
+func _final_cars() -> Array:
+	var traffic = _get_traffic()
+	var force := _debug_force()
+	print("[waves][debug] _final_cars traffic=%s has_final=%s force=%s z=%.1f" % [
+		str(traffic), str(traffic != null and traffic.has_method("spawn_final_wave_cars")),
+		str(force), _upper_z_m()])
+	if traffic != null and traffic.has_method("spawn_final_wave_cars"):
+		var cars = traffic.spawn_final_wave_cars(force)
+		print("[waves][debug] spawn_final_wave_cars(force=%s) -> type=%s size=%s" % [
+			str(force), type_string(typeof(cars)), str(cars.size() if cars is Array else -1)])
+		if cars is Array and not cars.is_empty():
+			for car in cars:
+				print("[waves][debug]   final_cars car=%s valid=%s kind=%s plan=%s" % [
+					str(car.name) if car is Node else str(car), str(is_instance_valid(car)),
+					String(car.get("vehicle_kind")) if car != null else "?",
+					String(car.get("enemy_plan")) if car != null else "?"])
+				_mark_car(car)
+			return cars
+		# 有接口但返回空：通常是 target 还没出现（z<3000 门控）。绝不能退化成
+		# _claim_car 去抓 escort 充数，否则会出现“target=null 但刷了 8 敌人”。
+		print("[waves][debug] _final_cars ABORT: spawn_final_wave_cars empty (target=%s)" % [
+			str(traffic.get_target_car()) if traffic.has_method("get_target_car") else "?"])
+		return []
+	var out: Array = []
+	for plan in ["final_a", "final_b", "final_c"]:
+		var car = _claim_car(plan)
+		print("[waves][debug] fallback _claim_car(%s) -> %s" % [plan, str(car)])
+		if car != null:
+			out.append(car)
+	print("[waves][debug] _final_cars fallback size=%d" % out.size())
+	return out
+
+
+func _claim_car(plan: String):
+	var traffic = _get_traffic()
+	if traffic == null:
+		return null
+	if traffic.has_method("get_wave_car"):
+		var c = traffic.get_wave_car(plan)
+		if c != null and is_instance_valid(c):
+			_mark_car(c)
+			return c
+	for car in _cars_of(traffic):
+		if car == null or not is_instance_valid(car):
+			continue
+		if car.has_meta(&"waves_claimed"):
+			continue
+		if String(car.get("enemy_plan")) == plan:
+			_mark_car(car)
+			return car
+	if traffic.has_method("spawn_escort_police"):
+		var c = traffic.spawn_escort_police("police")
+		if c != null and is_instance_valid(c):
+			_mark_car(c)
+			return c
+	if traffic.has_method("get_escorts"):
+		var escorts = traffic.get_escorts()
+		if escorts is Array:
+			for car in escorts:
+				if car == null or not is_instance_valid(car):
+					continue
+				if car.has_meta(&"waves_claimed"):
+					continue
+				if String(car.get("vehicle_kind")) == "police":
+					_mark_car(car)
+					return car
+	if traffic.has_method("get_main_car"):
+		var c = traffic.get_main_car()
+		if c != null and is_instance_valid(c):
+			_mark_car(c)
+			return c
+	return null
+
+
+func _cars_of(traffic) -> Array:
+	var out: Array = []
+	if traffic.has_method("get_all_cars"):
+		var arr = traffic.get_all_cars()
+		if arr is Array:
+			out = arr
+	if out.is_empty() and traffic.has_method("get_ride_platforms"):
+		var plats = traffic.get_ride_platforms()
+		if plats is Array:
+			for pl in plats:
+				if pl is Dictionary and pl.get("car") != null:
+					out.append(pl["car"])
+	return out
+
+
+func _mark_car(car) -> void:
+	if car != null and is_instance_valid(car):
+		car.set_meta(&"waves_claimed", true)
+
+
+# ================================================================== level-core hooks (copy)
+## 当前 rooftop_level.gd 已经接好的钩子（无需再改）：
+##   _setup_waves() 在 _load_modules() 之后加载本模块并 setup(self)
+##   step_cinematic() -> carry(real_dt)
+##   _clamp_enemy() -> clamp_enemy(enemy)（模块返回 false 时也不调基类，静态敌人依赖 nav，无需 bounds clamp）
+##   on_enemy_died() -> on_enemy_died(enemy) + next_phase()
+##   phase_visible(enemy) -> phase_visible(enemy)
+##   spawn_*_wave() 包装器 -> _record_spawn（本模块自己也 append，_record_spawn 会去重）
+##
+## 唯一必须修的一处（否则 shard 一进入相位就崩）：
+##   rooftop_level.gd 的 choose_phase_point() 现在返回 Vector3；shard_encounter
+##   期望的是 int 锚点下标（`if next >= 0` / `arena["anchors"][next]`）。改成：
+##
+##   func choose_phase_point(enemy) -> int:
+##       var r = _wave_call("choose_phase_point", [enemy])
+##       return int(r) if r != null else -1
+##
+## 调试（--rooftop-debug-waves）：在 start_level 末尾加
+##   if "--rooftop-debug-waves" in _cmd_flags():
+##       _place_at(Transform3D(Basis(Vector3.UP, PI), Vector3(0, 75, 1844) * U), false)
+##       waves.spawn_wave_for_phase("debug_parking")

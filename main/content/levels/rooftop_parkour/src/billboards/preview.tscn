@@ -1,0 +1,34 @@
+[gd_scene load_steps=3 format=3]
+
+[ext_resource type="Script" path="res://rooftop_parkour/src/billboards/preview.gd" id="1_preview"]
+[ext_resource type="PackedScene" path="res://rooftop_parkour/src/billboards/billboard.tscn" id="2_board"]
+
+[node name="BillboardPreview" type="Node3D"]
+script = ExtResource("1_preview")
+
+[node name="BillboardWanted" parent="." instance=ExtResource("2_board")]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -127.971, 87.7514, 0)
+poster_index = 0
+size_m = Vector2(80, 40)
+brightness = 5.2
+flicker = 0.4
+seed_value = 3
+mount_depth = 11.0
+
+[node name="BillboardAurora" parent="." instance=ExtResource("2_board")]
+transform = Transform3D(0.970296, 0, 0.241922, 0, 1, 0, -0.241922, 0, 0.970296, 84.0951, 54.8446, 3.6563)
+poster_index = 2
+size_m = Vector2(44, 22)
+brightness = 4.6
+flicker = 0.3
+seed_value = 9
+mount_depth = 11.0
+
+[node name="BillboardKira" parent="." instance=ExtResource("2_board")]
+transform = Transform3D(0.992546, 0, 0.121869, 0, 1, 0, -0.121869, 0, 0.992546, 179.159, 109.689, 0)
+poster_index = 3
+size_m = Vector2(30, 15)
+brightness = 4.8
+flicker = 0.55
+seed_value = 17
+mount_depth = 11.0

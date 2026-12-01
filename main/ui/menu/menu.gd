@@ -56,6 +56,28 @@ func _ready() -> void:
 		var verifier = load("res://tools/verify_body_parts.gd").new()
 		verifier.name = "VerifyBodyDriver"
 		get_tree().root.add_child.call_deferred(verifier)
+	var user_args := OS.get_cmdline_user_args()
+	var want_capture := "--rooftop-capture" in user_args  # level-core: autotest 走下面独立分支
+	if not want_capture:
+		for a in user_args:
+			if a.begins_with("--rooftop-preview="):
+				want_capture = true
+				break
+	if want_capture and get_tree().root.get_node_or_null("RooftopCaptureDriver") == null:
+		var cap = load("res://tools/rooftop_capture.gd").new()
+		cap.name = "RooftopCaptureDriver"
+		get_tree().root.add_child.call_deferred(cap)
+	# 独立 autotest：不经过 capture driver，直接打开关卡跑波次验收。
+	if "--rooftop-autotest" in OS.get_cmdline_user_args() \
+			and "--rooftop-capture" not in OS.get_cmdline_user_args():
+		var at_index := Catalog.index_for_id("rooftop_parkour")
+		if at_index >= 0:
+			TurnSession.open_level.call_deferred(at_index)
+	if "--rooftop-jump-probe" in user_args \
+			and get_tree().root.get_node_or_null("RooftopJumpProbeDriver") == null:
+		var jp = load("res://tools/rooftop_jump_probe.gd").new()
+		jp.name = "RooftopJumpProbeDriver"
+		get_tree().root.add_child.call_deferred(jp)
 	theme = Style.theme()
 	ThemeDB.fallback_font = theme.default_font
 	_selected = TurnSession.selected_level_index

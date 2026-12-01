@@ -1,0 +1,8 @@
+[gd_scene load_steps=3 format=3]
+
+[ext_resource type="Script" path="res://rooftop_parkour/src/central/preview.gd" id="1"]
+[ext_resource type="PackedScene" path="res://rooftop_parkour/src/central/central_root.tscn" id="2"]
+
+[node name="CentralPreview" type="Node3D"]
+script = ExtResource("1")
+central_scene = ExtResource("2")
