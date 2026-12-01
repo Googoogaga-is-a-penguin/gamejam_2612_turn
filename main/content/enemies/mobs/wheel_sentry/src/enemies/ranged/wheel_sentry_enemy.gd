@@ -764,8 +764,11 @@ func _predict_player_intercept(origin: Vector3, bullet_speed: float) -> Vector3:
 	var t0 := _target_point()
 	if player == null or bullet_speed <= 0.1:
 		return t0
-	var pvel: Vector3 = player.zero_g_velocity if bool(player.get("zero_g_mode")) else (
-		player.measured_velocity if player.get("measured_velocity") is Vector3 else player.rig.move_command)
+	var drifting: Variant = player.get("zero_g_mode")
+	var velocity: Variant = player.get("zero_g_velocity") if drifting is bool and drifting else null
+	if velocity is not Vector3:
+		velocity = player.get("measured_velocity")
+	var pvel: Vector3 = velocity if velocity is Vector3 else player.rig.move_command
 	if pvel.length_squared() < 1e-5:
 		return t0
 	var muzzle := origin
