@@ -13,6 +13,7 @@ const PhantomMob = preload("res://src/game/shard_encounter.gd")
 const EnergyHub = preload("res://space_hull/src/arena/space_energy_hub.gd")
 const SpaceThruster = preload("res://space_hull/src/arena/space_thruster.gd")
 const SpaceArena = preload("res://space_hull/src/arena/space_hull_arena.gd")
+const Style = preload("res://ui/turn_style.gd")
 const U := 1.0 / 0.547
 
 var _hubs: Array = []
@@ -26,7 +27,16 @@ var _time := 0.0
 var _dock_reached := false
 var _eject_active := false
 var _eject_t := 0.0
-const EJECT_DURATION := 1.45
+var _eject_sfx_played := false
+const EJECT_CORRIDOR_DUR := 1.55
+const EJECT_DURATION := 2.85
+const DOCK_GUIDE_TEXT := "继续往前,去后面的机库,那里有逃生飞船,可以赶在飞船爆炸前离开"
+var _dock_dialogue_shown := false
+var _dialogue_layer: CanvasLayer = null
+var _dialogue_card: PanelContainer = null
+var _dialogue_speaker: Label = null
+var _dialogue_line: Label = null
+var _dialogue_left := 0.0
 var _aa_lock_zone := -1
 var _aa_lock_barrel := -1
 var _aa_lock_t := 0.0
@@ -39,12 +49,21 @@ func start_level() -> void:
 	_dock_reached = false
 	_eject_active = true
 	_eject_t = 0.0
+	_eject_sfx_played = false
+	_dock_dialogue_shown = false
+	_dialogue_left = 0.0
+	_ensure_dialogue_ui()
+	if _dialogue_card != null:
+		_dialogue_card.hide()
 	_aa_lock_zone = -1
 	_aa_lock_barrel = -1
 	_aa_lock_t = 0.0
 	_time = 0.0
 	_tutorial_timer = 9.0
 	_kill_beam_t = 0.0
+	var airlock = arena.get("airlock")
+	if airlock != null and is_instance_valid(airlock) and airlock.has_method("pressure_stream"):
+		airlock.pressure_stream(0.0)
 	if _kill_beam != null and is_instance_valid(_kill_beam):
 		_kill_beam.visible = false
 	for i in 3:
@@ -52,9 +71,19 @@ func start_level() -> void:
 	# 复位 3 段防空激光状态
 	for z: Dictionary in arena.get("aa_zones", []):
 		_set_aa_zone_active(z, true)
-	# 启动玩家零重力 6-DOF 模式：从船头实验室破口向船尾 (-Z) 与船背外侧 (+Y) 初始炸飞初速度
-	var initial_vel := Vector3(0.0, 4.5, -24.0)
+	# 强制第一人称并清零震屏，避免开场 CG 期间视角错位或手持剑抖动
+	P.set_value("cam.mode", "first")
+	if cam != null:
+		cam.set_first_person(true)
+	if Fx != null:
+		Fx.shake_amount = 0.0
+	# 启动玩家零重力 6-DOF 模式：起点严格位于实验室气闸前长廊道内部，沿 -Z 穿过气闸飞入外太空
+	var initial_vel := Vector3(0.0, 2.5, -24.0)
 	player.set_zero_g(true, initial_vel, Basis.IDENTITY)
+	var start_pos: Vector3 = arena.get("airlock_start", player.rig.global_position)
+	player.rig.global_transform = Transform3D(Basis.from_scale(player.rig.scale), start_pos)
+	player.rig.weapon_xf = player.rig.weapon_spin.global_transform
+	player.rig.weapon_prev_xf = player.rig.weapon_xf
 	cam.snap(arena)
 	# 零重力与 Z/X Roll 教学提示
 	var hud = get_parent().get("hud")
@@ -64,26 +93,64 @@ func start_level() -> void:
 		hud.set_hint("Z / X 控制滚转(Roll) · WASD+Shift 推进器冲刺 · 空格 向上推进 · 左键攻击枢纽与敌机")
 
 
-## 开场衔接演出：从第三关同款舷外气闸垂直向外 (+Y) 弹出至船背上空，避免任何出生穿模
+## 开场衔接演出：从第三关同款实验室长廊道起点被失压气流抛射穿过舷外气闸，平稳飞入自由号外层空间
 func step_cinematic(real_dt: float) -> bool:
 	if not _eject_active or player == null or player.rig == null or cam == null:
 		return false
 	_eject_t += real_dt
-	var u := clampf(_eject_t / EJECT_DURATION, 0.0, 1.0)
-	var ease_out := 1.0 - pow(1.0 - u, 3.0)
-	var mouth: Vector3 = arena.get("airlock_mouth", player.rig.global_position)
-	var eject_pos := mouth + Vector3(0.0, lerpf(2.0, 56.0, ease_out) * U, lerpf(0.0, -18.0, u * u) * U)
-	# 弹出初期略微仰视深空，随后平滑俯转面向船尾方向 (-Z)
-	var pitch := lerpf(0.75, -0.06, smoothstep(0.18, 0.92, u))
-	var b := Basis(Vector3.RIGHT, pitch).orthonormalized()
+	# 锁定第一人称且禁用位置抖屏，彻底消除近距手持剑剧烈抖动
+	P.set_value("cam.mode", "first")
+	if not cam.first_person:
+		cam.set_first_person(true)
+	if Fx != null:
+		Fx.shake_amount = 0.0
+
+	var start_pos: Vector3 = arena.get("airlock_start", player.rig.global_position)
+	var exit_pos: Vector3 = arena.get("airlock_exit", start_pos + Vector3(0.0, 0.0, -40.0))
+	var airlock = arena.get("airlock")
+	if airlock != null and is_instance_valid(airlock) and airlock.has_method("pressure_stream"):
+		airlock.pressure_stream(clampf(_eject_t / 2.25, 0.0, 1.0))
+
+	if not _eject_sfx_played and _eject_t >= 0.04:
+		_eject_sfx_played = true
+		Snd.play_at("slam", exit_pos, {"gain": 0.85, "rate": 0.62})
+
+	var cur_pos := start_pos
+	var pitch := 0.0
+	var roll := 0.0
+	if _eject_t <= EJECT_CORRIDOR_DUR:
+		# 阶段 1：在实验室长廊道与双层气压门内被失压气流加速抛出
+		var u1 := clampf(_eject_t / EJECT_CORRIDOR_DUR, 0.0, 1.0)
+		var accel := pow(u1, 1.55)
+		cur_pos = start_pos.lerp(exit_pos, accel)
+		pitch = lerpf(-0.02, 0.04, smoothstep(0.35, 1.0, u1))
+		roll = sin(u1 * PI) * 0.05
+	else:
+		# 阶段 2：冲出气闸外门进入零重力深空，平稳拉升至船背航道并俯瞰 3km 舰身
+		var u2 := clampf((_eject_t - EJECT_CORRIDOR_DUR) / maxf(EJECT_DURATION - EJECT_CORRIDOR_DUR, 0.001), 0.0, 1.0)
+		var ease_out := 1.0 - pow(1.0 - u2, 2.6)
+		cur_pos = exit_pos + Vector3(0.0, lerpf(0.0, 26.0, ease_out) * U, lerpf(0.0, -46.0, u2) * U)
+		pitch = lerpf(0.04, -0.08, smoothstep(0.0, 0.92, u2))
+		roll = sin(u2 * PI) * 0.13
+
+	# 相机与机甲使用完全同一正交基，保证剑身与第一人称视野严格同步无任何抖动
+	var b := (Basis(Vector3.RIGHT, pitch) * Basis(Vector3.FORWARD, roll)).orthonormalized()
 	cam.zero_g_basis = b
-	player.rig.global_transform = Transform3D(b * Basis.from_scale(player.rig.scale), eject_pos)
-	cam.step(real_dt, arena)
-	if Fx != null and u < 0.65:
-		Fx.shake(0.28 * (1.0 - u))
+	player.rig.global_transform = Transform3D(b * Basis.from_scale(player.rig.scale), cur_pos)
+	player.rig.weapon_xf = player.rig.weapon_spin.global_transform
+	player.rig.weapon_prev_xf = player.rig.weapon_xf
+	if cam.camera != null:
+		cam.camera.global_transform = cam.fp_transform()
+		cam.camera.fov = P.getf("cam.first_fov")
+
 	if _eject_t >= EJECT_DURATION:
 		_eject_active = false
-		player.zero_g_velocity = Vector3(0.0, 5.0, -22.0)
+		P.set_value("cam.mode", "first")
+		cam.set_first_person(true)
+		if cam.camera != null:
+			cam.camera.make_current()
+		player.zero_g_velocity = Vector3(0.0, 2.5, -24.0)
+		cam.snap(arena)
 		state = "fight"
 		state_t = 0.0
 	return true
@@ -291,6 +358,8 @@ func _on_hub_destroyed(hub_idx: int) -> void:
 	if hud != null:
 		hud.show_banner("防空阵列 #%d 已离线" % (hub_idx + 1),
 			"能量枢纽已摧毁，可安全穿越该段防空空域", 3.0)
+	if hub_idx == 2:
+		_trigger_dock_dialogue()
 
 
 func _set_aa_zone_active(zone: Dictionary, active: bool) -> void:
@@ -352,8 +421,10 @@ func step(dt: float, ctx: Dictionary) -> void:
 	# 动态更新探照灯摆动、船尾推进器尾焰脉动、防空激光扫射与致死检测、船坞抵达检测
 	_update_searchlights(ppos)
 	_update_stern_thrusters()
+	_update_dock_beacons()
 	_update_aa_zones(ppos, dt)
 	_update_dock_goal(ppos)
+	_update_dialogue(ppos, dt)
 	_update_hud_status(ppos, dt)
 
 
@@ -443,18 +514,112 @@ func _update_aa_zones(ppos: Vector3, dt: float) -> void:
 						return
 
 
+func _update_dock_beacons() -> void:
+	for b: Dictionary in arena.get("dock_red_beacons", []):
+		var phase: float = float(b.get("phase", 0.0))
+		var pulse := pow(0.5 + 0.5 * sin(_time * 6.5 - phase), 3.0)
+		var light: OmniLight3D = b.get("light")
+		if is_instance_valid(light):
+			light.light_energy = lerpf(2.0, 34.0, pulse)
+		var mat: StandardMaterial3D = b.get("mat")
+		if mat != null:
+			mat.emission_energy_multiplier = lerpf(1.2, 9.5, pulse)
+
+
 func _update_dock_goal(ppos: Vector3) -> void:
 	if _dock_reached or player == null or not player.alive or state != "fight":
 		return
-	var dock_center: Vector3 = arena.get("dock_center", Vector3.ZERO)
-	var dock_rad: float = float(arena.get("dock_radius", 46.0 * U))
-	if ppos.distance_to(dock_center) <= dock_rad:
+	var interior_box: AABB = arena.get("dock_interior_box", AABB())
+	var entered := false
+	if interior_box.size.length_squared() > 0.01:
+		entered = interior_box.has_point(ppos)
+	else:
+		var dock_center: Vector3 = arena.get("dock_center", Vector3.ZERO)
+		var dock_rad: float = float(arena.get("dock_radius", 32.0 * U))
+		entered = ppos.distance_to(dock_center) <= dock_rad
+	if entered:
 		_dock_reached = true
 		state = "clear"
 		state_t = 0.0
 		var hud = get_parent().get("hud")
 		if hud != null:
 			hud.show_banner("已进入船尾三号船坞", "正在切入船坞内部……", 2.2)
+
+
+func _ensure_dialogue_ui() -> void:
+	if _dialogue_layer != null and is_instance_valid(_dialogue_layer):
+		return
+	_dialogue_layer = CanvasLayer.new()
+	_dialogue_layer.name = "SpaceHullBriefing"
+	_dialogue_layer.layer = 43
+	add_child(_dialogue_layer)
+
+	var frame := MarginContainer.new()
+	frame.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	frame.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_WIDE)
+	frame.offset_top = -182
+	frame.offset_bottom = -49
+	frame.add_theme_constant_override("margin_left", 37)
+	frame.add_theme_constant_override("margin_right", 37)
+	frame.theme = Style.theme()
+	_dialogue_layer.add_child(frame)
+
+	var column := VBoxContainer.new()
+	column.alignment = BoxContainer.ALIGNMENT_END
+	column.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	column.add_theme_constant_override("separation", 8)
+	frame.add_child(column)
+
+	_dialogue_card = PanelContainer.new()
+	_dialogue_card.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_dialogue_card.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	_fit_dialogue_card()
+	get_viewport().size_changed.connect(_fit_dialogue_card)
+	_dialogue_card.add_theme_stylebox_override("panel", Style.surface(Color("171326eb"), Color("856995"), Style.FOCUS))
+	column.add_child(_dialogue_card)
+
+	var box := VBoxContainer.new()
+	box.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	box.add_theme_constant_override("separation", 2)
+	_dialogue_card.add_child(box)
+
+	_dialogue_speaker = Style.label("NOVA", 13, Style.FOCUS)
+	box.add_child(_dialogue_speaker)
+	_dialogue_line = Style.label("", 19)
+	_dialogue_line.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	box.add_child(_dialogue_line)
+	_dialogue_card.hide()
+
+
+func _fit_dialogue_card() -> void:
+	if _dialogue_card != null and is_instance_valid(_dialogue_card):
+		_dialogue_card.custom_minimum_size.x = clampf(get_viewport().get_visible_rect().size.x * 0.62, 330.0, 850.0)
+
+
+func _trigger_dock_dialogue() -> void:
+	if _dock_dialogue_shown:
+		return
+	_dock_dialogue_shown = true
+	_ensure_dialogue_ui()
+	if _dialogue_speaker != null:
+		_dialogue_speaker.text = "NOVA"
+	if _dialogue_line != null:
+		_dialogue_line.text = DOCK_GUIDE_TEXT
+	if _dialogue_card != null:
+		_dialogue_card.show()
+	_dialogue_left = 8.0
+	if player != null and player.rig != null:
+		Snd.play_at("ping", player.rig.global_position, {"gain": 0.48, "rate": 0.86})
+
+
+func _update_dialogue(ppos: Vector3, dt: float) -> void:
+	if not _dock_dialogue_shown and player != null and player.alive and state == "fight":
+		if ppos.z <= -800.0 * U:
+			_trigger_dock_dialogue()
+	if _dialogue_card != null and _dialogue_card.visible:
+		_dialogue_left -= dt
+		if _dialogue_left <= 0.0 or not player.alive:
+			_dialogue_card.hide()
 
 
 func _update_hud_status(ppos: Vector3, dt: float) -> void:

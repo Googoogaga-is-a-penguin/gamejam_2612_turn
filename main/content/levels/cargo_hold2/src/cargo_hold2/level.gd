@@ -129,6 +129,8 @@ func step_cinematic(dt: float) -> void:
 	if opening.active:
 		return
 	P.set_value("cam.mode", "first")
+	if cam != null:
+		cam.set_first_person(true)
 	player.sync_opening_handoff()
 	player_previous = player.rig.global_position
 	state = "intro"

@@ -11,7 +11,7 @@ const BindsPanel = preload("res://src/ui/binds_panel.gd")
 
 @export var arena_builder: Script
 @export var level_implementation: Script
-@export var start_in_first_person := false
+@export var start_in_first_person := true
 @export var advance_on_finish := false
 @export var camera_distance := 20.0
 @export var camera_height := -1.0
@@ -32,6 +32,7 @@ var _cam_mode_before := ""
 var _block_banner_cd := 0.0
 var _open_frame := -1
 var _last_state := ""
+var _was_in_cinematic := false
 var _owns_mouse_capture := false
 var _mouse_capture_enabled := DisplayServer.get_name() != "headless" and "--no-mouse-capture" not in OS.get_cmdline_user_args()
 
@@ -182,9 +183,17 @@ func _process(delta: float) -> void:
 	if _menus_open():
 		return
 	if level.step_cinematic(minf(delta, 0.05)):
+		_was_in_cinematic = true
 		if level.state == "finished" and advance_on_finish:
 			next_level()
 		return
+	if _was_in_cinematic:
+		_was_in_cinematic = false
+		P.set_value("cam.mode", "first")
+		cam.set_first_person(true)
+		if cam.camera != null:
+			cam.camera.make_current()
+		cam.snap(level.arena)
 	if _mouse_capture_enabled and not _owns_mouse_capture:
 		return
 

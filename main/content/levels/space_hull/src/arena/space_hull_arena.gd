@@ -16,6 +16,7 @@ const PLUME_SHADER := preload("res://space_hull/gfx/thruster_plume.gdshader")
 const CONE_SHADER := preload("res://space_hull/gfx/volumetric_cone.gdshader")
 const AA_BEAM_SHADER := preload("res://space_hull/gfx/aa_laser_beam.gdshader")
 const PanopticonAirlock := preload("res://panopticon/src/arena/panopticon_airlock.gd")
+const Kit := preload("res://src/arena/kit.gd")
 
 # 3 km 星舰尺度（真实米）
 const SHIP_LEN_M := 3000.0
@@ -77,7 +78,7 @@ static func build(origin := Vector3.ZERO) -> Dictionary:
 	_build_command_bridge(root, hull_mat, dark_steel, window_cool, window_warm, hull_boxes)
 	_build_greebles_and_antennas(root, steel_mat, dark_steel, window_warm, window_cool)
 	_build_corporate_logos(root)
-	_build_lab_breach(root, dark_steel)
+	var airlock_info := _build_lab_breach(root, dark_steel)
 	var thrusters := _build_stern_thrusters(root, dark_steel)
 	var dock_info := _build_stern_dock(root, dark_steel, steel_mat)
 	var aa_zones := _build_aa_zones(root, dark_steel)
@@ -99,7 +100,7 @@ static func build(origin := Vector3.ZERO) -> Dictionary:
 		},
 	]
 
-	var spawn_pos := Vector3(0.0, dorsal_y_at_z_m(SPAWN_Z_M) + 12.0, SPAWN_Z_M) * U
+	var spawn_pos: Vector3 = airlock_info["corridor_start"]
 	# 面向船尾 (-Z)，Basis.IDENTITY 默认前向即为 -Z
 	var spawn := Transform3D(Basis.IDENTITY, spawn_pos)
 
@@ -124,10 +125,16 @@ static func build(origin := Vector3.ZERO) -> Dictionary:
 		"searchlights": searchlights,
 		"stern_thrusters": thrusters,
 		"dock_center": dock_info["center"],
+		"dock_mouth": dock_info["mouth"],
 		"dock_radius": dock_info["radius"],
+		"dock_interior_box": dock_info["interior_box"],
+		"dock_red_beacons": dock_info["red_beacons"],
 		"wave_z_m": [WAVE1_Z_M, WAVE2_Z_M, WAVE3_Z_M],
 		"hull_boxes": hull_boxes,
-		"airlock_mouth": Vector3(0.0, dorsal_y_at_z_m(SPAWN_Z_M) + 6.0, SPAWN_Z_M) * U,
+		"airlock": airlock_info["airlock"],
+		"airlock_start": airlock_info["corridor_start"],
+		"airlock_exit": airlock_info["airlock_exit"],
+		"airlock_mouth": airlock_info["airlock_mouth"],
 	}
 
 
@@ -701,33 +708,48 @@ static func _build_corporate_logos(root: Node3D) -> void:
 		root.add_child(mi)
 
 
-## 复用第三关回廊实验舱的舷外气闸（PanopticonAirlock），垂直朝船外 (+Y) 挂载在船头背脊
-static func _build_lab_breach(root: Node3D, dark_steel: Material) -> void:
+## 完整复用第三关回廊实验舱（Panopticon）材质、长廊道与舷外气闸，沿 -Z 水平朝船尾开口
+static func _panopticon_palette() -> Dictionary:
+	var deck := ShaderMaterial.new()
+	deck.shader = preload("res://gfx/tile_floor.gdshader")
+	deck.set_shader_parameter("base_col", Color("566169"))
+	deck.set_shader_parameter("grout_col", Color("3e4950"))
+	deck.set_shader_parameter("stain_col", Color("50575a"))
+	deck.set_shader_parameter("tile", 4.30)
+	deck.set_shader_parameter("grout", 0.032)
+	deck.set_shader_parameter("stain", 0.15)
+	deck.set_shader_parameter("wet", 0.04)
+	deck.set_shader_parameter("rough", 0.46)
+	deck.set_shader_parameter("metal", 0.42)
+	return {
+		"floor": deck,
+		"frame": Kit.std(Color("394348"), 0.44, 0.52),
+		"metal": Kit.std(Color("828d91"), 0.37, 0.58, {"bump": 0.04}),
+		"dark": Kit.std(Color("202a31"), 0.48, 0.30, {"grime": 0.09}),
+		"teal": Kit.std(Color("374b4e"), 0.50, 0.45),
+		"amber_paint": Kit.std(Color("94816a"), 0.48, 0.32),
+		"white": Kit.emissive(Color("e2ece8"), 2.3),
+		"cyan": Kit.emissive(Color("91c8cd"), 1.5),
+		"amber": Kit.emissive(Color("fac286"), 1.5),
+		"red": Kit.emissive(Color("eb655b"), 2.2),
+		"glass": Kit.glass(Color("81b6bc"), 0.20),
+	}
+
+
+static func _build_lab_breach(root: Node3D, dark_steel: Material) -> Dictionary:
 	var deck_y_m := dorsal_y_at_z_m(SPAWN_Z_M)
 	var airlock_root := Node3D.new()
 	airlock_root.name = "PanopticonEjectionAirlock"
-	# 气闸外门出口精准贴合船背表面并垂直朝 +Y 指向外层空间
-	airlock_root.position = Vector3(0.0, deck_y_m + 1.2, SPAWN_Z_M) * U
+	# 水平架设在船头背脊上方，沿 -Z 朝向船尾外层空间（与实验室气闸方向 100% 统一且绝不穿模船壳）
+	airlock_root.position = Vector3(0.0, (deck_y_m + 3.2) * U, SPAWN_Z_M * U)
 	root.add_child(airlock_root)
 
-	# 复用 PanopticonAirlock 配色材质字典
-	var palette := {
-		"floor": _metal_mat(Color(0.20, 0.23, 0.27), 0.75, 0.42),
-		"frame": dark_steel,
-		"teal": _metal_mat(Color(0.14, 0.24, 0.28), 0.68, 0.36),
-		"dark": _metal_mat(Color(0.10, 0.12, 0.15), 0.80, 0.45),
-		"metal": _metal_mat(Color(0.32, 0.36, 0.42), 0.88, 0.28),
-		"cyan": _emissive_mat(Color(0.35, 0.88, 1.0), 3.6),
-		"amber": _emissive_mat(Color(1.0, 0.56, 0.14), 4.2),
-		"amber_paint": _metal_mat(Color(0.76, 0.48, 0.12), 0.25, 0.55),
-		"glass": _emissive_mat(Color(0.28, 0.65, 0.85), 1.4),
-		"red": _emissive_mat(Color(1.0, 0.16, 0.10), 4.5),
-	}
+	var palette := _panopticon_palette()
+
+	# 1. 原版实验室舷外气闸（PanopticonAirlock）：z = 0.0 -> -12.35，内外气压门全开、远程解除联锁红灯
 	var airlock := PanopticonAirlock.new()
 	airlock.name = "LabAirlockShaft"
-	# PanopticonAirlock 原本沿 -Z 朝外；绕 X 轴旋转 +90° 后，原 -Z 通道严格垂直指向 +Y（船表面法向朝外）
-	airlock.rotation.x = PI * 0.5
-	airlock.position = Vector3(0.0, -11.5, 0.0)
+	airlock.position = Vector3.ZERO
 	airlock_root.add_child(airlock)
 	var dummy_solids: Array[AABB] = []
 	airlock.build(palette, dummy_solids)
@@ -736,13 +758,70 @@ static func _build_lab_breach(root: Node3D, dark_steel: Material) -> void:
 	if airlock.get("_exterior") != null:
 		airlock._exterior.visible = false
 
-	# 气闸外口应急红橙警示光
+	# 2. 实验室气闸前长廊道（与 panopticon_arena.gd _airlock_access 同规格，延伸 34u 形成纵深吸出通道）
+	var corr_len := 34.0
+	var corr_w := 7.28
+	var half_w := corr_w * 0.5
+	var corr_z_mid := corr_len * 0.5
+	Kit.box(airlock_root, Vector3(corr_w + 0.74, 0.52, corr_len), Vector3(0.0, -0.26, corr_z_mid), palette["floor"])
+	Kit.box(airlock_root, Vector3(corr_w + 0.74, 0.52, corr_len), Vector3(0.0, 6.65, corr_z_mid), palette["frame"])
+	for side in [-1.0, 1.0]:
+		var sx: float = side * (half_w + 0.24)
+		Kit.box(airlock_root, Vector3(0.48, 6.39, corr_len), Vector3(sx, 3.195, corr_z_mid), palette["teal"])
+		Kit.box(airlock_root, Vector3(0.22, 0.54, corr_len), Vector3(sx - side * 0.32, 0.28, corr_z_mid), palette["dark"])
+		Kit.tube(airlock_root, Vector3(sx - side * 0.42, 5.45, 0.8), Vector3(sx - side * 0.42, 5.45, corr_len - 1.0), 0.11, palette["metal"])
+		for zi in 9:
+			var z := 2.0 + float(zi) * 3.6
+			Kit.box(airlock_root, Vector3(0.22, 5.94, 0.30), Vector3(sx - side * 0.32, 3.08, z), palette["metal"])
+			Kit.box(airlock_root, Vector3(0.06, 0.86, 0.10), Vector3(sx - side * 0.44, 2.90, z), palette["red"])
+	for fi in 7:
+		var fz := 2.4 + float(fi) * 4.6
+		Kit.box(airlock_root, Vector3(3.40, 0.32, 0.68), Vector3(0.0, 6.22, fz), palette["dark"])
+		Kit.box(airlock_root, Vector3(3.25, 0.13, 0.55), Vector3(0.0, 6.04, fz), palette["metal"])
+		Kit.box(airlock_root, Vector3(3.00, 0.05, 0.34), Vector3(0.0, 5.96, fz), palette["white"])
+		Kit.box(airlock_root, Vector3(6.20, 0.03, 0.50), Vector3(0.0, 0.02, fz), palette["dark"])
+	# 廊道后端封板（衔接实验室主舱方向）
+	Kit.box(airlock_root, Vector3(corr_w + 1.2, 7.2, 0.8), Vector3(0.0, 3.2, corr_len + 0.4), palette["teal"])
+	Kit.box(airlock_root, Vector3(4.2, 3.8, 0.2), Vector3(0.0, 3.1, corr_len - 0.05), palette["red"])
+
+	# 3. 船体外部重装甲舱罩与深埋基座（从外太空回看为完整星舰气闸舱段，不露薄壁也不悬空）
+	var total_len := corr_len + 13.5
+	var total_z_mid := (corr_len - 13.5) * 0.5
+	_box(airlock_root, "AirlockBasePlinth", Vector3(13.5, 14.0, total_len + 4.0),
+		Vector3(0.0, -7.5, total_z_mid), dark_steel)
+	_box(airlock_root, "AirlockOuterRoof", Vector3(11.6, 2.2, total_len + 1.6),
+		Vector3(0.0, 8.0, total_z_mid), dark_steel)
+	for side in [-1.0, 1.0]:
+		_box(airlock_root, "AirlockOuterWall_%d" % int(side), Vector3(1.8, 8.8, total_len + 1.6),
+			Vector3(side * 5.0, 3.4, total_z_mid), dark_steel)
+	# 气闸外口发射引道平台（衔接外太空）
+	_box(airlock_root, "AirlockExitApron", Vector3(10.4, 0.8, 6.0),
+		Vector3(0.0, -0.65, -15.6), dark_steel)
+	for sx in [-1.0, 1.0]:
+		Kit.box(airlock_root, Vector3(0.14, 0.14, 5.2), Vector3(sx * 3.1, -0.18, -15.4), palette["amber"])
+
+	# 4. 廊道与气闸内部冷青 + 应急红橙照明
+	for lz in [26.0, 15.0, 4.0]:
+		var cl := OmniLight3D.new()
+		cl.light_color = Color("b6dce6") if lz > 10.0 else Color(1.0, 0.42, 0.24)
+		cl.light_energy = 3.2
+		cl.omni_range = 18.0
+		cl.position = Vector3(0.0, 5.2, lz)
+		airlock_root.add_child(cl)
+
 	var bl := OmniLight3D.new()
-	bl.light_color = Color(1.0, 0.44, 0.12)
-	bl.light_energy = 18.0
-	bl.omni_range = 70.0 * U
-	bl.position = Vector3(0.0, 6.0 * U, 0.0)
+	bl.light_color = Color(1.0, 0.32, 0.12)
+	bl.light_energy = 16.0
+	bl.omni_range = 55.0 * U
+	bl.position = Vector3(0.0, 3.4, -14.5)
 	airlock_root.add_child(bl)
+
+	return {
+		"airlock": airlock,
+		"corridor_start": airlock_root.position + Vector3(0.0, 1.65, 27.0),
+		"airlock_exit": airlock_root.position + Vector3(0.0, 2.25, -15.5),
+		"airlock_mouth": airlock_root.position + Vector3(0.0, 2.2, -13.0),
+	}
 
 
 ## 船尾巨型推进器阵列 + 超长炽热橙红色尾焰
@@ -850,59 +929,137 @@ static func _build_stern_thrusters(root: Node3D, dark_steel: Material) -> Array:
 	return plumes
 
 
-## 船尾船坞入口（紧邻推进器阵列，衔接下一关三号船坞）
+## 船尾船坞入口（绕过主舰桥后方：带纵深的封底机库洞穴 + 洞口外闪烁红色点光源引导灯）
 static func _build_stern_dock(root: Node3D, dark_steel: Material, steel_mat: Material) -> Dictionary:
 	var dock_root := Node3D.new()
 	dock_root.name = "SternHangarDock"
-	var dock_pos := Vector3(0.0, 52.0, STERN_Z_M + 35.0) * U
+	# 位于主舰桥与阶梯装甲后方，高度避开船体阶梯与尾喷口，开口朝 +Z 迎接绕道而来的玩家
+	var dock_pos := Vector3(0.0, 70.0, STERN_Z_M + 30.0) * U
 	dock_root.position = dock_pos
 	root.add_child(dock_root)
 
-	var bay_w := 68.0 * U
-	var bay_h := 36.0 * U
-	var bay_d := 58.0 * U
+	var bay_w := 64.0 * U
+	var bay_h := 34.0 * U
+	var bay_d := 68.0 * U
+	var wall_t := 8.0 * U
 
-	# 船坞门框（上/左/右/底）
-	_box(dock_root, "DockRoof", Vector3(bay_w + 14.0 * U, 8.0 * U, bay_d), Vector3(0.0, bay_h * 0.5 + 4.0 * U, 0.0), dark_steel)
-	_box(dock_root, "DockFloor", Vector3(bay_w + 14.0 * U, 8.0 * U, bay_d), Vector3(0.0, -bay_h * 0.5 - 4.0 * U, 0.0), steel_mat)
-	_box(dock_root, "DockWallL", Vector3(8.0 * U, bay_h, bay_d), Vector3(-bay_w * 0.5 - 4.0 * U, 0.0, 0.0), dark_steel)
-	_box(dock_root, "DockWallR", Vector3(8.0 * U, bay_h, bay_d), Vector3(bay_w * 0.5 + 4.0 * U, 0.0, 0.0), dark_steel)
+	# 船坞纵深洞穴外壳（顶 / 底 / 左 / 右 / 深处封底舱壁）
+	_box(dock_root, "DockRoof", Vector3(bay_w + wall_t * 2.0, wall_t, bay_d + wall_t),
+		Vector3(0.0, bay_h * 0.5 + wall_t * 0.5, -wall_t * 0.5), dark_steel)
+	_box(dock_root, "DockFloor", Vector3(bay_w + wall_t * 2.0, wall_t, bay_d + wall_t),
+		Vector3(0.0, -bay_h * 0.5 - wall_t * 0.5, -wall_t * 0.5), steel_mat)
+	_box(dock_root, "DockWallL", Vector3(wall_t, bay_h, bay_d + wall_t),
+		Vector3(-bay_w * 0.5 - wall_t * 0.5, 0.0, -wall_t * 0.5), dark_steel)
+	_box(dock_root, "DockWallR", Vector3(wall_t, bay_h, bay_d + wall_t),
+		Vector3(bay_w * 0.5 + wall_t * 0.5, 0.0, -wall_t * 0.5), dark_steel)
+	# 纵深洞穴尽头封闭闸门背墙（形成明确洞穴纵深感）
+	_box(dock_root, "DockBackBulkhead", Vector3(bay_w + wall_t * 2.0, bay_h + wall_t * 2.0, wall_t),
+		Vector3(0.0, 0.0, -bay_d * 0.5 - wall_t * 0.5), dark_steel)
+	_box(dock_root, "DockInnerBlastDoor", Vector3(bay_w * 0.62, bay_h * 0.72, 2.2 * U),
+		Vector3(0.0, -bay_h * 0.06, -bay_d * 0.5 + 1.2 * U), steel_mat)
 
-	# 船坞内部大气力场护盾（半透明淡青色）
+	# 洞内结构加强肋框与甲板引导光带
+	var deck_strip_mat := _emissive_mat(Color(0.28, 0.88, 1.0), 3.2)
+	for ri in 4:
+		var rz := lerpf(bay_d * 0.36, -bay_d * 0.36, float(ri) / 3.0)
+		_box(dock_root, "DockRibTop_%d" % ri, Vector3(bay_w, 2.2 * U, 2.6 * U),
+			Vector3(0.0, bay_h * 0.5 - 1.1 * U, rz), steel_mat)
+		for sx in [-1.0, 1.0]:
+			_box(dock_root, "DockRibSide_%d_%d" % [ri, int(sx)], Vector3(2.2 * U, bay_h, 2.6 * U),
+				Vector3(sx * (bay_w * 0.5 - 1.1 * U), 0.0, rz), steel_mat)
+	for sx in [-1.0, 1.0]:
+		var strip := _box(dock_root, "DockFloorStrip_%d" % int(sx),
+			Vector3(1.4 * U, 0.5 * U, bay_d * 0.86),
+			Vector3(sx * (bay_w * 0.28), -bay_h * 0.5 + 0.3 * U, 0.0), deck_strip_mat)
+		strip.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+
+	# 船坞入口大气力场护盾（半透明淡青色，位于洞口内侧）
 	var field_mat := StandardMaterial3D.new()
 	field_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	field_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	field_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
-	field_mat.albedo_color = Color(0.24, 0.82, 1.0, 0.24)
+	field_mat.albedo_color = Color(0.24, 0.82, 1.0, 0.20)
 	field_mat.emission_enabled = true
 	field_mat.emission = Color(0.28, 0.88, 1.0)
-	field_mat.emission_energy_multiplier = 2.6
+	field_mat.emission_energy_multiplier = 2.4
 	var field := MeshInstance3D.new()
 	var fm := QuadMesh.new()
 	fm.size = Vector2(bay_w, bay_h)
 	field.mesh = fm
-	field.position = Vector3(0.0, 0.0, bay_d * 0.35)
+	field.position = Vector3(0.0, 0.0, bay_d * 0.42)
 	field.material_override = field_mat
 	dock_root.add_child(field)
 
-	# 黄黑/琥珀引导信标灯列
-	var beacon_mat := _emissive_mat(Color(1.0, 0.72, 0.14), 5.0)
-	for i in 5:
-		var z_off := (float(i) * 28.0 + 35.0) * U
-		for sx in [-1.0, 1.0]:
-			var b := _box(dock_root, "DockGuide_%d_%d" % [i, int(sx)],
-				Vector3(2.4, 2.4, 8.0) * U,
-				Vector3(sx * (bay_w * 0.48), -bay_h * 0.38, z_off), beacon_mat)
-			b.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	# 洞口外侧闪烁红色引导灯 + 真实红色点光源（OmniLight3D）
+	var red_beacons: Array = []
+	var mouth_z := bay_d * 0.5
+	var beacon_specs := [
+		[Vector3(-bay_w * 0.52, bay_h * 0.36, mouth_z + 2.5 * U), 0.0],
+		[Vector3(bay_w * 0.52, bay_h * 0.36, mouth_z + 2.5 * U), 0.0],
+		[Vector3(-bay_w * 0.52, -bay_h * 0.36, mouth_z + 2.5 * U), 0.5],
+		[Vector3(bay_w * 0.52, -bay_h * 0.36, mouth_z + 2.5 * U), 0.5],
+		[Vector3(0.0, bay_h * 0.54, mouth_z + 2.5 * U), 1.0],
+		[Vector3(-bay_w * 0.56, 0.0, mouth_z + 22.0 * U), 1.6],
+		[Vector3(bay_w * 0.56, 0.0, mouth_z + 22.0 * U), 1.6],
+		[Vector3(-bay_w * 0.60, 0.0, mouth_z + 46.0 * U), 2.3],
+		[Vector3(bay_w * 0.60, 0.0, mouth_z + 46.0 * U), 2.3],
+	]
+	for bi in beacon_specs.size():
+		var bpos: Vector3 = beacon_specs[bi][0]
+		var bphase: float = float(beacon_specs[bi][1])
+		var bmat := _emissive_mat(Color(1.0, 0.12, 0.06), 7.5)
+		_box(dock_root, "RedBeaconHousing_%d" % bi, Vector3(3.6, 3.6, 3.6) * U,
+			bpos - Vector3(0.0, 0.0, 1.4 * U), dark_steel)
+		var bulb := MeshInstance3D.new()
+		bulb.name = "RedBeaconBulb_%d" % bi
+		var sm := SphereMesh.new()
+		sm.radius = 2.1 * U
+		sm.height = 4.2 * U
+		sm.radial_segments = 14
+		sm.rings = 8
+		bulb.mesh = sm
+		bulb.position = bpos
+		bulb.material_override = bmat
+		bulb.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		dock_root.add_child(bulb)
 
-	var dock_light := OmniLight3D.new()
-	dock_light.light_color = Color(0.55, 0.90, 1.0)
-	dock_light.light_energy = 16.0
-	dock_light.omni_range = 160.0 * U
-	dock_light.position = Vector3(0.0, 0.0, 18.0 * U)
-	dock_root.add_child(dock_light)
+		var pl := OmniLight3D.new()
+		pl.name = "RedBeaconPointLight_%d" % bi
+		pl.light_color = Color(1.0, 0.14, 0.08)
+		pl.light_energy = 28.0
+		pl.omni_range = 115.0 * U
+		pl.omni_attenuation = 1.1
+		pl.shadow_enabled = false
+		pl.position = bpos + Vector3(0.0, 0.0, 2.5 * U)
+		dock_root.add_child(pl)
+		red_beacons.append({"light": pl, "mat": bmat, "phase": bphase})
 
-	return {"center": dock_pos, "radius": 46.0 * U}
+	# 洞穴内部冷青机库照明
+	for iz in [8.0 * U, -20.0 * U]:
+		var dock_light := OmniLight3D.new()
+		dock_light.light_color = Color(0.55, 0.90, 1.0)
+		dock_light.light_energy = 14.0
+		dock_light.omni_range = 120.0 * U
+		dock_light.position = Vector3(0.0, 0.0, iz)
+		dock_root.add_child(dock_light)
+
+	# 严格判定区域：玩家必须真正飞入船坞纵深洞穴内部（越过洞口至少 10m）才触发通关
+	var inner_half_w := bay_w * 0.46
+	var inner_half_h := bay_h * 0.46
+	var inner_z_min := dock_pos.z - bay_d * 0.48
+	var inner_z_max := dock_pos.z + bay_d * 0.35
+	var interior_box := AABB(
+		Vector3(dock_pos.x - inner_half_w, dock_pos.y - inner_half_h, inner_z_min),
+		Vector3(inner_half_w * 2.0, inner_half_h * 2.0, inner_z_max - inner_z_min)
+	)
+
+	return {
+		"center": dock_pos,
+		"mouth": dock_pos + Vector3(0.0, 0.0, mouth_z),
+		"radius": 32.0 * U,
+		"interior_box": interior_box,
+		"red_beacons": red_beacons,
+	}
 
 
 static func _aa_beam_mat(col: Color, detail: float, strength := 1.0) -> ShaderMaterial:

@@ -54,6 +54,7 @@ func reset(arena: Dictionary) -> void:
 			_hud.show()
 		if is_instance_valid(_rig):
 			_rig.weapon_root.show()
+			_rig.set_first_person_view(P.gets("cam.mode") == "first")
 	if _overlay != null:
 		_overlay.hide()
 	if not _room.is_empty():

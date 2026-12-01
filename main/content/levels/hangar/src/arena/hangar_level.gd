@@ -116,6 +116,12 @@ func step_cinematic(real_dt: float) -> bool:
 
 
 func on_intro_cg_finished() -> void:
+	P.set_value("cam.mode", "first")
+	if cam != null:
+		cam.set_first_person(true)
+		if cam.camera != null:
+			cam.camera.make_current()
+		cam.snap(arena)
 	state = "fight"
 	state_t = 0.0
 	_broadcast_idx = 0
