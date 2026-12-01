@@ -298,7 +298,7 @@ def inject_cooked_hooks(text, episode, relative):
         ("room_shared", "warehouse/src/arena/warehouse_arena.gd"): (
             "static func build(origin := Vector3.ZERO) -> Dictionary:\n",
             '\tif origin.is_zero_approx():\n'
-            '\t\tvar _cooked := TurnCookedAssets.load_arena("black_market_visible_freight")\n'
+            '\t\tvar _cooked := TurnCookedAssets.load_arena("black_market_freight_salvage")\n'
             '\t\tif not _cooked.is_empty():\n'
             '\t\t\tFreight.restore_parked_rendering(_cooked)\n'
             '\t\t\treturn _cooked\n',

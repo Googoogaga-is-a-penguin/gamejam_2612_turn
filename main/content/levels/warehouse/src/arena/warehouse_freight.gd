@@ -2,6 +2,7 @@ extends RefCounted
 
 const Components := preload("res://warehouse/src/arena/warehouse_components.gd")
 const Kit := preload("res://src/arena/kit.gd")
+const PLUME_SHADER := preload("res://space_hull/gfx/thruster_plume.gdshader")
 const U := 1.0 / 0.547
 const PARCEL := Vector3(-9.7, 0.66, 7.8)
 const BAY_Z := [-11.8, -6.9, -2.0, 2.9, 7.8, 12.7]
@@ -10,6 +11,8 @@ const BODY_SIZE := Vector3(2.2, 0.95, 1.55)
 const BODY_CENTER := Vector3(0, 0.24, 0)
 const PODS_PER_ROUTE := 6
 const FLIGHT_PROXY := Vector3(2.20, 0.966, 1.55)
+const TRAFFIC_BOUNDS := AABB(Vector3(-19.4, -0.35, -16.8) * U, Vector3(38.8, 6.85, 33.6) * U)
+const EXHAUST_OFF := Transform3D(Basis.IDENTITY, Vector3(0, -12, 0))
 const ROUTE_SECONDS := [29.0, 36.0, 33.0, 31.0]
 const ROUTE_SLOTS := [
 	[0.0, 0.152, 0.336, 0.478, 0.662, 0.841],
@@ -27,6 +30,8 @@ static func build(root: Node3D, arena: Dictionary, m: Dictionary) -> void:
 	arena["freight_passive_nav"] = []
 	arena["solid_orientations"] = {}
 	arena["freight_drop_materials"] = m
+	arena["freight_piece_models"] = _piece_models(m)
+	arena["wall_exhaust_poses"] = []
 	for side: float in [-1.0, 1.0]:
 		for row in 2:
 			var x := side * (9.7 if row == 0 else OUTER_BAY_X)
@@ -84,6 +89,7 @@ static func build(root: Node3D, arena: Dictionary, m: Dictionary) -> void:
 		arena["cargo_traffic"].append({"batch": batch, "lanes": traffic[variant]})
 
 	_flying_composite(root, arena, m, traffic[3])
+	_build_exhaust(root, arena)
 
 
 static func restore_parked_rendering(arena: Dictionary) -> void:
@@ -91,6 +97,11 @@ static func restore_parked_rendering(arena: Dictionary) -> void:
 	for entry: Dictionary in arena["parked_cargo_batches"]:
 		var geometry: MultiMesh = entry["batch"].multimesh
 		_set_instance_poses(geometry, entry["poses"])
+	var exhaust: MultiMesh = arena["cargo_exhaust"].multimesh
+	var parked_exhaust: Array = arena["wall_exhaust_poses"]
+	var first := exhaust.instance_count - parked_exhaust.size()
+	for i in parked_exhaust.size():
+		exhaust.set_instance_transform(first + i, parked_exhaust[i])
 
 
 static func _flying_composite(root: Node3D, arena: Dictionary, m: Dictionary, lanes: Array) -> void:
@@ -120,14 +131,58 @@ static func _flying_composite(root: Node3D, arena: Dictionary, m: Dictionary, la
 		arena["dynamic_solid_indices"].append(index)
 		arena["freight_passive_nav"].append(index)
 		arena["breakable_freight"].append({"crate": crate, "shape": shape,
-			"bounds": box, "solid": index, "broken": false, "flying": true, "velocity": Vector3.ZERO})
+			"bounds": box, "solid": index, "broken": false, "flying": true, "velocity": Vector3.ZERO,
+			"loadout": Components.loadout(id)})
 	arena["cargo_traffic"].append({"lanes": lanes})
+
+
+static func _build_exhaust(root: Node3D, arena: Dictionary) -> void:
+	var material := ShaderMaterial.new()
+	material.shader = PLUME_SHADER
+	material.set_shader_parameter("core_color", Color("#d9fbff"))
+	material.set_shader_parameter("outer_color", Color("#38a6ff"))
+	material.set_shader_parameter("intensity", 4.6)
+	var cone := CylinderMesh.new()
+	cone.top_radius = 0.007 * U
+	cone.bottom_radius = 0.172 * U
+	cone.height = U
+	cone.radial_segments = 12
+	cone.rings = 2
+	cone.cap_top = false
+	cone.cap_bottom = false
+	var surface := SurfaceTool.new()
+	surface.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var aim_down := Basis(Vector3.RIGHT, PI)
+	for x: float in [-0.69, 0.69]:
+		for z: float in [-0.52, 0.52]:
+			surface.append_from(cone, 0, Transform3D(aim_down, Vector3(x, -0.5, z) * U))
+	surface.set_material(material)
+	var poses: Array = []
+	for flow: Dictionary in arena["cargo_traffic"]:
+		for flight: Dictionary in flow["lanes"]:
+			flight["exhaust_slot"] = poses.size()
+			if flight.has("breakable"):
+				arena["breakable_freight"][flight["breakable"]]["exhaust_slot"] = poses.size()
+			poses.append(_exhaust_pose(_flight_pose(flight, 0.0), flight["trim"], 0.0))
+	poses.append_array(arena["wall_exhaust_poses"])
+	var exhaust := _instances(root, surface.commit(), poses, "CargoExhaust_anim")
+	exhaust.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	exhaust.multimesh.custom_aabb = AABB(Vector3(-22.1, -0.35, -16.8) * U, Vector3(44.2, 6.85, 33.6) * U)
+	arena["cargo_exhaust"] = exhaust
+
+
+static func _exhaust_pose(pose: Transform3D, phase: float, seconds: float) -> Transform3D:
+	var pulse := 0.86 + 0.085 * sin(seconds * 18.0 + phase) + 0.04 * cos(seconds * 33.0 + phase)
+	var ground_clearance := maxf(0.05, pose.origin.y / U - 0.29)
+	var length := minf(pulse, ground_clearance)
+	return pose * Transform3D(Basis.from_scale(Vector3(1, length, 1)), Vector3.DOWN * 0.252 * U)
 
 
 static func update_traffic(arena: Dictionary, seconds: float, geometry, dt := 0.0) -> bool:
 	var indexed := true
 	var solids: Array = arena["solids"]
 	var orientations: Dictionary = arena["solid_orientations"]
+	var exhaust: MultiMesh = arena["cargo_exhaust"].multimesh
 	for flow: Dictionary in arena["cargo_traffic"]:
 		var batch: MultiMesh = flow["batch"].multimesh if flow.has("batch") else null
 		var lanes: Array = flow["lanes"]
@@ -137,6 +192,7 @@ static func update_traffic(arena: Dictionary, seconds: float, geometry, dt := 0.
 			if freight.get("broken", false):
 				continue
 			var pose := _flight_pose(flight, seconds)
+			exhaust.set_instance_transform(flight["exhaust_slot"], _exhaust_pose(pose, flight["trim"], seconds))
 			var index: int = flight["solid"]
 			var old: AABB = solids[index]
 			var body: Node3D = flight["body"]
@@ -231,9 +287,14 @@ static func collider(root: Node3D, box: AABB, movable := false) -> CollisionShap
 	body.collision_mask = 0
 	body.position = box.get_center()
 	root.add_child(body)
+	return _box_shape(body, box.size, Vector3.ZERO)
+
+
+static func _box_shape(body: StaticBody3D, size: Vector3, at: Vector3) -> CollisionShape3D:
 	var bounds := BoxShape3D.new()
-	bounds.size = box.size
+	bounds.size = size
 	var shape := CollisionShape3D.new()
+	shape.position = at
 	shape.shape = bounds
 	body.add_child(shape)
 	return shape
@@ -244,7 +305,14 @@ static func _breakable(root: Node3D, arena: Dictionary, at: Vector3, m: Dictiona
 	var id: int = arena["breakable_freight"].size()
 	var crate := _node(root, "SalvageCargo%02d_anim" % id, at)
 	_composite(crate, m)
-	Components.payload(crate, m)
+	var contents := Components.loadout(id)
+	for part: Dictionary in contents:
+		if part["kind"] <= Components.Part.LID:
+			continue
+		var payload := MeshInstance3D.new()
+		payload.mesh = arena["freight_piece_models"][part["kind"]]["mesh"]
+		payload.transform = part["pose"]
+		crate.add_child(payload)
 	var box := _parked_collision(arena, at)
 	var remnant_at := Vector3(at.x, 0.257, at.z)
 	var remnant := _node(root, "CargoRemnant%02d_anim" % id, remnant_at)
@@ -257,12 +325,36 @@ static func _breakable(root: Node3D, arena: Dictionary, at: Vector3, m: Dictiona
 	remnant.hide()
 	var remains := AABB((remnant_at + Vector3(-1.08, -0.055, -0.76)) * U, Vector3(2.16, 0.32, 1.52) * U)
 	var index: int = arena["solids"].size() - 1
-	var remnant_shape := collider(root, remains)
-	remnant_shape.disabled = true
+	var remnant_body := _remnant_collider(remnant)
 	arena["dynamic_solid_indices"].append(index)
 	arena["breakable_freight"].append({"crate": crate, "shape": collider(root, box),
-		"remnant": remnant, "remnant_shape": remnant_shape, "remains": remains,
-		"bounds": box, "solid": index, "broken": false, "flying": false})
+		"remnant": remnant, "remnant_body": remnant_body, "remains": remains,
+		"bounds": box, "solid": index, "broken": false, "flying": false, "loadout": contents})
+
+
+static func _remnant_collider(remnant: Node3D) -> StaticBody3D:
+	var body := StaticBody3D.new()
+	body.collision_layer = 0
+	body.collision_mask = 0
+	remnant.add_child(body)
+	# Loose cargo can settle inside the tray or hit the ribs instead of resting on its rim height.
+	_box_shape(body, Vector3(2.06, 0.14, 1.42) * U, Vector3(0, 0.01, 0) * U)
+	for side: float in [-1.0, 1.0]:
+		_box_shape(body, Vector3(0.133, 0.20, 1.38) * U, Vector3(1.01 * side, 0.171, 0) * U)
+		_box_shape(body, Vector3(1.98, 0.20, 0.131) * U, Vector3(0, 0.171, 0.696 * side) * U)
+		_box_shape(body, Vector3(1.61, 0.055, 0.072) * U, Vector3(0, 0.105, 0.31 * side) * U)
+	return body
+
+
+static func _piece_models(m: Dictionary) -> Array:
+	var models: Array = []
+	for kind in Components.Part.size():
+		var art := Node3D.new()
+		Components.mesh(art, kind, m)
+		var model := _crate_mesh(art)
+		art.free()
+		models.append({"mesh": model, "shape": model.create_convex_shape(true, true)})
+	return models
 
 
 static func _composite(crate: Node3D, m: Dictionary) -> void:
@@ -315,6 +407,9 @@ static func _wall_berths(root: Node3D, arena: Dictionary, bulk: Array, m: Dictio
 			var z: float = BAY_Z[i] + 1.15 * tier
 			var at := Vector3(x, y, z)
 			bulk[(i + tier + 1) % 3].append(Transform3D(Basis.IDENTITY, at * U))
+			var hover_length := 0.40 + 0.055 * sin(z * 1.7 + side)
+			var nozzles := (at - Vector3.UP * 0.252) * U
+			arena["wall_exhaust_poses"].append(Transform3D(Basis.from_scale(Vector3(1, hover_length, 1)), nozzles))
 			_parked_collision(arena, at)
 			_box(root, Vector3(0.23, 0.69, 0.69), Vector3(side * 21.93, y + 0.05, z), m.rack)
 			_box(root, Vector3(0.18, 0.31, 0.38), Vector3(side * 21.79, y + 0.03, z), accent)
@@ -501,7 +596,7 @@ static func _instances(root: Node3D, model: ArrayMesh, poses: Array, label: Stri
 	_set_instance_poses(geometry, poses)
 	if label == "CargoTraffic_anim":
 		# Include the raised return legs, the box roofs and the clearance under the thrusters.
-		geometry.custom_aabb = AABB(Vector3(-19.4, -0.35, -16.8) * U, Vector3(38.8, 6.85, 33.6) * U)
+		geometry.custom_aabb = TRAFFIC_BOUNDS
 	elif not poses.is_empty():
 		var mesh_bounds := model.get_aabb()
 		var bounds: AABB = poses[0] * mesh_bounds

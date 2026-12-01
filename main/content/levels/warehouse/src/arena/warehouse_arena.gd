@@ -111,13 +111,14 @@ static func _node(parent: Node3D, name_text: String, at: Vector3) -> Node3D:
 	return node
 
 
-static func _light(parent: Node3D, at: Vector3, tint: Color, energy: float, reach: float) -> void:
+static func _light(parent: Node3D, at: Vector3, tint: Color, energy: float, reach: float) -> OmniLight3D:
 	var light := OmniLight3D.new()
 	parent.add_child(light)
 	light.position = at * U
 	light.light_color = tint
 	light.light_energy = energy
 	light.omni_range = reach * U
+	return light
 
 
 static func _sign(parent: Node3D, caption: String, at: Vector3, tint: Color, size: float) -> void:
@@ -170,13 +171,19 @@ static func _shell(root: Node3D, arena: Dictionary, m: Dictionary) -> void:
 		_aisle_track(root, side, m)
 	_solid(root, arena, Vector3(44.8, 7.8, 0.50), Vector3(0, 3.9, 18.25), m.wall)
 	_solid(root, arena, Vector3(7.60, 4.0, 0.56), Vector3(0, 5.8, -16.0), m.wall)
+	arena["service_ceiling"] = []
 	for z: float in [-12.0, -5.0, 2.0, 9.0, 16.0]:
 		_box(root, Vector3(44, 0.35, 0.54), Vector3(0, 7.55, z), m.rack)
 		for x: float in [-13.0, 0.0, 13.0]:
 			_box(root, Vector3(6.4, 0.23, 0.98), Vector3(x, 7.30, z), m.dark)
-			_box(root, Vector3(5.8, 0.045, 0.16), Vector3(x, 7.17, z - 0.21), m.ice)
-			_box(root, Vector3(5.8, 0.045, 0.16), Vector3(x, 7.17, z + 0.21), m.ice)
-			_light(root, Vector3(x, 6.55, z), Color("#d1e2ff"), 1.22, 13.5)
+			var strips: Array = []
+			for offset: float in [-0.21, 0.21]:
+				strips.append(_box(root, Vector3(5.8, 0.045, 0.16), Vector3(x, 7.17, z + offset), m.ice))
+			if z == 16.0:
+				var work_light := _light(root, Vector3(x, 6.55, z), Color("#e3edff"), 0.45, 14.5)
+				arena["service_ceiling"].append({"light": work_light, "strips": strips})
+			else:
+				_light(root, Vector3(x, 6.55, z), Color("#d1e2ff"), 1.22, 13.5)
 	arena["gate_lamps"] = []
 	for x: float in [-4.07, 4.07]:
 		_box(root, Vector3(0.51, 4.45, 0.54), Vector3(x, 2.22, -15.63), m.rack)

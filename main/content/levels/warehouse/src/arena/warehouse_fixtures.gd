@@ -3,6 +3,7 @@ extends RefCounted
 const Kit := preload("res://src/arena/kit.gd")
 const Components := preload("res://warehouse/src/arena/warehouse_components.gd")
 const Freight := preload("res://warehouse/src/arena/warehouse_freight.gd")
+const Debris := preload("res://core/death_field.gd")
 const U := Freight.U
 const LIFT := 0.98
 const CABINET_DOOR := Vector3(1.60, 0.91, 0.072)
@@ -81,9 +82,7 @@ static func _cabinet(root: Node3D, arena: Dictionary, m: Dictionary, at: Vector3
 	arena["freight_passive_nav"].append(index)
 	arena["wall_cabinets"].append({"front": front, "control": grip, "lamp": light,
 		"body": Freight.collider(root, closed, true).get_parent(),
-		"closed": closed, "solid": index, "target": false, "travel": 0.0,
-		"start_action": "查看备用电芯" if power else "查看冷却管",
-		"stop_action": "关上柜门"})
+		"closed": closed, "solid": index, "target": false, "travel": 0.0})
 
 
 static func _frame(parent: Node3D, arena: Dictionary, size: Vector3, at: Vector3, mat: Material) -> void:
@@ -120,10 +119,13 @@ static func drop_carrier(root: Node3D, m: Dictionary, pose: Transform3D,
 		velocity: Vector3, direction: Vector3) -> void:
 	var body := RigidBody3D.new()
 	body.name = "DisabledThrusterDeck"
-	body.collision_layer = 0
-	body.collision_mask = 1
+	body.collision_layer = Debris.DEBRIS_LAYER
+	body.collision_mask = Debris.WORLD_LAYER | Debris.DEBRIS_LAYER
 	body.mass = 3.5
 	body.continuous_cd = true
+	body.physics_material_override = PhysicsMaterial.new()
+	body.physics_material_override.friction = 0.66
+	body.physics_material_override.bounce = 0.06
 	root.add_child(body)
 	body.global_transform = pose
 	_box(body, Vector3(2.14, 0.14, 1.49), Vector3(0, -0.055, 0), m.dark)
@@ -140,27 +142,35 @@ static func drop_carrier(root: Node3D, m: Dictionary, pose: Transform3D,
 	body.angular_velocity = Vector3(direction.z, 0.36, -direction.x) * 1.25
 
 
-static func spill(root: Node3D, materials: Dictionary, at: Vector3, travel: Vector3,
-		velocity := Vector3.ZERO) -> void:
-	for i in Components.SIZES.size():
-		var size: Vector3 = Components.SIZES[i]
+static func spill(root: Node3D, models: Array, loadout: Array, pose: Transform3D, hit_at: Vector3,
+		travel: Vector3, velocity: Vector3, source: PhysicsBody3D) -> void:
+	for part: Dictionary in loadout:
+		var kind: int = part["kind"]
+		var model: Dictionary = models[kind]
 		var body := RigidBody3D.new()
-		body.collision_layer = 0
-		body.collision_mask = 1
-		body.mass = 0.35 if i >= 2 else 0.65
+		body.name = Components.PART_NAMES[kind]
+		body.collision_layer = Debris.DEBRIS_LAYER
+		body.collision_mask = Debris.WORLD_LAYER | Debris.DEBRIS_LAYER
+		body.mass = Components.MASSES[kind]
 		body.continuous_cd = true
+		var shell := kind <= Components.Part.LID
 		body.physics_material_override = PhysicsMaterial.new()
-		body.physics_material_override.bounce = 0.22
-		root.add_child(body)
-		var angle := 2.4 * i
-		var fan := Vector3(cos(angle), 0.0, sin(angle))
-		body.global_position = at + fan * (0.37 * U) + Vector3.UP * (0.31 + i * 0.062) * U
-		Components.mesh(body, i, materials)
+		body.physics_material_override.friction = 0.72 if shell else 0.46
+		body.physics_material_override.bounce = 0.09 if shell else 0.20
+		var art := MeshInstance3D.new()
+		art.mesh = model["mesh"]
+		body.add_child(art)
 		var collision := CollisionShape3D.new()
-		var shape := BoxShape3D.new()
-		shape.size = size * U
-		collision.shape = shape
+		collision.shape = model["shape"]
 		body.add_child(collision)
+		root.add_child(body)
+		var installed: Transform3D = part["pose"]
+		body.global_transform = pose * installed
+		body.add_collision_exception_with(source)
 		body.linear_velocity = velocity
-		body.apply_central_impulse((travel * (1.1 + i * 0.19) + fan * 0.91 + Vector3.UP * (1.35 + 0.30 * (i % 3))) * U)
-		body.apply_torque_impulse(Vector3(fan.z, 0.4, -fan.x) * (0.15 + 0.04 * i))
+		var from_hit := body.global_position - hit_at
+		var near := 1.0 - smoothstep(0.05, 1.75, from_hit.length() / U)
+		var outward := (body.global_position - pose.origin).slide(Vector3.UP).normalized()
+		var impulse := (travel * lerpf(0.24, 1.75, near)
+			+ outward * lerpf(1.08, 1.87, near) + Vector3.UP * (1.03 if shell else 0.65)) * U
+		body.apply_impulse(impulse * sqrt(body.mass), -from_hit.limit_length((0.28 if shell else 0.13) * U))

@@ -8,13 +8,17 @@ const ENTRY := Vector3(-5.38, 0, 12.0)
 const AT_CRATE := Vector3(-9.72, 0, 9.23)
 const FACE_START := -2.35
 const ORBIT_START := -1.74
+const ORBIT_END := 0.50
 const WALK_START := 0.92
 const WALK_END := 3.88
+const CAMERA_MOVE_START := 1.60
+const CAMERA_MOVE_END := 3.15
 const TAKE_TIME := 5.62
 const CUT_TIME := 6.84
 const IGNITION_START := 7.22
 const IGNITION_END := 8.40
-const COMBAT_READY := 13.50
+const ENTRY_IMPACT := 8.48
+const COMBAT_READY := 13.95
 const TRAY_RISE := 0.28
 const OPEN_START := 4.46
 const OPEN_END := 5.23
@@ -300,26 +304,26 @@ func _place_hand(i: int, at: Vector3, grip_frame: Basis, elbow_raise := 0.0) -> 
 
 
 func _step_camera() -> void:
-	var feet := _rig.global_position
 	if time < CUT_TIME:
 		if _cam.first_person:
 			P.set_value("cam.mode", "third")
 			_cam.set_first_person(false)
-		var orbit := smoothstep(ORBIT_START, 0.50, time)
-		var change_shot := smoothstep(1.51, 4.54, time)
+		var orbit := smoothstep(ORBIT_START, ORBIT_END, time)
+		var camera_move := smoothstep(CAMERA_MOVE_START, CAMERA_MOVE_END, time)
 		var head: Vector3 = _rig.head.global_position
 		var angle := 3.06 * orbit
 		var distance := lerpf(0.77, 3.25, orbit)
-		var camera_heading := lerp_angle(-0.18, _rig.heading, smoothstep(-0.13, 1.46, time))
-		var path := Basis(Vector3.UP, camera_heading) * Vector3(sin(angle) * distance,
-			lerpf((head.y - feet.y) / U + 0.03, 2.30, orbit), -cos(angle) * distance)
-		var crate_shot := Vector3(2.92, 2.17, lerpf(0.42, -0.66, smoothstep(3.22, 5.49, time)))
-		var at := feet + path.lerp(crate_shot, change_shot) * U
-		var focus := (head + Vector3.DOWN * 0.055 * U).lerp(feet + Vector3.UP * 1.16 * U, orbit * 0.93)
-		focus = focus.lerp(_rest.origin, 0.46 * smoothstep(2.24, 5.30, time))
-		focus = focus.lerp(_weapon.global_position, 0.32 * smoothstep(TAKE_TIME, 6.42, time))
+		var path := Basis(Vector3.UP, -0.18) * Vector3(sin(angle) * distance,
+			lerpf(head.y / U + 0.03, 2.30, orbit), -cos(angle) * distance)
+		# These are fixed compositions. The actor can turn and lean within each frame.
+		var crate_at := (AT_CRATE + Vector3(4.05, 2.42, 2.18)) * U
+		var at := ((ENTRY + path) * U).lerp(crate_at, camera_move)
+		var walk_focus := (ENTRY + Vector3(-0.78, 1.28, -0.46)) * U
+		var crate_focus := ((AT_CRATE + Vector3.UP * 1.30) * U).lerp(_rest.origin, 0.44)
+		var focus := (head + Vector3.DOWN * 0.055 * U).lerp(walk_focus, orbit)
+		focus = focus.lerp(crate_focus, camera_move)
 		_shot.global_transform = Transform3D(Basis.IDENTITY, at).looking_at(focus)
-		_shot.fov = lerpf(39.0, lerpf(60.0, 52.0, change_shot), orbit)
+		_shot.fov = lerpf(39.0, lerpf(60.0, 48.0, camera_move), orbit)
 		var recollection := 1.0 - smoothstep(-1.43, 0.87, time)
 		_memory_grade.visible = recollection > 0.0
 		_memory_grade.material.set_shader_parameter("strength", recollection)
@@ -336,6 +340,14 @@ func _step_camera() -> void:
 	_cam.yaw = lerpf(-0.06, Market.COMBAT_YAW, face_door)
 	_cam.pitch = lerpf(-0.27, -0.065, face_door)
 	_cam.step(0.0, {})
+	var impact := (time - ENTRY_IMPACT) / 0.33
+	if impact > 0.0 and impact < 1.0:
+		var weight := smoothstep(0.0, 0.11, impact) * (1.0 - smoothstep(0.10, 1.0, impact))
+		weight *= P.getf("cam.shake_scale")
+		var camera := _cam.camera
+		camera.position += camera.basis * Vector3(0.018 * sin(TAU * impact * 2.0),
+			-0.048 * cos(TAU * impact * 2.55), 0.008) * U * weight
+		camera.rotate_object_local(Vector3.BACK, 0.023 * sin(TAU * impact * 2.0) * weight)
 
 
 func _register_energy_surfaces() -> void:

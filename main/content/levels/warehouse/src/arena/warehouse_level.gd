@@ -12,15 +12,16 @@ const Opening := preload("res://warehouse/src/arena/warehouse_intro.gd")
 const BODY_RADIUS := 1.10
 const BODY_HEIGHT := 3.80
 const SENTINEL_BODY_HEIGHT := 2.8
-const DOOR_OPEN := 8.43
-const ARRIVAL_START := 9.34
-const DOOR_CLOSE := 12.32
+const DOOR_OPEN := 8.86
+const DOOR_FULLY_OPEN := 9.77
+const ARRIVAL_START := 9.92
+const DOOR_CLOSE := 12.90
+const GATE_STAGING := [Vector3(-1.95, 0, -17.25), Vector3(2.18, 0, -17.40), Vector3(0, 0, -19.22)]
 
 var _opening: Node
 var _scene_clock := 0.0
 var _ride_solid := -1
 var _gate_open := 0.0
-var _entry_started := [false, false, false]
 var _rng := RandomNumberGenerator.new()
 var _spilled: Node3D
 var _debug_badge: Label
@@ -36,7 +37,6 @@ func start_level() -> void:
 	projectiles.clear_all()
 	_scene_clock = 0.0
 	_ride_solid = -1
-	_entry_started.fill(false)
 	_floor_chop = null
 	_interaction_requested = false
 	_reset_interactions()
@@ -52,18 +52,26 @@ func start_level() -> void:
 	_opening = Opening.new()
 	add_child(_opening)
 	_opening.setup(arena, player.rig, cam, get_parent().get("hud"))
-	for enemy in enemies:
-		enemy.hide()
 	_opening.begin()
+	for i in enemies.size():
+		enemies[i].global_position = GATE_STAGING[i] * Market.U
+		enemies[i].show()
+		_stage_arrival(i, _opening.time, 0.0)
 
 
 func step_cinematic(dt: float) -> bool:
 	if state != "intro":
 		return false
 	_update_traffic(dt)
+	var previous_time: float = _opening.time
 	_opening.step(dt)
 	var t: float = _opening.time
-	_move_gate(_ease(DOOR_OPEN, ARRIVAL_START + 0.18, t)
+	if previous_time < Opening.ENTRY_IMPACT and t >= Opening.ENTRY_IMPACT:
+		var gate: Node3D = arena["gate"]
+		Snd.play_at("slam", gate.global_position, {"gain": 0.92, "rate": 0.72})
+		for lamp: MeshInstance3D in arena["gate_lamps"]:
+			lamp.show()
+	_move_gate(_ease(DOOR_OPEN, DOOR_FULLY_OPEN, t)
 		* (1.0 - _ease(DOOR_CLOSE, Opening.COMBAT_READY, t)))
 	for index in enemies.size():
 		_stage_arrival(index, t, dt)
@@ -74,6 +82,8 @@ func step_cinematic(dt: float) -> bool:
 
 func _begin_combat() -> void:
 	_opening.finish()
+	for lamp: MeshInstance3D in arena["gate_lamps"]:
+		lamp.hide()
 	player.reset(arena["player_spawn"])
 	player.rig.follow_platform_height = false
 	cam.pitch = -0.065
@@ -110,21 +120,15 @@ func _register_enemy(enemy, at: Vector3) -> void:
 
 func _stage_arrival(index: int, t: float, dt: float) -> void:
 	var start_t := ARRIVAL_START + index * 0.38
-	if t < start_t:
-		return
 	var enemy = enemies[index]
 	var duration := 2.08
 	var finish: Vector3 = enemy.spawn_xf.origin
-	var start := Vector3(finish.x * 0.42, 0.0, -18.7 * Market.U)
-	var progress := _ease(start_t - 0.26, start_t + duration, t)
-	enemy.show()
+	var start: Vector3 = GATE_STAGING[index] * Market.U
+	var progress := _ease(start_t, start_t + duration, t)
 	var old: Vector3 = enemy.global_position
 	enemy.global_position = start.lerp(finish, progress)
 	if index < 2:
 		var pace := old.distance_to(enemy.global_position) / maxf(dt, 0.001)
-		if not _entry_started[index]:
-			pace = 5.0
-			_entry_started[index] = true
 		var clip := "run" if pace > 0.28 and progress < 1.0 else "idle"
 		if enemy.rig.current_anim != clip:
 			enemy.rig.play_anim(clip)
@@ -340,7 +344,7 @@ func _reset_interactions() -> void:
 			arena["solid_orientations"][entry["bounds"]] = crate.basis
 		else:
 			entry["remnant"].hide()
-			entry["remnant_shape"].set_deferred("disabled", true)
+			entry["remnant_body"].set_deferred("collision_layer", 0)
 		shape.set_deferred("disabled", false)
 		changed = true
 	for cabinet: Dictionary in arena["wall_cabinets"]:
@@ -403,8 +407,7 @@ func _step_interactions(dt: float) -> void:
 		Snd.play_at("ping", control.global_position, {"gain": 0.36, "rate": 0.79 if chosen["target"] else 0.64})
 	else:
 		hint.global_position = control.global_position
-		var action: String = chosen.get("stop_action" if chosen["target"] else "start_action", "")
-		hint.text = B.event_text("interact") if action.is_empty() else "%s  %s" % [B.event_text("interact"), action]
+		hint.text = B.event_text("interact")
 		hint.show()
 
 
@@ -421,13 +424,14 @@ func _apply_freight_hit(hit: Dictionary, direction: Vector3) -> bool:
 		arena["solids"][id] = AABB() if flying else entry["remains"]
 		if flying:
 			arena["solid_orientations"].erase(bounds)
+			arena["cargo_exhaust"].multimesh.set_instance_transform(entry["exhaust_slot"], Freight.EXHAUST_OFF)
 		var cargo: Node3D = entry["crate"]
 		var shape: CollisionShape3D = entry["shape"]
 		cargo.hide()
 		shape.set_deferred("disabled", true)
 		if not flying:
 			entry["remnant"].show()
-			entry["remnant_shape"].set_deferred("disabled", false)
+			entry["remnant_body"].set_deferred("collision_layer", LevelDeath.WORLD_LAYER)
 			nav = NavField.build(arena, Market.nav_spec(arena))
 		if _ride_solid == id:
 			_ride_solid = -1
@@ -448,7 +452,11 @@ func _apply_freight_hit(hit: Dictionary, direction: Vector3) -> bool:
 			tangent = -normal.slide(Vector3.UP).normalized()
 		var materials: Dictionary = arena["freight_drop_materials"]
 		var velocity: Vector3 = entry.get("velocity", Vector3.ZERO)
-		Fixtures.spill(_spilled, materials, cargo.global_position, tangent, velocity)
+		var cut := direction.normalized()
+		if cut.is_zero_approx():
+			cut = -(hit["normal"] as Vector3)
+		Fixtures.spill(_spilled, arena["freight_piece_models"], entry["loadout"], cargo.global_transform,
+			hit["point"], cut, velocity, shape.get_parent())
 		if flying:
 			Fixtures.drop_carrier(_spilled, materials, cargo.global_transform, velocity, tangent)
 		Snd.play_at("clang", hit["point"], {"gain": 0.85, "rate": 0.62})
