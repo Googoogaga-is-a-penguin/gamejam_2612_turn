@@ -66,41 +66,59 @@ func _run() -> void:
 	await process_frame
 	var t_total := Time.get_ticks_usec()
 	_ensure_dirs()
-	var summary := {
-		"audio": {},
-		"characters": {},
-		"enemies": {},
-		"scenes": {},
-		"cooked_at_unix": int(Time.get_unix_time_from_system()),
-	}
+	var only := ""
+	for arg in OS.get_cmdline_user_args():
+		if arg.begins_with("--only="):
+			only = arg.get_slice("=", 1)
+	var manifest_path := Cooked.COOKED_ROOT + "/manifest.json"
+	var summary := {}
+	if only.is_empty() or not FileAccess.file_exists(manifest_path):
+		summary = {
+			"audio": {},
+			"characters": {},
+			"enemies": {},
+			"scenes": {},
+			"cooked_at_unix": int(Time.get_unix_time_from_system()),
+		}
+	else:
+		summary = JSON.parse_string(FileAccess.get_file_as_string(manifest_path))
+		if typeof(summary) != TYPE_DICTIONARY:
+			summary = {}
+	if not summary.has("scenes") or typeof(summary["scenes"]) != TYPE_DICTIONARY:
+		summary["scenes"] = {}
 
-	print("[cook] === 1/4 Cooking audio banks ===")
-	for ep in AUDIO_EPISODES.keys():
-		summary["audio"][ep] = _cook_audio(ep, AUDIO_EPISODES[ep])
+	if only.is_empty():
+		print("[cook] === 1/4 Cooking audio banks ===")
+		summary["audio"] = {}
+		for ep in AUDIO_EPISODES.keys():
+			summary["audio"][ep] = _cook_audio(ep, AUDIO_EPISODES[ep])
 
-	print("[cook] === 2/4 Cooking player character (Vesper) ===")
-	summary["characters"]["vesper"] = _cook_vesper()
+		print("[cook] === 2/4 Cooking player character (Vesper) ===")
+		summary["characters"] = {"vesper": _cook_vesper()}
 
-	print("[cook] === 3/4 Cooking enemy rigs ===")
-	summary["enemies"]["arc_sentinel"] = _cook_arc_sentinel()
-	summary["enemies"]["wheel_sentry"] = _cook_wheel_sentry()
-	summary["enemies"]["phase_boss"] = _cook_phase_boss()
-	summary["enemies"]["mech_duelist"] = _cook_mech_duelist()
+		print("[cook] === 3/4 Cooking enemy rigs ===")
+		summary["enemies"] = {
+			"arc_sentinel": _cook_arc_sentinel(),
+			"wheel_sentry": _cook_wheel_sentry(),
+			"phase_boss": _cook_phase_boss(),
+			"mech_duelist": _cook_mech_duelist(),
+		}
 
-	print("[cook] === 4/6 Cooking all 11 level scenes ===")
+	print("[cook] === 4/6 Cooking level scenes%s ===" % ("" if only.is_empty() else " (only: %s)" % only))
 	for spec in ARENA_SPECS:
-		summary["scenes"][spec["id"]] = _cook_arena(spec)
+		if only.is_empty() or spec["id"] == only:
+			summary["scenes"][spec["id"]] = _cook_arena(spec)
 
-	print("[cook] === 5/6 Cooking enemy death-fracture geometry cache ===")
-	summary["death_fracture"] = _cook_death_fracture()
+	if only.is_empty():
+		print("[cook] === 5/6 Cooking enemy death-fracture geometry cache ===")
+		summary["death_fracture"] = _cook_death_fracture()
 
-	print("[cook] === 6/6 Collecting unique materials for startup shader precompilation ===")
-	summary["shaders"] = _cook_shader_materials()
+		print("[cook] === 6/6 Collecting unique materials for startup shader precompilation ===")
+		summary["shaders"] = _cook_shader_materials()
 
 	var total_ms := (Time.get_ticks_usec() - t_total) / 1000.0
 	summary["total_cook_ms"] = snappedf(total_ms, 0.1)
 
-	var manifest_path := Cooked.COOKED_ROOT + "/manifest.json"
 	var mf := FileAccess.open(manifest_path, FileAccess.WRITE)
 	if mf != null:
 		mf.store_string(JSON.stringify(summary, "  "))
