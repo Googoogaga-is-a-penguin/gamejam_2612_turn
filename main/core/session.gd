@@ -372,7 +372,12 @@ func _input(event: InputEvent) -> void:
 
 func _pause_on_focus_loss() -> void:
 	# 自动基准需要无人值守连续跑，焦点丢失不打断模拟。
-	if DisplayServer.get_name() != "headless" and "--play-bench" not in OS.get_cmdline_user_args():
+	var args := OS.get_cmdline_user_args()
+	var unattended := "--play-bench" in args or "--rooftop-capture" in args \
+		or "--rooftop-autotest" in args or "--rooftop-c-jump-test" in args \
+		or "--rooftop-respawn-test" in args or "--rooftop-city-audit" in args \
+		or "--rooftop-collision-check" in args
+	if DisplayServer.get_name() != "headless" and not unattended:
 		_open_pause(true)
 
 
@@ -711,6 +716,9 @@ func _switch(index: int) -> void:
 
 ## 仅对启动阶段尚未预编译的材质做分帧预热（每帧 2 个），避免加载界面卡死。
 func _warmup_shaders_sliced(scene: Node) -> void:
+	if scene != null and scene.has_meta(&"skip_shader_warmup"):
+		print("[load] shader warmup skipped by level meta")
+		return
 	if DisplayServer.get_name() == "headless" or scene == null:
 		return
 	var cam := get_viewport().get_camera_3d()

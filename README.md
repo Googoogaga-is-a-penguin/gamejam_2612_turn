@@ -10,7 +10,7 @@
 
 | 目录 | 内容 |
 | --- | --- |
-| `main/content/levels/` | 霓虹窄巷、雨夜广场、灯墙之厅、货舱 02、霓虹街区、坠击中庭、仓库、回廊实验舱、病房、自由号 · 外壳和三号船坞的源文件 |
+| `main/content/levels/` | 霓虹窄巷、雨夜广场、灯墙之厅、货舱 02、霓虹街区、坠击中庭、仓库、回廊实验舱、病房、自由号 · 外壳、三号船坞和楼顶跑酷的源文件 |
 | `main/content/enemies/mobs/` | [人形刀客](main/content/enemies/mobs/mech_duelist/README.md)、[ARC Sentinel](main/content/enemies/mobs/arc_sentinel/README.md)、[单轮巡射机甲](main/content/enemies/mobs/wheel_sentry/README.md)、[Shard Phantom](main/content/enemies/mobs/shard_phantom/README.md) |
 | `main/content/enemies/bosses/` | [折相](main/content/enemies/bosses/phase_boss/README.md)、[Leviathan](main/content/enemies/bosses/leviathan/README.md) |
 | `main/content/characters/` | [VESPER 主角](main/content/characters/vesper/README.md) |
@@ -37,8 +37,9 @@
 | 病房 · 夜班 | [levels/ward](main/content/levels/ward/README.md) |
 | 自由号 · 外壳 | [levels/space_hull](main/content/levels/space_hull/) |
 | 三号船坞 | [levels/hangar](main/content/levels/hangar/README.md) |
+| 楼顶跑酷 | [levels/rooftop_parkour](main/content/levels/rooftop_parkour/README.md) |
 
-仓库、回廊实验舱、病房、自由号 · 外壳和三号船坞的玩家控制、界面与公用材质工具放在 [levels/shared](main/content/levels/shared/README.md)。十二个关卡都从「关卡选择」进入。回廊实验舱设有三台 Shard Phantom，清场后可操作舱尾控制台。仓库和病房暂未配置敌人，可停留走动，按 **N** 继续到下一关。三号船坞设有 Leviathan 首领战。
+仓库、回廊实验舱、病房、自由号 · 外壳、三号船坞和楼顶跑酷的玩家控制、界面与公用材质工具放在 [levels/shared](main/content/levels/shared/README.md)。十三个关卡都从「关卡选择」进入。楼顶跑酷从 80 m 写字楼顶出发，跨停车坪、连廊和车流，穿过云层抵达中心塔平台。回廊实验舱设有三台 Shard Phantom，清场后可操作舱尾控制台。仓库和病房暂未配置敌人，可停留走动，按 **N** 继续到下一关。三号船坞设有 Leviathan 首领战。
 
 各关卡自带的合成音效源码在对应关卡的 `src/audio/`，构建时归到 `main/runtime/audio/`。编辑请从 `main/content/` 的原件开始。正式关卡使用 `main/project.godot` 启动。敌人与其他独立素材可以用各自的 `project.godot` 预览。
 

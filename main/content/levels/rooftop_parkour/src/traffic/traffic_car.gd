@@ -1,0 +1,337 @@
+extends Node3D
+## One ridable traffic car.  Wrapper around a vehicle scene (or placeholder).
+##
+## The wrapper itself has scale 1 and works in WORLD UNITS.  The vehicle scene
+## is authored in METRES and is scaled by 1/U on its own root (never the wrapper).
+##
+## Root origin = deck-top centre, local -Z = forward (same contract as vehicles).
+## Provides the per-car platform data + prev/curr transforms used by the level.
+
+const U := 1.0 / 0.547
+const PlaceholderScript := preload("res://rooftop_parkour/src/traffic/traffic_placeholder.gd")
+
+var car_id := ""
+var combat_scale := 1.0
+var marker_color := Color(1.0, 0.86, 0.62)
+const MARKER_PALETTE := [
+	Color(1.0, 0.86, 0.62),   # warm white
+	Color(1.0, 0.58, 0.16),   # amber
+	Color(0.35, 0.95, 1.0),   # cyan
+	Color(0.85, 0.22, 0.55),  # dark magenta
+	Color(0.72, 0.86, 1.0),   # cool white
+]
+var vehicle_kind := "truck"
+var deck_size_m := Vector2(8.6, 15.0)
+var deck_half_m := Vector2(4.3, 7.5)
+var deck_height_m := 4.6
+var deck_half := Vector2.ZERO      # world units
+var deck_height := 0.0             # world units
+var cruise_speed_mps := 16.0
+
+var vehicle: Node3D = null
+var prev_transform := Transform3D.IDENTITY
+var curr_transform := Transform3D.IDENTITY
+var world_velocity := Vector3.ZERO
+var step_delta := Vector3.ZERO
+var yaw_delta := 0.0
+
+var group := "convoy"              # "convoy" | "target" | "wave"
+var slot := Vector3.ZERO           # metres, convoy/target frame local
+var boarding := false
+var is_target := false
+var engine_power := 0.6
+var alert_color := Color(1.0, 0.10, 0.06)
+var enemy_plan := ""
+
+var _marker_mat: ShaderMaterial
+var _marker: MeshInstance3D
+var _beacon: MeshInstance3D
+var _beacon_mat: ShaderMaterial
+var _emissive: ShaderMaterial
+var _alert_mat: ShaderMaterial
+
+
+const MARKER_SHADER := """
+shader_type spatial;
+render_mode unshaded, blend_add, depth_draw_never, cull_disabled, shadows_disabled;
+uniform vec2 deck = vec2(14.0, 24.0);
+uniform vec4 glow : source_color = vec4(1.0, 0.86, 0.62, 1.0);
+uniform float energy = 1.5;
+uniform float boarding : hint_range(0.0, 1.0) = 0.0;
+void fragment() {
+	vec2 half_deck = deck * 0.5;
+	vec2 p = (UV - 0.5) * deck;
+	vec2 q = abs(p);
+	float r = min(deck.x, deck.y);
+	float edge = min(half_deck.x - q.x, half_deck.y - q.y);
+	float border = 1.0 - smoothstep(0.006 * r, 0.016 * r, edge);
+	float corner_r = 0.13 * r;
+	float cx = smoothstep(half_deck.x - 3.4 * corner_r, half_deck.x - 1.3 * corner_r, q.x);
+	float cz = smoothstep(half_deck.y - 3.4 * corner_r, half_deck.y - 1.3 * corner_r, q.y);
+	float corner = cx * cz;
+	float ring = 1.0 - smoothstep(0.008 * r, 0.016 * r, abs(length(p) - 0.20 * r));
+	float bar_x = (1.0 - smoothstep(0.003 * r, 0.007 * r, abs(p.x))) * step(abs(p.y), 0.22 * r);
+	float bar_y = (1.0 - smoothstep(0.003 * r, 0.007 * r, abs(p.y))) * step(abs(p.x), 0.18 * r);
+	float pulse = 0.66 + 0.34 * sin(TIME * (2.6 + boarding * 5.0));
+	float a = border * 0.30 + corner * 0.46 + ring * 0.52 + (bar_x + bar_y) * 0.20;
+	a *= mix(1.0, 1.45, boarding);
+	ALBEDO = glow.rgb * energy * pulse;
+	ALPHA = clamp(a, 0.0, 1.0) * 0.72;
+}
+"""
+
+const BEACON_SHADER := """
+shader_type spatial;
+render_mode unshaded, blend_add, depth_draw_never, cull_disabled, shadows_disabled;
+uniform vec4 glow : source_color = vec4(1.0, 0.86, 0.62, 1.0);
+uniform float energy = 1.6;
+void fragment() {
+	float fade = pow(clamp(1.0 - UV.y, 0.0, 1.0), 1.7);
+	float pulse = 0.70 + 0.30 * sin(TIME * 4.0 - UV.y * 8.0);
+	float streak = 0.62 + 0.38 * sin(UV.x * 60.0 + TIME * 2.6);
+	ALBEDO = glow.rgb * energy;
+	ALPHA = fade * pulse * streak * 0.05;
+}
+"""
+
+
+func configure(kind: String, scene: PackedScene) -> void:
+	vehicle_kind = kind
+	_apply_kind_defaults(kind)
+	if scene != null:
+		vehicle = scene.instantiate()
+		if vehicle != null:
+			vehicle.scale = Vector3.ONE * (U * combat_scale)
+			add_child(vehicle)
+			_strip_heavy_fx(vehicle)
+			_read_vehicle_fields()
+	else:
+		var ph = PlaceholderScript.new()
+		ph.name = "Placeholder"
+		ph.build(kind)
+		ph.scale = Vector3.ONE * (U * combat_scale)
+		vehicle = ph
+		add_child(ph)
+		_read_vehicle_fields()
+
+	deck_size_m *= combat_scale
+	deck_height_m *= combat_scale
+	deck_half_m = deck_size_m * 0.5
+	deck_half = deck_half_m * U
+	deck_height = deck_height_m * U
+
+	_build_marker()
+	_build_beacon()
+	set_engine(engine_power)
+	set_lod(0)
+	prev_transform = global_transform
+	curr_transform = global_transform
+
+
+func _apply_kind_defaults(kind: String) -> void:
+	match kind:
+		"truck":
+			length_m_default(15.0, 8.6, 4.6, Vector2(8.6, 15.0), 16.0)
+		"police":
+			length_m_default(13.0, 8.2, 3.4, Vector2(8.2, 13.0), 18.0)
+		"sedan":
+			length_m_default(6.2, 3.2, 1.9, Vector2(3.2, 6.2), 18.0)
+		"luxury":
+			length_m_default(6.0, 3.2, 1.7, Vector2(3.2, 6.0), 20.0)
+		_:
+			length_m_default(13.0, 8.2, 3.4, Vector2(8.2, 13.0), 18.0)
+
+
+func length_m_default(l: float, w: float, h: float, ds: Vector2, spd: float) -> void:
+	# Named helper keeps the match arms short; values are metres.
+	deck_height_m = h
+	deck_size_m = ds
+	cruise_speed_mps = spd
+
+
+func _read_vehicle_fields() -> void:
+	if vehicle == null:
+		return
+	var ds = vehicle.get("deck_size_m")
+	var l = vehicle.get("length_m")
+	var w = vehicle.get("width_m")
+	if ds is Vector2 and ds.x > 0.2 and ds.y > 0.2:
+		# A couple of vehicle scenes authored deck_size_m as (length, width);
+		# the traffic contract is (X width, Z length).  Detect the swap when
+		# the values line up with length_m / width_m the other way round.
+		if l is float and w is float and l > w:
+			if absf(ds.x - l) < absf(ds.x - w) and absf(ds.y - w) < absf(ds.y - l):
+				ds = Vector2(ds.y, ds.x)
+		deck_size_m = ds
+	var h = vehicle.get("height_m")
+	if h is float and h > 0.2:
+		deck_height_m = h
+	var k = vehicle.get("vehicle_kind")
+	if k is String and not k.is_empty():
+		vehicle_kind = k
+	var spd = vehicle.get("cruise_speed_mps")
+	if spd is float and spd > 1.0:
+		cruise_speed_mps = spd
+
+
+func _build_marker() -> void:
+	var plane := PlaneMesh.new()
+	plane.size = deck_size_m * U
+	plane.subdivide_width = 0
+	plane.subdivide_depth = 0
+	_marker = MeshInstance3D.new()
+	_marker.name = "LandingPad"
+	_marker.mesh = plane
+	_marker.position = Vector3(0.0, 0.03 * U, 0.0)
+	_marker.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_marker_mat = ShaderMaterial.new()
+	_marker_mat.shader = _shader("marker", MARKER_SHADER)
+	_marker_mat.set_shader_parameter("deck", deck_size_m * U)
+	_marker_mat.set_shader_parameter("glow", marker_color)
+	_marker_mat.set_shader_parameter("energy", 0.78)
+	_marker_mat.set_shader_parameter("boarding", 0.0)
+	_marker.material_override = _marker_mat
+	add_child(_marker)
+
+
+func _build_beacon() -> void:
+	var cyl := CylinderMesh.new()
+	cyl.top_radius = 0.22 * U
+	cyl.bottom_radius = 0.34 * U
+	cyl.height = 7.0 * U
+	cyl.radial_segments = 18
+	cyl.rings = 1
+	cyl.cap_top = false
+	cyl.cap_bottom = false
+	_beacon = MeshInstance3D.new()
+	_beacon.name = "BoardingBeacon"
+	_beacon.mesh = cyl
+	_beacon.position = Vector3(0.0, 3.5 * U, 0.0)
+	_beacon.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_beacon_mat = ShaderMaterial.new()
+	_beacon_mat.shader = _shader("beacon", BEACON_SHADER)
+	_beacon_mat.set_shader_parameter("glow", marker_color)
+	_beacon_mat.set_shader_parameter("energy", 0.62)
+	_beacon.material_override = _beacon_mat
+	_beacon.visible = false
+	add_child(_beacon)
+
+
+func set_motion(curr: Transform3D, prev: Transform3D, dt := 0.0) -> void:
+	prev_transform = prev
+	curr_transform = curr
+	global_transform = curr
+	step_delta = Vector3(curr.origin.x - prev.origin.x, 0.0, curr.origin.z - prev.origin.z)
+	if dt > 0.0001:
+		world_velocity = step_delta / dt
+		var prev_yaw := atan2(-prev.basis.z.x, -prev.basis.z.z)
+		var curr_yaw := atan2(-curr.basis.z.x, -curr.basis.z.z)
+		yaw_delta = wrapf(curr_yaw - prev_yaw, -PI, PI)
+	else:
+		world_velocity = Vector3.ZERO
+		yaw_delta = 0.0
+
+
+func deck_transform() -> Transform3D:
+	return global_transform
+
+
+func contains_point(p_world: Vector3, margin_m := 0.7) -> bool:
+	var l := (global_transform.affine_inverse() * p_world) / U
+	if absf(l.x) > deck_half_m.x + margin_m:
+		return false
+	if absf(l.z) > deck_half_m.y + margin_m:
+		return false
+	return l.y >= -2.4 and l.y <= 2.2
+
+
+func near_point(p_world: Vector3, above_m: float, lateral_m: float) -> bool:
+	var l := (global_transform.affine_inverse() * p_world) / U
+	if absf(l.x) > deck_half_m.x + lateral_m:
+		return false
+	if absf(l.z) > deck_half_m.y + lateral_m:
+		return false
+	return l.y >= -3.0 and l.y <= above_m
+
+
+func local_to_world(local_m: Vector3) -> Vector3:
+	return global_transform * (local_m * U)
+
+
+func set_engine(power: float) -> void:
+	engine_power = clampf(power, 0.0, 1.0)
+	if vehicle != null and vehicle.has_method("set_engine"):
+		vehicle.call("set_engine", engine_power)
+	if vehicle != null:
+		var em = vehicle.get("_emissive")
+		if em is ShaderMaterial:
+			em.set_shader_parameter("engine", engine_power)
+
+
+func set_lod(level: int) -> void:
+	if vehicle != null and vehicle.has_method("set_lod"):
+		vehicle.call("set_lod", level)
+	if _marker != null:
+		_marker.visible = level <= 0
+
+
+func _strip_heavy_fx(node: Node) -> void:
+	if node is MeshInstance3D:
+		(node as MeshInstance3D).cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		(node as MeshInstance3D).gi_mode = GeometryInstance3D.GI_MODE_DISABLED
+	elif node is OmniLight3D or node is SpotLight3D:
+		(node as Light3D).visible = false
+	for ch in node.get_children():
+		_strip_heavy_fx(ch)
+
+
+func set_alert_color(c: Color) -> void:
+	alert_color = c
+	if vehicle != null and vehicle.has_method("set_alert_color"):
+		vehicle.call("set_alert_color", c)
+	var am = vehicle.get("_alert_mat") if vehicle != null else null
+	if am is ShaderMaterial:
+		am.set_shader_parameter("color_a", c)
+		am.set_shader_parameter("color_b", c)
+		am.set_shader_parameter("dual", 0.0)
+
+
+func set_boarding(on: bool) -> void:
+	boarding = on
+	if _marker_mat != null:
+		_marker_mat.set_shader_parameter("boarding", 1.0 if on else 0.0)
+	if _beacon != null:
+		_beacon.visible = on
+	if on:
+		set_engine(0.92)
+
+
+func apply_marker_palette() -> void:
+	var c: Color = MARKER_PALETTE[absi(car_id.hash()) % MARKER_PALETTE.size()]
+	if vehicle_kind == "police":
+		c = Color(0.72, 0.86, 1.0)
+	if car_id == "target" or is_target:
+		c = Color(0.05, 0.35, 1.0)
+	marker_color = c
+	if _marker_mat != null:
+		_marker_mat.set_shader_parameter("glow", c)
+	if _beacon_mat != null:
+		_beacon_mat.set_shader_parameter("glow", c)
+
+
+func set_target(on: bool) -> void:
+	is_target = on
+	if on:
+		marker_color = Color(0.05, 0.35, 1.0)
+		if _marker_mat != null:
+			_marker_mat.set_shader_parameter("glow", marker_color)
+		if _beacon_mat != null:
+			_beacon_mat.set_shader_parameter("glow", marker_color)
+	else:
+		apply_marker_palette()
+
+
+func _shader(key: String, code: String) -> Shader:
+	var sh := Shader.new()
+	sh.code = code
+	return sh

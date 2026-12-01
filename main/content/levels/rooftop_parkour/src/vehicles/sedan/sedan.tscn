@@ -1,0 +1,17 @@
+[gd_scene load_steps=2 format=3]
+
+[ext_resource type="Script" path="res://rooftop_parkour/src/vehicles/sedan/sedan.gd" id="1_sedan"]
+
+[node name="Sedan" type="Node3D"]
+script = ExtResource("1_sedan")
+vehicle_kind = "sedan"
+length_m = 6.2
+width_m = 3.0
+height_m = 2.2
+deck_size_m = Vector2(3, 2.2)
+cruise_speed_mps = 18.0
+engine_start = 0.55
+
+[node name="Deck" type="Marker3D" parent="."]
+
+[node name="Flames" type="Node3D" parent="."]
