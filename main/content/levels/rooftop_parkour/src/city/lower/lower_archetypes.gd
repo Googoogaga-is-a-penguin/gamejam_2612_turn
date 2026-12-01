@@ -1138,9 +1138,9 @@ static func _panel_size(n: Vector3, w: float, h: float, depth: float) -> Vector3
 
 static func _hero_col(rng: RandomNumberGenerator) -> Color:
 	var cols := [Color(0.82, 0.62, 0.3), Color(0.42, 0.62, 0.62),
-		Color(0.62, 0.34, 0.48), Color(0.78, 0.72, 0.58),
+		Color(0.62, 0.34, 0.48), Color(0.52, 0.46, 0.36),
 		Color(0.58, 0.3, 0.27), Color(0.4, 0.58, 0.45),
-		Color(0.5, 0.55, 0.75)]
+		Color(0.5, 0.55, 0.75), Color(0.66, 0.45, 0.55)]
 	return cols[rng.randi() % cols.size()] * rng.randf_range(0.4, 0.9)
 
 
@@ -1185,20 +1185,49 @@ static func _hero_board(g, wall: Vector3, n: Vector3, face_len: float,
 	g.box(pc - Vector3(0, th, 0), _panel_size(n, bw - 0.6, 0.15, 0.05))
 	g.box(pc - t * tw, _panel_size(n, 0.15, bh - 0.6, 0.05))
 	g.box(pc + t * tw, _panel_size(n, 0.15, bh - 0.6, 0.05))
-	# poster: a big diagonal / vertical glyph, a ring and a brand strip
-	g.use("neon", main)
-	g.box(pc + t * (-tw * 0.34) + Vector3(0, th * 0.18, 0) + n * 0.06,
-		_panel_size(n, bw * 0.13, bh * 0.62, 0.04))
-	g.box(pc + t * (tw * 0.12) + Vector3(0, th * 0.32, 0) + n * 0.06,
-		_panel_size(n, bw * 0.46, bh * 0.11, 0.04))
-	g.box(pc + t * (tw * 0.42) + Vector3(0, -th * 0.32, 0) + n * 0.06,
-		_panel_size(n, bw * 0.09, bh * 0.38, 0.04))
-	g.use("neon", accent)
-	var ring_c := pc + t * (tw * 0.38) + Vector3(0, th * 0.48, 0) + n * 0.07
-	var ring_r := minf(bw, bh) * 0.16
-	g.disc(ring_c, n, ring_r, 16)
-	g.use("billboard_frame", Color(0.03, 0.03, 0.035))
-	g.disc(ring_c + n * 0.02, n, ring_r * 0.62, 14)
+	# poster: four layouts keyed by seed so a row of buildings never repeats
+	# the same giant glyph composition
+	var layout := seed % 4
+	if layout == 0:
+		g.use("neon", main)
+		g.box(pc + t * (-tw * 0.34) + Vector3(0, th * 0.18, 0) + n * 0.06,
+			_panel_size(n, bw * 0.13, bh * 0.62, 0.04))
+		g.box(pc + t * (tw * 0.12) + Vector3(0, th * 0.32, 0) + n * 0.06,
+			_panel_size(n, bw * 0.46, bh * 0.11, 0.04))
+		g.use("neon", accent)
+		var ring_c := pc + t * (tw * 0.38) + Vector3(0, th * 0.48, 0) + n * 0.07
+		var ring_r := minf(bw, bh) * 0.16
+		g.disc(ring_c, n, ring_r, 14)
+		g.use("billboard_frame", Color(0.03, 0.03, 0.035))
+		g.disc(ring_c + n * 0.02, n, ring_r * 0.62, 12)
+	elif layout == 1:
+		g.use("neon", main)
+		g.disc(pc + t * (-tw * 0.28) + Vector3(0, th * 0.12, 0) + n * 0.07,
+			n, minf(bw, bh) * 0.24, 16)
+		g.use("neon", accent * 0.8)
+		g.box(pc + t * (tw * 0.22) + Vector3(0, th * 0.52, 0) + n * 0.06,
+			_panel_size(n, bw * 0.34, bh * 0.08, 0.04))
+		g.box(pc + t * (tw * 0.18) + Vector3(0, th * 0.2, 0) + n * 0.06,
+			_panel_size(n, bw * 0.24, bh * 0.06, 0.04))
+		g.box(pc + t * (-tw * 0.05) + Vector3(0, -th * 0.3, 0) + n * 0.06,
+			_panel_size(n, bw * 0.52, bh * 0.05, 0.04))
+	elif layout == 2:
+		g.use("neon", main)
+		for i in 3:
+			g.box(pc + Vector3(0, th * (0.5 - 0.32 * float(i)), 0) + n * 0.06,
+				_panel_size(n, bw * (0.62 - 0.12 * float(i)), bh * 0.1, 0.04))
+		g.use("neon", accent)
+		g.box(pc + t * (tw * 0.42) + Vector3(0, -th * 0.2, 0) + n * 0.06,
+			_panel_size(n, bw * 0.08, bh * 0.52, 0.04))
+	else:
+		g.use("neon", main)
+		g.tube(pc + t * (-tw * 0.55) + Vector3(0, -th * 0.52, 0) + n * 0.06,
+			pc + t * (tw * 0.5) + Vector3(0, th * 0.3, 0) + n * 0.06, 0.7, 6)
+		g.tube(pc + t * (-tw * 0.55) + Vector3(0, th * 0.42, 0) + n * 0.06,
+			pc + t * (tw * 0.5) + Vector3(0, -th * 0.35, 0) + n * 0.06, 0.55, 6)
+		g.use("neon", accent)
+		g.disc(pc + t * (tw * 0.5) + Vector3(0, -th * 0.62, 0) + n * 0.07,
+			n, minf(bw, bh) * 0.1, 12)
 	g.use("neon", accent * 0.9)
 	g.box(pc + Vector3(0, -th * 0.72, 0) + n * 0.06,
 		_panel_size(n, bw * 0.72, bh * 0.07, 0.04))
@@ -1261,24 +1290,24 @@ static func _hero_media(c: Vector3, w: float, d: float, h: float, style: int,
 		n = Vector3(0, 0, -1.0 if c.z > 1780.0 else 1.0)
 		wall = c + n * (d * 0.5)
 		face_len = w
-	var bw := clampf(face_len * 0.62, 15.0, 28.0)
-	var bh := clampf(h * 0.30, 24.0, 42.0)
+	var szv := RandomNumberGenerator.new()
+	szv.seed = seed ^ 0x6a09e667
+	var bw := clampf(face_len * szv.randf_range(0.46, 0.72), 15.0, 30.0)
+	var bh := clampf(h * szv.randf_range(0.24, 0.36), 24.0, 42.0)
 	if h < 82.0:
-		bh = clampf(h * 0.28, 18.0, 28.0)
+		bh = clampf(h * szv.randf_range(0.22, 0.32), 18.0, 28.0)
 	var y := clampf(45.0, 25.0 + bh * 0.5, maxf(25.0 + bh * 0.5, minf(78.0, h - bh * 0.5 - 5.0)))
 	if _hero_board(g, wall, n, face_len, y, bw, bh, seed):
 		made += 1
-	# secondary on the perpendicular face, toward the river or the start
-	if h > 92.0 and g.budget_ok(240):
-		var n2: Vector3
-		if absf(n.x) > 0.5:
-			n2 = Vector3(0, 0, 1.0 if c.z < 1950.0 else -1.0)
-		else:
-			n2 = Vector3(-1.0 if c.x > 0.0 else 1.0, 0, 0)
-		var wall2 := c + n2 * ((d if absf(n2.z) > 0.5 else w) * 0.5)
-		var fl2 := w if absf(n2.z) > 0.5 else d
-		var bw2 := clampf(fl2 * 0.55, 14.0, 22.0)
-		var bh2 := clampf(h * 0.22, 20.0, 30.0)
+	# secondary board on the z face toward the start (A), so the same building
+	# also reads as a billboard from the roof-camera / start-side view.  The
+	# primary faces the route (x), which is what lower_street sees.
+	if g.budget_ok(240):
+		var n2 := Vector3(0, 0, -1.0 if c.z > 1780.0 else 1.0)
+		var wall2 := c + n2 * (d * 0.5)
+		var fl2 := w
+		var bw2 := clampf(fl2 * 0.55, 14.0, 24.0)
+		var bh2 := clampf(h * 0.22, 20.0, 32.0)
 		var y2 := clampf(42.0, 25.0 + bh2 * 0.5, maxf(25.0 + bh2 * 0.5, minf(68.0, h - bh2 * 0.5 - 5.0)))
 		if _hero_board(g, wall2, n2, fl2, y2, bw2, bh2, seed + 11):
 			made += 1
