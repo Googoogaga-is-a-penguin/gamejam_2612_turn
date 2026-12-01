@@ -16,6 +16,11 @@ var rig: Node3D
 var kind := "boss"
 const enemy_id := "phase_boss"
 var alive := true
+## 只读 hp：通用结算（Combat / HUD / 死亡流程）按契约读 e.hp，
+## 折相实际血量在 controller 上，这里做桥接，避免读到空属性报错。
+var hp: float:
+	get:
+		return controller.hp if controller != null else 0.0
 var last_hit_serial := -1
 var level
 var controller: Controller
