@@ -30,7 +30,9 @@ var _eject_t := 0.0
 var _eject_sfx_played := false
 const EJECT_CORRIDOR_DUR := 1.55
 const EJECT_DURATION := 2.85
+const HUB1_GUIDE_TEXT := "那是前面激光防空武器的能量中枢 摧毁它你才能过去"
 const DOCK_GUIDE_TEXT := "继续往前,去后面的机库,那里有逃生飞船,可以赶在飞船爆炸前离开"
+var _hub1_dialogue_shown := false
 var _dock_dialogue_shown := false
 var _dialogue_layer: CanvasLayer = null
 var _dialogue_card: PanelContainer = null
@@ -50,6 +52,7 @@ func start_level() -> void:
 	_eject_active = true
 	_eject_t = 0.0
 	_eject_sfx_played = false
+	_hub1_dialogue_shown = false
 	_dock_dialogue_shown = false
 	_dialogue_left = 0.0
 	_ensure_dialogue_ui()
@@ -347,6 +350,8 @@ func choose_phase_point(enemy) -> int:
 			choices.append(i)
 	if choices.is_empty():
 		return -1
+	if enemy.has_method("pick_behind_anchor"):
+		return enemy.pick_behind_anchor(choices)
 	return choices[_rng.randi_range(0, choices.size() - 1)]
 
 
@@ -596,25 +601,33 @@ func _fit_dialogue_card() -> void:
 		_dialogue_card.custom_minimum_size.x = clampf(get_viewport().get_visible_rect().size.x * 0.62, 330.0, 850.0)
 
 
-func _trigger_dock_dialogue() -> void:
-	if _dock_dialogue_shown:
-		return
-	_dock_dialogue_shown = true
+func _show_dialogue(text: String, duration := 8.0) -> void:
 	_ensure_dialogue_ui()
 	if _dialogue_speaker != null:
 		_dialogue_speaker.text = "NOVA"
 	if _dialogue_line != null:
-		_dialogue_line.text = DOCK_GUIDE_TEXT
+		_dialogue_line.text = text
 	if _dialogue_card != null:
 		_dialogue_card.show()
-	_dialogue_left = 8.0
+	_dialogue_left = duration
 	if player != null and player.rig != null:
 		Snd.play_at("ping", player.rig.global_position, {"gain": 0.48, "rate": 0.86})
 
 
+func _trigger_dock_dialogue() -> void:
+	if _dock_dialogue_shown:
+		return
+	_dock_dialogue_shown = true
+	_show_dialogue(DOCK_GUIDE_TEXT, 8.0)
+
+
 func _update_dialogue(ppos: Vector3, dt: float) -> void:
-	if not _dock_dialogue_shown and player != null and player.alive and state == "fight":
-		if ppos.z <= -800.0 * U:
+	if player != null and player.alive and state == "fight":
+		if not _hub1_dialogue_shown and _hubs.size() > 0 and is_instance_valid(_hubs[0]) and _hubs[0].alive:
+			if ppos.distance_to(_hubs[0].global_position) <= 185.0 * U or ppos.z <= (SpaceArena.WAVE1_Z_M + 145.0) * U:
+				_hub1_dialogue_shown = true
+				_show_dialogue(HUB1_GUIDE_TEXT, 7.0)
+		if not _dock_dialogue_shown and ppos.z <= -800.0 * U:
 			_trigger_dock_dialogue()
 	if _dialogue_card != null and _dialogue_card.visible:
 		_dialogue_left -= dt

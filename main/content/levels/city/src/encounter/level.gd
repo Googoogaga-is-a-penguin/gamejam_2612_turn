@@ -201,7 +201,9 @@ func choose_phase_point(enemy) -> int:
 				break
 		if not occupied:
 			choices.append(i)
-	return -1 if choices.is_empty() else choices[rng.randi_range(0,choices.size()-1)]
+	if choices.is_empty():
+		return -1
+	return enemy.pick_behind_anchor(choices) if enemy.has_method("pick_behind_anchor") else choices[rng.randi_range(0,choices.size()-1)]
 
 
 

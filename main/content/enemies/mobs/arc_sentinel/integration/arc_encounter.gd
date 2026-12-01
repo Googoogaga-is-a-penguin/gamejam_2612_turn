@@ -528,16 +528,19 @@ func _step_zero_g(dt: float) -> void:
 					if d2 < 4.5 * 4.5 and d2 > 0.0001:
 						var d := sqrt(d2)
 						sep += (away / d) * ((4.5 - d) / 4.5)
-			if dist <= 4.35 and _cooldown <= 0.0:
+			var pvel: Vector3 = player.zero_g_velocity if player.get("zero_g_velocity") != null else Vector3.ZERO
+			var rel_close := maxf(0.0, (zero_g_vel - pvel).dot(dir3))
+			# 按接近速度提前起手挥刀，使前摇结束、判定窗开启时恰好抵达主角身前命中
+			var windup_lead := clampf(rel_close * 0.34, 0.0, 14.0)
+			var swing_trigger_dist := 3.6 + windup_lead
+			if dist <= swing_trigger_dist and _cooldown <= 0.0:
 				_attack += 1
 				swung_serial += 1
 				rig.play_anim(_choose_attack(player))
 				_cooldown = rig.anim_duration() + 0.36
 				_consumed = false
 				Snd.play_at("swing_light", center(), {"gain": 0.44})
-				accel = -zero_g_vel * 4.5
 			else:
-				var pvel: Vector3 = player.zero_g_velocity if player.get("zero_g_velocity") != null else Vector3.ZERO
 				var lead_t := clampf(dist / 78.0, 0.0, 0.55)
 				var intercept := (target + pvel * lead_t) - center_at
 				var idir := intercept.normalized() if intercept.length_squared() > 0.001 else dir3
@@ -550,8 +553,16 @@ func _step_zero_g(dt: float) -> void:
 				if clip != "run":
 					rig.play_anim("run")
 		else:
-			# 挥刀期间轻微惯性前冲
-			accel = -zero_g_vel * 3.0
+			# 挥刀前摇期间精确收敛至主角身前斩击位，命中窗内随主角速度微推进，杜绝过冲或挥空
+			var pvel_s: Vector3 = player.zero_g_velocity if player.get("zero_g_velocity") != null else Vector3.ZERO
+			var rem_windup := attack_hit_from - attack_elapsed
+			var want_vel := pvel_s
+			if rem_windup > 0.02:
+				var strike_spot := target + pvel_s * rem_windup - dir3 * 2.55
+				want_vel = ((strike_spot - center_at) / rem_windup).limit_length(68.0)
+			else:
+				want_vel = pvel_s + dir3 * clampf((dist - 2.4) * 5.0, -6.0, 10.0)
+			accel = (want_vel - zero_g_vel).limit_length(195.0)
 			zero_g_vel += accel * dt
 		rig.global_position += zero_g_vel * dt
 	if space_thruster != null and is_instance_valid(space_thruster):

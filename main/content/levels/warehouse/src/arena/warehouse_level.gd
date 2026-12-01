@@ -200,7 +200,9 @@ func choose_phase_point(enemy) -> int:
 			continue
 		if nav.can_stand(at, BODY_RADIUS) and melee_clear(enemy.center(), at + Vector3.UP * 2.4):
 			choices.append(i)
-	return -1 if choices.is_empty() else choices[_rng.randi_range(0, choices.size() - 1)]
+	if choices.is_empty():
+		return -1
+	return enemy.pick_behind_anchor(choices) if enemy.has_method("pick_behind_anchor") else choices[_rng.randi_range(0, choices.size() - 1)]
 
 
 func on_enemy_died(_enemy) -> void:

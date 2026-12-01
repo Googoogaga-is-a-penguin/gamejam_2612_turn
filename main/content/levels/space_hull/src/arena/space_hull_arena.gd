@@ -929,39 +929,38 @@ static func _build_stern_thrusters(root: Node3D, dark_steel: Material) -> Array:
 	return plumes
 
 
-## 船尾船坞入口（绕过主舰桥后方：带纵深的封底机库洞穴 + 洞口外闪烁红色点光源引导灯）
+## 船尾船坞入口（绕过主舰桥与船尾后方：开口朝后 -Z 的带纵深封底机库洞穴 + 洞口外闪烁红色点光源引导灯）
 static func _build_stern_dock(root: Node3D, dark_steel: Material, steel_mat: Material) -> Dictionary:
 	var dock_root := Node3D.new()
 	dock_root.name = "SternHangarDock"
-	# 位于主舰桥与阶梯装甲后方，高度避开船体阶梯与尾喷口，开口朝 +Z 迎接绕道而来的玩家
-	var dock_pos := Vector3(0.0, 70.0, STERN_Z_M + 30.0) * U
-	dock_root.position = dock_pos
-	root.add_child(dock_root)
-
+	# 位于船尾末端，洞口严格朝后（-Z，面向船尾外太空），玩家绕到船尾后方沿 +Z 飞入洞中
 	var bay_w := 64.0 * U
 	var bay_h := 34.0 * U
 	var bay_d := 68.0 * U
 	var wall_t := 8.0 * U
+	var dock_pos := Vector3(0.0, 70.0, STERN_Z_M + 34.0) * U
+	dock_root.position = dock_pos
+	root.add_child(dock_root)
 
-	# 船坞纵深洞穴外壳（顶 / 底 / 左 / 右 / 深处封底舱壁）
+	# 船坞纵深洞穴外壳（顶 / 底 / 左 / 右 / +Z 深处封底舱壁，-Z 端完全敞开朝后）
 	_box(dock_root, "DockRoof", Vector3(bay_w + wall_t * 2.0, wall_t, bay_d + wall_t),
-		Vector3(0.0, bay_h * 0.5 + wall_t * 0.5, -wall_t * 0.5), dark_steel)
+		Vector3(0.0, bay_h * 0.5 + wall_t * 0.5, wall_t * 0.5), dark_steel)
 	_box(dock_root, "DockFloor", Vector3(bay_w + wall_t * 2.0, wall_t, bay_d + wall_t),
-		Vector3(0.0, -bay_h * 0.5 - wall_t * 0.5, -wall_t * 0.5), steel_mat)
+		Vector3(0.0, -bay_h * 0.5 - wall_t * 0.5, wall_t * 0.5), steel_mat)
 	_box(dock_root, "DockWallL", Vector3(wall_t, bay_h, bay_d + wall_t),
-		Vector3(-bay_w * 0.5 - wall_t * 0.5, 0.0, -wall_t * 0.5), dark_steel)
+		Vector3(-bay_w * 0.5 - wall_t * 0.5, 0.0, wall_t * 0.5), dark_steel)
 	_box(dock_root, "DockWallR", Vector3(wall_t, bay_h, bay_d + wall_t),
-		Vector3(bay_w * 0.5 + wall_t * 0.5, 0.0, -wall_t * 0.5), dark_steel)
-	# 纵深洞穴尽头封闭闸门背墙（形成明确洞穴纵深感）
+		Vector3(bay_w * 0.5 + wall_t * 0.5, 0.0, wall_t * 0.5), dark_steel)
+	# 纵深洞穴尽头（+Z 端）封闭闸门背墙
 	_box(dock_root, "DockBackBulkhead", Vector3(bay_w + wall_t * 2.0, bay_h + wall_t * 2.0, wall_t),
-		Vector3(0.0, 0.0, -bay_d * 0.5 - wall_t * 0.5), dark_steel)
+		Vector3(0.0, 0.0, bay_d * 0.5 + wall_t * 0.5), dark_steel)
 	_box(dock_root, "DockInnerBlastDoor", Vector3(bay_w * 0.62, bay_h * 0.72, 2.2 * U),
-		Vector3(0.0, -bay_h * 0.06, -bay_d * 0.5 + 1.2 * U), steel_mat)
+		Vector3(0.0, -bay_h * 0.06, bay_d * 0.5 - 1.2 * U), steel_mat)
 
 	# 洞内结构加强肋框与甲板引导光带
 	var deck_strip_mat := _emissive_mat(Color(0.28, 0.88, 1.0), 3.2)
 	for ri in 4:
-		var rz := lerpf(bay_d * 0.36, -bay_d * 0.36, float(ri) / 3.0)
+		var rz := lerpf(-bay_d * 0.36, bay_d * 0.36, float(ri) / 3.0)
 		_box(dock_root, "DockRibTop_%d" % ri, Vector3(bay_w, 2.2 * U, 2.6 * U),
 			Vector3(0.0, bay_h * 0.5 - 1.1 * U, rz), steel_mat)
 		for sx in [-1.0, 1.0]:
@@ -973,7 +972,7 @@ static func _build_stern_dock(root: Node3D, dark_steel: Material, steel_mat: Mat
 			Vector3(sx * (bay_w * 0.28), -bay_h * 0.5 + 0.3 * U, 0.0), deck_strip_mat)
 		strip.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 
-	# 船坞入口大气力场护盾（半透明淡青色，位于洞口内侧）
+	# 船坞入口大气力场护盾（半透明淡青色，位于 -Z 洞口内侧）
 	var field_mat := StandardMaterial3D.new()
 	field_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	field_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
@@ -986,30 +985,30 @@ static func _build_stern_dock(root: Node3D, dark_steel: Material, steel_mat: Mat
 	var fm := QuadMesh.new()
 	fm.size = Vector2(bay_w, bay_h)
 	field.mesh = fm
-	field.position = Vector3(0.0, 0.0, bay_d * 0.42)
+	field.position = Vector3(0.0, 0.0, -bay_d * 0.42)
 	field.material_override = field_mat
 	dock_root.add_child(field)
 
-	# 洞口外侧闪烁红色引导灯 + 真实红色点光源（OmniLight3D）
+	# -Z 洞口外侧闪烁红色引导灯 + 真实红色点光源（OmniLight3D），向后方太空延伸引导玩家绕后入洞
 	var red_beacons: Array = []
-	var mouth_z := bay_d * 0.5
+	var mouth_z := -bay_d * 0.5
 	var beacon_specs := [
-		[Vector3(-bay_w * 0.52, bay_h * 0.36, mouth_z + 2.5 * U), 0.0],
-		[Vector3(bay_w * 0.52, bay_h * 0.36, mouth_z + 2.5 * U), 0.0],
-		[Vector3(-bay_w * 0.52, -bay_h * 0.36, mouth_z + 2.5 * U), 0.5],
-		[Vector3(bay_w * 0.52, -bay_h * 0.36, mouth_z + 2.5 * U), 0.5],
-		[Vector3(0.0, bay_h * 0.54, mouth_z + 2.5 * U), 1.0],
-		[Vector3(-bay_w * 0.56, 0.0, mouth_z + 22.0 * U), 1.6],
-		[Vector3(bay_w * 0.56, 0.0, mouth_z + 22.0 * U), 1.6],
-		[Vector3(-bay_w * 0.60, 0.0, mouth_z + 46.0 * U), 2.3],
-		[Vector3(bay_w * 0.60, 0.0, mouth_z + 46.0 * U), 2.3],
+		[Vector3(-bay_w * 0.52, bay_h * 0.36, mouth_z - 2.5 * U), 0.0],
+		[Vector3(bay_w * 0.52, bay_h * 0.36, mouth_z - 2.5 * U), 0.0],
+		[Vector3(-bay_w * 0.52, -bay_h * 0.36, mouth_z - 2.5 * U), 0.5],
+		[Vector3(bay_w * 0.52, -bay_h * 0.36, mouth_z - 2.5 * U), 0.5],
+		[Vector3(0.0, bay_h * 0.54, mouth_z - 2.5 * U), 1.0],
+		[Vector3(-bay_w * 0.56, 0.0, mouth_z - 22.0 * U), 1.6],
+		[Vector3(bay_w * 0.56, 0.0, mouth_z - 22.0 * U), 1.6],
+		[Vector3(-bay_w * 0.60, 0.0, mouth_z - 46.0 * U), 2.3],
+		[Vector3(bay_w * 0.60, 0.0, mouth_z - 46.0 * U), 2.3],
 	]
 	for bi in beacon_specs.size():
 		var bpos: Vector3 = beacon_specs[bi][0]
 		var bphase: float = float(beacon_specs[bi][1])
 		var bmat := _emissive_mat(Color(1.0, 0.12, 0.06), 7.5)
 		_box(dock_root, "RedBeaconHousing_%d" % bi, Vector3(3.6, 3.6, 3.6) * U,
-			bpos - Vector3(0.0, 0.0, 1.4 * U), dark_steel)
+			bpos + Vector3(0.0, 0.0, 1.4 * U), dark_steel)
 		var bulb := MeshInstance3D.new()
 		bulb.name = "RedBeaconBulb_%d" % bi
 		var sm := SphereMesh.new()
@@ -1030,12 +1029,12 @@ static func _build_stern_dock(root: Node3D, dark_steel: Material, steel_mat: Mat
 		pl.omni_range = 115.0 * U
 		pl.omni_attenuation = 1.1
 		pl.shadow_enabled = false
-		pl.position = bpos + Vector3(0.0, 0.0, 2.5 * U)
+		pl.position = bpos - Vector3(0.0, 0.0, 2.5 * U)
 		dock_root.add_child(pl)
 		red_beacons.append({"light": pl, "mat": bmat, "phase": bphase})
 
 	# 洞穴内部冷青机库照明
-	for iz in [8.0 * U, -20.0 * U]:
+	for iz in [-8.0 * U, 20.0 * U]:
 		var dock_light := OmniLight3D.new()
 		dock_light.light_color = Color(0.55, 0.90, 1.0)
 		dock_light.light_energy = 14.0
@@ -1043,11 +1042,11 @@ static func _build_stern_dock(root: Node3D, dark_steel: Material, steel_mat: Mat
 		dock_light.position = Vector3(0.0, 0.0, iz)
 		dock_root.add_child(dock_light)
 
-	# 严格判定区域：玩家必须真正飞入船坞纵深洞穴内部（越过洞口至少 10m）才触发通关
+	# 严格判定区域：玩家必须从后方 (-Z) 飞越洞口进入纵深洞穴内部（深入至少 10m）才触发通关
 	var inner_half_w := bay_w * 0.46
 	var inner_half_h := bay_h * 0.46
-	var inner_z_min := dock_pos.z - bay_d * 0.48
-	var inner_z_max := dock_pos.z + bay_d * 0.35
+	var inner_z_min := dock_pos.z - bay_d * 0.35
+	var inner_z_max := dock_pos.z + bay_d * 0.48
 	var interior_box := AABB(
 		Vector3(dock_pos.x - inner_half_w, dock_pos.y - inner_half_h, inner_z_min),
 		Vector3(inner_half_w * 2.0, inner_half_h * 2.0, inner_z_max - inner_z_min)

@@ -100,7 +100,7 @@ func step(dt: float, ctx: Dictionary) -> void:
 			_destination = -1
 			rig.reform()
 			_rebase_pending = true
-			_phase_cd = 3.8 if zero_g_mode else 2.6
+			_phase_cd = 7.6 if zero_g_mode else 2.6
 		rig._process(dt)
 		return
 	if _rebase_pending and rig.is_assembled():
@@ -119,13 +119,15 @@ func step(dt: float, ctx: Dictionary) -> void:
 			rig.rotation.y = rotate_toward(rig.rotation.y, atan2(direction.x, direction.z), dt * 5.5)
 		if rig.current_anim != "attack":
 			var next := -1
-			if _phase_cd <= 0.0 and level.phase_visible(self):
+			var dist_p := (at - ground_position()).length()
+			var too_far := dist_p > (68.0 if zero_g_mode else 28.0)
+			if _phase_cd <= 0.0 and (level.phase_visible(self) or too_far):
 				next = level.choose_phase_point(self)
 			if next >= 0:
 				_destination = next
 				_shot_pending = false
 				rig.disperse_to(arena["anchors"][next])
-				_phase_t = rig.anim_duration() * 0.86
+				_phase_t = rig.anim_duration() * (1.72 if zero_g_mode else 0.86)
 				Snd.play_at("ping", center(), {"gain": 0.45})
 			elif _attack_cd <= 0.0 and ((at - ground_position()).length() < 78.0 if zero_g_mode else direction.length() < 24.0) and level.melee_clear(center(), at + Vector3.UP * 1.8):
 				rig.play_anim("attack")
@@ -164,7 +166,74 @@ func phase_evade() -> bool:
 	_destination = next
 	_shot_pending = false
 	rig.disperse_to(arena["anchors"][next])
-	_phase_t = rig.anim_duration() * 0.86
-	_phase_cd = 2.6
+	_phase_t = rig.anim_duration() * (1.72 if zero_g_mode else 0.86)
+	_phase_cd = 7.6 if zero_g_mode else 2.6
 	Snd.play_at("ping", center(), {"gain": 0.45})
 	return true
+
+
+## 全关卡通用瞬移选点：优先选玩家后方 120° 锥角内，使（距玩家距离 + 距其他 Shard Phantom 距离）最大的锚点
+func pick_behind_anchor(choices: Array[int]) -> int:
+	if choices.is_empty():
+		return -1
+	if player == null or player.rig == null or arena.is_empty():
+		return choices[0]
+	var anchors: Array = arena.get("anchors", [])
+	var ppos: Vector3 = player.rig.global_position
+	var fwd := -player.rig.global_basis.z
+	if level != null and level.get("cam") != null:
+		var c = level.get("cam")
+		fwd = c.forward() if zero_g_mode else c.flat_forward()
+	if not zero_g_mode:
+		fwd = fwd.slide(Vector3.UP)
+	if fwd.length_squared() < 1e-5:
+		fwd = Vector3.FORWARD
+	fwd = fwd.normalized()
+	var back := -fwd
+
+	# 收集其余存活 Shard Phantom 的当前/目标位置
+	var other_positions: Array[Vector3] = []
+	if level != null and level.get("enemies") is Array:
+		for other in level.get("enemies"):
+			if other == self or other == null or not is_instance_valid(other) or not bool(other.get("alive")):
+				continue
+			if String(other.get("kind")) != "phase" and String(other.get("enemy_id")) != "shard_phantom":
+				continue
+			var odest: int = int(other.get("_destination")) if other.get("_destination") != null else -1
+			if odest >= 0 and odest < anchors.size():
+				other_positions.append(anchors[odest])
+			else:
+				other_positions.append(other.ground_position())
+
+	var best_behind := -1
+	var best_behind_score := -INF
+	var best_any := choices[0]
+	var best_any_score := -INF
+	const COS_HALF_CONE := 0.5  # cos(60°) -> 玩家后方 120° 锥角
+
+	for idx in choices:
+		if idx < 0 or idx >= anchors.size():
+			continue
+		var pos: Vector3 = anchors[idx]
+		var to_c := pos - ppos
+		var d_player := to_c.length()
+		var dir_check := to_c if zero_g_mode else to_c.slide(Vector3.UP)
+		var align := dir_check.normalized().dot(back) if dir_check.length_squared() > 1e-5 else -1.0
+
+		var d_others := 0.0
+		if not other_positions.is_empty():
+			var min_other := INF
+			for op in other_positions:
+				min_other = minf(min_other, pos.distance_to(op))
+			d_others = min_other
+
+		var score := d_player + d_others
+		if align >= COS_HALF_CONE:
+			if score > best_behind_score:
+				best_behind_score = score
+				best_behind = idx
+		if score > best_any_score:
+			best_any_score = score
+			best_any = idx
+
+	return best_behind if best_behind >= 0 else best_any
