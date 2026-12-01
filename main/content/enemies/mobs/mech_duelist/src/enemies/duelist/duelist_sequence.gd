@@ -518,6 +518,13 @@ func _advance_patrol(dt: float, focus: Vector3) -> void:
 	_start_normal(normal_move.begin(model, focus, _cover, _bounds), 0.0, remainder, focus)
 
 
+func begin_normal(focus: Vector3, strike_idx := 0) -> void:
+	finished = true
+	normal_move = PursuitSweep if (strike_idx % 2 == 1) else DoubleCut
+	normal_windup_extension = NORMAL_WINDUP_EXTENSION
+	_start_normal(normal_move.begin(model, focus, _cover, _bounds), 0.0, 0.0, focus)
+
+
 func _start_normal(pose: Dictionary, clip: float, dt: float, focus: Vector3) -> void:
 	normal_pose = pose
 	normal_time = clip

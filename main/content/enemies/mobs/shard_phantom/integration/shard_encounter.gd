@@ -120,7 +120,7 @@ func step(dt: float, ctx: Dictionary) -> void:
 		if rig.current_anim != "attack":
 			var next := -1
 			var dist_p := (at - ground_position()).length()
-			var too_far := dist_p > (68.0 if zero_g_mode else 28.0)
+			var too_far := dist_p > (110.0 if zero_g_mode else 28.0)
 			if _phase_cd <= 0.0 and (level.phase_visible(self) or too_far):
 				next = level.choose_phase_point(self)
 			if next >= 0:
@@ -129,7 +129,7 @@ func step(dt: float, ctx: Dictionary) -> void:
 				rig.disperse_to(arena["anchors"][next])
 				_phase_t = rig.anim_duration() * (1.72 if zero_g_mode else 0.86)
 				Snd.play_at("ping", center(), {"gain": 0.45})
-			elif _attack_cd <= 0.0 and ((at - ground_position()).length() < 78.0 if zero_g_mode else direction.length() < 24.0) and level.melee_clear(center(), at + Vector3.UP * 1.8):
+			elif _attack_cd <= 0.0 and ((at - ground_position()).length() < 180.0 if zero_g_mode else direction.length() < 24.0) and level.melee_clear(center(), at + Vector3.UP * 1.8):
 				rig.play_anim("attack")
 				_attack_cd = 2.0
 				_shot_pending = true
@@ -180,7 +180,7 @@ func pick_behind_anchor(choices: Array[int]) -> int:
 		return choices[0]
 	var anchors: Array = arena.get("anchors", [])
 	var ppos: Vector3 = player.rig.global_position
-	var fwd := -player.rig.global_basis.z
+	var fwd: Vector3 = -player.rig.global_basis.z
 	if level != null and level.get("cam") != null:
 		var c = level.get("cam")
 		fwd = c.forward() if zero_g_mode else c.flat_forward()
@@ -189,7 +189,7 @@ func pick_behind_anchor(choices: Array[int]) -> int:
 	if fwd.length_squared() < 1e-5:
 		fwd = Vector3.FORWARD
 	fwd = fwd.normalized()
-	var back := -fwd
+	var back: Vector3 = -fwd
 
 	# 收集其余存活 Shard Phantom 的当前/目标位置
 	var other_positions: Array[Vector3] = []
@@ -209,7 +209,7 @@ func pick_behind_anchor(choices: Array[int]) -> int:
 	var best_behind_score := -INF
 	var best_any := choices[0]
 	var best_any_score := -INF
-	const COS_HALF_CONE := 0.5  # cos(60°) -> 玩家后方 120° 锥角
+	var cos_half_cone := 0.5  # cos(60°) -> 玩家后方 120° 锥角
 
 	for idx in choices:
 		if idx < 0 or idx >= anchors.size():
@@ -228,7 +228,7 @@ func pick_behind_anchor(choices: Array[int]) -> int:
 			d_others = min_other
 
 		var score := d_player + d_others
-		if align >= COS_HALF_CONE:
+		if align >= cos_half_cone:
 			if score > best_behind_score:
 				best_behind_score = score
 				best_behind = idx

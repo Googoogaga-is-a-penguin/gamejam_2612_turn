@@ -242,7 +242,8 @@ func _patrol(dt: float) -> void:
 		return
 	_aim_at(_target_point(), 1.0 - exp(-7.0 * dt))
 	var distance := _navigate_zero_g(dt) if zero_g_mode else _navigate(dt)
-	if distance >= P.getf("archer.aggro_range"):
+	var aggro_range := 320.0 if zero_g_mode else P.getf("archer.aggro_range")
+	if distance >= aggro_range:
 		return
 	if level != null and level.state != "fight":
 		return
@@ -544,15 +545,16 @@ func _fire_beam(dt: float) -> void:
 	_hold_beam_pose()
 	if zero_g_mode and dt > 0.0 and player.alive and is_instance_valid(beam):
 		# 太空关长激光发射期间朝着玩家以很慢的角速度持续转向跟踪
-		var want_dir := (_target_point() - beam.start).normalized()
-		var cur_dir: Vector3 = beam.direction.normalized()
-		var ang := cur_dir.angle_to(want_dir)
+		var beam_start: Vector3 = beam.start
+		var want_dir: Vector3 = (_target_point() - beam_start).normalized()
+		var cur_dir: Vector3 = (beam.direction as Vector3).normalized()
+		var ang: float = cur_dir.angle_to(want_dir)
 		if ang > 0.0005:
-			var max_step := 0.24 * dt
-			var frac := clampf(max_step / ang, 0.0, 1.0)
-			var axis := cur_dir.cross(want_dir)
-			var next_dir := cur_dir.rotated(axis.normalized(), ang * frac).normalized() if axis.length_squared() > 1e-6 else want_dir
-			_aim_at(beam.start + next_dir * 40.0, 1.0)
+			var max_step: float = 0.24 * dt
+			var frac: float = clampf(max_step / ang, 0.0, 1.0)
+			var axis: Vector3 = cur_dir.cross(want_dir)
+			var next_dir: Vector3 = cur_dir.rotated(axis.normalized(), ang * frac).normalized() if axis.length_squared() > 1e-6 else want_dir
+			_aim_at(beam_start + next_dir * 40.0, 1.0)
 			_locked_turret = rig.turret.global_transform
 			beam.update_aim(fire_origin(), next_dir, arena)
 	beam.show_fire(phase_age, beam_dur)

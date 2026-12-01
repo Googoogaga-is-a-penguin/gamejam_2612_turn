@@ -346,8 +346,12 @@ func choose_phase_point(enemy) -> int:
 		if i == enemy.anchor_index:
 			continue
 		var d := _space_anchors[i].distance_to(ppos)
-		if d >= 10.0 * U and d <= 68.0 * U:
+		if d >= 10.0 * U and d <= 95.0 * U:
 			choices.append(i)
+	if choices.is_empty():
+		for i in _space_anchors.size():
+			if i != enemy.anchor_index:
+				choices.append(i)
 	if choices.is_empty():
 		return -1
 	if enemy.has_method("pick_behind_anchor"):
@@ -387,16 +391,13 @@ func step(dt: float, ctx: Dictionary) -> void:
 	_time += dt
 	state_t += dt
 
-	# 仅激活距离玩家足够近的波次，避免全图 3km 怪同时从远端冲来
+	# 玩家进入对应波次空域时，该波所有近战与远程怪同时激活一拥而上
 	var ppos: Vector3 = player.rig.global_position if player != null and player.rig != null else Vector3.ZERO
 	var wave_z_m: Array = arena.get("wave_z_m", [])
 	for wi in 3:
 		if not _wave_activated[wi] and wi < wave_z_m.size():
-			# 严格按枢纽进度门控：第 1 座枢纽未摧毁前绝不刷第 2 波，第 2 座未摧毁前绝不刷第 3 波
-			if wi > 0 and (wi - 1) < _hubs.size() and is_instance_valid(_hubs[wi - 1]) and _hubs[wi - 1].alive:
-				continue
 			var wz := float(wave_z_m[wi]) * U
-			if wi == 0 or absf(ppos.z - wz) < 340.0 * U:
+			if ppos.z <= wz + 145.0 * U:
 				_ensure_wave_spawned(wi)
 				_wave_activated[wi] = true
 
