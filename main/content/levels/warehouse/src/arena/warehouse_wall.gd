@@ -20,7 +20,7 @@ static func build(root: Node3D, arena: Dictionary, m: Dictionary) -> void:
 
 static func _inspection(node: Node3D, arena: Dictionary, m: Dictionary) -> void:
 	_box(node, Vector3(3.50, 2.57, 0.19), Vector3(0, 1.91, 0.04), m.alloy)
-	_solid(node, arena, Vector3(3.60, 0.81, 0.85), Vector3(0, 0.405, 0.35), m.dark)
+	_solid(node, arena, Vector3(3.60, 0.79, 0.85), Vector3(0, 0.395, 0.35), m.dark)
 	_solid(node, arena, Vector3(3.78, 0.16, 0.96), Vector3(0, 0.88, 0.41), m.metal)
 	_box(node, Vector3(2.78, 0.07, 0.63), Vector3(-0.17, 0.987, 0.40), m.rubber)
 	for x: float in [-1.66, 1.66]:

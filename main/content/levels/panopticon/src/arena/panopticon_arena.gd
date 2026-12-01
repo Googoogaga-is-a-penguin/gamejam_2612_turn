@@ -164,7 +164,7 @@ func _shell() -> void:
 			Kit.quad(root, Vector2(7.5, 3.0), Vector3(x + inward * 0.44, 7.2, wall_z),
 				plmat, Vector3(0.0, -side * PI * 0.5, 0.0)).cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		_box("frame", Vector3(0.50, 8.0, 95.0), Vector3(side * 5.15, 4, 107.5), true)
-		_box("teal", Vector3(0.18, 7.70, 95.0), Vector3(side * 4.97, 3.93, 107.5))
+		_box("teal", Vector3(0.18, 7.70, 94.4), Vector3(side * 4.97, 3.93, 107.5))
 		for i in 18:
 			var z := 60.7 + float(i) * 4.5
 			_box("frame", Vector3(0.64, 7.85, 0.64), Vector3(side * 4.91, 3.94, z), i < 4)
@@ -197,7 +197,7 @@ func _airlock_access() -> void:
 	var right_width := 60.0 - opening_right
 	_box("teal", Vector3(left_width, 27.1, 0.72), Vector3(-60.0 + left_width * 0.5, 13.55, -60.36), true)
 	_box("teal", Vector3(right_width, 27.1, 0.72), Vector3(opening_right + right_width * 0.5, 13.55, -60.36), true)
-	_box("frame", Vector3(AIRLOCK_ACCESS_WIDTH, 20.55, 0.74), Vector3(AIRLOCK_X, 16.825, -60.36), true)
+	_box("frame", Vector3(AIRLOCK_ACCESS_WIDTH - 0.02, 20.55, 0.74), Vector3(AIRLOCK_X, 16.825, -60.36), true)
 	_box("floor", Vector3(AIRLOCK_ACCESS_WIDTH + 0.74, 0.52, 13.0), Vector3(AIRLOCK_X, -0.26, -66.25), true)
 	_box("frame", Vector3(AIRLOCK_ACCESS_WIDTH + 0.74, 0.52, 13.0), Vector3(AIRLOCK_X, 6.65, -66.25), true)
 	for side in [-1.0, 1.0]:
@@ -529,9 +529,9 @@ func _bay_floor(at: Vector3, width: float, depth: float, warm: bool) -> void:
 			_box("frame", Vector3(0.35, 0.022, 1.18), at + Vector3(x, 0.041, z))
 
 
-func _plinth(at: Vector3, size: Vector2, height: float, finish := "frame") -> void:
-	_box("dark", Vector3(size.x - 0.22, 0.18, size.y - 0.22), at + Vector3.UP * 0.09, true)
-	_box(finish, Vector3(size.x, height - 0.18, size.y), at + Vector3.UP * ((height + 0.18) * 0.5), true)
+func _plinth(at: Vector3, size: Vector2, height: float, finish := "frame", base_h := 0.18) -> void:
+	_box("dark", Vector3(size.x - 0.22, base_h, size.y - 0.22), at + Vector3.UP * (base_h * 0.5), true)
+	_box(finish, Vector3(size.x, height - base_h - 0.006, size.y), at + Vector3.UP * ((height + base_h + 0.006) * 0.5), true)
 	for x in [-size.x * 0.39, size.x * 0.39]:
 		for z in [-size.y * 0.38, size.y * 0.38]:
 			_cylinder("metal", 0.076, 0.04, at + Vector3(x, height + 0.014, z))
@@ -665,7 +665,7 @@ func _repair_bay(at: Vector3) -> void:
 	for x in [-1.08, 1.08]:
 		_box("dark", Vector3(0.27, 0.043, 2.44), pad + Vector3(x, 0.73, 0))
 	var gantry := at + Vector3(3.82, 0, -1.79)
-	_plinth(gantry, Vector2(2.72, 3.16), 0.38)
+	_plinth(gantry, Vector2(2.72, 3.16), 0.38, "frame", 0.165)
 	_box("frame", Vector3(1.06, 7.55, 1.31), gantry + Vector3.UP * 4.15, true)
 	_box("metal", Vector3(0.22, 6.65, 0.88), gantry + Vector3(-0.64, 3.89, 0))
 	_box("frame", Vector3(7.28, 0.75, 0.86), gantry + Vector3(-3.28, 7.58, 0), true)
@@ -680,7 +680,7 @@ func _repair_bay(at: Vector3) -> void:
 	_light(gantry + Vector3(-3.90, 5.63, 0.82), Color("e6cbaa"), 3.45, 13.8, true)
 	# Removed phase-device parts on a portable trolley.
 	var trolley := at + Vector3(-3.84, 0, -4.13)
-	_plinth(trolley, Vector2(2.74, 4.47), 0.92)
+	_plinth(trolley, Vector2(2.74, 4.47), 0.92, "frame", 0.172)
 	_box("dark", Vector3(2.48, 0.06, 4.25), trolley + Vector3.UP * 0.95)
 	for z in [-1.49, 1.49]:
 		for x in [-1.04, 1.04]:

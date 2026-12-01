@@ -122,7 +122,7 @@ func build_height_test() -> Dictionary:
 			for dz in [-5.8,0.0,5.8]:
 				block("metal",Vector3(0.24,7.2,0.14),Vector3(x-side*0.5,4.2,z+dz),false)
 			tube("magenta",Vector3(x-side*0.65,8.6,z-5.8),Vector3(x-side*0.65,8.6,z+5.8))
-			block("warm",Vector3(0.6,0.5,13),Vector3(x-side*0.25,0.3,z),false)
+			block("warm",Vector3(0.6,0.5,12.92),Vector3(x-side*0.25,0.3,z),false)
 	# Sculptural display covers are fully solid, with a clear cross aisle between them.
 	for p in [Vector3(-11,0,-5),Vector3(11,0,-7),Vector3(-11,0,10)]:
 		cabinet(p,Vector3(5,2.8,4),"warm")

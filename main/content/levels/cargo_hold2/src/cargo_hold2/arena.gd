@@ -479,7 +479,7 @@ func _work_bay_ventilation() -> void:
 
 	var trunk_x := -31.14
 	_box("metal_dark", Vector3(trunk_x, header_y, 18.70), Vector3(1.23, 0.66, 13.12), true, false)
-	for z in [12.63, 16.25, 22.05, 24.54]:
+	for z in [12.63, 16.25, 22.05, 24.58]:
 		_kit.box_bevel("track", Vector3(1.39, 0.78, 0.17), Vector3(trunk_x, header_y, z), 0.045)
 	for z in [16.25, 22.05]:
 		for side in [-1.0, 1.0]:
@@ -1160,7 +1160,7 @@ func _security_berth() -> Dictionary:
 			door + Vector3(side * 4.17, 3.56, 0.24), 0.03)
 		_kit.box_bevel("safety_yellow", Vector3(0.79, 0.61, 0.28),
 			door + Vector3(side * 4.54, 0.57, 0.64), 0.04)
-	_box("orion_frame", door + Vector3(0, 8.09, -4.5), Vector3(9.96, 0.73, 9.6), true, false)
+	_box("orion_frame", door + Vector3(0, 8.06, -4.5), Vector3(9.96, 0.73, 9.6), true, false)
 	_box("metal_dark", door + Vector3(0, 8.04, 0.06), Vector3(9.97, 0.83, 1.13), true, false)
 	var hoist_at := door + Vector3(0, 11.95, -0.04)
 	var hoist_size := Vector3(8.93, 6.91, 0.67)
@@ -1192,7 +1192,7 @@ func _security_berth() -> Dictionary:
 		leaf.material(key, _kit.mats[key])
 	leaf.box_bevel("metal_dark", Vector3(8.48, 7.38, 0.46), Vector3(0, 3.69, 0), 0.08)
 	for i in 9:
-		leaf.box_bevel("orion_frame", Vector3(8.31, 0.72, 0.23), Vector3(0, 0.61 + i * 0.765, 0.24), 0.045)
+		leaf.box_bevel("orion_frame", Vector3(8.02, 0.72, 0.23), Vector3(0, 0.61 + i * 0.765, 0.24), 0.045)
 	for x in [-4.05, 4.05]:
 		leaf.box_bevel("track", Vector3(0.19, 7.15, 0.29), Vector3(x, 3.66, 0.25), 0.055)
 	leaf.box_bevel("safety_yellow", Vector3(8.32, 0.22, 0.14), Vector3(0, 0.26, 0.39), 0.04)
