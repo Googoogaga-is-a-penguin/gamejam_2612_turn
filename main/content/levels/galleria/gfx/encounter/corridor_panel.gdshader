@@ -33,7 +33,8 @@ void fragment() {
 
 	if (mode == 0) {
 		float seam = m_panels(p, vec2(3.25, 1.95), 0.0, 11.0, cell, f, rnd);
-		float flute = 0.5 + 0.5 * sin(p.x * 16.0);
+		float flute_ph = p.x * 16.0;
+		float flute = 0.5 + 0.5 * sin(flute_ph) * (1.0 - smoothstep(1.2, 3.2, fwidth(flute_ph)));
 		float upper = smoothstep(3.6, 3.8, p.y);
 		col = mix(base_col, base_col * 1.18, upper * 0.45);
 		col *= 0.94 + 0.10 * rnd;
@@ -62,7 +63,8 @@ void fragment() {
 	} else {
 		float seam = m_panels(p, vec2(2.4, 2.4), 0.0, 23.0, cell, f, rnd);
 		float center_lane = 1.0 - smoothstep(1.25, 1.45, abs(wpos.x - center_x));
-		float grate = 0.5 + 0.5 * sin(wpos.z * 28.0) * sin((wpos.x - center_x) * 24.0);
+		float gz_ph = wpos.z * 28.0; float gx_ph = (wpos.x - center_x) * 24.0;
+		float grate = 0.5 + 0.5 * sin(gz_ph) * (1.0 - smoothstep(1.2, 3.2, fwidth(gz_ph))) * sin(gx_ph) * (1.0 - smoothstep(1.2, 3.2, fwidth(gx_ph)));
 		col = mix(base_col * 0.70, trim_col * 1.15 * (0.78 + 0.22 * grate), center_lane);
 		col = mix(col, trim_col * 0.80, seam * 0.55);
 		float guide = (1.0 - smoothstep(0.03, 0.08, abs(abs(wpos.x - center_x) - 2.35)))

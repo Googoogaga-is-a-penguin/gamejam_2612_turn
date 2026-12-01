@@ -25,14 +25,16 @@ float hash21(vec2 p) {
 }
 
 float vnoise(vec2 p) {
+	float fw = max(length(dFdx(p)), length(dFdy(p)));
+	float fade = 1.0 - smoothstep(0.35, 1.25, fw);
 	vec2 i = floor(p);
 	vec2 f = fract(p);
 	f = f * f * (3.0 - 2.0 * f);
-	return mix(
+	return mix(0.5, mix(
 		mix(hash21(i), hash21(i + vec2(1.0, 0.0)), f.x),
 		mix(hash21(i + vec2(0.0, 1.0)), hash21(i + vec2(1.0, 1.0)), f.x),
 		f.y
-	);
+	), fade);
 }
 
 float fbm(vec2 p) {
@@ -50,7 +52,8 @@ float panel_height(vec2 uv) {
 	vec2 g = uv * panel_scale;
 	vec2 f = fract(g);
 	vec2 d = min(f, 1.0 - f);
-	float seam = smoothstep(0.0, 0.022, min(d.x, d.y));
+	float fw_g = max(length(dFdx(g)), length(dFdy(g)));
+	float seam = mix(1.0, smoothstep(0.0, 0.022 + fw_g * 1.2, min(d.x, d.y)), 1.0 - smoothstep(0.25, 0.75, fw_g));
 	// 角落铆钉微凹
 	vec2 ruv = abs(f - 0.5);
 	vec2 corner = abs(ruv - vec2(0.42, 0.42));

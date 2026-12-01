@@ -12,7 +12,7 @@ uniform float seed = 0.0;
 uniform float rust : hint_range(0.0, 1.5) = 0.32;
 uniform float rib_m = 0.28;
 
-varying vec3 vseed;
+varying flat vec3 vseed;
 
 void vertex() {
 	vseed = COLOR.rgb;
@@ -22,7 +22,8 @@ void fragment() {
 	vec2 uv = UV;
 	float s = seed + vseed.r * 29.0;
 	// vertical corrugation ribs
-	float rib = sin(uv.x / rib_m * 6.2831);
+	float rib_phase = uv.x / rib_m * 6.2831;
+	float rib = sin(rib_phase) * (1.0 - smoothstep(1.2, 3.2, fwidth(rib_phase)));
 	float px = max(length(fwidth(uv)), 0.0001);
 	float detail = 1.0 - smoothstep(0.004, 0.025, px);
 

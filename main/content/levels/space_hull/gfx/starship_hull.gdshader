@@ -22,6 +22,8 @@ float hash13(vec3 p) {
 }
 
 float vnoise(vec3 p) {
+	float fw = max(length(dFdx(p)), length(dFdy(p)));
+	float fade = 1.0 - smoothstep(0.35, 1.25, fw);
 	vec3 i = floor(p);
 	vec3 f = fract(p);
 	f = f * f * (3.0 - 2.0 * f);
@@ -33,8 +35,8 @@ float vnoise(vec3 p) {
 	float n101 = hash13(i + vec3(1, 0, 1));
 	float n011 = hash13(i + vec3(0, 1, 1));
 	float n111 = hash13(i + vec3(1, 1, 1));
-	return mix(mix(mix(n000, n100, f.x), mix(n010, n110, f.x), f.y),
-		mix(mix(n001, n101, f.x), mix(n011, n111, f.x), f.y), f.z);
+	return mix(0.5, mix(mix(mix(n000, n100, f.x), mix(n010, n110, f.x), f.y),
+		mix(mix(n001, n101, f.x), mix(n011, n111, f.x), f.y), f.z), fade);
 }
 
 float fbm(vec3 p) {
@@ -57,7 +59,8 @@ vec2 panel_grid(vec2 uv, float scale) {
 	vec2 f = fract(p);
 	float h = hash13(vec3(id, scale * 1.37));
 	float edge = min(min(f.x, 1.0 - f.x), min(f.y, 1.0 - f.y));
-	float seam = 1.0 - smoothstep(0.012, 0.042, edge);
+	float fw_p = max(length(dFdx(p)), length(dFdy(p)));
+	float seam = (1.0 - smoothstep(0.012, 0.042 + fw_p * 1.2, edge)) * (1.0 - smoothstep(0.25, 0.75, fw_p));
 	return vec2(h, seam);
 }
 

@@ -23,7 +23,7 @@ shader_type spatial;
 render_mode unshaded, blend_mix, depth_draw_never, cull_disabled;
 
 varying float v_heat;
-varying float v_seed;
+varying flat float v_seed;
 
 void vertex() {
 	v_heat = INSTANCE_CUSTOM.r;

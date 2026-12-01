@@ -37,7 +37,7 @@ vec3 m_hash33(vec3 p) {
 }
 
 // --- value noise ------------------------------------------------------------
-float m_noise2(vec2 p) {
+float m_noise2_raw(vec2 p) {
 	vec2 i = floor(p);
 	vec2 f = fract(p);
 	vec2 u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
@@ -48,7 +48,14 @@ float m_noise2(vec2 p) {
 	return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
 }
 
-float m_noise3(vec3 p) {
+float m_noise2(vec2 p) {
+	vec2 fwv = fwidth(p);
+	float fw = max(fwv.x, fwv.y);
+	float fade = 1.0 - smoothstep(0.40, 1.40, fw);
+	return mix(0.5, m_noise2_raw(p), fade);
+}
+
+float m_noise3_raw(vec3 p) {
 	vec3 i = floor(p);
 	vec3 f = fract(p);
 	vec3 u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
@@ -66,24 +73,39 @@ float m_noise3(vec3 p) {
 		u.z);
 }
 
+float m_noise3(vec3 p) {
+	vec3 fwv = fwidth(p);
+	float fw = max(fwv.x, max(fwv.y, fwv.z));
+	float fade = 1.0 - smoothstep(0.40, 1.40, fw);
+	return mix(0.5, m_noise3_raw(p), fade);
+}
+
 // --- fbm --------------------------------------------------------------------
 float m_fbm2(vec2 p, int oct) {
+	vec2 fwv = fwidth(p);
+	float fw = max(fwv.x, fwv.y);
 	float a = 0.5, s = 0.0, n = 0.0;
 	for (int i = 0; i < oct; i++) {
-		s += a * m_noise2(p);
+		float fade = 1.0 - smoothstep(0.40, 1.40, fw);
+		s += a * mix(0.5, m_noise2_raw(p), fade);
 		n += a;
 		p = p * 2.03 + vec2(11.7, 5.1);
+		fw *= 2.03;
 		a *= 0.5;
 	}
 	return s / max(n, 0.0001);
 }
 
 float m_fbm3(vec3 p, int oct) {
+	vec3 fwv = fwidth(p);
+	float fw = max(fwv.x, max(fwv.y, fwv.z));
 	float a = 0.5, s = 0.0, n = 0.0;
 	for (int i = 0; i < oct; i++) {
-		s += a * m_noise3(p);
+		float fade = 1.0 - smoothstep(0.40, 1.40, fw);
+		s += a * mix(0.5, m_noise3_raw(p), fade);
 		n += a;
 		p = p * 2.02 + vec3(3.1, 7.7, 1.3);
+		fw *= 2.02;
 		a *= 0.5;
 	}
 	return s / max(n, 0.0001);
@@ -91,11 +113,15 @@ float m_fbm3(vec3 p, int oct) {
 
 // turbulence: abs-noise gives that streaky industrial grime look
 float m_turb2(vec2 p, int oct) {
+	vec2 fwv = fwidth(p);
+	float fw = max(fwv.x, fwv.y);
 	float a = 0.5, s = 0.0, n = 0.0;
 	for (int i = 0; i < oct; i++) {
-		s += a * abs(m_noise2(p) * 2.0 - 1.0);
+		float fade = 1.0 - smoothstep(0.40, 1.40, fw);
+		s += a * abs(mix(0.5, m_noise2_raw(p), fade) * 2.0 - 1.0);
 		n += a;
 		p = p * 2.05 + vec2(4.3, 9.1);
+		fw *= 2.05;
 		a *= 0.5;
 	}
 	return s / max(n, 0.0001);
@@ -190,8 +216,12 @@ vec2 m_rot(vec2 p, float a) {
 
 // anti-aliased line on a coordinate (returns 1 near x=integer)
 float m_grid_line(float x, float width) {
+	float fw = max(fwidth(x), 1e-4);
+	float w = clamp(width, 0.0, 1.0);
 	float f = abs(fract(x) - 0.5) * 2.0;
-	return smoothstep(1.0 - width, 1.0, f);
+	float aa = smoothstep(1.0 - w - fw, 1.0 - w + fw, f);
+	float fade = 1.0 - smoothstep(0.28, 0.85, fw);
+	return mix(w * 0.5, aa, fade);
 }
 
 float m_streaks(vec2 uv, float scale, float seed) {
