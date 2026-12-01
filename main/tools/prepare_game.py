@@ -21,7 +21,7 @@ MODULES = {
     "shadow_chamber": ("main/content/levels/shadow_chamber", "Fold"),
     "room_shared": ("main/content/levels/shared", "Room"),
 }
-ROOM_LEVELS = ("warehouse", "panopticon", "ward", "hangar", "space_hull")
+ROOM_LEVELS = ("warehouse", "panopticon", "ward", "hangar", "space_hull", "rooftop_parkour")
 ROOM_AUTOLOADS = {
     "P": "src/core/params.gd",
     "B": "src/core/binds.gd",
@@ -124,6 +124,8 @@ def relocate_resources(text, episode, relative, destinations):
             design, path = original.removeprefix("team/").split("/", 1)
             return "res://runtime/" + design_path(design, path).as_posix()
         destination = destinations.get(original)
+        if destination is None and original.startswith("content/levels/"):
+            destination = destinations.get(original.removeprefix("content/levels/"))
         if destination is not None:
             return "res://runtime/" + destination.as_posix()
         if original.startswith(("core/", "ui/", "assets/")) and (MAIN / original).is_file():
@@ -133,9 +135,26 @@ def relocate_resources(text, episode, relative, destinations):
         if original.endswith("/") and original.startswith("gfx/"):
             generated = content_path(episode, Path(original) / "_")
             return "res://runtime/" + generated.parent.as_posix() + "/"
+        if original.endswith("/") and original.startswith("content/levels/"):
+            stripped = Path(original.removeprefix("content/levels/"))
+            first, *rest = stripped.parts
+            generated = content_path(first, Path(*rest) / "_")
+            return "res://runtime/" + generated.parent.as_posix() + "/"
         raise ValueError(f"Unresolved resource in {episode}/{relative}: {original}")
 
-    return RESOURCE_PATH.sub(relocate, text)
+    text = RESOURCE_PATH.sub(relocate, text)
+    if relative.suffix == ".gd":
+        import posixpath
+        rel_dir = relative.parent.as_posix()
+        def relocate_rel_preload(m):
+            quote, rel_target = m[1], m[2]
+            joined = posixpath.normpath(posixpath.join(rel_dir, rel_target))
+            dest = destinations.get(joined)
+            if dest is not None:
+                return f'load({quote}res://runtime/{dest.as_posix()}{quote}' if m[0].startswith("load(") else f'preload({quote}res://runtime/{dest.as_posix()}{quote}'
+            return m[0]
+        text = re.sub(r'(?:preload|load)\((["\'])(\.\.?/[^"\']+)\1', relocate_rel_preload, text)
+    return text
 
 
 def campaign_pause(text, binds):
