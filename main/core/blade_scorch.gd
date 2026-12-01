@@ -159,6 +159,12 @@ func rebind_geometry(new_geometry) -> void:
 					break
 		if matched != null:
 			var new_surf: Dictionary = matched
+			# LevelGeometry.build() re-initialises obstacle["xf"] from the AABB,
+			# which drops a rotating/translating visual pose (warehouse freight).
+			# Carry the previous visual frame over so an attached mark keeps the
+			# same local offset; the next translate_box(..., visual_xf) advances it.
+			if old_surf.has("xf"):
+				new_surf["xf"] = (old_surf as Dictionary)["xf"]
 			var surf_xf: Transform3D = new_surf.get("xf", Transform3D.IDENTITY)
 			md["surface"] = new_surf
 			md["surface_ver"] = int(new_surf.get("version", 0))

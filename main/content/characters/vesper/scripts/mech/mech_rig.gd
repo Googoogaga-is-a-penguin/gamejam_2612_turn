@@ -1253,8 +1253,11 @@ func _update_fx(dt: float) -> void:
 
 
 # ----------------------------------------------------------- FPS body hide
-## FPS camera view: hide everything that is NOT the arms or the greatsword —
-## legs/pelvis, torso shells, head+hair, backpack, pauldrons, contact shadow.
+## FPS camera view: keep the torso, pauldrons, arms, lower body and greatsword;
+## hide only the head, hair and the high neck/collar rings, then seal the neck
+## opening with a small cap.  Keeping the shoulders/torso means looking down no
+## longer reveals floating arm cross-sections or a hollow chest, while the eye
+## (1.94 m) stays safely above every kept mesh.
 ## Only the named subtrees toggle; the IK maths keeps running untouched.
 ## The exact nodes hidden are recorded so restore is lossless (a node that was
 ## already invisible stays invisible).
@@ -1276,11 +1279,9 @@ func _ensure_fp_neck_cap() -> MeshInstance3D:
 	cap.mesh = sph
 	cap.position = Vector3(0.0, 0.538, -0.004)
 	cap.scale = Vector3(0.122, 0.024, 0.104)
-	var mat := StandardMaterial3D.new()
-	mat.albedo_color = Color(0.46, 0.52, 0.62)
-	mat.metallic = 0.58
-	mat.roughness = 0.32
-	cap.material_override = mat
+	# Match the existing navy neck/body-suit metal so the seal reads as part of
+	# the collar instead of a separate ball stuck on the torso.
+	cap.material_override = MAT.armor_blue()
 	cap.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	torso.add_child(cap)
 	_fp_neck_cap = cap
