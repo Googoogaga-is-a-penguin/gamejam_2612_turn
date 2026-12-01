@@ -5,16 +5,17 @@ const Kit := preload("res://src/arena/kit.gd")
 const U := 1.0 / 0.547
 const PARCEL := Vector3(-9.7, 0.66, 7.8)
 const BAY_Z := [-11.8, -6.9, -2.0, 2.9, 7.8, 12.7]
+const OUTER_BAY_X := 18.24
 const BODY_SIZE := Vector3(2.2, 0.95, 1.55)
 const BODY_CENTER := Vector3(0, 0.24, 0)
 const PODS_PER_ROUTE := 6
-const FLIGHT_PROXY := Vector3(1.87, 0.94, 1.72)
+const FLIGHT_PROXY := Vector3(2.20, 0.966, 1.55)
 const ROUTE_SECONDS := [29.0, 36.0, 33.0, 31.0]
 const ROUTE_SLOTS := [
 	[0.0, 0.152, 0.336, 0.478, 0.662, 0.841],
-	[0.02, 0.186, 0.318, 0.502, 0.674, 0.846],
+	[0.02, 0.189, 0.350, 0.522, 0.684, 0.851],
 	[0.01, 0.174, 0.359, 0.507, 0.695, 0.842],
-	[0.029, 0.169, 0.355, 0.513, 0.684, 0.867],
+	[0.029, 0.193, 0.364, 0.524, 0.694, 0.863],
 ]
 
 
@@ -24,10 +25,11 @@ static func build(root: Node3D, arena: Dictionary, m: Dictionary) -> void:
 	var shell_materials := [m.alloy, m.rack, m.mauve]
 	arena["breakable_freight"] = []
 	arena["freight_passive_nav"] = []
+	arena["solid_orientations"] = {}
 	arena["freight_drop_materials"] = m
 	for side: float in [-1.0, 1.0]:
 		for row in 2:
-			var x := side * (9.7 if row == 0 else 19.05)
+			var x := side * (9.7 if row == 0 else OUTER_BAY_X)
 			for i in BAY_Z.size():
 				var at := Vector3(x, 0.66, BAY_Z[i])
 				_dock(root, arena, at, m, side)
@@ -44,7 +46,9 @@ static func build(root: Node3D, arena: Dictionary, m: Dictionary) -> void:
 		for lane in 2:
 			var route := _route(side, lane == 1)
 			var id := lane + (0 if side < 0.0 else 2)
-			for i in PODS_PER_ROUTE:
+			# Leave every other slot on the central lanes empty. The composite carriers use odd slots.
+			var slot_step := 2 if lane == 0 else 1
+			for i in range(slot_step - 1, PODS_PER_ROUTE, slot_step):
 				var variant := (i + lane + id) % 3
 				var carries_composite := i == (2 * id + 1) % PODS_PER_ROUTE
 				traffic[3 if carries_composite else variant].append({"route": route, "cycle": ROUTE_SECONDS[id],
@@ -52,6 +56,7 @@ static func build(root: Node3D, arena: Dictionary, m: Dictionary) -> void:
 					"lane_id": id, "trim": 2.4 * i + 1.13 * id})
 
 	arena["cargo_traffic"] = []
+	arena["parked_cargo_batches"] = []
 	arena["cargo_parked_count"] = 1 + arena["breakable_freight"].size()
 	for variant in shell_materials.size():
 		var template := Node3D.new()
@@ -59,7 +64,8 @@ static func build(root: Node3D, arena: Dictionary, m: Dictionary) -> void:
 		var model := _crate_mesh(template)
 		template.free()
 		arena["cargo_parked_count"] += bulk[variant].size()
-		_instances(root, model, bulk[variant], "CargoParked")
+		var parked := _instances(root, model, bulk[variant], "CargoParked")
+		arena["parked_cargo_batches"].append({"batch": parked, "poses": bulk[variant]})
 		var poses: Array = []
 		for flight: Dictionary in traffic[variant]:
 			var pose := _flight_pose(flight, 0.0)
@@ -67,7 +73,10 @@ static func build(root: Node3D, arena: Dictionary, m: Dictionary) -> void:
 			var position := pose.origin + BODY_CENTER * U
 			var box := AABB(position - FLIGHT_PROXY * U * 0.5, FLIGHT_PROXY * U)
 			flight["solid"] = arena["solids"].size()
-			flight["body"] = collider(root, box, true).get_parent()
+			var body := collider(root, box, true).get_parent() as Node3D
+			body.basis = pose.basis
+			flight["body"] = body
+			arena["solid_orientations"][box] = pose.basis
 			arena["dynamic_solid_indices"].append(flight["solid"])
 			arena["freight_passive_nav"].append(flight["solid"])
 			arena["solids"].append(box)
@@ -75,6 +84,13 @@ static func build(root: Node3D, arena: Dictionary, m: Dictionary) -> void:
 		arena["cargo_traffic"].append({"batch": batch, "lanes": traffic[variant]})
 
 	_flying_composite(root, arena, m, traffic[3])
+
+
+static func restore_parked_rendering(arena: Dictionary) -> void:
+	# Keep the parked transforms in the arena bundle, independent of the headless rendering buffer.
+	for entry: Dictionary in arena["parked_cargo_batches"]:
+		var geometry: MultiMesh = entry["batch"].multimesh
+		_set_instance_poses(geometry, entry["poses"])
 
 
 static func _flying_composite(root: Node3D, arena: Dictionary, m: Dictionary, lanes: Array) -> void:
@@ -95,7 +111,10 @@ static func _flying_composite(root: Node3D, arena: Dictionary, m: Dictionary, la
 		var index: int = arena["solids"].size()
 		var shape := collider(root, box, true)
 		flight["solid"] = index
-		flight["body"] = shape.get_parent()
+		var body := shape.get_parent() as Node3D
+		body.basis = pose.basis
+		flight["body"] = body
+		arena["solid_orientations"][box] = pose.basis
 		flight["breakable"] = id
 		arena["solids"].append(box)
 		arena["dynamic_solid_indices"].append(index)
@@ -108,6 +127,7 @@ static func _flying_composite(root: Node3D, arena: Dictionary, m: Dictionary, la
 static func update_traffic(arena: Dictionary, seconds: float, geometry, dt := 0.0) -> bool:
 	var indexed := true
 	var solids: Array = arena["solids"]
+	var orientations: Dictionary = arena["solid_orientations"]
 	for flow: Dictionary in arena["cargo_traffic"]:
 		var batch: MultiMesh = flow["batch"].multimesh if flow.has("batch") else null
 		var lanes: Array = flow["lanes"]
@@ -121,19 +141,22 @@ static func update_traffic(arena: Dictionary, seconds: float, geometry, dt := 0.
 			var old: AABB = solids[index]
 			var body: Node3D = flight["body"]
 			var center := pose.origin + BODY_CENTER * U
-			var delta := center - old.get_center()
+			var bounds := AABB(center - old.size * 0.5, old.size)
+			var delta := center - body.position
 			if flight.has("breakable"):
 				var cargo: MeshInstance3D = freight["crate"]
 				cargo.transform = pose
-				freight["bounds"] = AABB(old.position + delta, old.size)
+				freight["bounds"] = bounds
 				freight["velocity"] = delta / dt if dt > 0.0 else Vector3.ZERO
 			else:
 				batch.set_instance_transform(i, pose)
-			if delta.length_squared() < 1e-8:
+			if bounds == old and body.basis == pose.basis:
 				continue
-			body.position = center
-			solids[index] = AABB(old.position + delta, old.size)
-			if not geometry.translate_box(old, delta):
+			body.transform = Transform3D(pose.basis, center)
+			orientations.erase(old)
+			orientations[bounds] = pose.basis
+			solids[index] = bounds
+			if not geometry.set_oriented_box(index, bounds, pose.basis):
 				indexed = false
 	return indexed
 
@@ -142,9 +165,9 @@ static func _route(side: float, express: bool) -> Curve3D:
 	var points: PackedVector3Array
 	if express:
 		# The low section sits in the cross-aisle between the two storage banks.
-		points = PackedVector3Array([Vector3(16.65, 3.16, -7.5), Vector3(16.45, 1.85, -1.5),
-			Vector3(16.55, 0.57, 3.2), Vector3(16.42, 0.60, 6.35), Vector3(16.65, 2.95, 11.9),
-			Vector3(14.55, 3.72, 13.8), Vector3(12.45, 3.25, 8.1), Vector3(12.49, 3.89, -1.3),
+		points = PackedVector3Array([Vector3(15.90, 3.16, -7.5), Vector3(15.70, 1.85, -1.5),
+			Vector3(15.80, 0.57, 3.2), Vector3(15.67, 0.60, 6.35), Vector3(15.90, 2.95, 11.9),
+			Vector3(14.55, 4.56, 14.35), Vector3(12.45, 4.09, 8.1), Vector3(12.49, 3.89, -1.3),
 			Vector3(12.52, 3.25, -8.5), Vector3(14.45, 3.52, -13.0)])
 	else:
 		# A gradual drop and long straight approach make the moving deck boardable.
@@ -179,7 +202,7 @@ static func _flight_pose(flight: Dictionary, seconds: float) -> Transform3D:
 	# A slow change in throughput applies to each lane. The small individual trim
 	# breaks the parade spacing without letting one carrier overtake another.
 	var traffic := 0.023 * sin(seconds * (0.31 + 0.043 * lane) + lane * 1.4)
-	var individual := 0.012 * sin(seconds * (0.25 + 0.029 * lane) + trim)
+	var individual := (0.012 if flight["transfer"] else 0.007) * sin(seconds * (0.25 + 0.029 * lane) + trim)
 	var phase := fposmod(seconds / float(flight["cycle"]) + float(flight["phase"]) + traffic + individual, 1.0)
 	var wave := TAU * phase
 	var rhythm := 0.56 if flight["transfer"] else 0.50
@@ -285,21 +308,21 @@ static func _dock(root: Node3D, arena: Dictionary, cargo_at: Vector3, m: Diction
 static func _wall_berths(root: Node3D, arena: Dictionary, bulk: Array, m: Dictionary, side: float) -> void:
 	var accent: Material = m.cyan if side < 0.0 else m.violet
 	for tier in 2:
-		var y := 2.9 + tier * 2.12
-		var x := side * 19.05
+		var y := 3.25 + tier * 2.12
+		var x := side * 20.68
 		_box(root, Vector3(0.14, 0.14, 27.0), Vector3(side * 21.78, y + 0.06, 0.75), m.metal)
 		for i in 5:
 			var z: float = BAY_Z[i] + 1.15 * tier
 			var at := Vector3(x, y, z)
 			bulk[(i + tier + 1) % 3].append(Transform3D(Basis.IDENTITY, at * U))
 			_parked_collision(arena, at)
-			_box(root, Vector3(0.16, 1.05, 0.73), Vector3(side * 21.9, y + 0.03, z), m.rack)
-			_box(root, Vector3(0.085, 0.44, 0.36), Vector3(side * 21.79, y + 0.03, z), accent)
+			_box(root, Vector3(0.23, 0.69, 0.69), Vector3(side * 21.93, y + 0.05, z), m.rack)
+			_box(root, Vector3(0.18, 0.31, 0.38), Vector3(side * 21.79, y + 0.03, z), accent)
 
 
 static func _route_guides(root: Node3D, m: Dictionary, side: float) -> void:
 	var tint := Color("#78c7ed") if side < 0.0 else Color("#b59ce5")
-	for x: float in [9.87, 16.43]:
+	for x: float in [9.87, 15.68]:
 		_box(root, Vector3(0.23, 0.15, 22), Vector3(x * side, 7.32, 0), m.rack)
 		for z: float in [-10.0, -5.0, 0.0, 5.0, 10.0]:
 			_box(root, Vector3(0.055, 0.028, 1.90), Vector3(x * side, 7.23, z), m.cyan if side < 0.0 else m.violet)
@@ -471,16 +494,28 @@ static func _instances(root: Node3D, model: ArrayMesh, poses: Array, label: Stri
 	var batch := MultiMeshInstance3D.new()
 	batch.name = label
 	var geometry := MultiMesh.new()
+	geometry.resource_local_to_scene = true
 	geometry.transform_format = MultiMesh.TRANSFORM_3D
 	geometry.mesh = model
 	geometry.instance_count = poses.size()
-	for i in poses.size():
-		geometry.set_instance_transform(i, poses[i])
+	_set_instance_poses(geometry, poses)
 	if label == "CargoTraffic_anim":
-		geometry.custom_aabb = AABB(Vector3(-18.9, 0.0, -15.9) * U, Vector3(37.8, 5.3, 31.8) * U)
+		# Include the raised return legs, the box roofs and the clearance under the thrusters.
+		geometry.custom_aabb = AABB(Vector3(-19.4, -0.35, -16.8) * U, Vector3(38.8, 6.85, 33.6) * U)
+	elif not poses.is_empty():
+		var mesh_bounds := model.get_aabb()
+		var bounds: AABB = poses[0] * mesh_bounds
+		for i in range(1, poses.size()):
+			bounds = bounds.merge(poses[i] * mesh_bounds)
+		geometry.custom_aabb = bounds
 	batch.multimesh = geometry
 	root.add_child(batch)
 	return batch
+
+
+static func _set_instance_poses(geometry: MultiMesh, poses: Array) -> void:
+	for i in poses.size():
+		geometry.set_instance_transform(i, poses[i])
 
 
 static func _box(parent: Node3D, size: Vector3, at: Vector3, mat: Material, rot := Vector3.ZERO) -> MeshInstance3D:

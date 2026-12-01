@@ -23,6 +23,8 @@ const SKIN := 0.002
 ##        ground_margin:float(可选, support 的 XZ 收进,默认 0)}
 static func solve(from: Vector3, target: Vector3, spec: Dictionary) -> Vector3:
 	var solids: Array = spec.get("solids", [])
+	var yaw: Dictionary = spec.get("solid_orientations", {})
+	var circles: Array = spec.get("circles", [])
 	var radius := float(spec.get("radius", 1.1))
 	var height := float(spec.get("height", 3.8))
 	var step_up := float(spec.get("step_up", 0.45))
@@ -30,7 +32,7 @@ static func solve(from: Vector3, target: Vector3, spec: Dictionary) -> Vector3:
 
 	# ---- 1. 垂直移动（一次到位：AABB 线性垂直滑轨无中间态）----
 	if not is_equal_approx(pos.y, target.y):
-		pos.y = _clip_y(pos, target.y, radius, height, step_up, solids, spec.get("circles", []))
+		pos.y = _clip_y(pos, target.y, radius, height, step_up, solids, circles, yaw)
 
 	# ---- 2. 水平移动：子步 + 轴分离滑墙；贴矮箱先抬脚 ----
 	var flat := Vector2(target.x - pos.x, target.z - pos.z)
@@ -39,21 +41,22 @@ static func solve(from: Vector3, target: Vector3, spec: Dictionary) -> Vector3:
 	for i in steps:
 		# 水平位移: 先合轴, 不行再逐轴
 		var next := Vector3(pos.x + d.x, pos.y, pos.z + d.y)
-		if _body_clear(next, radius, height, solids, spec.get("circles", [])):
+		if _body_clear(next, radius, height, solids, circles, yaw):
 			pos = next
 			continue
 		next = Vector3(pos.x + d.x, pos.y, pos.z)
-		if _body_clear(next, radius, height, solids, spec.get("circles", [])):
+		if _body_clear(next, radius, height, solids, circles, yaw):
 			pos = next
 		next = Vector3(pos.x, pos.y, pos.z + d.y)
-		if _body_clear(next, radius, height, solids, spec.get("circles", [])):
+		if _body_clear(next, radius, height, solids, circles, yaw):
 			pos = next
 			continue
 		# 台阶: 目标 Y 升到箱顶再试一次（同一子步内完成，低箱矮台一路平推）
-		var stepped: Dictionary = _try_step_up(pos, Vector3(d.x, 0, d.y), radius, height, step_up, solids, spec.get("circles", []))
+		var stepped: Dictionary = _try_step_up(pos, Vector3(d.x, 0, d.y), radius, height, step_up, solids, circles, yaw)
 		if bool(stepped.get("ok", false)):
 			pos = stepped["pos"]
-	pos.y = _clamp_axis(pos.y, spec.get("clamp_y"))
+	var y_limits: Variant = spec.get("clamp_y")
+	pos.y = _clamp_axis(pos.y, y_limits)
 	pos.x = _clamp_axis(pos.x, spec.get("clamp_x"))
 	pos.z = _clamp_axis(pos.z, spec.get("clamp_z"))
 	if spec.has("clamp_xz"):
@@ -62,17 +65,18 @@ static func solve(from: Vector3, target: Vector3, spec: Dictionary) -> Vector3:
 		pos.z = clampf(pos.z, c.z, c.w)
 
 	# ---- 3. 去穿透：仍相交就选最小推出距离的轴 ----
-	pos = _depenetrate(pos, radius, height, step_up, solids, spec.get("circles", []))
+	var vertical := Vector2(_clamp_axis(-INF, y_limits), _clamp_axis(INF, y_limits))
+	pos = _depenetrate(pos, radius, height, solids, circles, vertical, step_up, yaw)
 	return pos
 
 
 ## 脚踩的支撑面高度：只认胶囊 footprint 内的盒顶，取 pos.y+EPS 以下最高者。
-static func floor_at(pos: Vector3, solids: Array, radius: float, max_y := INF) -> float:
+static func floor_at(pos: Vector3, solids: Array, radius: float, max_y := INF, yaw := {}) -> float:
 	var best := -INF
 	for box: AABB in solids:
 		if box.end.y > minf(pos.y + EPS, max_y):
 			continue
-		if _foot_overlaps(box, pos, radius * 0.9) and box.end.y > best:
+		if foot_overlaps(box, pos, radius * 0.9, yaw) and box.end.y > best:
 			best = box.end.y
 	return best
 
@@ -81,11 +85,11 @@ static func floor_at(pos: Vector3, solids: Array, radius: float, max_y := INF) -
 
 ## y 位移被盒顶/盒底夹住：往上撞顶 → 截到箱底-height；往下落脚 → 截到箱顶。
 static func _clip_y(pos: Vector3, target_y: float, radius: float, height: float,
-		step_up: float, solids: Array, circles: Array) -> float:
+		step_up: float, solids: Array, circles: Array, yaw: Dictionary) -> float:
 	var y := target_y
 	var rising := target_y > pos.y
 	for box: AABB in solids:
-		if not _foot_overlaps(box, pos, radius):
+		if not foot_overlaps(box, pos, radius, yaw):
 			continue
 		if rising:
 			var head_limit := box.position.y - height
@@ -110,7 +114,7 @@ static func _clip_y(pos: Vector3, target_y: float, radius: float, height: float,
 	# 抬升出去的步进：落点要是仍浅嵌（顶-脚 ≤ step_up）直接站上箱顶。
 	if not rising:
 		for box: AABB in solids:
-			if not _foot_overlaps(box, pos, radius):
+			if not foot_overlaps(box, pos, radius, yaw):
 				continue
 			var embed := box.end.y - y
 			if embed > EPS and embed <= step_up and pos.y >= box.position.y - EPS:
@@ -119,14 +123,14 @@ static func _clip_y(pos: Vector3, target_y: float, radius: float, height: float,
 
 
 static func _try_step_up(pos: Vector3, move: Vector3, radius: float, height: float,
-		step_up: float, solids: Array, circles: Array) -> Dictionary:
+		step_up: float, solids: Array, circles: Array, yaw: Dictionary) -> Dictionary:
 	# 找挡住去路的盒里最矮的顶：能在 step_up 内抬上去就抬。
 	var goal := pos + move
 	var need_y := -INF
 	for box: AABB in solids:
 		if goal.y >= box.end.y - EPS or goal.y + height <= box.position.y:
 			continue
-		if not _foot_overlaps(box, goal, radius):
+		if not foot_overlaps(box, goal, radius, yaw):
 			continue
 		need_y = maxf(need_y, box.end.y)
 	if need_y == -INF:
@@ -134,33 +138,34 @@ static func _try_step_up(pos: Vector3, move: Vector3, radius: float, height: flo
 	if need_y - pos.y > step_up:
 		return {"ok": false}
 	var up := Vector3(pos.x, need_y, pos.z)
-	if not _body_clear(up, radius, height, solids, circles):
+	if not _body_clear(up, radius, height, solids, circles, yaw):
 		return {"ok": false}
 	var fwd := up + move
-	if not _body_clear(fwd, radius, height, solids, circles):
+	if not _body_clear(fwd, radius, height, solids, circles, yaw):
 		return {"ok": false}
 	return {"ok": true, "pos": fwd}
 
 
 ## 最小的去穿透位移：上抬 ≤ step_up 优先（站上），其次水平最近侧面。
 ## 末尾才考虑下压（高度大的盒几乎不走这条，避免把人压进地板以下）。
-static func _depenetrate(pos: Vector3, radius: float, height: float, step_up: float,
-		solids: Array, circles: Array) -> Vector3:
+static func _depenetrate(pos: Vector3, radius: float, height: float,
+		solids: Array, circles: Array, vertical: Vector2, step_up: float, yaw: Dictionary) -> Vector3:
 	for _pass in 4:  # 多个盒相交时多推几轮；单盒一轮即出
 		var best_push := Vector3.ZERO
 		var best_cost := INF
 		var hit := false
 		for box: AABB in solids:
-			var p := _box_push(pos, radius, height, box, step_up)
+			var basis: Basis = yaw.get(box, Basis.IDENTITY)
+			var p := _box_push(_box_local_pos(box, pos, basis), radius, height, box, vertical)
 			if p.is_empty():
 				continue
 			hit = true
 			var cost: float = p["cost"]
 			if cost < best_cost:
 				best_cost = cost
-				best_push = p["vec"]
+				best_push = basis * (p["vec"] as Vector3)
 		for c in circles:
-			var p := _circle_push(pos, radius, height, c, step_up)
+			var p := _circle_push(pos, radius, height, c, step_up, vertical.y)
 			if p.is_empty():
 				continue
 			hit = true
@@ -176,7 +181,9 @@ static func _depenetrate(pos: Vector3, radius: float, height: float, step_up: fl
 
 ## 圆柱(底 pos.y 高 height 半径 radius) 与 AABB 的最小逃逸位移。
 ## {vec, cost} 或 {}。三轴候选：顶抬/底压（位移即距离），四侧（XZ 余量）。
-static func _box_push(pos: Vector3, radius: float, height: float, box: AABB, step_up: float) -> Dictionary:
+static func _box_push(pos: Vector3, radius: float, height: float, box: AABB, vertical: Vector2) -> Dictionary:
+	if not box.has_volume():
+		return {}
 	# XZ 交叠（圆 vs 矩形）才有穿透; y 带也要相交
 	var dx := pos.x - clampf(pos.x, box.position.x, box.end.x)
 	var dz := pos.z - clampf(pos.z, box.position.z, box.end.z)
@@ -189,10 +196,13 @@ static func _box_push(pos: Vector3, radius: float, height: float, box: AABB, ste
 	# 顶抬：站上箱顶（位移 = 嵌入深度）。最小逃逸原则：低箱薄栏 → 上去；
 	# 墙柱深嵌 → 顶抬位移大,自动输给水平推出。
 	var up_cost := box.end.y - pos.y
-	candidates.append({"vec": Vector3(0, up_cost, 0), "cost": up_cost})
-	# 底压：按天花板处理（位移一般远大于上抬/侧推，默认垫底）
-	var down_cost := (pos.y + height) - box.position.y
-	candidates.append({"vec": Vector3(0, -down_cost, 0), "cost": down_cost + 0.5})
+	if box.end.y <= vertical.y:
+		candidates.append({"vec": Vector3(0, up_cost, 0), "cost": up_cost})
+	# 底压只用于脚底仍在有效高度内的情况，例如离地的天花板下方。
+	var down_y := box.position.y - height
+	if down_y >= vertical.x:
+		var down_cost := pos.y - down_y
+		candidates.append({"vec": Vector3(0, -down_cost, 0), "cost": down_cost + 0.5})
 	# 水平推：推向圆心外法线，把 footprint 推出圆外
 	var overlap := radius - sqrt(maxf(dx * dx + dz * dz, 0.0))
 	if dx * dx + dz * dz < 1e-8:
@@ -216,7 +226,8 @@ static func _box_push(pos: Vector3, radius: float, height: float, box: AABB, ste
 	return best
 
 
-static func _circle_push(pos: Vector3, radius: float, height: float, c: Dictionary, step_up: float) -> Dictionary:
+static func _circle_push(pos: Vector3, radius: float, height: float, c: Dictionary,
+		step_up: float, max_y: float) -> Dictionary:
 	var y0 := float(c.get("y0", -INF))
 	var y1 := float(c.get("y1", INF))
 	if pos.y + height <= y0 + EPS or pos.y >= y1 - EPS:
@@ -230,16 +241,17 @@ static func _circle_push(pos: Vector3, radius: float, height: float, c: Dictiona
 	var n := d.normalized() if d.length_squared() > 1e-8 else Vector2(1, 0)
 	var overlap := r - d.length()
 	var up_cost := y1 - pos.y
-	if up_cost <= step_up and up_cost < overlap:
+	if y1 <= max_y and up_cost <= step_up and up_cost < overlap:
 		return {"vec": Vector3(0, up_cost, 0), "cost": up_cost}
 	return {"vec": Vector3(n.x, 0, n.y) * overlap, "cost": overlap}
 
 
-static func _body_clear(pos: Vector3, radius: float, height: float, solids: Array, circles: Array) -> bool:
+static func _body_clear(pos: Vector3, radius: float, height: float,
+		solids: Array, circles: Array, yaw: Dictionary) -> bool:
 	for box: AABB in solids:
 		if pos.y + height <= box.position.y + EPS or pos.y >= box.end.y - EPS:
 			continue
-		if _foot_overlaps(box, pos, radius):
+		if foot_overlaps(box, pos, radius, yaw):
 			return false
 	for c in circles:
 		var y0 := float(c.get("y0", -INF))
@@ -251,10 +263,21 @@ static func _body_clear(pos: Vector3, radius: float, height: float, solids: Arra
 	return true
 
 
-static func _foot_overlaps(box: AABB, pos: Vector3, radius: float) -> bool:
+static func foot_overlaps(box: AABB, pos: Vector3, radius: float, yaw: Dictionary) -> bool:
+	if not box.has_volume():
+		return false
+	if not yaw.is_empty():
+		pos = _box_local_pos(box, pos, yaw.get(box, Basis.IDENTITY))
 	var dx := pos.x - clampf(pos.x, box.position.x, box.end.x)
 	var dz := pos.z - clampf(pos.z, box.position.z, box.end.z)
 	return dx * dx + dz * dz < radius * radius
+
+
+static func _box_local_pos(box: AABB, pos: Vector3, basis: Basis) -> Vector3:
+	if basis == Basis.IDENTITY:
+		return pos
+	var center := box.get_center()
+	return center + basis.transposed() * (pos - center)
 
 
 static func _circle_dist(pos: Vector3, c: Dictionary) -> float:

@@ -47,7 +47,7 @@ const ARENA_SPECS := [
 	{"id": "galleria_height_test", "script": "res://runtime/levels/galleria/encounter/arena.gd", "args": [true], "batch": true},
 	{"id": "neon_district", "script": "res://runtime/levels/city/encounter/arena.gd", "args": [], "batch": true},
 	{"id": "panopticon", "script": "res://runtime/levels/panopticon/arena/panopticon_arena.gd", "args": [Vector3.ZERO], "batch": true},
-	{"id": "black_market_workstations", "script": "res://runtime/levels/warehouse/arena/warehouse_arena.gd", "args": [Vector3.ZERO], "batch": true},
+	{"id": "black_market_visible_freight", "script": "res://runtime/levels/warehouse/arena/warehouse_arena.gd", "args": [Vector3.ZERO], "batch": true},
 	{"id": "night_ward", "script": "res://runtime/levels/ward/arena/ward_arena.gd", "args": [Vector3.ZERO], "batch": true},
 	{"id": "hangar", "script": "res://runtime/levels/hangar/arena/hangar_arena.gd", "args": [Vector3.ZERO], "batch": true},
 	{"id": "neon_alley", "script": "res://runtime/levels/act/arena/arena.gd", "args": ["alley", Vector3.ZERO], "batch": true},

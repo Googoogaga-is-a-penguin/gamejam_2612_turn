@@ -273,6 +273,9 @@ func _settle_on_ground(dt: float) -> bool:
 	var at: Vector3 = rig.global_position
 	var floor_y: float = _support_floor.call(at)
 	if at.y <= floor_y + 0.04:
+		if at.y < floor_y:
+			at.y = floor_y
+			rig.global_position = at
 		_fall_speed = 0.0
 		return true
 	# A displaced unit must land before it can chase or swing.

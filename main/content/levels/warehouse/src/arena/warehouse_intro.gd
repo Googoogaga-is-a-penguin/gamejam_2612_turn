@@ -2,9 +2,12 @@ extends Node
 
 const Style := preload("res://ui/turn_style.gd")
 const Market := preload("res://warehouse/src/arena/warehouse_arena.gd")
+const RecallGrade := preload("res://warehouse/src/arena/warehouse_recall.gdshader")
 const U := Market.U
 const ENTRY := Vector3(-5.38, 0, 12.0)
 const AT_CRATE := Vector3(-9.72, 0, 9.23)
+const FACE_START := -2.35
+const ORBIT_START := -1.74
 const WALK_START := 0.92
 const WALK_END := 3.88
 const TAKE_TIME := 5.62
@@ -24,6 +27,9 @@ var _hud_visible := true
 var _shot: Camera3D
 var _overlay: CanvasLayer
 var _fade: ColorRect
+var _memory_grade: ColorRect
+var _face_light: OmniLight3D
+var _memory_chime := false
 var _lid: Node3D
 var _latch: Node3D
 var _brace_at := Vector3.ZERO
@@ -65,9 +71,20 @@ func setup(arena: Dictionary, rig: Node3D, camera: GameCam, hud: CanvasLayer) ->
 	_shot.near = _cam.camera.near
 	_shot.cull_mask = _cam.camera.cull_mask
 	add_child(_shot)
+	_face_light = OmniLight3D.new()
+	_face_light.light_color = Color("#bddfff")
+	_face_light.omni_range = 4.4 * U
+	_shot.add_child(_face_light)
 	_overlay = CanvasLayer.new()
 	_overlay.layer = 26
 	add_child(_overlay)
+	_memory_grade = ColorRect.new()
+	_memory_grade.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_memory_grade.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var grade := ShaderMaterial.new()
+	grade.shader = RecallGrade
+	_memory_grade.material = grade
+	_overlay.add_child(_memory_grade)
 	_fade = ColorRect.new()
 	_fade.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	_fade.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -75,7 +92,8 @@ func setup(arena: Dictionary, rig: Node3D, camera: GameCam, hud: CanvasLayer) ->
 
 
 func begin() -> void:
-	time = 0.0
+	time = FACE_START
+	_memory_chime = false
 	_is_first = false
 	_ignition_played = false
 	_hand_targets.clear()
@@ -110,6 +128,7 @@ func finish() -> void:
 	_weapon.show()
 	_set_blade_power(1.0)
 	_overlay.hide()
+	_face_light.hide()
 	if is_instance_valid(_hud):
 		_hud.visible = _hud_visible
 	P.set_value("cam.mode", "first")
@@ -121,6 +140,9 @@ func step(dt: float) -> void:
 	time = minf(time + dt, COMBAT_READY)
 	_step_actor(dt)
 	_step_camera()
+	if not _memory_chime and time >= -2.04:
+		_memory_chime = true
+		Snd.play_at("chime", _rig.head.global_position, {"gain": 0.23, "rate": 0.60})
 	if time >= IGNITION_START and not _ignition_played:
 		_ignition_played = true
 		Snd.play_at("ping", _weapon.global_position, {"gain": 0.60, "rate": 0.74})
@@ -144,7 +166,8 @@ func _step_actor(dt: float) -> void:
 	_rig.facing_heading = heading
 	_rig.advance(dt)
 	_rig.global_position = feet
-	_rig.head.rotation.y += 0.25 * smoothstep(0.25, 0.63, time) * (1.0 - smoothstep(0.92, 1.75, time))
+	_rig.head.rotation.x += 0.18 * (1.0 - smoothstep(-2.26, -1.50, time))
+	_rig.head.rotation.y += 0.25 * smoothstep(-0.16, 0.63, time) * (1.0 - smoothstep(0.92, 1.75, time))
 
 	var lean := smoothstep(3.84, 4.78, time) * (1.0 - smoothstep(TAKE_TIME + 0.13, 6.66, time))
 	_rig.body.position += Vector3(0, -0.10, -0.25) * lean
@@ -189,7 +212,9 @@ func _free_hand(i: int) -> Vector3:
 	var arm: Dictionary = _rig.arms[i]
 	var shoulder: Node3D = arm.shoulder
 	var swing: float = sin(_rig.gait_phase * TAU) * minf(_rig.speed / (1.85 * U), 1.0)
-	return _rig.torso.to_global(shoulder.position + Vector3(side * 0.075, -0.57, -0.065 + side * 0.18 * swing))
+	var reach: float = arm.upper + arm.fore
+	return _rig.torso.to_global(shoulder.position + Vector3(side * 0.040, -reach * 0.963,
+		-0.072 + side * 0.11 * swing))
 
 
 func _empty_hands(lean: float) -> void:
@@ -227,7 +252,11 @@ func _place_hand(i: int, at: Vector3, grip_frame: Basis, elbow_raise := 0.0) -> 
 	var shoulder: Node3D = arm.shoulder
 	var local_grip := (torso.global_basis.orthonormalized().inverse() * grip_frame.orthonormalized()).orthonormalized()
 	var local_target := torso.to_local(at)
-	var relaxed := Vector3(0.95, -0.85, -0.25) if i == 0 else Vector3(-0.95, -0.55, -0.30)
+	var side: float = arm.side
+	var relaxed := Vector3(side * 0.23, 0.0, 0.91)
+	var gripping := smoothstep(3.70, 4.55, time)
+	var reach_pole := Vector3(0.95, -0.85, -0.25) if i == 0 else Vector3(-0.95, -0.55, -0.30)
+	relaxed = relaxed.lerp(reach_pole, gripping)
 	var raised := Vector3(0.94, 1.0, 0.55) if i == 0 else Vector3(-0.92, 0.48, 0.38)
 	var pole := relaxed.lerp(raised, elbow_raise)
 	if not _hand_started[i]:
@@ -255,7 +284,16 @@ func _place_hand(i: int, at: Vector3, grip_frame: Basis, elbow_raise := 0.0) -> 
 	var elbow_along := (upper * upper - fore * fore + length * length) / (2.0 * length)
 	var elbow_offset := sqrt(maxf(0.0, upper * upper - elbow_along * elbow_along))
 	var elbow := shoulder.position + direction * elbow_along + previous * elbow_offset
-	_rig._apply_arm(arm, target, length, elbow, blended.y, blended.x)
+	# The fingers point along the forearm when unoccupied; blend to the local grip only near contact.
+	var forearm_y := (elbow - (shoulder.position + direction * length)).normalized()
+	var forearm_x := Vector3.RIGHT.slide(forearm_y).normalized()
+	var neutral := Basis(forearm_x, forearm_y, forearm_x.cross(forearm_y).normalized())
+	var hold := smoothstep(3.81 if i == 0 else 3.89, 4.37 if i == 0 else OPEN_START, time)
+	hold *= 1.0 - smoothstep(4.82, 5.46, time) if i == 1 else 1.0
+	if i == 1:
+		hold = maxf(hold, smoothstep(6.14, 6.75, time))
+	var wrist_pose := neutral.slerp(blended, hold)
+	_rig._apply_arm(arm, target, length, elbow, wrist_pose.y, wrist_pose.x)
 	_hand_targets[i] = target
 	_elbow_poles[i] = previous
 	_grip_frames[i] = blended
@@ -267,17 +305,27 @@ func _step_camera() -> void:
 		if _cam.first_person:
 			P.set_value("cam.mode", "third")
 			_cam.set_first_person(false)
-		var drift := smoothstep(0.0, TAKE_TIME, time)
-		var around := smoothstep(2.7, 5.49, time)
-		var at := feet + Vector3(lerpf(3.6, 2.92, drift), lerpf(2.45, 2.17, drift),
-			lerpf(2.30, -0.66, around)) * U
-		var focus := (feet + Vector3.UP * 1.16 * U).lerp(_rest.origin,
-			0.46 * smoothstep(2.24, 5.30, time))
-		if time > TAKE_TIME:
-			focus = focus.lerp(_weapon.global_position, 0.32 * smoothstep(TAKE_TIME, 6.42, time))
+		var orbit := smoothstep(ORBIT_START, 0.50, time)
+		var change_shot := smoothstep(1.51, 4.54, time)
+		var head: Vector3 = _rig.head.global_position
+		var angle := 3.06 * orbit
+		var distance := lerpf(0.77, 3.25, orbit)
+		var camera_heading := lerp_angle(-0.18, _rig.heading, smoothstep(-0.13, 1.46, time))
+		var path := Basis(Vector3.UP, camera_heading) * Vector3(sin(angle) * distance,
+			lerpf((head.y - feet.y) / U + 0.03, 2.30, orbit), -cos(angle) * distance)
+		var crate_shot := Vector3(2.92, 2.17, lerpf(0.42, -0.66, smoothstep(3.22, 5.49, time)))
+		var at := feet + path.lerp(crate_shot, change_shot) * U
+		var focus := (head + Vector3.DOWN * 0.055 * U).lerp(feet + Vector3.UP * 1.16 * U, orbit * 0.93)
+		focus = focus.lerp(_rest.origin, 0.46 * smoothstep(2.24, 5.30, time))
+		focus = focus.lerp(_weapon.global_position, 0.32 * smoothstep(TAKE_TIME, 6.42, time))
 		_shot.global_transform = Transform3D(Basis.IDENTITY, at).looking_at(focus)
-		_shot.fov = lerpf(62.0, 52.0, drift)
-		_fade.color = Color(Style.RECALL_DARK, 1.0 - smoothstep(0.10, 1.08, time))
+		_shot.fov = lerpf(39.0, lerpf(60.0, 52.0, change_shot), orbit)
+		var recollection := 1.0 - smoothstep(-1.43, 0.87, time)
+		_memory_grade.visible = recollection > 0.0
+		_memory_grade.material.set_shader_parameter("strength", recollection)
+		_face_light.light_energy = 1.12 * (1.0 - smoothstep(-1.42, -0.58, time))
+		_face_light.visible = _face_light.light_energy > 0.0
+		_fade.color = Color(Style.RECALL_DARK, 1.0 - smoothstep(FACE_START + 0.06, -1.71, time))
 		return
 	if not _is_first or not _cam.first_person:
 		_is_first = true

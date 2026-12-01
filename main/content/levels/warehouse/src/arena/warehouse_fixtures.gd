@@ -22,7 +22,7 @@ static func build(root: Node3D, arena: Dictionary, m: Dictionary) -> void:
 	hint.outline_modulate = Color("#141620")
 	hint.outline_size = 9
 	hint.font_size = 40
-	hint.pixel_size = 0.009
+	hint.pixel_size = 0.0065
 	hint.hide()
 	root.add_child(hint)
 	arena["cabinet_hint"] = hint
@@ -81,7 +81,9 @@ static func _cabinet(root: Node3D, arena: Dictionary, m: Dictionary, at: Vector3
 	arena["freight_passive_nav"].append(index)
 	arena["wall_cabinets"].append({"front": front, "control": grip, "lamp": light,
 		"body": Freight.collider(root, closed, true).get_parent(),
-		"closed": closed, "solid": index, "target": false, "travel": 0.0})
+		"closed": closed, "solid": index, "target": false, "travel": 0.0,
+		"start_action": "查看备用电芯" if power else "查看冷却管",
+		"stop_action": "关上柜门"})
 
 
 static func _frame(parent: Node3D, arena: Dictionary, size: Vector3, at: Vector3, mat: Material) -> void:

@@ -20,39 +20,49 @@ static func build(root: Node3D, arena: Dictionary, m: Dictionary) -> void:
 
 static func _inspection(node: Node3D, arena: Dictionary, m: Dictionary) -> void:
 	_box(node, Vector3(3.50, 2.57, 0.19), Vector3(0, 1.91, 0.04), m.alloy)
-	_solid(node, arena, Vector3(3.60, 0.81, 0.85), Vector3(0, 0.405, 0.35), m.dark)
+	for x: float in [-1.37, 1.37]:
+		_solid(node, arena, Vector3(0.32, 0.81, 0.70), Vector3(x, 0.405, 0.31), m.alloy)
+		_box(node, Vector3(0.21, 0.36, 0.045), Vector3(x, 0.43, 0.674), m.rack)
 	_solid(node, arena, Vector3(3.78, 0.16, 0.96), Vector3(0, 0.88, 0.41), m.metal)
 	_box(node, Vector3(2.78, 0.07, 0.63), Vector3(-0.17, 0.987, 0.40), m.rubber)
 	for x: float in [-1.66, 1.66]:
 		_box(node, Vector3(0.16, 1.67, 0.59), Vector3(x, 1.82, 0.25), m.rack)
 		_box(node, Vector3(0.045, 0.57, 0.025), Vector3(x, 2.07, 0.56), m.violet)
+	var samples: Array = []
 	for i in 3:
 		var sample := _station(node, "SampleTray", Vector3(-1.02 + 0.88 * i, 1.07, 0.39), 0)
 		Components.cradle(sample, m)
 		var part := _station(sample, "Sample", Vector3(0, 0.14 if i == 1 else 0.26, 0), 0.15 * i)
 		Components.mesh(part, [2, 3, 4][i], m)
+		_box(sample, Vector3(0.34, 0.044, 0.074), Vector3(0, -0.006, 0.356), m.dark)
+		var sample_led := _box(sample, Vector3(0.28, 0.025, 0.033), Vector3(0, 0.018, 0.373),
+			m.amber if i == 1 else m.cyan)
+		samples.append(sample_led)
 	_box(node, Vector3(2.97, 0.28, 0.48), Vector3(0, 2.62, 0.33), m.dark)
 	_box(node, Vector3(2.76, 0.056, 0.10), Vector3(0, 2.61, 0.58), m.metal)
 	var scanner := _station(node, "ScanHead_anim", Vector3(-1.16, 2.32, 0.39), 0)
 	_box(scanner, Vector3(0.42, 0.42, 0.44), Vector3.ZERO, m.alloy)
 	_box(scanner, Vector3(0.20, 0.058, 0.24), Vector3(0, -0.216, 0), m.violet)
 	var scan_light := _lamp(scanner, Vector3(0, -0.31, 0.15), Color("#cda3ff"), 1.65, 1.9)
-	var trace := _box(node, Vector3(0.036, 0.008, 0.58), Vector3(-1.16, 1.032, 0.39), m.violet)
+	var trace := _box(node, Vector3(0.062, 0.008, 0.65), Vector3(-1.16, 1.032, 0.39), m.violet)
 	_box(node, Vector3(1.93, 0.49, 0.062), Vector3(0.21, 1.87, 0.177), m.screen)
+	_badge(node, "PARTS / QA", Vector3(0.95, 2.64, 0.599), Color("#e1caee"))
 	var bars: Array = []
 	for i in 15:
 		var height := 0.055 + 0.23 * absf(sin(1.45 * i + 0.5) * cos(i * 0.33))
 		bars.append(_box(node, Vector3(0.068, height, 0.018),
 			Vector3(-0.57 + i * 0.109, 1.72 + height * 0.5, 0.22), m.violet))
 	var device := _control(node, m, Vector3(1.42, 1.095, 0.69), false)
-	device.merge({"kind": "scan", "head": scanner, "trace": trace, "light": scan_light, "bars": bars})
+	device.merge({"kind": "scan", "head": scanner, "trace": trace, "light": scan_light,
+		"bars": bars, "samples": samples, "start_action": "验货", "stop_action": "重置读数"})
 	arena["wall_devices"].append(device)
 	update(device, 0.0)
 
 
 static func _vent(node: Node3D, arena: Dictionary, m: Dictionary) -> void:
-	_solid(node, arena, Vector3(3.20, 1.89, 0.39), Vector3(0, 1.39, 0.11), m.rack)
+	_box(node, Vector3(3.20, 1.89, 0.32), Vector3(0, 1.39, 0.14), m.rack)
 	_box(node, Vector3(2.92, 1.67, 0.057), Vector3(0, 1.39, 0.327), m.rubber)
+	_badge(node, "EXHAUST", Vector3(0, 2.27, 0.32), Color("#b5e7ee"))
 	var fans: Array = []
 	for x: float in [-0.74, 0.74]:
 		var at := Vector3(x, 1.36, 0.39)
@@ -80,8 +90,14 @@ static func _vent(node: Node3D, arena: Dictionary, m: Dictionary) -> void:
 		_box(node, Vector3(0.56, 0.29, 0.36), Vector3(x, 2.45, 0.16), m.dark)
 		_pipe(node, Vector3(x, 2.53, 0.21), Vector3(x, 3.72, 0.21), 0.135, m.alloy)
 		_box(node, Vector3(0.76, 0.35, 0.39), Vector3(x, 3.81, 0.16), m.rack)
+	var streamers: Array = []
+	for x: float in [-0.92, 0.70, 1.07]:
+		var strip := _station(node, "AirflowRibbon_anim", Vector3(x, 0.63, 0.79), 0)
+		_box(strip, Vector3(0.067, 0.24, 0.018), Vector3(0, -0.12, 0.014), m.gold)
+		streamers.append(strip)
 	var device := _control(node, m, Vector3(1.78, 1.12, 0.48), true)
-	device.merge({"kind": "vent", "fans": fans, "flaps": flaps,
+	device.merge({"kind": "vent", "fans": fans, "flaps": flaps, "streamers": streamers, "airflow": 0.0,
+		"start_action": "开启排风", "stop_action": "关闭排风",
 		"light": _lamp(node, Vector3(0, 1.42, 0.79), Color("#65e3e9"), 0.63, 2.15)})
 	arena["wall_devices"].append(device)
 	update(device, 0.0)
@@ -101,8 +117,10 @@ static func _service_light(node: Node3D, arena: Dictionary, m: Dictionary) -> vo
 		_box(node, Vector3(0.80, 0.19, 0.15), Vector3(x, 3.40, 0.091), m.alloy)
 		_pipe(node, Vector3(x, 3.51, 0.105), Vector3(x, 4.37, 0.105), 0.066, m.rack)
 		_box(node, Vector3(0.93, 0.23, 0.21), Vector3(x, 4.42, 0.10), m.alloy)
-	var light := _lamp(node, Vector3(0, 2.80, 0.97), Color("#ffd09c"), 2.60, 5.6)
+	var light := _lamp(node, Vector3(0, 2.80, 0.97), Color("#ffd09c"), 0.68, 4.0)
 	var emitters: Array = []
+	var spots: Array = []
+	_badge(node, "SERVICE LIGHTS", Vector3(0, 2.43, 0.183), Color("#ead4b1"))
 	for x: float in [-1.53, 1.53]:
 		_box(node, Vector3(1.11, 0.79, 0.13), Vector3(x, 3.20, 0.07), m.rack)
 		var housing := _station(node, "WorkLightHousing", Vector3(x, 3.19, 0.26), 0)
@@ -110,6 +128,16 @@ static func _service_light(node: Node3D, arena: Dictionary, m: Dictionary) -> vo
 		_box(housing, Vector3(0.86, 0.44, 0.36), Vector3.ZERO, m.dark)
 		_box(housing, Vector3(0.62, 0.26, 0.035), Vector3(0, 0, 0.19), m.gold)
 		emitters.append(_box(housing, Vector3(0.60, 0.23, 0.026), Vector3(0, 0, 0.214), m.amber))
+		var spot := SpotLight3D.new()
+		spot.position = Vector3(x, 3.04, 0.56) * U
+		spot.rotation.x = -2.52
+		spot.light_energy = 4.6
+		spot.light_color = Color("#ffd4a6")
+		spot.spot_range = 6.6 * U
+		spot.spot_angle = 33.0
+		spot.spot_attenuation = 0.85
+		node.add_child(spot)
+		spots.append(spot)
 		for bar: float in [-0.24, 0.0, 0.24]:
 			_box(housing, Vector3(0.023, 0.31, 0.038), Vector3(bar, 0, 0.24), m.rack)
 		_pipe(node, Vector3(x, 3.18, 0.112), Vector3(0, 3.18, 0.112), 0.036, m.copper)
@@ -122,7 +150,8 @@ static func _service_light(node: Node3D, arena: Dictionary, m: Dictionary) -> vo
 		var slat := _box(node, Vector3(0.12, 0.48, 0.032), Vector3(-1.17 + 0.333 * i, 0.54, 0.145), m.rack)
 		slat.rotation.z = -0.35
 	var device := _control(node, m, Vector3(0, 1.22, 0.19), true)
-	device.merge({"kind": "lights", "light": light, "emitters": emitters})
+	device.merge({"kind": "lights", "light": light, "emitters": emitters, "spots": spots,
+		"start_action": "点亮检修区", "stop_action": "关闭检修灯"})
 	arena["wall_devices"].append(device)
 	update(device, 0.0)
 
@@ -202,6 +231,9 @@ static func update(device: Dictionary, dt: float) -> void:
 			var bars: Array = device["bars"]
 			for i in bars.size():
 				bars[i].visible = travel >= (i + 1.0) / bars.size() * 0.95
+			var samples: Array = device["samples"]
+			for i in samples.size():
+				samples[i].visible = active and travel >= [0.29, 0.54, 0.80][i]
 		"vent":
 			for flap: Node3D in device["flaps"]:
 				flap.rotation.x = -1.21 * travel
@@ -211,10 +243,28 @@ static func update(device: Dictionary, dt: float) -> void:
 				else:
 					fan.rotate_z(-dt * 11.7 * travel)
 			light.visible = travel > 0.16
+			device["airflow"] = fposmod(float(device["airflow"]) + dt * 13.0, TAU) if dt > 0.0 else 0.0
+			var streamers: Array = device["streamers"]
+			for i in streamers.size():
+				streamers[i].rotation.x = (0.82 + 0.15 * sin(device["airflow"] + i * 1.4)) * travel
 		"lights":
 			light.visible = travel > 0.3
 			for emitter: Node3D in device["emitters"]:
 				emitter.visible = light.visible
+			for spot: SpotLight3D in device["spots"]:
+				spot.visible = light.visible
+				spot.light_energy = 4.6 * smoothstep(0.15, 0.80, travel)
+
+
+static func _badge(node: Node3D, text: String, at: Vector3, tint: Color) -> void:
+	var label := Label3D.new()
+	label.text = text
+	label.modulate = tint
+	label.font_size = 36
+	label.pixel_size = 0.0039 * U
+	label.outline_size = 0
+	node.add_child(label)
+	label.position = at * U
 
 
 static func _solid(node: Node3D, arena: Dictionary, size: Vector3, at: Vector3,

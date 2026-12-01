@@ -7,6 +7,7 @@ class_name LevelUnit
 const LevelGeometry = preload("res://core/level_geometry.gd")
 const WallShadow = preload("res://src/fx/wall_shadow.gd")
 const StaticBatch = preload("res://core/static_batch.gd")
+const Cooked = preload("res://core/cooked_assets.gd")
 const NavField = preload("res://core/nav_field.gd")
 const LevelDeath = preload("res://core/death_field.gd")
 
@@ -54,7 +55,10 @@ func start_level() -> void:
 		geometry = LevelGeometry.build(arena)
 		arena_node = arena["node"]
 		add_child(arena_node)
-		StaticBatch.apply(arena_node)
+		if not arena_node.has_meta(&"turn_already_batched"):
+			var protected := {}
+			Cooked.collect_referenced_nodes(arena, arena_node, protected)
+			StaticBatch.apply(arena_node, false, protected)
 		_spawn_enemies()
 	if shadow != null and is_instance_valid(shadow):
 		shadow.queue_free()

@@ -38,6 +38,7 @@ var obstacles: Array = []             # [{v:PackedVector3Array, planes:Array[Pla
 var _grid := {}                       # Vector2i -> Array[int]
 var _seen: PackedInt32Array
 var _stamp := 0
+var _oriented_indices := {}
 
 
 # ============================================================== 构建
@@ -59,10 +60,18 @@ static func build(arena: Dictionary) -> RefCounted:
 		geo._add_obb(frame.origin, frame.basis, size * 0.5, "solid")
 
 	# ---- AABB 盒：solids（含 walkables）与 blade_boxes ----
-	for box: AABB in arena.get("solids", []):
+	var solids: Array = arena.get("solids", [])
+	var orientations: Dictionary = arena.get("solid_orientations", {})
+	for i in solids.size():
+		var box: AABB = solids[i]
 		if box.size.x < 0.02 or box.size.y < 0.02 or box.size.z < 0.02:
 			continue
-		geo._add_obb(box.get_center(), Basis.IDENTITY, box.size * 0.5, "solid")
+		if orientations.has(box):
+			geo._oriented_indices[i] = geo.obstacles.size()
+			geo.obstacles.append(_obb_data(box.get_center(), orientations[box], box.size * 0.5, "solid"))
+			geo.obstacles[-1]["bounds"] = box
+		else:
+			geo._add_obb(box.get_center(), Basis.IDENTITY, box.size * 0.5, "solid")
 	for box: AABB in arena.get("blade_boxes", []):
 		geo._add_obb(box.get_center(), Basis.IDENTITY, box.size * 0.5, "solid")
 
@@ -130,6 +139,18 @@ func translate_box(bounds: AABB, offset: Vector3) -> bool:
 	return false
 
 
+func set_oriented_box(id: int, bounds: AABB, basis: Basis) -> bool:
+	if not _oriented_indices.has(id):
+		return false
+	var index: int = _oriented_indices[id]
+	var previous: AABB = obstacles[index]["aabb"]
+	var obstacle := _obb_data(bounds.get_center(), basis, bounds.size * 0.5, "solid")
+	obstacle["bounds"] = bounds
+	obstacles[index] = obstacle
+	_reindex_translation(index, _box_cells(previous), _box_cells(obstacle["aabb"]))
+	return true
+
+
 func _reindex_translation(index: int, old: Rect2i, current: Rect2i) -> void:
 	if old == current:
 		return
@@ -166,17 +187,15 @@ static func _circle_ring(center: Vector2, radius: float, sides: int) -> PackedVe
 
 ## 构造一个凸体障碍：verts + 朝外的支撑平面（内部 = 所有平面负半空间）。
 func _add_convex(verts: PackedVector3Array, planes: Array, kind: String) -> void:
-	var lo := verts[0]
-	var hi := verts[0]
-	for p in verts:
-		lo = lo.min(p)
-		hi = hi.max(p)
-	obstacles.append({"v": verts, "planes": planes,
-		"aabb": AABB(lo, hi - lo), "kind": kind})
+	obstacles.append({"v": verts, "planes": planes, "aabb": _verts_aabb(verts), "kind": kind})
 
 
 ## OBB：center + basis（各轴单位向量）+ 半尺寸。
 func _add_obb(center: Vector3, basis: Basis, half: Vector3, kind: String) -> void:
+	obstacles.append(_obb_data(center, basis, half, kind))
+
+
+static func _obb_data(center: Vector3, basis: Basis, half: Vector3, kind: String) -> Dictionary:
 	var verts := PackedVector3Array()
 	for sx in [-1.0, 1.0]:
 		for sy in [-1.0, 1.0]:
@@ -195,7 +214,7 @@ func _add_obb(center: Vector3, basis: Basis, half: Vector3, kind: String) -> voi
 		var d := a.dot(center)
 		planes.append(Plane(a, d + e))
 		planes.append(Plane(-a, -d + e))
-	_add_convex(verts, planes, kind)
+	return {"v": verts, "planes": planes, "aabb": _verts_aabb(verts), "kind": kind}
 
 
 ## 直立棱柱：XZ 凸环（顺序任意，内部会统一为俯视顺时针）从 y0 拉到 y1。
@@ -538,7 +557,7 @@ func raycast(a: Vector3, b: Vector3, radius := 0.0) -> Dictionary:
 		var t := float(hit["t0"])
 		if t < best_t:
 			best_t = t
-			best = {"t": t, "point": a.lerp(b, t), "normal": hit["n0"], "bounds": oaabb}
+			best = {"t": t, "point": a.lerp(b, t), "normal": hit["n0"], "bounds": o.get("bounds", oaabb)}
 	return best
 
 

@@ -11,6 +11,7 @@ const Style := preload("res://ui/turn_style.gd")
 const Opening := preload("res://warehouse/src/arena/warehouse_intro.gd")
 const BODY_RADIUS := 1.10
 const BODY_HEIGHT := 3.80
+const SENTINEL_BODY_HEIGHT := 2.8
 const DOOR_OPEN := 8.43
 const ARRIVAL_START := 9.34
 const DOOR_CLOSE := 12.32
@@ -134,17 +135,34 @@ func _stage_arrival(index: int, t: float, dt: float) -> void:
 
 
 func sentinel_ground_move(from: Vector3, goal: Vector3) -> Vector3:
-	var planned := super.sentinel_ground_move(from, goal)
-	var near: Array = []
+	from.y = maxf(from.y, sentinel_support_floor(from))
+	return _slide_sentinel_past_freight(from, super.sentinel_ground_move(from, goal))
+
+
+func _slide_sentinel_past_freight(from: Vector3, goal: Vector3) -> Vector3:
 	for flow: Dictionary in arena["cargo_traffic"]:
 		for flight: Dictionary in flow["lanes"]:
 			var box: AABB = arena["solids"][flight["solid"]]
-			if box.has_volume() and box.position.y < from.y + 2.8 and box.grow(2.2).has_point(planned):
-				near.append(box)
-	if near.is_empty():
-		return planned
-	return MoveSolver.solve(from, planned, {"solids": near,
-		"radius": NAV_SENTINEL_RADIUS, "height": 2.8, "step_up": 0.0})
+			if not box.has_volume() or box.position.y >= goal.y + SENTINEL_BODY_HEIGHT or box.end.y <= goal.y:
+				continue
+			if not MoveSolver.foot_overlaps(box, goal, NAV_SENTINEL_RADIUS, arena["solid_orientations"]):
+				continue
+			# Moving freight can force a sidestep. The navigation surface still owns the foot height.
+			from.y = goal.y
+			return MoveSolver.solve(from, goal, {"solids": arena["solids"],
+				"solid_orientations": arena["solid_orientations"],
+				"radius": NAV_SENTINEL_RADIUS, "height": SENTINEL_BODY_HEIGHT,
+				"step_up": 0.0, "clamp_y": Vector2(goal.y, goal.y)})
+	return goal
+
+
+func _keep_sentinels_clear() -> void:
+	for enemy in enemies:
+		if not enemy is Sentinel or not enemy.alive:
+			continue
+		var feet: Vector3 = enemy.rig.global_position
+		feet.y = maxf(feet.y, sentinel_support_floor(feet))
+		enemy.rig.global_position = _slide_sentinel_past_freight(feet, feet)
 
 
 func _clamp_enemy(_enemy) -> void:
@@ -209,6 +227,7 @@ func step(dt: float, ctx: Dictionary) -> void:
 	else:
 		arena["cabinet_hint"].hide()
 	_update_traffic(dt)
+	_keep_sentinels_clear()
 	ctx["projectile_geometry"] = geometry
 	super.step(dt, ctx)
 	if state != "egress":
@@ -239,19 +258,21 @@ func _move_gate(amount: float) -> void:
 
 func _update_traffic(dt: float) -> void:
 	var before := AABB()
+	var before_yaw := Basis.IDENTITY
 	if _ride_solid >= 0 and player_can_act() and player.alive:
 		before = arena["solids"][_ride_solid]
+		before_yaw = arena["solid_orientations"].get(before, Basis.IDENTITY)
 	_scene_clock += dt
 	if not Freight.update_traffic(arena, _scene_clock, geometry, dt):
 		_refresh_geometry()
 	if before.has_volume():
-		_ride_traffic(before)
+		_ride_traffic(before, before_yaw)
 
 
-func _ride_traffic(before: AABB) -> void:
+func _ride_traffic(before: AABB, before_yaw: Basis) -> void:
 	var rig = player.rig
 	var old: Vector3 = rig.global_position
-	if rig.jump_state not in ["GROUND", "LANDING"] or not _on_deck(old, before):
+	if rig.jump_state not in ["GROUND", "LANDING"] or not _on_deck(old, before, {before: before_yaw}):
 		_ride_solid = -1
 		return
 	var deck: AABB = arena["solids"][_ride_solid]
@@ -261,7 +282,7 @@ func _ride_traffic(before: AABB) -> void:
 	var target := old + carry
 	var resolved := MoveSolver.solve(old, target, _player_motion_spec(other_solids))
 	_move_rig(rig, resolved)
-	if not _on_deck(resolved, deck):
+	if not _on_deck(resolved, deck, arena["solid_orientations"]):
 		_ride_solid = -1
 		rig.jump_state = "AIR"
 		rig.jump_t = 0.0
@@ -270,10 +291,8 @@ func _ride_traffic(before: AABB) -> void:
 		rig.ground_height = deck.end.y
 
 
-func _on_deck(feet: Vector3, deck: AABB) -> bool:
-	var x := clampf(feet.x, deck.position.x, deck.end.x)
-	var z := clampf(feet.z, deck.position.z, deck.end.z)
-	return absf(feet.y - deck.end.y) < 0.085 and Vector2(feet.x - x, feet.z - z).length() < BODY_RADIUS * 0.82
+func _on_deck(feet: Vector3, deck: AABB, orientations: Dictionary) -> bool:
+	return absf(feet.y - deck.end.y) < 0.085 and MoveSolver.foot_overlaps(deck, feet, BODY_RADIUS * 0.82, orientations)
 
 
 func _capture_deck(rig) -> void:
@@ -284,13 +303,14 @@ func _capture_deck(rig) -> void:
 		for flight: Dictionary in flow["lanes"]:
 			var id: int = flight["solid"]
 			var deck: AABB = arena["solids"][id]
-			if deck.has_volume() and _on_deck(rig.global_position, deck):
+			if _on_deck(rig.global_position, deck, arena["solid_orientations"]):
 				_ride_solid = id
 				return
 
 
 func _player_motion_spec(solids: Array) -> Dictionary:
-	return {"solids": solids, "radius": BODY_RADIUS, "height": BODY_HEIGHT,
+	return {"solids": solids, "solid_orientations": arena["solid_orientations"],
+		"radius": BODY_RADIUS, "height": BODY_HEIGHT,
 		"step_up": 0.45, "clamp_y": Vector2(0.0, INF)}
 
 
@@ -316,7 +336,9 @@ func _reset_interactions() -> void:
 		var crate: Node3D = entry["crate"]
 		var shape: CollisionShape3D = entry["shape"]
 		crate.show()
-		if not entry["flying"]:
+		if entry["flying"]:
+			arena["solid_orientations"][entry["bounds"]] = crate.basis
+		else:
 			entry["remnant"].hide()
 			entry["remnant_shape"].set_deferred("disabled", true)
 		shape.set_deferred("disabled", false)
@@ -381,7 +403,8 @@ func _step_interactions(dt: float) -> void:
 		Snd.play_at("ping", control.global_position, {"gain": 0.36, "rate": 0.79 if chosen["target"] else 0.64})
 	else:
 		hint.global_position = control.global_position
-		hint.text = B.event_text("interact")
+		var action: String = chosen.get("stop_action" if chosen["target"] else "start_action", "")
+		hint.text = B.event_text("interact") if action.is_empty() else "%s  %s" % [B.event_text("interact"), action]
 		hint.show()
 
 
@@ -396,6 +419,8 @@ func _apply_freight_hit(hit: Dictionary, direction: Vector3) -> bool:
 		var id: int = entry["solid"]
 		var flying: bool = entry["flying"]
 		arena["solids"][id] = AABB() if flying else entry["remains"]
+		if flying:
+			arena["solid_orientations"].erase(bounds)
 		var cargo: Node3D = entry["crate"]
 		var shape: CollisionShape3D = entry["shape"]
 		cargo.hide()
@@ -488,7 +513,9 @@ func _start_floor_chop() -> void:
 			# The short downward action starts from a planted stance on the lid.
 			rig.move_command = Vector3.ZERO
 			rig._vel_h = Vector3.ZERO
-			_floor_chop = {"solid": entry["solid"], "offset": (hit["point"] as Vector3) - bounds.get_center()}
+			var yaw: Basis = arena["solid_orientations"].get(bounds, Basis.IDENTITY)
+			_floor_chop = {"solid": entry["solid"],
+				"offset": yaw.transposed() * ((hit["point"] as Vector3) - bounds.get_center())}
 			get_viewport().set_input_as_handled()
 		return
 
@@ -510,7 +537,8 @@ func _aim_floor_chop() -> void:
 	rig._update_legs(0.0, 0.0)
 	var authored: Transform3D = rig.weapon_spin.global_transform
 	var deck: AABB = arena["solids"][_floor_chop["solid"]]
-	var target_point: Vector3 = deck.get_center() + _floor_chop["offset"]
+	var yaw: Basis = arena["solid_orientations"].get(deck, Basis.IDENTITY)
+	var target_point: Vector3 = deck.get_center() + yaw * (_floor_chop["offset"] as Vector3)
 	var toward := target_point - Vector3.UP * 0.12 - authored.origin
 	var axis := toward.normalized()
 	var x := authored.basis.x.slide(axis).normalized()
@@ -533,7 +561,7 @@ func constrain_player(previous: Vector3) -> void:
 	var target: Vector3 = rig.global_position
 	var resolved := MoveSolver.solve(previous, target, _player_motion_spec(arena["solids"]))
 	var ramp := Market.support(resolved)
-	var support := maxf(ramp, MoveSolver.floor_at(resolved, arena["solids"], BODY_RADIUS))
+	var support := maxf(ramp, MoveSolver.floor_at(resolved, arena["solids"], BODY_RADIUS, INF, arena["solid_orientations"]))
 	if target.y > previous.y and resolved.y < target.y - 0.025:
 		rig.vertical_velocity = 0.0
 	if rig.jump_state in ["GROUND", "LANDING"] and absf(previous.y - Market.support(previous)) <= 0.14:
