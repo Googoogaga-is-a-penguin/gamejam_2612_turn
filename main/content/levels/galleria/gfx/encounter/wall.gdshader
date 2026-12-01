@@ -14,18 +14,20 @@ uniform int style : hint_range(0, 4) = 0;
 uniform float seed = 0.0;
 uniform float grime : hint_range(0.0, 2.0) = 0.8;
 
-varying vec3 vseed;
+varying flat float vseed_r;
+varying vec2 vseed_gb;
 varying float vwear;
 
 void vertex() {
-	vseed = COLOR.rgb;
+	vseed_r = COLOR.r;
+	vseed_gb = COLOR.gb;
 	vwear = COLOR.a;
 }
 
 void fragment() {
 	vec2 uv = UV;
-	float s = seed + vseed.r * 67.0;
-	float lh = clamp(vseed.g, 0.0, 1.0);
+	float s = seed + vseed_r * 67.0;
+	float lh = clamp(vseed_gb.x, 0.0, 1.0);
 	float px = max(length(fwidth(uv)), 0.0004);
 	float detail = 1.0 - smoothstep(0.02, 0.12, px);
 
@@ -77,17 +79,20 @@ void fragment() {
 		// ---------------- structural: bare metal + heavy seams ----------------
 		vec2 cell; vec2 f; float rnd;
 		float seam = m_panels(uv, vec2(2.0, 1.1), 0.5, s, cell, f, rnd);
-		float lamp = 0.5 + 0.5 * sin(uv.x * 6.2831 / 0.46);
+		float corr_phase = uv.x * 6.2831 / 0.46;
+		float lamp = 0.5 + 0.5 * sin(corr_phase) * (1.0 - smoothstep(1.2, 3.2, fwidth(corr_phase)));
 		float corr = smoothstep(0.15, 0.85, lamp);
 		col = mix(base_col * 0.62, base_col * 1.12, corr);
 		col *= 0.9 + 0.2 * m_fbm2(uv * 0.7 + s, 3);
 		col *= 1.0 + (rnd - 0.5) * 0.24;
 		col = mix(col, trim_col, seam * 0.65);
 		// vertical ribs every 1.8 m
-		float rib = 1.0 - smoothstep(0.02, 0.10, abs(fract(uv.x / 1.8) - 0.5) * 1.8 - 0.83);
+		float fw_x = max(fwidth(uv.x), 0.0004);
+		float fw_y = max(fwidth(uv.y), 0.0004);
+		float rib = (1.0 - smoothstep(0.02, 0.10 + fw_x * 1.5, abs(fract(uv.x / 1.8) - 0.5) * 1.8 - 0.83)) * (1.0 - smoothstep(0.25, 0.70, fw_x));
 		col = mix(col, trim_col * 1.4, rib * 0.65);
-		float bolts = (1.0 - smoothstep(0.0, 0.035, abs(fract(uv.y / 0.55) - 0.5) * 0.55 - 0.24))
-			* (1.0 - smoothstep(0.006, 0.018, abs(fract(uv.x / 0.9) - 0.5) * 0.9 - 0.40));
+		float bolts = (1.0 - smoothstep(0.0, 0.035 + fw_y * 1.5, abs(fract(uv.y / 0.55) - 0.5) * 0.55 - 0.24))
+			* (1.0 - smoothstep(0.006, 0.018 + fw_x * 1.5, abs(fract(uv.x / 0.9) - 0.5) * 0.9 - 0.40)) * detail;
 		col *= 1.0 - bolts * 0.25;
 		h = -seam * 0.014 + corr * 0.006 - rib * 0.010 - bolts * 0.003
 			+ (m_fbm2(uv * 2.0 + s, 3) - 0.5) * 0.003;
@@ -115,7 +120,7 @@ void fragment() {
 		vec2 t = uv / 0.30;
 		vec2 ti = floor(t);
 		vec2 tf = fract(t);
-		float grout = 1.0 - smoothstep(0.0, 0.055, min(min(tf.x, 1.0 - tf.x), min(tf.y, 1.0 - tf.y)) * 0.30);
+		float grout = (1.0 - smoothstep(0.0, 0.055 + px * 1.2, min(min(tf.x, 1.0 - tf.x), min(tf.y, 1.0 - tf.y)) * 0.30)) * (1.0 - smoothstep(0.04, 0.14, px));
 		float rnd = m_hash21(ti + s);
 		col = base_col * (1.0 + (rnd - 0.5) * 0.035);
 		col = mix(col, trim_col * 1.6, grout * 0.55);

@@ -25,14 +25,14 @@ var _debris_start: Array[Vector3] = []
 func build(palette: Dictionary, solids: Array[AABB]) -> void:
 	_palette = palette
 	_solids = solids
-	_box("floor", Vector3(7.29, 0.54, 15.08), Vector3(0, -0.27, -6.63), true)
+	_box("floor", Vector3(7.29, 0.54, 13.60), Vector3(0, -0.278, -6.80), true)
 	_box("frame", Vector3(8.10, 0.52, 14.4), Vector3(0, 6.37, -6.03), true)
 	for side in [-1.0, 1.0]:
 		_box("teal", Vector3(0.61, 6.30, 14.14), Vector3(side * 3.49, 3.15, -6.09), true)
 		_box("dark", Vector3(0.19, 0.58, 12.18), Vector3(side * 3.083, 0.33, -6.76))
 		for z in [-2.55, -5.05, -7.55, -10.05]:
 			_box("frame", Vector3(0.34, 5.17, 0.32), Vector3(side * 3.20, 3.02, z))
-			_box("metal", Vector3(0.09, 1.17, 0.32), Vector3(side * 2.99, 2.88, z))
+			_box("metal", Vector3(0.09, 1.17, 0.28), Vector3(side * 2.99, 2.88, z))
 			_lamps.append(_box("cyan", Vector3(0.04, 0.70, 0.082), Vector3(side * 2.93, 2.90, z)))
 		Kit.tube(self, Vector3(side * 3.03, 5.32, -1.69), Vector3(side * 3.03, 5.32, -11.71), 0.102, _palette["metal"])
 	for z in [-2.32, -5.18, -8.17, -11.12]:
@@ -63,7 +63,7 @@ func build(palette: Dictionary, solids: Array[AABB]) -> void:
 func _door(z: float, inner: bool) -> Array[Dictionary]:
 	var result: Array[Dictionary] = []
 	for side in [-1.0, 1.0]:
-		_box("frame", Vector3(0.45, 5.92, 0.76), Vector3(side * 3.27, 2.96, z), true)
+		_box("frame", Vector3(0.45, 5.90, 0.76), Vector3(side * 3.27, 2.96, z), true)
 		_box("metal", Vector3(0.11, 5.43, 0.21), Vector3(side * 3.04, 2.79, z + 0.43))
 		for y in [1.21, 2.58, 4.04]:
 			_box("amber_paint", Vector3(0.15, 0.20, 0.06), Vector3(side * 3.02, y, z + 0.558))

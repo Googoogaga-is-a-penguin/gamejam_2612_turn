@@ -35,9 +35,9 @@ static func _cabinet(root: Node3D, arena: Dictionary, m: Dictionary, at: Vector3
 	case_node.position = at * U
 	case_node.rotation.y = yaw
 	root.add_child(case_node)
-	_frame(case_node, arena, Vector3(1.83, 1.65, 0.15), Vector3(0, 0.14, -0.27), m.dark)
+	_frame(case_node, arena, Vector3(1.80, 1.65, 0.15), Vector3(0, 0.14, -0.27), m.dark)
 	_frame(case_node, arena, Vector3(1.83, 1.14, 0.74), Vector3(0, 1.06, 0.015), m.rack)
-	_frame(case_node, arena, Vector3(1.83, 0.14, 0.60), Vector3(0, -0.53, -0.026), m.rack)
+	_frame(case_node, arena, Vector3(1.81, 0.14, 0.60), Vector3(0, -0.53, -0.026), m.rack)
 	for x: float in [-0.86, 0.86]:
 		_frame(case_node, arena, Vector3(0.12, 0.96, 0.59), Vector3(x, 0, -0.026), m.metal)
 	var front := Node3D.new()

@@ -212,7 +212,7 @@ static func update_traffic(arena: Dictionary, seconds: float, geometry, dt := 0.
 			orientations.erase(old)
 			orientations[bounds] = pose.basis
 			solids[index] = bounds
-			if not geometry.set_oriented_box(index, bounds, pose.basis):
+			if not geometry.set_oriented_box(index, bounds, pose.basis, pose):
 				indexed = false
 	return indexed
 

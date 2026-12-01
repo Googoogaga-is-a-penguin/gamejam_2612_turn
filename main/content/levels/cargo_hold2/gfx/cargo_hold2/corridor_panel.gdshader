@@ -35,7 +35,8 @@ void fragment() {
 	if (mode == 0) {
 		float seam = m_panels(p, vec2(3.25, 1.85), 0.0, 7.0, cell, f, rnd);
 		float sub_seam = m_panels(p, vec2(1.625, 0.925), 0.0, 13.0, cell, f, rnd) * 0.4;
-		float flute = 0.5 + 0.5 * sin(p.x * 14.0);
+		float flute_ph = p.x * 14.0;
+		float flute = 0.5 + 0.5 * sin(flute_ph) * (1.0 - smoothstep(1.2, 3.2, fwidth(flute_ph)));
 		float mid_band = step(2.6, p.y) * (1.0 - step(5.2, p.y));
 		col *= 0.92 + 0.14 * rnd;
 		col = mix(col, base_col * (0.88 + 0.18 * flute), mid_band * 0.55);
@@ -55,7 +56,8 @@ void fragment() {
 		rough = 0.42 + seam * 0.16;
 	} else if (mode == 1) {
 		float seam = m_panels(p, vec2(2.6, 3.25), 0.0, 19.0, cell, f, rnd);
-		float louver = 0.5 + 0.5 * sin(wpos.z * 11.0);
+		float louver_ph = wpos.z * 11.0;
+		float louver = 0.5 + 0.5 * sin(louver_ph) * (1.0 - smoothstep(1.2, 3.2, fwidth(louver_ph)));
 		float center_bay = 1.0 - step(3.1, abs(wpos.x - 27.0));
 		col = mix(trim_col * 1.15, base_col * 0.72, center_bay * (0.5 + 0.5 * louver));
 		col = mix(col, trim_col * 0.7, seam * 0.6);
@@ -66,7 +68,8 @@ void fragment() {
 		rough = 0.48;
 	} else {
 		float seam = m_panels(p, vec2(2.2, 2.2), 0.0, 29.0, cell, f, rnd);
-		float grate = 0.5 + 0.5 * sin(wpos.z * 26.0) * sin(wpos.x * 26.0);
+		float gz_ph = wpos.z * 26.0; float gx_ph = wpos.x * 26.0;
+		float grate = 0.5 + 0.5 * sin(gz_ph) * (1.0 - smoothstep(1.2, 3.2, fwidth(gz_ph))) * sin(gx_ph) * (1.0 - smoothstep(1.2, 3.2, fwidth(gx_ph)));
 		float center_lane = 1.0 - smoothstep(1.3, 1.5, abs(wpos.x - 27.0));
 		col = mix(base_col * 0.85, trim_col * 1.1 * (0.75 + 0.25 * grate), center_lane);
 		col = mix(col, trim_col * 0.8, seam * 0.5);

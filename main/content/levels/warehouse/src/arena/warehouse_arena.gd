@@ -193,7 +193,7 @@ static func _shell(root: Node3D, arena: Dictionary, m: Dictionary) -> void:
 		var exit_lamp := _box(socket, Vector3(0.11, 3.4, 0.055), Vector3(0, 0, 0.077), m.cyan)
 		exit_lamp.hide()
 		arena["gate_lamps"].append(exit_lamp)
-	_box(root, Vector3(9.0, 0.62, 0.62), Vector3(0, 4.27, -15.59), m.dark)
+	_box(root, Vector3(9.0, 0.62, 0.58), Vector3(0, 4.27, -15.58), m.dark)
 	_sign(root, "FREIGHT ACCESS", Vector3(0, 4.27, -15.24), Color("#bfcdd4"), 0.23)
 	_light(root, Vector3(0, 3.75, -14.2), Color("#ffcda4"), 0.80, 10.5)
 	var gate := _node(root, "FreightGate_anim", GATE_CENTER)

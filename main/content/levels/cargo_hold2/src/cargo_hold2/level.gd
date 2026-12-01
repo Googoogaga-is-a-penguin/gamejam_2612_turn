@@ -463,7 +463,9 @@ func _step_inspection_crates(dt: float) -> Variant:
 		var before := crate.current_bounds
 		if crate.step(dt) and before != crate.current_bounds:
 			_update_inspection_collision(before, crate.current_bounds)
-			geometry_changed = true
+			var delta_ic := crate.current_bounds.position - before.position
+			if geometry == null or not before.size.is_equal_approx(crate.current_bounds.size) or not geometry.translate_box(before, delta_ic):
+				geometry_changed = true
 			navigation_changed = navigation_changed or (
 				_shutter_blocks_ground(before) != _shutter_blocks_ground(crate.current_bounds))
 		if can_interact and crate.standing_at_control(at, facing):

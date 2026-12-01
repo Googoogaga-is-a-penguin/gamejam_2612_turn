@@ -23,11 +23,13 @@ float hash21(vec2 p) {
 }
 
 float vnoise(vec2 p) {
+	float fw = max(length(dFdx(p)), length(dFdy(p)));
+	float fade = 1.0 - smoothstep(0.35, 1.25, fw);
 	vec2 i = floor(p);
 	vec2 f = fract(p);
 	f = f * f * (3.0 - 2.0 * f);
-	return mix(mix(hash21(i), hash21(i + vec2(1.0, 0.0)), f.x),
-		mix(hash21(i + vec2(0.0, 1.0)), hash21(i + vec2(1.0, 1.0)), f.x), f.y);
+	return mix(0.5, mix(mix(hash21(i), hash21(i + vec2(1.0, 0.0)), f.x),
+		mix(hash21(i + vec2(0.0, 1.0)), hash21(i + vec2(1.0, 1.0)), f.x), f.y), fade);
 }
 
 float fbm(vec2 p) {
@@ -52,7 +54,8 @@ void fragment() {
 	vec2 id = floor(cell);
 
 	float edge = min(min(g.x, 1.0 - g.x), min(g.y, 1.0 - g.y));
-	float grout_mask = 1.0 - smoothstep(0.0, max(grout / tile, 0.0001), edge);
+	float fw_c = max(length(dFdx(cell)), length(dFdy(cell)));
+	float grout_mask = (1.0 - smoothstep(0.0, max(grout / tile, 0.0001) + fw_c * 1.2, edge)) * (1.0 - smoothstep(0.25, 0.75, fw_c));
 
 	float tint = 0.86 + 0.26 * hash21(id + 1.7);
 	vec3 col = base_col * tint;
@@ -69,8 +72,11 @@ void fragment() {
 
 	// 金属格栅：横向条板 + 缝隙
 	if (grating > 0.5) {
-		float gx = fract(uv.x / 0.14);
-		float bar = smoothstep(0.08, 0.16, gx) * (1.0 - smoothstep(0.72, 0.80, gx));
+		float gx_p = uv.x / 0.14;
+		float fw_gx = max(fwidth(gx_p), 0.0004);
+		float gx = fract(gx_p);
+		float bar_raw = smoothstep(0.08 - fw_gx * 0.5, 0.16 + fw_gx * 0.5, gx) * (1.0 - smoothstep(0.72 - fw_gx * 0.5, 0.80 + fw_gx * 0.5, gx));
+		float bar = mix(0.64, bar_raw, 1.0 - smoothstep(0.25, 0.75, fw_gx));
 		col = mix(col * 0.12, col, bar);
 	}
 

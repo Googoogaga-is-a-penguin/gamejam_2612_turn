@@ -8,7 +8,7 @@ uniform float wetness : hint_range(0.0, 1.0) = 0.9;
 
 varying vec3 wpos;
 varying vec3 wnrm;
-varying vec4 par;
+varying flat vec4 par;
 varying vec3 vtint;
 
 float h13(vec3 p) {

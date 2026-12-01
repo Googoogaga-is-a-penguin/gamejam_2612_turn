@@ -317,9 +317,9 @@ static func _hangar_shell(root: Node3D, wall_slots: Array, lamps: Array) -> void
 	for side: float in [-1.0, 1.0]:
 		var wx: float = side * WALL_X
 		# 1. 主舱壁（3 段重装甲巨壁）
-		_b(root, Vector3(4.2, ROOF_H + 24.0, 160.0), Vector3(wx + side * 2.1, ROOF_H * 0.5 - 6.0, 0.0), _M["wall"])
-		_b(root, Vector3(4.8, ROOF_H + 28.0, 284.0), Vector3(wx + side * 2.4, ROOF_H * 0.5 - 8.0, -220.0), _M["wall"])
-		_b(root, Vector3(4.8, ROOF_H + 20.0, 154.0), Vector3(wx + side * 2.4, ROOF_H * 0.5 - 4.0, 155.0), _M["wall"])
+		_b(root, Vector3(4.2, ROOF_H + 24.0, 160.0), Vector3(wx + side * 2.18, ROOF_H * 0.5 - 6.0, 0.0), _M["wall"])
+		_b(root, Vector3(4.8, ROOF_H + 28.0, 280.0), Vector3(wx + side * 2.48, ROOF_H * 0.5 - 8.0, -220.0), _M["wall"])
+		_b(root, Vector3(4.8, ROOF_H + 20.0, 152.0), Vector3(wx + side * 2.48, ROOF_H * 0.5 - 4.0, 156.0), _M["wall"])
 		# 底部重度油污防撞钢裙墙
 		_b(root, Vector3(2.2, 8.0, total_len), Vector3(wx - side * 1.1, 4.0, z_mid), _M["wall_dark"])
 		# 细窄工业引导线
@@ -342,12 +342,12 @@ static func _hangar_shell(root: Node3D, wall_slots: Array, lamps: Array) -> void
 			var zf := float(rz)
 			if side > 0.0 and zf >= -56.0 and zf <= 56.0:
 				continue
-			_b(root, Vector3(7.2, ROOF_H + 22.0, 4.4), Vector3(wx - side * 3.6, (ROOF_H - 8.0) * 0.5, zf), _M["hull"])
+			_b(root, Vector3(7.2, ROOF_H + 22.0, 4.4), Vector3(wx - side * 3.66, (ROOF_H - 8.0) * 0.5, zf), _M["hull"])
 			_b(root, Vector3(4.8, 3.8, 5.2), Vector3(wx - side * 4.4, 9.5, zf), _M["silver_metal"])
 			_b(root, Vector3(4.8, 3.8, 5.2), Vector3(wx - side * 4.4, 92.0, zf), _M["silver_metal"])
 			if rz < 200:
 				for bay_y: float in [30.0, 62.0]:
-					_b(root, Vector3(2.8, 13.0, 19.0), Vector3(wx - side * 1.4, bay_y, zf + 16.0), _M["wall_dark"])
+					_b(root, Vector3(2.8, 13.0, 19.0), Vector3(wx - side * 1.43, bay_y, zf + 16.0), _M["wall_dark"])
 					for lv in range(4):
 						_b(root, Vector3(1.1, 0.65, 17.5), Vector3(wx - side * 2.9, bay_y - 4.2 + float(lv) * 2.8, zf + 16.0), _M["steel"], Vector3(0.0, 0.0, side * 0.30))
 				if (rz / 32) % 2 == 0:
@@ -427,7 +427,7 @@ static func _energy_barrier(root: Node3D) -> Dictionary:
 	root.add_child(rig)
 
 	for side: float in [-1.0, 1.0]:
-		_b(rig, Vector3(6.4, ROOF_H, 6.4), Vector3(side * (WALL_X - 3.6), ROOF_H * 0.5, BARRIER_Z), _M["steel"])
+		_b(rig, Vector3(6.0, ROOF_H, 6.4), Vector3(side * (WALL_X - 3.15), ROOF_H * 0.5, BARRIER_Z), _M["steel"])
 		_b(rig, Vector3(1.1, ROOF_H - 8.0, 1.1), Vector3(side * (WALL_X - 7.0), ROOF_H * 0.5, BARRIER_Z), _M["cyan"])
 
 	if _barrier_shader == null:

@@ -116,7 +116,8 @@ static func build(arena: Dictionary) -> RefCounted:
 
 
 ## Translate a registered box and update only the broad-phase cells it enters or leaves.
-func translate_box(bounds: AABB, offset: Vector3) -> bool:
+## Optional visual_xf lets rotating+translating bodies (e.g. curve-following freight) drive attached decals.
+func translate_box(bounds: AABB, offset: Vector3, visual_xf: Variant = null) -> bool:
 	for i in obstacles.size():
 		var obstacle: Dictionary = obstacles[i]
 		var box: AABB = obstacle["aabb"]
@@ -134,20 +135,37 @@ func translate_box(bounds: AABB, offset: Vector3) -> bool:
 		var moved := AABB(box.position + offset, box.size)
 		obstacle["v"] = verts
 		obstacle["aabb"] = moved
+		if visual_xf is Transform3D:
+			obstacle["xf"] = visual_xf
+		else:
+			var cur_xf: Transform3D = obstacle["xf"]
+			cur_xf.origin += offset
+			obstacle["xf"] = cur_xf
+		obstacle["version"] = int(obstacle.get("version", 0)) + 1
 		_reindex_translation(i, _box_cells(box), _box_cells(moved))
 		return true
 	return false
 
 
-func set_oriented_box(id: int, bounds: AABB, basis: Basis) -> bool:
+## Update an oriented box. `visual_xf` lets the visual pose drive attached decals
+## (warehouse freight), mirroring translate_box(); bounds/basis stay the
+## collision approximation while the decal follows the rendered model.
+func set_oriented_box(id: int, bounds: AABB, basis: Basis, visual_xf: Variant = null) -> bool:
 	if not _oriented_indices.has(id):
 		return false
 	var index: int = _oriented_indices[id]
-	var previous: AABB = obstacles[index]["aabb"]
+	var previous: Dictionary = obstacles[index]
+	var previous_aabb: AABB = previous["aabb"]
 	var obstacle := _obb_data(bounds.get_center(), basis, bounds.size * 0.5, "solid")
 	obstacle["bounds"] = bounds
+	if visual_xf is Transform3D:
+		obstacle["xf"] = visual_xf
+		obstacle["version"] = int(previous.get("version", 0)) + 1
+	else:
+		obstacle["xf"] = previous.get("xf", obstacle["xf"])
+		obstacle["version"] = int(previous.get("version", 0))
 	obstacles[index] = obstacle
-	_reindex_translation(index, _box_cells(previous), _box_cells(obstacle["aabb"]))
+	_reindex_translation(index, _box_cells(previous_aabb), _box_cells(obstacle["aabb"]))
 	return true
 
 
@@ -187,7 +205,11 @@ static func _circle_ring(center: Vector2, radius: float, sides: int) -> PackedVe
 
 ## 构造一个凸体障碍：verts + 朝外的支撑平面（内部 = 所有平面负半空间）。
 func _add_convex(verts: PackedVector3Array, planes: Array, kind: String) -> void:
-	obstacles.append({"v": verts, "planes": planes, "aabb": _verts_aabb(verts), "kind": kind})
+	var box := _verts_aabb(verts)
+	obstacles.append({"v": verts, "planes": planes,
+		"aabb": box, "kind": kind,
+		"xf": Transform3D(Basis.IDENTITY, box.position),
+		"version": 0, "alive": true})
 
 
 ## OBB：center + basis（各轴单位向量）+ 半尺寸。
@@ -214,7 +236,10 @@ static func _obb_data(center: Vector3, basis: Basis, half: Vector3, kind: String
 		var d := a.dot(center)
 		planes.append(Plane(a, d + e))
 		planes.append(Plane(-a, -d + e))
-	return {"v": verts, "planes": planes, "aabb": _verts_aabb(verts), "kind": kind}
+	var box := _verts_aabb(verts)
+	return {"v": verts, "planes": planes, "aabb": box, "kind": kind,
+		"xf": Transform3D(Basis.IDENTITY, box.position),
+		"version": 0, "alive": true}
 
 
 ## 直立棱柱：XZ 凸环（顺序任意，内部会统一为俯视顺时针）从 y0 拉到 y1。
@@ -557,7 +582,8 @@ func raycast(a: Vector3, b: Vector3, radius := 0.0) -> Dictionary:
 		var t := float(hit["t0"])
 		if t < best_t:
 			best_t = t
-			best = {"t": t, "point": a.lerp(b, t), "normal": hit["n0"], "bounds": o.get("bounds", oaabb)}
+			best = {"t": t, "point": a.lerp(b, t), "normal": hit["n0"],
+				"bounds": o.get("bounds", oaabb), "obstacle": o}
 	return best
 
 

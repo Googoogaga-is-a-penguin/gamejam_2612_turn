@@ -36,10 +36,7 @@ void vertex() {
 	wpos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
 }
 
-void fragment() {
-	// two scrolling wave layers + rain rings
-	vec2 p = wpos.xz;
-	float t = TIME;
+float water_height(vec2 p, float t) {
 	float w1 = fbm(p * 0.45 + vec2(t * 0.05, t * 0.03));
 	float w2 = fbm(p * 1.6 - vec2(t * 0.09, t * 0.06));
 	float h = w1 * 0.6 + w2 * 0.4;
@@ -47,9 +44,21 @@ void fragment() {
 	vec2 fp = fract(p * 1.8 - t * 0.3) - 0.5;
 	float rt = fract(t * 1.1 + h12(cell) * 7.0);
 	float ring = sin((length(fp) - rt * 0.45) * 55.0) * smoothstep(0.45, 0.0, abs(length(fp) - rt * 0.45)) * (1.0 - rt);
-	h += ring * 0.25 * wetness;
+	return h + ring * 0.25 * wetness;
+}
 
-	vec3 nw = normalize(vec3(dFdx(h) * 0.5, 1.0, dFdy(h) * 0.5));
+void fragment() {
+	vec2 p = wpos.xz;
+	float t = TIME;
+	float h = water_height(p, t);
+	float dist = length(wpos - CAMERA_POSITION_WORLD);
+	float bfade = clamp(1.0 - dist / 30.0, 0.0, 1.0);
+	float e = 0.04;
+	float hx = water_height(p + vec2(e, 0.0), t);
+	float hz = water_height(p + vec2(0.0, e), t);
+	vec2 g = vec2(hx - h, hz - h) / e * (0.04 * bfade);
+	g = clamp(g, vec2(-0.35), vec2(0.35));
+	vec3 nw = normalize(vec3(-g.x, 1.0, -g.y));
 	NORMAL = normalize((VIEW_MATRIX * vec4(nw, 0.0)).xyz);
 
 	vec3 alb = mix(deep_col, shallow_col, smoothstep(0.2, 0.9, h));

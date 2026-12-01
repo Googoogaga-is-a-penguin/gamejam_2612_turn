@@ -18,11 +18,13 @@ float hash21(vec2 p) {
 }
 
 float vnoise(vec2 p) {
+	float fw = max(length(dFdx(p)), length(dFdy(p)));
+	float fade = 1.0 - smoothstep(0.35, 1.25, fw);
 	vec2 i = floor(p);
 	vec2 f = fract(p);
 	f = f * f * (3.0 - 2.0 * f);
-	return mix(mix(hash21(i), hash21(i + vec2(1.0, 0.0)), f.x),
-		mix(hash21(i + vec2(0.0, 1.0)), hash21(i + vec2(1.0, 1.0)), f.x), f.y);
+	return mix(0.5, mix(mix(hash21(i), hash21(i + vec2(1.0, 0.0)), f.x),
+		mix(hash21(i + vec2(0.0, 1.0)), hash21(i + vec2(1.0, 1.0)), f.x), f.y), fade);
 }
 
 float fbm(vec2 p) {
@@ -54,7 +56,8 @@ void fragment() {
 	vec2 id = floor(cell);
 
 	float edge = min(min(g.x, 1.0 - g.x), min(g.y, 1.0 - g.y));
-	float grout_mask = 1.0 - smoothstep(0.0, grout / tile, edge);
+	float fw_c = max(length(dFdx(cell)), length(dFdy(cell)));
+	float grout_mask = (1.0 - smoothstep(0.0, grout / tile + fw_c * 1.2, edge)) * (1.0 - smoothstep(0.25, 0.75, fw_c));
 
 	float tint = 0.82 + 0.30 * hash21(id + 3.7);
 	vec3 col = base_col * tint;

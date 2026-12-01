@@ -22,11 +22,14 @@ float hash21(vec2 p) {
 }
 
 float vnoise(vec2 p) {
+	float fw = max(length(dFdx(p)), length(dFdy(p)));
+	float fade = 1.0 - smoothstep(0.35, 1.25, fw);
 	vec2 i = floor(p);
 	vec2 f = fract(p);
 	f = f * f * (3.0 - 2.0 * f);
-	return mix(mix(hash21(i), hash21(i + vec2(1.0, 0.0)), f.x),
+	float val = mix(mix(hash21(i), hash21(i + vec2(1.0, 0.0)), f.x),
 		mix(hash21(i + vec2(0.0, 1.0)), hash21(i + vec2(1.0, 1.0)), f.x), f.y);
+	return mix(0.5, val, fade);
 }
 
 float fbm(vec2 p) {
@@ -66,15 +69,27 @@ void fragment() {
 	float bfade = clamp(1.0 - dist / 16.0, 0.0, 1.0);
 	bfade *= bfade;
 
-	// 法线扰动：世界空间梯度 -> 视图空间（NORMAL 在 fragment 里是视图空间）
-	float e = 0.012;
-	float hx = fbm((uv + vec2(e, 0.0)) * noise_scale * 6.5);
-	float hz = fbm((uv + vec2(0.0, e)) * noise_scale * 6.5);
-	vec3 grad = vec3(hx - fine, 0.0, hz - fine) / e;
-	grad *= bfade;
-	vec3 gv = (VIEW_MATRIX * vec4(grad, 0.0)).xyz;
-	gv -= NORMAL * dot(gv, NORMAL);
-	NORMAL = normalize(NORMAL - gv * bump * 0.06);
+	// 法线扰动：按三向投影主轴映射世界空间梯度 -> 视图空间，避免竖直墙面梯度错轴与闪烁
+	if (bfade > 0.005 && bump > 0.001) {
+		float e = 0.014;
+		float h0 = fbm(uv * noise_scale * 6.5);
+		float hx = fbm((uv + vec2(e, 0.0)) * noise_scale * 6.5);
+		float hy = fbm((uv + vec2(0.0, e)) * noise_scale * 6.5);
+		vec3 grad;
+		if (an.y > max(an.x, an.z)) {
+			grad = vec3(hx - h0, 0.0, hy - h0) / e;
+		} else if (an.x > an.z) {
+			grad = vec3(0.0, hy - h0, hx - h0) / e;
+		} else {
+			grad = vec3(hx - h0, hy - h0, 0.0) / e;
+		}
+		grad *= bfade;
+		vec3 gv = (VIEW_MATRIX * vec4(grad, 0.0)).xyz;
+		gv -= NORMAL * dot(gv, NORMAL);
+		float gl = length(gv);
+		gv /= (1.0 + gl / 6.0);
+		NORMAL = normalize(NORMAL - gv * bump * 0.055);
+	}
 
 	// 颜色：轻微色差 + 脏污 + 竖向流痕
 	vec3 col = albedo * (1.0 + tint_var * (base - 0.5) * 2.0);

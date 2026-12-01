@@ -250,14 +250,14 @@ static func _shell(root: Node3D) -> void:
 	# 西墙（挂镜子的那面）整组标到 layer 3，镜像相机看不到它们
 	var wall_specs := [[S(HALF_X * 2.4, H, 0.3), P(0.0, H * 0.5, -HALF_Z - 0.15)],
 			[S(HALF_X * 2.4, H, 0.3), P(0.0, H * 0.5, HALF_Z + 0.15)],
-			[S(0.3, H, HALF_Z * 2.4), P(-HALF_X - 0.15, H * 0.5, 0.0)],
-			[S(0.3, H, HALF_Z * 2.4), P(HALF_X + 0.15, H * 0.5, 0.0)]]
+			[S(0.3, H, HALF_Z * 2.0 - 0.02), P(-HALF_X - 0.15, H * 0.5, 0.0)],
+			[S(0.3, H, HALF_Z * 2.0 - 0.02), P(HALF_X + 0.15, H * 0.5, 0.0)]]
 	_tint_layers(root, wall_specs, upper, 2)
 
 	var low_specs := [[S(HALF_X * 2.2, 1.6, 0.12), P(0.0, 0.8, -HALF_Z + 0.06)],
 			[S(HALF_X * 2.2, 1.6, 0.12), P(0.0, 0.8, HALF_Z - 0.06)],
-			[S(0.12, 1.6, HALF_Z * 2.2), P(-HALF_X + 0.06, 0.8, 0.0)],
-			[S(0.12, 1.6, HALF_Z * 2.2), P(HALF_X - 0.06, 0.8, 0.0)]]
+			[S(0.12, 1.6, HALF_Z * 2.0 - 0.24), P(-HALF_X + 0.06, 0.8, 0.0)],
+			[S(0.12, 1.6, HALF_Z * 2.0 - 0.24), P(HALF_X - 0.06, 0.8, 0.0)]]
 	_tint_layers(root, low_specs, low, 2)
 
 	var neon_specs := [[S(HALF_X * 2.0, 0.06, 0.04), P(0.0, 1.62, -HALF_Z + 0.10)],
@@ -291,11 +291,11 @@ static func _shell(root: Node3D) -> void:
 	Kit.box(root, S(0.34, 0.30, 4.24), P(HALF_X - 0.05, 4.10, 4.90), trim)
 	# 两扇门（各 1.92 m 宽），中缝留一道暗线
 	for sz in [3.96, 5.84]:
-		Kit.box(root, S(0.10, 3.90, 1.88), P(HALF_X - 0.13, 1.95, sz), door_mat)
-		Kit.box(root, S(0.12, 0.26, 1.88), P(HALF_X - 0.14, 0.16, sz), warn)
-		Kit.box(root, S(0.12, 0.06, 1.88), P(HALF_X - 0.14, 0.30, sz), door_dark)
-		Kit.box(root, S(0.12, 1.60, 0.10), P(HALF_X - 0.14, 2.55, sz), door_dark)
-	Kit.box(root, S(0.14, 3.90, 0.05), P(HALF_X - 0.15, 1.95, 4.90), door_dark)
+		Kit.box(root, S(0.10, 3.90, 1.88), P(HALF_X - 0.145, 1.95, sz), door_mat)
+		Kit.box(root, S(0.10, 0.26, 1.86), P(HALF_X - 0.155, 0.16, sz), warn)
+		Kit.box(root, S(0.10, 0.06, 1.85), P(HALF_X - 0.165, 0.30, sz), door_dark)
+		Kit.box(root, S(0.10, 1.60, 0.10), P(HALF_X - 0.165, 2.55, sz), door_dark)
+	Kit.box(root, S(0.12, 3.90, 0.05), P(HALF_X - 0.165, 1.95, 4.90), door_dark)
 	# 门槛踏板 + 认证灯
 	Kit.box(root, S(0.70, 0.05, 3.90), P(HALF_X - 0.40, 0.025, 4.90), door_dark)
 	Kit.box(root, S(0.10, 0.26, 0.42), P(HALF_X - 0.20, 2.30, 6.60),

@@ -14,7 +14,7 @@ uniform vec3 fog_col : source_color = vec3(0.24, 0.16, 0.3);
 varying vec3 wpos;
 varying vec3 wnrm;
 varying vec2 suv;
-varying vec4 par;  // decoded (mat, style, seed01, emissive)
+varying flat vec4 par;  // decoded (mat, style, seed01, emissive)
 varying vec3 vtint;
 
 void vertex() {
@@ -51,6 +51,8 @@ vec2 h22(vec2 p) {
 }
 
 float vnoise(vec2 p) {
+	float fw = max(length(dFdx(p)), length(dFdy(p)));
+	float fade = 1.0 - smoothstep(0.35, 1.25, fw);
 	vec2 i = floor(p);
 	vec2 f = fract(p);
 	vec2 u = f * f * (3.0 - 2.0 * f);
@@ -58,7 +60,11 @@ float vnoise(vec2 p) {
 	float b = h12(i + vec2(1.0, 0.0));
 	float c = h12(i + vec2(0.0, 1.0));
 	float d = h12(i + vec2(1.0, 1.0));
-	return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+	return mix(0.5, mix(mix(a, b, u.x), mix(c, d, u.x), u.y), fade);
+}
+float aa_sin(float phase) {
+	float fw = fwidth(phase);
+	return sin(phase) * (1.0 - smoothstep(1.1, 3.0, fw));
 }
 
 float fbm(vec2 p) {
@@ -87,11 +93,21 @@ float fbm2(vec2 p) {
 vec3 bump_map(vec3 n_world, vec3 p, float hgt, float strength) {
 	vec3 dpx = dFdx(p);
 	vec3 dpy = dFdy(p);
+	float foot = max(length(dpx), length(dpy));
+	float foot_fade = 1.0 - smoothstep(0.015, 0.085, foot);
+	float w = strength * foot_fade;
+	if (w <= 0.0005) {
+		return n_world;
+	}
 	vec3 r1 = cross(dpy, n_world);
 	vec3 r2 = cross(n_world, dpx);
 	float det = dot(dpx, r1);
-	vec3 grad = sign(det) * (dFdx(hgt) * r1 + dFdy(hgt) * r2);
-	return normalize(abs(det) * n_world - grad * strength);
+	float inv_det = det / (det * det + 1e-6);
+	vec3 slope = (dFdx(hgt) * r1 + dFdy(hgt) * r2) * inv_det * w;
+	slope *= smoothstep(1e-6, 1e-4, abs(det));
+	float sl = length(slope);
+	slope /= (1.0 + sl / 0.38);
+	return normalize(n_world - slope);
 }
 
 // window field: returns rgb = window emissive, a = window mask, b via mask
@@ -237,7 +253,7 @@ void fragment() {
 			hgt = seam;
 			bump = 0.35;
 		} else if (styb > 5.5 && styb < 6.5) {
-			float rib = 0.5 + 0.5 * sin(uv.x * 18.0);
+			float rib = 0.5 + 0.5 * aa_sin(uv.x * 18.0);
 			wall *= 0.8 + 0.25 * rib;
 			hgt = rib;
 			bump = 0.5;
@@ -255,7 +271,7 @@ void fragment() {
 			rough = 0.55;
 		} else if (sty > 60.5 && sty < 61.5) {
 			// wallpaper: low-contrast vertical repeat + paper tooth
-			float st = 0.5 + 0.5 * sin(uv.x * 24.0);
+			float st = 0.5 + 0.5 * aa_sin(uv.x * 24.0);
 			wall *= 0.975 + 0.045 * st;
 			wall *= 0.985 + 0.03 * fbm2(uv * 5.0 + sd * 3.0);
 			hgt = vnoise(uv * 26.0) * 0.18;
@@ -283,7 +299,7 @@ void fragment() {
 			rough = 0.45;
 		} else if (sty > 63.5 && sty < 64.5) {
 			// upholstered wall panel
-			float wv = 0.5 + 0.5 * sin(uv.x * 160.0) * sin(uv.y * 160.0);
+			float wv = 0.5 + 0.5 * aa_sin(uv.x * 160.0) * aa_sin(uv.y * 160.0);
 			wall *= 0.86 + 0.2 * wv;
 			wall *= 0.94 + 0.1 * fbm2(uv * 3.0);
 			hgt = wv * 0.5;
@@ -364,7 +380,7 @@ void fragment() {
 		bump = 0.3;
 	} else if (mid == 4) {
 		// ------------------------------------------------ fabric
-		float weave = 0.5 + 0.5 * sin(uv.x * 190.0) * sin(uv.y * 190.0);
+		float weave = 0.5 + 0.5 * aa_sin(uv.x * 190.0) * aa_sin(uv.y * 190.0);
 		alb *= 0.82 + 0.2 * weave + 0.12 * vnoise(uv * 4.0);
 		rough = 0.92;
 		hgt = weave;
@@ -462,7 +478,7 @@ void fragment() {
 		float bar = step(0.10, panel_uv.x) * step(panel_uv.x, mix(0.10, 0.88, fill_lvl))
 			* step(0.28, row_f) * step(row_f, 0.66) * step(panel_uv.y, 0.80) * step(0.14, panel_uv.y)
 			* step(0.22, fract(panel_uv.x * 24.0));
-		float scan = 0.88 + 0.12 * sin(uv.y * 180.0);
+		float scan = 0.88 + 0.12 * aa_sin(uv.y * 180.0);
 		vec3 col_pri = mix(tint, vec3(0.25, 0.84, 1.0), 0.55);
 		vec3 col_sec = mix(vec3(0.96, 0.56, 0.24), vec3(0.35, 0.92, 0.86), step(0.5, fract(sd * 3.7)));
 		emis = (col_pri * (frame * 0.82 + hdr * 0.16 + bar * 0.78) + col_sec * ctrl * 0.95)

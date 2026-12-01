@@ -17,18 +17,20 @@ uniform float metal_base : hint_range(0.0, 1.0) = 0.22;
 uniform float metal_scale : hint_range(0.0, 1.0) = 1.0;
 uniform float rough_bias : hint_range(-0.2, 0.4) = 0.0;
 
-varying vec3 vseed;
+varying flat float vseed_r;
+varying vec2 vseed_gb;
 varying float vwear;
 
 void vertex() {
-	vseed = COLOR.rgb;
+	vseed_r = COLOR.r;
+	vseed_gb = COLOR.gb;
 	vwear = COLOR.a;
 }
 
 void fragment() {
 	vec2 uv = UV;
-	float s = seed + vseed.r * 53.0;
-	float local_h = vseed.g;   // 0 at floor ... 1 at ceiling (for walls)
+	float s = seed + vseed_r * 53.0;
+	float local_h = vseed_gb.x;   // 0 at floor ... 1 at ceiling (for walls)
 	float px = max(length(fwidth(uv)), 0.0004);
 	float detail = 1.0 - smoothstep(0.02, 0.10, px);
 
@@ -45,9 +47,14 @@ void fragment() {
 	float tread = m_grid_line(tp.x * 2.4, 0.22) * m_grid_line(tp.y * 2.4, 0.22) * detail;
 	tread *= step(0.35, rnd) * (1.0 - grate);
 
-	// grating variant: rectangular apertures + structural ribs
-	vec2 gp = fract(uv / vec2(0.16, 0.055));
-	float hole = step(0.18, gp.x) * step(gp.x, 0.82) * step(0.16, gp.y) * step(gp.y, 0.84);
+	// grating variant: rectangular apertures + structural ribs (band-limited)
+	vec2 guv = uv / vec2(0.16, 0.055);
+	vec2 gfw = max(fwidth(guv), vec2(1e-4));
+	vec2 gp = fract(guv);
+	float hx = smoothstep(0.18 - gfw.x, 0.18 + gfw.x, gp.x) * (1.0 - smoothstep(0.82 - gfw.x, 0.82 + gfw.x, gp.x));
+	float hy = smoothstep(0.16 - gfw.y, 0.16 + gfw.y, gp.y) * (1.0 - smoothstep(0.84 - gfw.y, 0.84 + gfw.y, gp.y));
+	float gfade = 1.0 - smoothstep(0.30, 0.90, max(gfw.x, gfw.y));
+	float hole = mix(0.435, hx * hy, gfade);
 	float grate_mask = grate;
 	float grate_rib = (1.0 - hole) * grate_mask;
 

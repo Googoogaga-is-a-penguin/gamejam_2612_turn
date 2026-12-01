@@ -21,14 +21,16 @@ float hash21(vec2 p) {
 }
 
 float vnoise(vec2 p) {
+	float fw = max(length(dFdx(p)), length(dFdy(p)));
+	float fade = 1.0 - smoothstep(0.35, 1.25, fw);
 	vec2 i = floor(p);
 	vec2 f = fract(p);
 	f = f * f * (3.0 - 2.0 * f);
-	return mix(
+	return mix(0.5, mix(
 		mix(hash21(i), hash21(i + vec2(1.0, 0.0)), f.x),
 		mix(hash21(i + vec2(0.0, 1.0)), hash21(i + vec2(1.0, 1.0)), f.x),
 		f.y
-	);
+	), fade);
 }
 
 float fbm(vec2 p) {
@@ -46,7 +48,8 @@ float deck_height(vec2 xz) {
 	vec2 g = xz / tile_size;
 	vec2 f = fract(g);
 	vec2 d = min(f, 1.0 - f);
-	float seam_rect = smoothstep(0.0, 0.026, min(d.x, d.y));
+	float fw_g = max(length(dFdx(g)), length(dFdy(g)));
+	float seam_rect = mix(1.0, smoothstep(0.0, 0.026 + fw_g * 1.2, min(d.x, d.y)), 1.0 - smoothstep(0.25, 0.75, fw_g));
 	float r = length(xz);
 	float ang = atan(xz.y, xz.x);
 	float ring_f = fract(r / 3.6);
@@ -60,8 +63,10 @@ float deck_height(vec2 xz) {
 	float bolt = smoothstep(0.014, 0.026, length(corner));
 
 	// 磨损斑驳的防滑压花
-	vec2 tr = abs(fract(xz * 4.2) - 0.5);
-	float tread = smoothstep(0.30, 0.44, tr.x + tr.y) * tread_strength;
+	vec2 tr_p = xz * 4.2;
+	float fw_tr = max(length(dFdx(tr_p)), length(dFdy(tr_p)));
+	vec2 tr = abs(fract(tr_p) - 0.5);
+	float tread = smoothstep(0.30, 0.44 + fw_tr * 0.5, tr.x + tr.y) * tread_strength * (1.0 - smoothstep(0.25, 0.75, fw_tr));
 	float wear_mask = smoothstep(0.35, 0.72, fbm(xz * 0.42));
 	return seam * mix(0.76, 1.0, bolt) * (1.0 - tread * 0.28 * wear_mask);
 }

@@ -15,7 +15,7 @@ uniform float rough_base : hint_range(0.0, 1.0) = 0.45;
 uniform float metal_amount : hint_range(0.0, 1.0) = 0.8;
 uniform int pattern : hint_range(0, 2) = 0;
 
-varying vec3 vseed;
+varying flat vec3 vseed;
 varying float vwear;
 
 void vertex() {
@@ -45,7 +45,7 @@ void fragment() {
 		// machined / cast surface with faint tooling rings
 		col *= 0.88 + 0.18 * brushed + 0.05 * brushed2 + 0.08 * fine;
 		// weld bead stripes
-		float weld = 1.0 - smoothstep(0.0, 0.05, abs(fract(uv.y / 1.7) - 0.5) * 1.7 - 0.80);
+		float weld = (1.0 - smoothstep(0.0, 0.05 + px * 1.2, abs(fract(uv.y / 1.7) - 0.5) * 1.7 - 0.80)) * (1.0 - smoothstep(0.15, 0.50, px));
 		weld *= step(0.75, m_noise2(vec2(uv.x * 0.8, uv.y * 0.2) + s));
 		col = mix(col, tint * 0.72, weld * 0.8);
 		h += weld * 0.004 + (fine - 0.5) * 0.0015 + (micro - 0.5) * 0.0006;
@@ -67,8 +67,8 @@ void fragment() {
 		// fasteners along the seam grid
 		vec2 sc = fract(uv / vec2(1.6, 0.95));
 		vec2 sp = (sc - 0.5) * vec2(1.6, 0.95);
-		float bolt = (1.0 - smoothstep(0.010, 0.020, length(sp - vec2(0.62, 0.33))))
-			+ (1.0 - smoothstep(0.010, 0.020, length(sp - vec2(-0.62, -0.33))));
+		float bolt = (1.0 - smoothstep(0.010, 0.020 + px * 1.5, length(sp - vec2(0.62, 0.33))))
+			+ (1.0 - smoothstep(0.010, 0.020 + px * 1.5, length(sp - vec2(-0.62, -0.33))));
 		bolt *= step(0.72, m_hash21(cell + 4.0)) * detail;
 		col *= 1.0 - bolt * 0.28;
 		h += bolt * 0.003;
