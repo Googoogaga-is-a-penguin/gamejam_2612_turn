@@ -12,7 +12,7 @@ const KIND_PATTERN := [
 	"luxury", "sedan", "police", "luxury",
 ]
 
-var update_hz := 15.0
+var update_hz := 10.0
 var _groups: Array = []
 var _entries := {}          # kind -> Array[Dictionary]
 var _mm := {}               # kind -> MultiMesh
@@ -30,7 +30,10 @@ func setup(route_defs: Array, seed_value := 7123) -> void:
 	_rng.seed = seed_value
 	var meshes := {}
 	for kind in KINDS:
-		meshes[kind] = PlaceholderScript.far_mesh(kind)
+		# Distant ambient traffic is a light layer, not a mass of dark bodies:
+		# rendering only the glow surface keeps the skyline readable from C and
+		# turns the far streams into neon streaks instead of a black band.
+		meshes[kind] = _glow_only(PlaceholderScript.far_mesh(kind))
 		_entries[kind] = []
 
 	_groups = route_defs
@@ -144,6 +147,18 @@ func _advance(step: float, initial: bool) -> void:
 			basis = basis * Basis(Vector3(0, 0, 1), bank)
 			var xf := Transform3D(basis.scaled(Vector3.ONE * U), pos * U)
 			mm.set_instance_transform(i, xf)
+
+
+static func _glow_only(mesh: ArrayMesh) -> ArrayMesh:
+	if mesh == null or mesh.get_surface_count() < 2:
+		return mesh
+	var arr: Array = mesh.surface_get_arrays(1)
+	if arr.is_empty():
+		return mesh
+	var out := ArrayMesh.new()
+	out.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arr)
+	out.surface_set_material(0, mesh.surface_get_material(1))
+	return out
 
 
 func set_update_hz(hz: float) -> void:

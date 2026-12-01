@@ -37,6 +37,7 @@ const U := 1.0 / 0.547  # metres -> world units
 @export var emit_light := true
 @export var supports := true
 @export var detail := 1  ## 0 = roof/far LOD, 1 = full truss + catwalk + cables
+@export var double_sided := false  ## also paint the screen on the housing back
 @export var mount_depth := 3.6  ## metres the support arms reach back into the facade
 
 static var _steel_mat: ShaderMaterial
@@ -58,8 +59,8 @@ func build() -> void:
 	_clear()
 	_ensure_materials()
 
-	var w := clampf(size_m.x, 6.0, 160.0)
-	var h := clampf(size_m.y, 3.0, 80.0)
+	var w := clampf(size_m.x, 6.0, 240.0)
+	var h := clampf(size_m.y, 3.0, 110.0)
 	var b := clampf(minf(w, h) * 0.058, 0.5, 2.4)      # bezel band width
 	var d := clampf(minf(w, h) * 0.055, 0.7, 2.4)      # body depth
 	var sw := w - b * 2.0
@@ -89,6 +90,20 @@ func build() -> void:
 	add_child(_screen)
 	_refresh_poster()
 	_bind_atlas()
+	if double_sided:
+		var back_mat: ShaderMaterial = _screen_mat.duplicate()
+		back_mat.set_shader_parameter("flip_x", true)
+		# The upper loop passes much closer than the river view; keep the
+		# reverse side readable instead of a wall of white bloom.
+		back_mat.set_shader_parameter("brightness", 0.55)
+		var back := MeshInstance3D.new()
+		back.name = "ScreenBack"
+		back.mesh = quad
+		back.position = Vector3(0.0, 0.0, (-d - 0.06) * U)
+		back.rotation.y = PI
+		back.material_override = back_mat
+		back.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		add_child(back)
 
 	# ------------------------------------------------------------ frame body
 	var steel := _new_surface(tint_r)

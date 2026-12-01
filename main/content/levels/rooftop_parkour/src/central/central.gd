@@ -17,6 +17,7 @@ extends Node3D
 ##   get_nav_areas()         -> Array of {c, hx, hz, h}
 
 const Builder = preload("res://rooftop_parkour/src/central/builder.gd")
+const ScreenBatch = preload("res://rooftop_parkour/src/city/screen_batch.gd")
 
 const U := 1.0 / 0.547
 const TOWER_X := 0.0
@@ -311,6 +312,7 @@ func _build_world() -> void:
 	_build_platform_near(_world)
 	_build_platform_mid(_world)
 	_build_clouds(_world)
+	_build_corp_landmarks(_world)
 	_build_beams(_world)
 	_build_far_beacon(_world)
 	_build_lights()
@@ -905,52 +907,23 @@ func _build_pipe_rack(b: Builder) -> void:
 # ================================================================== signage
 
 func _build_signage(b: Builder, rich: bool) -> void:
-	# giant corporate wordmark on the south face
-	var sy := 511.0
-	var cell := 1.45
-	var gap := 2.0
-	var word := "VANTA"
+	# Sleek structural housing frame around the monumental Aethel Global screens on South/North/Side faces.
+	var sy := 520.0
 	var h := _half_at(sy)
-	var total_w := float(word.length()) * cell * 5.0 + float(word.length() - 1) * gap
-	var x0 := -total_w * 0.5
-	b.box_at("metal", Vector3(0, sy, -h - 0.35), Vector3(total_w + 4.0, cell * 7.0 + 4.0, 0.7),
-		Color(0.30, 0.32, 0.36, 0.5))
-	var zsign := -h - 0.78
-	for li in word.length():
-		var glyph: Array = GLYPHS[word[li]]
-		var lx := x0 + float(li) * (cell * 5.0 + gap)
-		for row in 7:
-			var pattern: String = glyph[row]
-			for col in 5:
-				if pattern[col] == "1":
-					# south face is viewed from -Z, where world +X is screen-left
-					var px := -(lx + float(col) * cell + cell * 0.5)
-					var py := sy + (3.0 - float(row)) * cell
-					b.box_at("neon", Vector3(px, py, zsign), Vector3(cell * 0.80, cell * 0.80, 0.30),
-						_with_phase(Color(0.72, 0.94, 1.0), float(li * 7 + row * 3 + col) * 0.11))
-	b.box_at("neon", Vector3(0, sy - cell * 3.5 - 1.3, zsign), Vector3(total_w, 0.18, 0.18),
-		_with_phase(C_CYAN, 0.9))
-	# a magenta corporate slash under the wordmark
-	var sx0 := -h - 0.9
-	b.beam("neon", Vector3(-22.0, sy - cell * 4.4, sx0), Vector3(22.0, sy - cell * 4.4, sx0),
-		0.28, 0.28, _with_phase(C_MAGENTA, 0.15))
+	b.box_at("metal", Vector3(0, sy, -h - 0.35), Vector3(47.0, 47.0, 0.7), Color(0.08, 0.11, 0.18, 0.8))
+	b.box_at("metal", Vector3(0, sy, h + 0.35), Vector3(47.0, 47.0, 0.7), Color(0.08, 0.11, 0.18, 0.8))
+	b.box_at("neon", Vector3(0, sy + 24.0, -h - 0.85), Vector3(48.0, 0.55, 0.45), _with_phase(C_CYAN, 0.15))
+	b.box_at("neon", Vector3(0, sy - 24.0, -h - 0.85), Vector3(48.0, 0.55, 0.45), _with_phase(C_MAGENTA, 0.45))
 
-	# V chevron on the east face near the crown
-	var eh := _half_at(596.0)
-	b.beam("neon", Vector3(eh + 0.8, 606.0, -10.0), Vector3(eh + 0.8, 588.0, 0.0),
-		1.2, 1.2, _with_phase(Color(0.72, 0.94, 1.0), 0.2))
-	b.beam("neon", Vector3(eh + 0.8, 606.0, 10.0), Vector3(eh + 0.8, 588.0, 0.0),
-		1.2, 1.2, _with_phase(Color(0.72, 0.94, 1.0), 0.2))
-
-	# landing guide: two chase strips frame the approach, skipping the wordmark
+	# landing guide: two chase strips frame the approach, skipping the logo window
 	for sx in [-12.0, 12.0]:
-		b.box_at("neon_soft", Vector3(sx, 400.0, -_half_at(400.0) - 0.85),
-			Vector3(0.40, 200.0, 0.22), _with_phase(C_CYAN, 0.15 + float(sx) * 0.01))
-		b.box_at("neon_soft", Vector3(sx, 592.0, -_half_at(592.0) - 0.85),
-			Vector3(0.40, 128.0, 0.22), _with_phase(C_CYAN, 0.15 + float(sx) * 0.01))
+		b.box_at("neon_soft", Vector3(sx, 360.0, -_half_at(360.0) - 0.85),
+			Vector3(0.40, 160.0, 0.22), _with_phase(C_CYAN, 0.15 + float(sx) * 0.01))
+		b.box_at("neon_soft", Vector3(sx, 608.0, -_half_at(608.0) - 0.85),
+			Vector3(0.40, 88.0, 0.22), _with_phase(C_CYAN, 0.15 + float(sx) * 0.01))
 		for k in 9:
 			var gy := 316.0 + float(k) * 40.0
-			if gy > 498.0 and gy < 530.0:
+			if gy > 480.0 and gy < 565.0:
 				continue
 			b.box_at("neon", Vector3(sx, gy, -_half_at(gy) - 1.15),
 				Vector3(0.85, 0.85, 0.24), _with_phase(C_WHITE, float(k) * 0.08))
@@ -1044,26 +1017,9 @@ func _build_base(parent: Node) -> void:
 	for i in 5:
 		b.box_at("concrete", Vector3(0, 0.25 + float(i) * 0.35, -63.5 - float(i) * 1.4),
 			Vector3(58.0 - float(i) * 2.0, 0.35, 2.4), Color(0.6, 0.6, 0.62, 1.0))
-	# huge corporate wordmark above the entrance
-	var sy := 34.0
-	var cell := 2.1
-	var gap := 2.8
-	var word := "VANTA"
-	var total_w := float(word.length()) * cell * 5.0 + float(word.length() - 1) * gap
-	var x0 := -total_w * 0.5
-	b.box_at("metal", Vector3(0, sy, -60.7), Vector3(total_w + 5.0, cell * 7.0 + 5.0, 0.9),
-		Color(0.28, 0.30, 0.34, 0.5))
-	for li in word.length():
-		var glyph: Array = GLYPHS[word[li]]
-		var lx := x0 + float(li) * (cell * 5.0 + gap)
-		for row in 7:
-			var pattern: String = glyph[row]
-			for col in 5:
-				if pattern[col] == "1":
-					b.box_at("neon", Vector3(-(lx + float(col) * cell + cell * 0.5),
-						sy + (3.0 - float(row)) * cell, -61.4),
-						Vector3(cell * 0.78, cell * 0.78, 0.30),
-						_with_phase(Color(0.72, 0.94, 1.0), float(li * 7 + row * 3 + col) * 0.09))
+	# Sleek neon plinth trim on the podium entrance (replacing old VANTA voxel glyphs).
+	b.box_at("neon", Vector3(0, 34.0, -61.4), Vector3(36.0, 0.45, 0.30), _with_phase(C_CYAN, 0.1))
+	b.box_at("neon", Vector3(0, 28.5, -61.4), Vector3(28.0, 0.35, 0.25), _with_phase(C_MAGENTA, 0.4))
 	# plaza bollards + approach lights
 	for i in 20:
 		var a := TAU * float(i) / 20.0
@@ -1448,6 +1404,54 @@ func _build_far_beacon(parent: Node) -> void:
 	parent.add_child(halo)
 
 
+func _build_corp_landmarks(parent: Node) -> void:
+	# Focal Landmark #2: Monumental Aethel Global emblem + wide wordmark on the Central Data-Center Tower
+	# plus 3 concentric glowing holographic rings crowning the spire above DECK_Y=660m.
+	var batch := ScreenBatch.new()
+	var sy := 520.0
+	var hs := _half_at(sy) + 0.9
+	batch.add_panel("corp_datacenter", Vector3(0, sy, -hs), Vector2(45.0, 45.0), Vector3(0, 0, -1), 3.35)
+	batch.add_panel("corp_datacenter", Vector3(0, sy, hs), Vector2(45.0, 45.0), Vector3(0, 0, 1), 3.0)
+	batch.add_panel("corp_datacenter", Vector3(-hs, sy, 0), Vector2(42.0, 42.0), Vector3(-1, 0, 0), 3.0)
+	batch.add_panel("corp_datacenter", Vector3(hs, sy, 0), Vector2(42.0, 42.0), Vector3(1, 0, 0), 3.0)
+	var by := 456.0
+	var hb := _half_at(by) + 0.9
+	batch.add_panel("corp_riverfront", Vector3(0, by, -hb), Vector2(48.0, 19.2), Vector3(0, 0, -1), 3.1)
+	batch.add_panel("wanted_01", Vector3(-hb, 370.0, 0), Vector2(24.0, 48.0), Vector3(-1, 0, 0), 2.8)
+	batch.add_panel("portrait_03", Vector3(hb, 370.0, 0), Vector2(24.0, 48.0), Vector3(1, 0, 0), 2.8)
+	batch.commit(parent, "CentralCorpScreens")
+
+	# Concentric glowing holographic rings around the spire above y=660m (clear of the 60x60 deck).
+	var b := Builder.new()
+	var ring_specs := [
+		{"y": 692.0, "r": 42.0, "thick": 0.95, "col": C_CYAN, "tilt": Vector3(0.22, 0.0, 0.14)},
+		{"y": 726.0, "r": 32.0, "thick": 0.85, "col": Color(1.0, 0.72, 0.28), "tilt": Vector3(-0.18, 0.4, -0.20)},
+		{"y": 758.0, "r": 22.0, "thick": 0.75, "col": C_MAGENTA, "tilt": Vector3(0.14, 0.9, 0.24)},
+	]
+	for rs in ring_specs:
+		var ry: float = rs["y"]
+		var rad: float = rs["r"]
+		var th: float = rs["thick"]
+		var col: Color = rs["col"]
+		var rot := Basis.from_euler(rs["tilt"])
+		var segs := 28
+		for i in segs:
+			var a0 := TAU * float(i) / float(segs)
+			var a1 := TAU * float(i + 1) / float(segs)
+			var p0 := Vector3(0, ry, 0) + rot * Vector3(cos(a0) * rad, 0.0, sin(a0) * rad)
+			var p1 := Vector3(0, ry, 0) + rot * Vector3(cos(a1) * rad, 0.0, sin(a1) * rad)
+			b.beam("neon", p0, p1, th, th, _with_phase(col, float(i) * 0.12))
+	var mesh := b.commit()
+	var mi := MeshInstance3D.new()
+	mi.name = "CentralHoloRings"
+	mi.mesh = mesh
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	mi.gi_mode = GeometryInstance3D.GI_MODE_DISABLED
+	for i in b.surface_keys().size():
+		mi.set_surface_override_material(i, _mats.get(b.surface_keys()[i], null))
+	parent.add_child(mi)
+
+
 func _build_beams(parent: Node) -> void:
 	var b := Builder.new()
 	# three approach guide beams rising from the landing gap
@@ -1532,6 +1536,9 @@ func _add_spot(pos_m: Vector3, target_m: Vector3, color: Color, energy: float,
 	l.spot_angle = angle_deg
 	l.spot_angle_attenuation = 1.2
 	l.shadow_enabled = false
+	l.distance_fade_enabled = true
+	l.distance_fade_begin = 90.0 * U
+	l.distance_fade_length = 35.0 * U
 	l.light_specular = 0.6
 	add_child(l)
 	l.global_position = Vector3(TOWER_X, 0, TOWER_Z) * U + pos_m * U
@@ -1544,6 +1551,9 @@ func _add_omni(pos_m: Vector3, color: Color, energy: float, range_m: float) -> v
 	l.light_energy = energy
 	l.omni_range = range_m * U
 	l.shadow_enabled = false
+	l.distance_fade_enabled = true
+	l.distance_fade_begin = 90.0 * U
+	l.distance_fade_length = 35.0 * U
 	add_child(l)
 	l.global_position = Vector3(TOWER_X, 0, TOWER_Z) * U + pos_m * U
 

@@ -44,6 +44,11 @@ var blade_terrain := PlayerBladeTerrain.new()
 var projectiles = null
 var _platform_grace := 0.0
 var _last_platform := 0.0
+var frame_velocity := Vector3.ZERO
+var riding_car: Node3D = null
+var _last_carried_car: Node3D = null
+var _last_carried_xf: Transform3D = Transform3D.IDENTITY
+var _prev_step_y := 0.0
 var zero_g_mode := false
 var zero_g_velocity := Vector3.ZERO
 var zero_g_boost_speed := 40.0
@@ -240,15 +245,26 @@ func step(dt: float, arena: Dictionary, p_enemies: Array = []) -> void:
 
 	# ---------------- 推进（记录刀的扫掠）
 	_last_swing_before = rig.weapon_xf
-	var ph := _platform_height(arena)
+	var sweep_start_pos: Vector3 = rig.position
+	var carried_pre := false
+	if riding_car != null and is_instance_valid(riding_car) and String(rig.jump_state) != "AIR":
+		_pre_carry_on_car(riding_car)
+		carried_pre = true
+	var prev_y := _prev_step_y
+	if absf(rig.position.y - prev_y) > 8.0 or carried_pre:
+		prev_y = rig.position.y
+	var sample := _sample_platform(arena, prev_y)
+	var ph: float = float(sample["h"])
+	var best_plat: Dictionary = sample["plat"]
+	var best_car: Node3D = best_plat.get("car", null)
 	var abyss_r: float = float(arena.get("abyss_platform_r", 0.0))
 	var over_abyss := abyss_r > 0.1 and Vector2(rig.position.x, rig.position.z).length() > abyss_r + 0.55
 	if ph > 0.01:
 		_last_platform = ph
-		_platform_grace = 0.16
+		_platform_grace = 0.06 if best_car != null else 0.16
 		rig.ground_height = ph
 	elif _platform_grace > 0.0 and rig.jump_state == "GROUND" and not over_abyss:
-		# 刚走出箱沿：给 0.16s 缓冲，避免“一只脚还在箱上”就被判掉下去
+		# 刚走出箱沿：给缓冲，避免“一只脚还在台沿”就被判掉下去
 		_platform_grace = maxf(0.0, _platform_grace - dt)
 		rig.ground_height = _last_platform
 	elif over_abyss:
@@ -257,7 +273,28 @@ func step(dt: float, arena: Dictionary, p_enemies: Array = []) -> void:
 	else:
 		_platform_grace = 0.0
 		rig.ground_height = 0.0
+	var prev_pos: Vector3 = rig.position
 	rig.advance(dt)
+	# Swept / forgiving deck catch if descending clipped just below top on this step.
+	if String(rig.jump_state) == "AIR" and rig.vertical_velocity <= 1.2:
+		var caught: Dictionary = _catch_swept_car(arena, prev_pos, rig.position)
+		if caught.has("car") and (best_car == null or float(caught["h"]) >= ph):
+			ph = float(caught["h"])
+			best_plat = caught["plat"]
+			best_car = best_plat.get("car", null)
+			rig.position.y = ph
+			rig.vertical_velocity = 0.0
+			rig.jump_state = "LANDING"
+			rig.jump_t = 0.0
+	elif best_car != null and String(rig.jump_state) == "AIR" and rig.vertical_velocity <= 0.8 and rig.position.y <= ph + 0.25 and rig.position.y >= ph - 1.25:
+		rig.position.y = ph
+		rig.vertical_velocity = 0.0
+		rig.jump_state = "LANDING"
+		rig.jump_t = 0.0
+	_apply_galilean_frame(dt, carried_pre, ph, best_plat, best_car)
+	_resolve_car_sides(arena)
+	_resolve_building_boxes(arena, sweep_start_pos)
+	_prev_step_y = rig.position.y
 	# 格挡击退：被架住的那一刀把人推开
 	if block_push.length_squared() > 0.0001:
 		rig.position += block_push * dt
@@ -891,22 +928,208 @@ func _on_footstep(pos: Vector3, strength: float) -> void:
 	Snd.play_at("step", pos, {"gain": 0.30 + 0.25 * clampf(strength, 0.0, 1.5)})
 
 
-func _platform_height(arena: Dictionary) -> float:
-	var best := 0.0
-	# 四足机甲不是质点：中心离台面边缘 0.6 u 以内仍算有支撑（约 0.33 m）
+func _sample_platform(arena: Dictionary, prev_y: float) -> Dictionary:
+	var best_h := 0.0
+	var best_plat := {}
+	# 四足机甲不是质点：中心离台面边缘留支持余量
 	const SUPPORT_MARGIN := 0.6
+	const CAR_MARGIN := 0.95
+	var descending: bool = rig.vertical_velocity <= 0.8
+	var is_air: bool = String(rig.jump_state) == "AIR"
 	for p in arena.get("platforms", []):
 		var c: Vector3 = p["c"]
-		var hx: float = float(p["hx"])
-		var hz: float = float(p["hz"])
 		var top: float = float(p["h"])
-		# strict：窄面（栏杆顶这种）用机体中心判定，不加支撑余量
-		var mx: float = hx if bool(p.get("strict", false)) else hx + SUPPORT_MARGIN
-		var mz: float = hz if bool(p.get("strict", false)) else hz + SUPPORT_MARGIN
-		if absf(rig.position.x - c.x) <= mx and absf(rig.position.z - c.z) <= mz:
-			if rig.position.y >= top - 0.10 and top >= best:
-				best = top
-	return best
+		var is_car: bool = p.has("car") and p["car"] != null
+		var strict: bool = bool(p.get("strict", false))
+		var margin: float = 0.0 if strict else (CAR_MARGIN if is_car else SUPPORT_MARGIN)
+		if p.has("inv_xf"):
+			var chx: float = float(p["hx"]) + margin + 0.5
+			var chz: float = float(p["hz"]) + margin + 0.5
+			if absf(rig.position.x - c.x) > chx or absf(rig.position.z - c.z) > chz:
+				continue
+			var inv_xf: Transform3D = p["inv_xf"]
+			var lp: Vector3 = inv_xf * Vector3(rig.position.x, c.y, rig.position.z)
+			var lhx: float = float(p.get("local_hx", p["hx"])) + margin
+			var lhz: float = float(p.get("local_hz", p["hz"])) + margin
+			if absf(lp.x) > lhx or absf(lp.z) > lhz:
+				continue
+		else:
+			var mx: float = float(p["hx"]) + margin
+			var mz: float = float(p["hz"]) + margin
+			if absf(rig.position.x - c.x) > mx or absf(rig.position.z - c.z) > mz:
+				continue
+		var tol_below: float = 0.35 if is_car else 0.14
+		var supported: bool = rig.position.y >= top - tol_below
+		var swept: bool = descending and prev_y >= top - 0.55 and rig.position.y <= top + 0.25
+		var hull_catch: bool = is_car and ((is_air and descending) or (riding_car != null and p["car"] == riding_car)) and rig.position.y >= top - 1.25 and rig.position.y <= top + 0.25
+		if (supported or swept or hull_catch) and top >= best_h:
+			best_h = top
+			best_plat = p
+	return {"h": best_h, "plat": best_plat}
+
+
+func _platform_height(arena: Dictionary) -> float:
+	return float(_sample_platform(arena, rig.position.y)["h"])
+
+
+func _catch_swept_car(arena: Dictionary, prev_pos: Vector3, cur_pos: Vector3) -> Dictionary:
+	var best_h := -1e9
+	var best_plat := {}
+	var best_car: Node3D = null
+	var mid_pos: Vector3 = (prev_pos + cur_pos) * 0.5
+	const SWEPT_MARGIN := 1.05
+	for p in arena.get("platforms", []):
+		if not p.has("car") or p["car"] == null:
+			continue
+		var c: Vector3 = p["c"]
+		var top: float = float(p["h"])
+		if top < best_h:
+			continue
+		var inv_xf_v = p.get("inv_xf", null)
+		var hit_xz := false
+		if inv_xf_v is Transform3D:
+			var inv_xf: Transform3D = inv_xf_v
+			var lhx: float = float(p.get("local_hx", p["hx"])) + SWEPT_MARGIN
+			var lhz: float = float(p.get("local_hz", p["hz"])) + SWEPT_MARGIN
+			for sp in [prev_pos, mid_pos, cur_pos]:
+				var lp: Vector3 = inv_xf * Vector3(sp.x, c.y, sp.z)
+				if absf(lp.x) <= lhx and absf(lp.z) <= lhz:
+					hit_xz = true
+					break
+		else:
+			var hx: float = float(p["hx"]) + SWEPT_MARGIN
+			var hz: float = float(p["hz"]) + SWEPT_MARGIN
+			for sp in [prev_pos, mid_pos, cur_pos]:
+				if absf(sp.x - c.x) <= hx and absf(sp.z - c.z) <= hz:
+					hit_xz = true
+					break
+		if not hit_xz:
+			continue
+		var crossed := (prev_pos.y >= top - 0.65 and cur_pos.y <= top + 0.45)
+		var embedded := (cur_pos.y >= top - 1.60 and cur_pos.y <= top + 0.30)
+		if crossed or embedded:
+			best_h = top
+			best_plat = p
+			best_car = p["car"]
+	if best_car == null:
+		return {}
+	return {"h": best_h, "plat": best_plat, "car": best_car}
+
+
+func _pre_carry_on_car(car: Node3D) -> void:
+	var curr_xf: Transform3D = car.curr_transform if "curr_transform" in car else car.global_transform
+	var prev_xf: Transform3D = _last_carried_xf if (_last_carried_car == car and _last_carried_xf != Transform3D.IDENTITY) else (car.prev_transform if "prev_transform" in car else curr_xf)
+	if prev_xf.is_equal_approx(curr_xf):
+		return
+	var sd: Vector3 = Vector3(curr_xf.origin.x - prev_xf.origin.x, 0.0, curr_xf.origin.z - prev_xf.origin.z)
+	var prev_yaw := atan2(-prev_xf.basis.z.x, -prev_xf.basis.z.z)
+	var curr_yaw := atan2(-curr_xf.basis.z.x, -curr_xf.basis.z.z)
+	var yd: float = wrapf(curr_yaw - prev_yaw, -PI, PI)
+	if absf(yd) > 0.00001:
+		var pivot: Vector3 = prev_xf.origin
+		var rel: Vector3 = rig.position - Vector3(pivot.x, rig.position.y, pivot.z)
+		var rot_rel: Vector3 = rel.rotated(Vector3.UP, yd)
+		rig.position.x += rot_rel.x - rel.x
+		rig.position.z += rot_rel.z - rel.z
+		rig.heading += yd
+		rig.rotation.y = rig.heading
+		var vh = rig.get("_vel_h")
+		if vh is Vector3:
+			rig.set("_vel_h", (vh as Vector3).rotated(Vector3.UP, yd))
+		frame_velocity = frame_velocity.rotated(Vector3.UP, yd)
+	rig.position.x += sd.x
+	rig.position.z += sd.z
+	rig.position.y += curr_xf.origin.y - prev_xf.origin.y
+	rig.ground_height = curr_xf.origin.y
+	_last_carried_car = car
+	_last_carried_xf = curr_xf
+
+
+func _apply_galilean_frame(dt: float, carried_pre: bool, ph: float, best_plat: Dictionary, best_car: Node3D) -> void:
+	var prev_riding: Node3D = riding_car
+	var now_grounded: bool = String(rig.jump_state) != "AIR"
+	if now_grounded and best_car != null:
+		if not carried_pre:
+			if frame_velocity.length_squared() > 0.0001:
+				rig.position.x += frame_velocity.x * dt
+				rig.position.z += frame_velocity.z * dt
+			else:
+				var sd: Vector3 = best_plat.get("step_delta", Vector3.ZERO)
+				rig.position.x += sd.x
+				rig.position.z += sd.z
+		var cvel: Vector3 = best_plat.get("vel", Vector3.ZERO)
+		cvel.y = 0.0
+		if best_car == prev_riding:
+			# Staying on the same turning/accelerating car: all car acceleration acts synchronously.
+			frame_velocity = cvel
+		elif (cvel - frame_velocity).length() > 4.0:
+			# Boarding a car with significantly different speed: snap velocity cleanly.
+			frame_velocity = cvel
+			rig._vel_h = Vector3.ZERO
+			rig.speed = 0.0
+			rig.dash_time = 0.0
+		else:
+			var vh = rig.get("_vel_h")
+			if vh is Vector3:
+				rig.set("_vel_h", (vh as Vector3) + (frame_velocity - cvel) * 0.25)
+			frame_velocity = cvel
+		riding_car = best_car
+		_last_carried_car = best_car
+		_last_carried_xf = best_car.curr_transform if "curr_transform" in best_car else best_car.global_transform
+		if String(rig.jump_state) != "TAKEOFF" or rig.position.y < ph:
+			rig.position.y = ph
+		rig.ground_height = ph
+	elif now_grounded and ph > 0.01:
+		riding_car = null
+		_last_carried_car = null
+		_last_carried_xf = Transform3D.IDENTITY
+		frame_velocity = Vector3.ZERO
+	else:
+		riding_car = null
+		_last_carried_car = null
+		_last_carried_xf = Transform3D.IDENTITY
+		if not carried_pre and frame_velocity.length_squared() > 0.0001:
+			rig.position += frame_velocity * dt
+
+
+func _resolve_car_sides(arena: Dictionary) -> void:
+	var y: float = rig.position.y
+	for p in arena.get("platforms", []):
+		if not p.has("car") or p["car"] == null:
+			continue
+		if p["car"] == riding_car:
+			continue
+		var top: float = float(p["h"])
+		var depth: float = float(p.get("hull_depth", 2.8))
+		if y >= top - 1.25 or y < top - depth:
+			continue
+		var c: Vector3 = p["c"]
+		var inv_xf: Transform3D = p.get("inv_xf", Transform3D.IDENTITY)
+		var lhx: float = float(p.get("local_hx", p["hx"])) + 0.55
+		var lhz: float = float(p.get("local_hz", p["hz"])) + 0.55
+		if p.has("inv_xf"):
+			var lp: Vector3 = inv_xf * Vector3(rig.position.x, c.y, rig.position.z)
+			if absf(lp.x) >= lhx or absf(lp.z) >= lhz:
+				continue
+			var pen_x: float = lhx - absf(lp.x)
+			var pen_z: float = lhz - absf(lp.z)
+			if pen_x < pen_z:
+				lp.x = lhx * (1.0 if lp.x >= 0.0 else -1.0)
+			else:
+				lp.z = lhz * (1.0 if lp.z >= 0.0 else -1.0)
+			var xf: Transform3D = p.get("xf", inv_xf.affine_inverse())
+			var wp: Vector3 = xf * Vector3(lp.x, 0.0, lp.z)
+			rig.position.x = wp.x
+			rig.position.z = wp.z
+		else:
+			var dx: float = rig.position.x - c.x
+			var dz: float = rig.position.z - c.z
+			if absf(dx) >= lhx or absf(dz) >= lhz:
+				continue
+			if (lhx - absf(dx)) < (lhz - absf(dz)):
+				rig.position.x = c.x + lhx * (1.0 if dx >= 0.0 else -1.0)
+			else:
+				rig.position.z = c.z + lhz * (1.0 if dz >= 0.0 else -1.0)
 
 
 func _clamp_to_arena(arena: Dictionary) -> void:
@@ -931,6 +1154,65 @@ func _clamp_to_arena(arena: Dictionary) -> void:
 		p.z = clampf(p.z, b.position.z + 3.0, b.position.z + b.size.z - 3.0)
 		p = Hit.resolve_circles(p, 1.1, arena.get("cover", []), p.y)
 		rig.position = p
+	_resolve_building_boxes(arena, rig.position)
+
+
+func _resolve_building_boxes(arena: Dictionary, prev_pos: Vector3) -> void:
+	var boxes: Array = arena.get("building_boxes", [])
+	if boxes.is_empty():
+		return
+	const BODY_R := 1.1
+	var end_pos: Vector3 = rig.position
+	var delta_xz := Vector2(end_pos.x - prev_pos.x, end_pos.z - prev_pos.z)
+	var steps := clampi(int(ceil(delta_xz.length() / 1.5)), 1, 6)
+	var blocked_x := false
+	var blocked_z := false
+	var cur := Vector3(prev_pos.x, end_pos.y, prev_pos.z)
+	for s in range(1, steps + 1):
+		var frac := float(s) / float(steps)
+		if not blocked_x:
+			cur.x = lerpf(prev_pos.x, end_pos.x, frac)
+		if not blocked_z:
+			cur.z = lerpf(prev_pos.z, end_pos.z, frac)
+		for b in boxes:
+			if not (b is Dictionary):
+				continue
+			if cur.y < float(b["y0"]) - 0.5 or cur.y >= float(b["y1"]) - 0.25:
+				continue
+			var cx: float = float(b["cx"])
+			var cz: float = float(b["cz"])
+			var hx: float = float(b["hx"]) + BODY_R
+			var hz: float = float(b["hz"]) + BODY_R
+			var dx: float = cur.x - cx
+			var dz: float = cur.z - cz
+			if absf(dx) >= hx or absf(dz) >= hz:
+				continue
+			var pen_x: float = hx - absf(dx)
+			var pen_z: float = hz - absf(dz)
+			if pen_x < pen_z:
+				var sx := 1.0 if dx >= 0.0 else -1.0
+				cur.x = cx + hx * sx
+				if frame_velocity.x * sx < 0.0:
+					frame_velocity.x = 0.0
+				var vh = rig.get("_vel_h")
+				if vh is Vector3 and (vh as Vector3).x * sx < 0.0:
+					var nv: Vector3 = vh
+					nv.x = 0.0
+					rig.set("_vel_h", nv)
+				blocked_x = true
+			else:
+				var sz := 1.0 if dz >= 0.0 else -1.0
+				cur.z = cz + hz * sz
+				if frame_velocity.z * sz < 0.0:
+					frame_velocity.z = 0.0
+				var vh2 = rig.get("_vel_h")
+				if vh2 is Vector3 and (vh2 as Vector3).z * sz < 0.0:
+					var nv2: Vector3 = vh2
+					nv2.z = 0.0
+					rig.set("_vel_h", nv2)
+				blocked_z = true
+	rig.position.x = cur.x
+	rig.position.z = cur.z
 
 
 func _begin_parry() -> void:
@@ -1111,6 +1393,11 @@ func reset(pos: Transform3D) -> void:
 	parry_timer = 0.0
 	parry_cd = 0.0
 	block_push = Vector3.ZERO
+	frame_velocity = Vector3.ZERO
+	riding_car = null
+	_last_carried_car = null
+	_last_carried_xf = Transform3D.IDENTITY
+	_prev_step_y = pos.origin.y
 	zero_g_velocity = Vector3.ZERO
 	last_cause = ""
 	_end_intercept()

@@ -11,21 +11,20 @@ const Geom = preload("lower_geom.gd")
 const Props = preload("lower_props.gd")
 
 const C := {
-	"facade_a": "8f8778",
-	"facade_b": "746c62",
-	"facade_glass": "5c6a70",
-	"concrete": "9a968c",
-	"metal": "6d747d",
-	"roof": "3a3c3a",
-	"neon": "ffb45e",
-	"billboard_frame": "24272b",
-	"ground_wet": "1d2228",
+	"facade_a": "1c2026",
+	"facade_b": "16191f",
+	"facade_glass": "181d25",
+	"concrete": "22262d",
+	"metal": "1e2228",
+	"roof": "14171c",
+	"neon": "4b78c8",
+	"billboard_frame": "12151a",
+	"ground_wet": "0e1116",
 }
 
-# Low-saturation neon: the lower city is wet and dirty, not a toy.  Saturated
-# pure-cyan/magenta is reserved for the upper-city sign towers.
-const NEON := ["c98a6a", "7fb8b0", "c9a86a", "8a9fc0", "d0b89a", "a88fb0",
-	"b06a7a", "9ac0a8", "b8a06a"]
+# Restrained Tokyo Night accents over dark obsidian lower-city concrete.
+const NEON := ["3b6db8", "5b439e", "943868", "345c8e", "6a4d8f", "2e5284",
+	"7e365c", "44588a"]
 
 static func hex(s: String) -> Color:
 	return Color(s).srgb_to_linear()
@@ -42,29 +41,29 @@ static func facade_palette(rng: RandomNumberGenerator, style: int) -> Dictionary
 	var b: Color
 	match style:
 		0:
-			a = pick(rng, ["9a8f80", "b3a894", "8a7e6e", "a89a86", "c2b8a4"])
-			b = pick(rng, ["7c4a36", "8a5740", "6d4130", "8a8175"])
+			a = pick(rng, ["242830", "1c2028", "2b2f38", "181c22"])
+			b = pick(rng, ["1b1e24", "15181e", "20242c", "13161b"])
 		1:
-			a = pick(rng, ["8b939e", "6d747d", "9aa1a6", "7d848a", "5c636c"])
-			b = pick(rng, ["5a6a72", "4a5a62", "5a4a52", "46545c"])
+			a = pick(rng, ["22262e", "1a1e26", "282c36", "171a21"])
+			b = pick(rng, ["181c24", "13171d", "1f232c", "111419"])
 		2:
-			a = pick(rng, ["8f8b80", "7d7a72", "a09a8a", "6a6760"])
-			b = pick(rng, ["4a5058", "3e444c", "565c64"])
+			a = pick(rng, ["252931", "1d2128", "2a2e36", "191c22"])
+			b = pick(rng, ["1a1d24", "14171d", "21252d"])
 		3:
-			a = pick(rng, ["b3a894", "9a8f80", "a39584", "8a7e6e"])
-			b = pick(rng, ["7c4a36", "96634a", "6d4130"])
+			a = pick(rng, ["21252d", "191d24", "272b34", "161920"])
+			b = pick(rng, ["1c1f26", "14171c", "22262f"])
 		4:
-			a = pick(rng, ["5a6a72", "8b939e", "6a5a4a", "47535a", "9aa1a6"])
-			b = pick(rng, ["4a5a62", "5a4a52", "3a4a54"])
+			a = pick(rng, ["1e222a", "262a33", "181c22", "2b2f39"])
+			b = pick(rng, ["161921", "12151b", "1e222b"])
 		_:
-			a = pick(rng, ["8f8778", "77736e", "9c9282", "6e6b66", "a39584"])
-			b = pick(rng, ["6a625a", "7c4a36", "5e5a56"])
+			a = pick(rng, ["22262e", "1b1f26", "282c34", "171a20"])
+			b = pick(rng, ["181c22", "13161c", "1f232b"])
 	var neon := pick(rng, NEON)
-	var dim := rng.randf_range(0.5, 1.0)
+	var dim := rng.randf_range(0.42, 0.78)
 	neon = Color(neon.r * dim, neon.g * dim, neon.b * dim, 1.0)
 	return {"a": jitter(rng, a, 0.045), "b": jitter(rng, b, 0.05),
-		"trim": jitter(rng, hex("a9a396"), 0.04),
-		"dark": jitter(rng, hex("4a4741"), 0.05),
+		"trim": jitter(rng, hex("323742"), 0.04),
+		"dark": jitter(rng, hex("12151a"), 0.05),
 		"neon": neon}
 
 
@@ -563,7 +562,7 @@ static func balcony(g, w: float, d: float, face: int, tpos: float, y: float,
 	if rng.randf() < 0.65:
 		g.use("facade_b", Color(0.3, 0.24, 0.19))
 		g.cyl(c - t * (width * 0.35) + n * (depth * 0.35) + Vector3(0, 0.02, 0), 0.2, 0.35, 8, true, false)
-		g.use("neon", Color(0.25, 0.7, 0.28))
+		g.use("neon", Color(0.62, 0.34, 1.00))
 		g.quad_n(c + Vector3(-0.28, 0.37, 0.1) - t * (width * 0.35) + n * (depth * 0.35),
 			c + Vector3(0.28, 0.37, -0.1) - t * (width * 0.35) + n * (depth * 0.35),
 			c + Vector3(0.28, 1.05, -0.1) - t * (width * 0.35) + n * (depth * 0.35),

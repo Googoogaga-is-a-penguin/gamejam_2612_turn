@@ -73,6 +73,15 @@ func _ready() -> void:
 		var at_index := Catalog.index_for_id("rooftop_parkour")
 		if at_index >= 0:
 			TurnSession.open_level.call_deferred(at_index)
+	# 独立 C 跳 / 重生自检：同样直接进关。
+	var direct_test := false
+	for flag in ["--rooftop-c-jump-test", "--rooftop-respawn-test"]:
+		if flag in OS.get_cmdline_user_args():
+			direct_test = true
+	if direct_test and "--rooftop-capture" not in OS.get_cmdline_user_args():
+		var dt_index := Catalog.index_for_id("rooftop_parkour")
+		if dt_index >= 0:
+			TurnSession.open_level.call_deferred(dt_index)
 	if "--rooftop-jump-probe" in user_args \
 			and get_tree().root.get_node_or_null("RooftopJumpProbeDriver") == null:
 		var jp = load("res://tools/rooftop_jump_probe.gd").new()

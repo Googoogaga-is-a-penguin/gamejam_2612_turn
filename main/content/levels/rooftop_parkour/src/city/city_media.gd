@@ -31,7 +31,7 @@ static func material() -> ShaderMaterial:
 		return _mat
 	_mat = ShaderMaterial.new()
 	_mat.shader = SHADER
-	_mat.set_shader_parameter("intensity", 1.0)
+	_mat.set_shader_parameter("intensity", 1.15)
 	var tex := Atlas.get_atlas_texture()
 	if tex != null:
 		_mat.set_shader_parameter("poster_tex", tex)

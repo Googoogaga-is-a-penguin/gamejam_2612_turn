@@ -4,13 +4,13 @@
 // No panorama textures. Entry point is sky(); EYEDIR is the view ray.
 shader_type sky;
 
-uniform vec3 zenith_col : source_color = vec3(0.0025, 0.0040, 0.0100);
-uniform vec3 mid_col : source_color = vec3(0.0100, 0.0120, 0.0280);
-uniform vec3 horizon_col : source_color = vec3(0.045, 0.022, 0.032);
-uniform vec3 city_glow : source_color = vec3(0.85, 0.28, 0.10);
-uniform vec3 city_glow_2 : source_color = vec3(0.12, 0.42, 0.72);
-uniform vec3 cloud_dark : source_color = vec3(0.0035, 0.0042, 0.0090);
-uniform vec3 cloud_lit : source_color = vec3(0.022, 0.014, 0.020);
+uniform vec3 zenith_col : source_color = vec3(0.0040, 0.0060, 0.0200);
+uniform vec3 mid_col : source_color = vec3(0.0170, 0.0200, 0.0550);
+uniform vec3 horizon_col : source_color = vec3(0.0950, 0.0750, 0.1750);
+uniform vec3 city_glow : source_color = vec3(0.52, 0.25, 0.72);
+uniform vec3 city_glow_2 : source_color = vec3(0.09, 0.33, 0.78);
+uniform vec3 cloud_dark : source_color = vec3(0.0060, 0.0080, 0.0200);
+uniform vec3 cloud_lit : source_color = vec3(0.050, 0.045, 0.110);
 uniform vec3 lightning_col : source_color = vec3(0.62, 0.74, 1.0);
 
 uniform float night : hint_range(0.0, 1.0) = 1.0;

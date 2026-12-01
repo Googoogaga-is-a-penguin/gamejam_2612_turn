@@ -23,7 +23,7 @@ const Atlas = preload("res://rooftop_parkour/src/billboards/poster_atlas.gd")
 const BILLBOARD_SCENE = preload("res://rooftop_parkour/src/billboards/billboard.tscn")
 
 const MIN_SIZE := Vector2(6.0, 3.0)
-const MAX_SIZE := Vector2(140.0, 70.0)
+const MAX_SIZE := Vector2(240.0, 110.0)
 
 
 ## Start generating the shared poster atlas (idempotent, one-time).
@@ -47,8 +47,14 @@ static func poster_count() -> int:
 
 
 ## Deterministic poster pick so the same seed always yields the same advert.
+## 0/1/10 are the WANTED notices; everything else is a commercial / civic ad.
+## Keep the streets mostly commercial so the wanted sheet stays special.
+const AD_POSTERS := [2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 13, 14, 15]
+
 static func poster_for(seed_value: int) -> int:
-	return posmod(seed_value * 7 + seed_value / 16, Atlas.poster_count())
+	if posmod(seed_value, 5) == 0:
+		return posmod(seed_value * 7 + seed_value / 16, Atlas.poster_count())
+	return AD_POSTERS[posmod(seed_value * 3 + seed_value / 16, AD_POSTERS.size())]
 
 
 ## Spawn one billboard.
@@ -78,6 +84,7 @@ static func spawn_on_facade(parent: Node3D, xform: Transform3D, size: Vector2,
 	board.set("supports", bool(opts.get("supports", true)))
 	board.set("detail", int(opts.get("detail", 1)))
 	board.set("mount_depth", float(opts.get("mount_depth", 3.6)))
+	board.set("double_sided", bool(opts.get("double_sided", false)))
 	parent.add_child(board)
 	board.global_transform = xform
 	return board

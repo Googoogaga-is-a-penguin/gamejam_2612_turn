@@ -33,6 +33,7 @@ const PHASE_LABELS := {
 	"finish": "中心塔平台",
 }
 const ROOF_PHASES := ["roof_a", "parking", "roof_c"]
+const RIVER_PHASES := ["river_wave", "upper_waves", "target_appears", "ascent", "finish"]
 
 ## 模块加载顺序固定：city → route → river → central → traffic → fx。
 ## 路径相对关卡运行时根目录（res://runtime/levels/rooftop_parkour/）。
@@ -52,7 +53,7 @@ const RIVER_CHECKPOINT_FALLBACK := Vector3(0.0, 62.0, 2000.0)
 
 ## 本关性能档：3D 渲染分辨率默认降到 0.82（capture 与正常游玩一致）。
 ## --perf-scale=1 用于截图验收/性能对照。
-const DEFAULT_PERF_SCALE := 0.82
+const DEFAULT_PERF_SCALE := 0.67
 
 var phase := "roof_a"
 var checkpoint_phase := "roof_a"
@@ -77,12 +78,24 @@ var _autotest_running := false
 ## 端到端自动验收状态（供外部/日志读取）："" / "running" / "PASS" / "FAIL"
 var autotest_result := ""
 var autotest_log: Array = []
+var _autotest_shots_dir := ""
+var _autotest_shot_n := 0
 ## skip-to target/ascent 时把玩家钉在目标车甲板上，直到车转入稳定高线；
 ## 正常游玩为 null，不干预。
 var _skip_ride_car = null
+var _enemy_tick := 0
 
 
 # ================================================================== 启动
+func _ready() -> void:
+	process_priority = -50
+
+
+func _process(_dt: float) -> void:
+	if waves != null and waves.has_method("sync_platforms"):
+		waves.sync_platforms()
+
+
 func _lp(name: String, t0: int) -> void:
 	print("[loadprof] %s=%.0fms" % [name, (Time.get_ticks_usec() - t0) / 1000.0])
 
@@ -123,7 +136,8 @@ func start_level() -> void:
 		_install_guard()
 		_place_at(_checkpoint_xf(), false)
 	else:
-		_place_at(_checkpoint_xf(), true)
+		if not _mount_respawn_car_if_river(true):
+			_place_at(_checkpoint_xf(), true)
 
 	_lp("checkpoints", _lp0)
 	_lp0 = Time.get_ticks_usec()
@@ -135,6 +149,9 @@ func start_level() -> void:
 	_lp0 = Time.get_ticks_usec()
 	if not _skip_modules():
 		_setup_waves()
+		_prewarm_parking_wave()
+		if RIVER_PHASES.has(phase) and waves != null and is_instance_valid(waves) and waves.has_method("after_respawn"):
+			waves.after_respawn()
 	_lp("setup_waves", _lp0)
 	_lp0 = Time.get_ticks_usec()
 	_notify_phase(phase)
@@ -161,6 +178,12 @@ func start_level() -> void:
 			_skip_to(skip_phase, true)
 	if "--rooftop-collision-check" in _cmd_flags() and not _autotest_running:
 		_run_collision_check.call_deferred()
+	if "--rooftop-c-jump-test" in _cmd_flags() and not _autotest_running:
+		_run_c_jump_test.call_deferred()
+	if "--rooftop-respawn-test" in _cmd_flags() and not _autotest_running:
+		_run_respawn_test.call_deferred()
+	if "--rooftop-city-audit" in _cmd_flags() and not _autotest_running:
+		_run_city_audit.call_deferred()
 
 	var hud = _hud()
 	if hud != null:
@@ -228,9 +251,20 @@ func _place_at(xf: Transform3D, keep_hp: bool) -> void:
 	player.reset(xf)
 	if keep_hp:
 		player.hp = hp
+	if "frame_velocity" in player:
+		player.frame_velocity = Vector3.ZERO
+	if "riding_car" in player:
+		player.riding_car = null
+	if "_last_carried_car" in player:
+		player._last_carried_car = null
+	if "_last_carried_xf" in player:
+		player._last_carried_xf = Transform3D.IDENTITY
+	if "_prev_step_y" in player:
+		player._prev_step_y = xf.origin.y
 	player.rig.position = xf.origin
 	player.rig.ground_height = xf.origin.y
 	player.rig.vertical_velocity = 0.0
+	player.rig.set("_vel_h", Vector3.ZERO)
 	player.rig.jump_state = "GROUND"
 	player.rig.rotation.y = xf.basis.get_euler().y
 	player.invuln = maxf(player.invuln, 0.35)
@@ -240,9 +274,12 @@ func _place_at(xf: Transform3D, keep_hp: bool) -> void:
 
 
 func _checkpoint_xf() -> Transform3D:
-	var dynamic = _ride_checkpoint_xf()
-	if dynamic is Transform3D:
-		return dynamic
+	# 只有车流阶段才把“当前乘坐车”当检查点；A/B/C 坠落仍回楼顶，
+	# 否则在起点掉一次就会被直接塞到远处的车流里。
+	if RIVER_PHASES.has(phase) or RIVER_PHASES.has(checkpoint_phase):
+		var dynamic = _ride_checkpoint_xf()
+		if dynamic is Transform3D:
+			return dynamic
 	var key := checkpoint_phase if checkpoints.has(checkpoint_phase) else "roof_a"
 	var cp: Dictionary = checkpoints.get(key, {})
 	var xf: Variant = cp.get("xf")
@@ -265,6 +302,15 @@ func _install_guard() -> void:
 
 
 func _apply_guard_for_phase(p: String) -> void:
+	if p == "roof_c":
+		# C 屋顶 → 车流：车流在 z≈2000 m、车长 8–16 m，前跳很容易越过起点区
+		# 原来的 z_max=2008 m。这里放宽到 2045 m / x ±25 m，等落到车甲板、
+		# phase 切到 river_wave 后再彻底关护栏。
+		_guard = {"enabled": true, "cx": 0.0, "half": 25.0 * U,
+			"z_min": 1900.0 * U, "z_max": 2045.0 * U}
+		if _start_bounds.size.length_squared() > 0.1:
+			arena["bounds"] = _start_bounds
+		return
 	if ROOF_PHASES.has(p):
 		_guard["enabled"] = true
 		if _start_bounds.size.length_squared() > 0.1:
@@ -435,6 +481,29 @@ func _wave_call(method: String, args := []):
 	return waves.callv(method, args)
 
 
+## A 顶预加载 parking 波：敌人节点/骨骼/材质在加载期建好，但隐藏且不进
+## level.enemies（HUD 不会显示 9 个未激活敌人）。进入 parking 再激活，
+## 避免「第一次到 B 坪」的长卡顿。
+func _prewarm_parking_wave() -> void:
+	if waves == null or not is_instance_valid(waves) or not waves.has_method("prewarm_parking"):
+		return
+	var t0 := Time.get_ticks_usec()
+	waves.prewarm_parking()
+	print("[rooftop] prewarm parking in %.1f ms (hidden, HUD total=%d)" % [
+		(Time.get_ticks_usec() - t0) / 1000.0, total_enemies])
+
+
+func _activate_parking_wave() -> void:
+	if waves == null or not is_instance_valid(waves) or not waves.has_method("activate_parking_wave"):
+		return
+	var t0 := Time.get_ticks_usec()
+	var group = waves.activate_parking_wave()
+	if group is Array and not group.is_empty():
+		_record_spawn(group)
+		print("[rooftop] activate parking: %d enemies in %.1f ms" % [
+			group.size(), (Time.get_ticks_usec() - t0) / 1000.0])
+
+
 func _record_spawn(result) -> void:
 	if result == null:
 		return
@@ -456,9 +525,14 @@ func _sync_enemy_counts() -> void:
 	if waves != null and is_instance_valid(waves) and waves.has_method("get_wave_enemies"):
 		var group = waves.get_wave_enemies()
 		if group is Array and not group.is_empty():
-			total = group.size()
-			if waves.has_method("current_wave_name"):
-				wave_name = String(waves.current_wave_name())
+			var active := true
+			if waves.has_method("parking_active") and waves.has_method("current_wave_name") \
+					and String(waves.current_wave_name()) == "parking":
+				active = bool(waves.parking_active())
+			if active:
+				total = group.size()
+				if waves.has_method("current_wave_name"):
+					wave_name = String(waves.current_wave_name())
 	if total != total_enemies:
 		total_enemies = total
 		print("[rooftop] total_enemies -> %d (wave=%s)" % [total_enemies, wave_name])
@@ -494,6 +568,10 @@ func _car_for_phase(p: String):
 
 func _car_stand_xf(car) -> Transform3D:
 	var xf: Transform3D = car.deck_transform() if car.has_method("deck_transform") else car.global_transform
+	return _deck_stand_xf(xf)
+
+
+func _deck_stand_xf(xf: Transform3D) -> Transform3D:
 	var stand: Vector3 = xf.origin + Vector3.UP * 0.08 * U
 	var fwd: Vector3 = -xf.basis.z
 	var flat := Vector2(fwd.x, fwd.z)
@@ -509,6 +587,11 @@ func _ride_checkpoint_xf():
 	var traffic = _traffic_node()
 	if traffic == null:
 		return null
+	# 首选 traffic 的安全重生点：当前车 → 最近乘坐过的车 → target/车队头。
+	if traffic.has_method("get_safe_respawn"):
+		var safe = traffic.get_safe_respawn(phase)
+		if safe is Transform3D and (safe as Transform3D).origin.length_squared() > 0.01:
+			return _deck_stand_xf(safe)
 	var car = null
 	if traffic.has_method("get_player_car"):
 		car = traffic.get_player_car()
@@ -519,6 +602,40 @@ func _ride_checkpoint_xf():
 	if car == null or not is_instance_valid(car):
 		return null
 	return _car_stand_xf(car)
+
+
+func _mount_player_on_car(car: Node3D, keep_hp: bool) -> void:
+	if car == null or not is_instance_valid(car) or player == null:
+		return
+	var traffic = _traffic_node()
+	_place_at(_car_stand_xf(car), keep_hp)
+	if traffic != null and traffic.has_method("_update_platforms"):
+		traffic.call("_update_platforms")
+	if waves != null and is_instance_valid(waves) and waves.has_method("_sync_ride_platforms"):
+		waves.call("_sync_ride_platforms")
+	if "riding_car" in player:
+		player.riding_car = car
+	if "frame_velocity" in player and "world_velocity" in car:
+		player.frame_velocity = car.world_velocity
+	if "_last_carried_car" in player:
+		player._last_carried_car = car
+	if "_last_carried_xf" in player:
+		player._last_carried_xf = car.curr_transform if "curr_transform" in car else car.global_transform
+	if traffic != null and traffic.has_method("_update_player_state"):
+		traffic.call("_update_player_state")
+
+
+func _mount_respawn_car_if_river(keep_hp: bool) -> bool:
+	if not RIVER_PHASES.has(checkpoint_phase):
+		return false
+	var traffic = _traffic_node()
+	if traffic == null or not traffic.has_method("prepare_respawn_car"):
+		return false
+	var rcar = traffic.prepare_respawn_car(checkpoint_phase)
+	if rcar == null or not is_instance_valid(rcar):
+		return false
+	_mount_player_on_car(rcar, keep_hp)
+	return true
 
 
 func _skip_to(p: String, announce := true) -> bool:
@@ -555,21 +672,17 @@ func _skip_to(p: String, announce := true) -> bool:
 	if car == null:
 		print("[rooftop] skip-to %s FAIL: no traffic car" % p)
 		return false
+	_mount_player_on_car(car, true)
 	set_phase(p, false)
-	_place_at(_car_stand_xf(car), true)
+	if skip_traffic != null and skip_traffic.has_method("record_checkpoint_moment"):
+		skip_traffic.record_checkpoint_moment(p, true)
 	if p == "target_appears" or p == "ascent":
 		_skip_ride_car = car
-	# 立刻让 traffic 把 player_car 指到刚放上去的车，waves 的 carry 才会带着
-	# 玩家跟车走（目标车 spawn 后可能马上进入 high-line transition）。
 	if skip_traffic != null and skip_traffic.has_method("_update_player_state"):
-		skip_traffic.call("_update_player_state")
-		# capture / autotest 都要求 get_player_car() == 目标车：甲板判定的偏差
-		# （车在动、bob 抬升）偶尔会让刚放下的一帧判不到，重放一次并记录。
 		if (p == "target_appears" or p == "ascent") and skip_traffic.has_method("get_player_car"):
 			var pcar = skip_traffic.get_player_car()
 			if pcar != car:
-				_place_at(_car_stand_xf(car), true)
-				skip_traffic.call("_update_player_state")
+				_mount_player_on_car(car, true)
 				pcar = skip_traffic.get_player_car()
 			print("[rooftop] skip-to %s player_car==target: %s" % [p, str(pcar == car)])
 	match p:
@@ -596,6 +709,404 @@ func _skip_to(p: String, announce := true) -> bool:
 
 func _autotest_wait(sec: float) -> void:
 	await get_tree().create_timer(sec).timeout
+
+
+# ================================================================== C 跳 / 重生自检
+## --rooftop-c-jump-test：skip 到 roof_c，从 (0,77,1986) 前跑 + 跳 + 空中冲刺
+## + 二段跳，记录是否在落到车甲板（y≈62）前被 _check_respawn 判死、是否落到
+## ride car、phase 是否切 river_wave。只用验证 P0，不改正常输入。
+var _ctest_active := false
+var _ctest_respawned := false
+var _ctest_respawn_y := 0.0
+
+
+## 等 loading 结束 + 关卡真正开始 step：capture 冷启动可加载 30s+，期间
+## 玩家不会 step。用 state!=intro + current_scene.process_mode 判定，
+## 最多等 45s（capture freeze=1 时可能等满，ctest 请用 --capture-freeze=0）。
+func _wait_scene_ready(label: String, max_s := 45.0) -> void:
+	var t0 := Time.get_ticks_msec()
+	var session = get_node_or_null("/root/TurnSession")
+	while true:
+		var loading = session.get("_loading") if session != null else null
+		var scene: Node = get_tree().current_scene
+		var scene_ready: bool = scene != null and scene.process_mode != Node.PROCESS_MODE_DISABLED
+		var stepped: bool = String(state) != "intro" and String(state) != "dead"
+		if loading == null and scene_ready and stepped:
+			break
+		if float(Time.get_ticks_msec() - t0) / 1000.0 >= max_s:
+			break
+		await get_tree().create_timer(0.2).timeout
+	print("[%s] scene ready after %.1fs (state=%s process_mode=%d)" % [
+		label, (Time.get_ticks_msec() - t0) / 1000.0, state, process_mode])
+
+
+## capture 下 main.gd 会因为「未接管鼠标」跳过 player/level 模拟；测试期间
+## 强制关掉这个门，让玩家真的 step（ctest 用 --capture-freeze=0）。
+func _test_release_mouse_gate() -> void:
+	var main_scene := get_parent()
+	if main_scene != null and main_scene.get("_mouse_capture_enabled") != null:
+		main_scene.set("_mouse_capture_enabled", false)
+		print("[ctest] mouse capture gate disabled for test")
+
+
+func _run_c_jump_test() -> void:
+	print("[ctest] begin")
+	_autotest_shots_dir = _flag_value("rooftop-autotest-shots")
+	if not _autotest_shots_dir.is_empty():
+		DirAccess.make_dir_recursive_absolute(_autotest_shots_dir)
+	if player == null or player.rig == null:
+		print("[ctest] FAIL: no player")
+		get_tree().quit(1)
+		return
+	_test_release_mouse_gate()
+	await _wait_scene_ready("ctest", 45.0)
+	if not _skip_to("roof_c", false):
+		print("[ctest] FAIL: skip-to roof_c")
+		get_tree().quit(1)
+		return
+	var traffic = _traffic_node()
+	var target_x := 0.0
+	if traffic != null and traffic.has_method("debug_set_convoy_x"):
+		traffic.debug_set_convoy_x(0.0, 62.0)
+		var mcar = traffic.get_main_car() if traffic.has_method("get_main_car") else null
+		if mcar != null and is_instance_valid(mcar):
+			target_x = clampf(mcar.deck_transform().origin.x / U, -16.0, 16.0)
+		if traffic.get("paused") != null:
+			traffic.set("paused", true)
+		print("[ctest] stream target pinned at x=%.1fm z=2000..2016 (traffic paused)" % target_x)
+	await _autotest_wait(0.25)
+	var rig = player.rig
+	_place_at(Transform3D(Basis(Vector3.UP, PI), Vector3(target_x, 77.0, 1986.0) * U), true)
+	rig.ground_height = 77.0 * U
+	rig.vertical_velocity = 0.0
+	rig.jump_state = "GROUND"
+	_ctest_active = true
+	_ctest_respawned = false
+	_ctest_respawn_y = 0.0
+	await _autotest_snap("c_before_jump")
+	var shipped := false
+	var min_y := 999.0
+	var landed := false
+	# 前跑 → 起跳 → 空中冲刺 → 二段跳（直接调 rig，不依赖真实输入映射）。
+	Input.action_press("move_forward")
+	await _autotest_wait(0.20)
+	rig.request_jump()
+	await _autotest_wait(0.16)
+	rig.request_dash(Vector3(0, 0, -1))
+	await _autotest_wait(0.30)
+	rig.vertical_velocity = P.jump_velocity()
+	rig.jump_state = "AIR"
+	rig.jump_t = 0.0
+	rig.air_time = 0.0
+	for _i in 120:
+		await _autotest_wait(0.05)
+		if player == null or player.rig == null:
+			break
+		var pos: Vector3 = rig.global_position
+		min_y = minf(min_y, pos.y / U)
+		var top := _ride_platform_top(pos)
+		if top > -INF * 0.5 and absf(pos.y - top) <= 1.6 * U and String(rig.jump_state) != "AIR":
+			landed = true
+			Input.action_release("move_forward")
+		if phase == "river_wave":
+			shipped = true
+		if landed and shipped:
+			break
+	Input.action_release("move_forward")
+	await _autotest_snap("c_landed")
+	if traffic != null and is_instance_valid(traffic) and traffic.get("paused") != null:
+		traffic.set("paused", false)
+	var ok := (not _ctest_respawned) and landed and shipped and min_y >= 60.5
+	print("[ctest] min_y=%.2fm landed=%s phase=%s respawned=%s (y=%.2f)" % [
+		min_y, str(landed), phase, str(_ctest_respawned), _ctest_respawn_y])
+	# 所有车都必须可站：随便挑一辆 continuous-flow 车，放上去后跟着它走，
+	# 再确认 traffic 仍把玩家判在这辆车上（不是只有车队头车能站）。
+	var flow_ok := false
+	if traffic != null and is_instance_valid(traffic) and traffic.has_method("get_ride_platforms"):
+		if traffic.get("paused") != null:
+			traffic.set("paused", false)
+		var flow_car = null
+		for pl in traffic.get_ride_platforms():
+			if pl is Dictionary and String(pl.get("group", "")) == "flow":
+				var c = pl.get("car")
+				if c != null and is_instance_valid(c):
+					var cp: Vector3 = c.deck_transform().origin / U
+					if float(c.get("direction")) > 0.0 and absf(cp.x) < 120.0 and cp.z < 2050.0:
+						flow_car = c
+						break
+		if flow_car != null and is_instance_valid(flow_car):
+			_place_at(_deck_stand_xf(flow_car.deck_transform()), true)
+			var stand_from: Vector3 = player.rig.global_position
+			var car_from: Vector3 = flow_car.deck_transform().origin
+			await _autotest_wait(0.6)
+			var pcar = traffic.get_player_car() if traffic.has_method("get_player_car") else null
+			var stand_moved: float = player.rig.global_position.distance_to(stand_from)
+			var car_moved: float = flow_car.deck_transform().origin.distance_to(car_from)
+			flow_ok = pcar == flow_car and stand_moved > 2.0
+			print("[ctest] flow car stand: car=%s at=%s player=%s pcar=%s at=%s moved=%.2f car=%.2f %s" % [
+				str(flow_car.name), str(flow_car.deck_transform().origin / U),
+				str(player.rig.global_position / U),
+				str(pcar.name if pcar != null else "null"),
+				str(pcar.deck_transform().origin / U if pcar != null and pcar.has_method("deck_transform") else Vector3.ZERO),
+				stand_moved / U, car_moved / U, "OK" if flow_ok else "FAIL"])
+			# Jump inheritance: leaving the fast car must keep its horizontal
+			# world velocity in player.frame_velocity, keep relative _vel_h ~ 0,
+			# and land right back on the same speeding car.
+			rig.request_jump()
+			await _autotest_wait(0.28)
+			var vh: Variant = player.rig.get("_vel_h")
+			var vh_vec: Vector3 = vh if vh is Vector3 else Vector3.ZERO
+			var fvel: Vector3 = player.frame_velocity if "frame_velocity" in player else Vector3.ZERO
+			var hv: float = (fvel + vh_vec).length() / U
+			var rel_hv: float = vh_vec.length() / U
+			var end_j := -1
+			for _j in 240:
+				await get_tree().process_frame
+				if _j >= 8 and String(rig.jump_state) != "AIR" and String(rig.jump_state) != "TAKEOFF":
+					end_j = _j
+					break
+			await get_tree().process_frame
+			var pcar_after = traffic.get_player_car() if traffic.has_method("get_player_car") else null
+			var rcar = player.get("riding_car")
+			var relanded: bool = (pcar_after == flow_car)
+			var jump_ok: bool = hv > 12.0 and rel_hv < 2.5 and relanded
+			flow_ok = flow_ok and jump_ok
+			print("[ctest] flow jump inherit world_vh=%.2f m/s rel_vh=%.2f m/s relanded=%s j=%d state=%s gh=%.2f rcar=%s pcar=%s p=%s car=%s %s" % [
+				hv, rel_hv, str(relanded), end_j, String(rig.jump_state), float(rig.ground_height) / U,
+				str(rcar.name if rcar != null else "null"),
+				str(pcar_after.name if pcar_after != null else "null"),
+				str(player.rig.global_position / U),
+				str(flow_car.deck_transform().origin / U),
+				"OK" if jump_ok else "FAIL"])
+	ok = ok and flow_ok
+	print("[ctest] %s" % ("PASS" if ok else "FAIL"))
+	_ctest_active = false
+	# 测试自己结束进程（capture 驱动 --capture-quit=0 只负责截图）。
+	get_tree().quit(0 if ok else 1)
+
+
+func _run_city_audit() -> void:
+	print("[city-audit] begin")
+	_test_release_mouse_gate()
+	await _wait_scene_ready("city-audit", 45.0)
+	var traffic = _traffic_node()
+	var city = modules.get("city")
+	var ok: bool = traffic != null and city != null and bool(city.has_method("get_building_boxes_near_m"))
+	if not ok:
+		print("[city-audit] FAIL: missing traffic/city")
+		get_tree().quit(1)
+		return
+	var flow = traffic.get("_flow")
+	var clip_count := 0
+	var first_clips: Array = []
+	# 1) Sweep ALL 5 lanes of feeder + uptown loop every 6 m for building overlap.
+	if flow != null:
+		var feeder_rt = flow.get_feeder_path()
+		var loop_rt = flow.get_loop_path()
+		for pair in [[feeder_rt, "feeder"], [loop_rt, "loop"]]:
+			var rt = pair[0]
+			var rname := String(pair[1])
+			if rt == null:
+				continue
+			var s := 0.0
+			while s < float(rt.total_length):
+				var sm: Dictionary = rt.sample_at(s)
+				var pt: Vector3 = sm["pos"]
+				var tan: Vector3 = sm["tangent"]
+				var right := Vector3(-tan.z, 0.0, tan.x).normalized()
+				for lane in flow.LANES:
+					var cpos: Vector3 = pt + right * float(lane["lat"]) + Vector3(0.0, float(lane["y_off"]), 0.0)
+					var boxes: Array = city.get_building_boxes_near_m(cpos, 20.0)
+					for b in boxes:
+						if cpos.y >= float(b["y0"]) - 2.0 and cpos.y <= float(b["y1"]) + 2.0:
+							if absf(cpos.x - float(b["cx"])) < float(b["hx"]) + 4.4 and absf(cpos.z - float(b["cz"])) < float(b["hz"]) + 4.4:
+								clip_count += 1
+								if first_clips.size() < 5:
+									first_clips.append("%s s=%.0f at %s hit (%s,%s)" % [rname, s, str(cpos), str(b["cx"]), str(b["cz"])])
+				s += 6.0
+	var routes_dict = traffic.get("_routes")
+	if routes_dict is Dictionary:
+		for rname in ["parallel", "parallel_b", "vertical", "vertical_b", "target"]:
+			var rt2 = routes_dict.get(rname)
+			if rt2 == null:
+				continue
+			var s2 := 0.0
+			while s2 < float(rt2.total_length):
+				var sm2: Dictionary = rt2.sample_at(s2)
+				var cpos2: Vector3 = sm2["pos"]
+				for b in city.get_building_boxes_near_m(cpos2, 24.0):
+					if cpos2.y >= float(b["y0"]) - 2.0 and cpos2.y <= float(b["y1"]) + 2.0:
+						if absf(cpos2.x - float(b["cx"])) < float(b["hx"]) + 10.0 and absf(cpos2.z - float(b["cz"])) < float(b["hz"]) + 10.0:
+							clip_count += 1
+							if first_clips.size() < 5:
+								first_clips.append("%s s=%.0f at %s hit (%s,%s)" % [rname, s2, str(cpos2), str(b["cx"]), str(b["cz"])])
+				s2 += 10.0
+	var flow_clear := clip_count == 0
+	print("[city-audit] flow corridor clips=%d %s %s" % [clip_count, str(first_clips), "OK" if flow_clear else "FAIL"])
+	ok = ok and flow_clear
+
+	# 2) Uptown player building collision: fire player at 42 m/s toward a tall skyscraper wall.
+	var col_ok := false
+	var target_box := {}
+	var boxes_up: Array = city.get_building_boxes_near_m(Vector3(150.0, 64.0, 3550.0), 320.0)
+	for b in boxes_up:
+		if float(b["y1"]) > 130.0 and float(b["hx"]) > 8.0 and float(b["hz"]) > 8.0:
+			target_box = b
+			break
+	if not target_box.is_empty():
+		var bx := float(target_box["cx"])
+		var bz := float(target_box["cz"])
+		var bhz := float(target_box["hz"])
+		var test_p := Vector3(bx, 64.0, bz - bhz - 8.0) * U
+		set_phase("river_wave", false)
+		_place_at(Transform3D(Basis.IDENTITY, test_p), true)
+		if waves != null and waves.has_method("_sync_building_boxes"):
+			waves._building_box_pos = Vector3(1e12, 0, 0)
+			waves._sync_building_boxes()
+		player.frame_velocity = Vector3(0.0, 0.0, 42.0 * U)
+		player.rig.jump_state = "AIR"
+		player.rig.vertical_velocity = 0.0
+		var penetrated := false
+		for _f in 30:
+			await get_tree().physics_frame
+			var pm: Vector3 = player.rig.position / U
+			if absf(pm.x - bx) < float(target_box["hx"]) + 0.3 and pm.z > bz - bhz + 0.1 and pm.z < bz + bhz - 0.1:
+				penetrated = true
+		col_ok = not penetrated and (player.rig.position.z / U) <= (bz - bhz + 0.05)
+		print("[city-audit] player wall collision end_z=%.2fm wall_face=%.2fm penetrated=%s %s" % [
+			player.rig.position.z / U, bz - bhz, str(penetrated), "OK" if col_ok else "FAIL"])
+	ok = ok and col_ok
+
+	# 3) Dynamic aerial escort pathfinding toward player's FlowCar in Uptown loop.
+	var escort_ok := false
+	if flow != null:
+		var ucar = flow.car_at_s(1200.0, "loop")
+		if ucar != null and is_instance_valid(ucar):
+			set_phase("upper_waves", false)
+			_place_at(_deck_stand_xf(ucar.deck_transform()), true)
+			if traffic.has_method("_update_platforms"):
+				traffic.call("_update_platforms")
+			if waves != null and waves.has_method("_sync_ride_platforms"):
+				waves.call("_sync_ride_platforms")
+			if "riding_car" in player:
+				player.riding_car = ucar
+			if "frame_velocity" in player and "world_velocity" in ucar:
+				player.frame_velocity = ucar.world_velocity
+			if traffic.has_method("_update_player_state"):
+				traffic.call("_update_player_state")
+			await _autotest_wait(0.3)
+			var ecar = traffic.spawn_escort_police("police")
+			var escort_clips := 0
+			var flight_t := 0.0
+			while flight_t < 7.0:
+				await get_tree().process_frame
+				flight_t += get_process_delta_time()
+				if ecar == null or not is_instance_valid(ecar):
+					break
+				var em: Vector3 = ecar.curr_transform.origin / U
+				for b in city.get_building_boxes_near_m(em, 20.0):
+					if em.y >= float(b["y0"]) - 1.0 and em.y <= float(b["y1"]) + 1.0:
+						if absf(em.x - float(b["cx"])) < float(b["hx"]) + 1.5 and absf(em.z - float(b["cz"])) < float(b["hz"]) + 1.5:
+							escort_clips += 1
+			var dist_m: float = (ecar.curr_transform.origin - ucar.curr_transform.origin).length() / U if (ecar != null and is_instance_valid(ecar)) else 999.0
+			var pcar_now = traffic.get_player_car() if traffic.has_method("get_player_car") else null
+			escort_ok = escort_clips == 0 and dist_m <= 24.0
+			print("[city-audit] aerial escort clips=%d final_dist=%.1fm pcar==ucar:%s %s" % [
+				escort_clips, dist_m, str(pcar_now == ucar), "OK" if escort_ok else "FAIL"])
+	ok = ok and escort_ok
+	print("[city-audit] RESULT %s" % ("PASS" if ok else "FAIL"))
+	get_tree().quit(0 if ok else 1)
+
+
+## --rooftop-respawn-test：parking 波未清时把玩家丢到 B 坪下方 / 走死亡复位，
+## 必须回到 A 顶开局点 (0,80,1792)，checkpoint_phase 仍是 roof_a。
+func _run_respawn_test() -> void:
+	print("[respawn-test] begin")
+	if player == null or player.rig == null:
+		print("[respawn-test] FAIL: no player")
+		get_tree().quit(1)
+		return
+	_test_release_mouse_gate()
+	await _wait_scene_ready("respawn-test", 45.0)
+	var rig = player.rig
+	var spawn_a := Vector3(0.0, 80.0, 1792.0)
+	var spawn_c := Vector3(0.0, 77.0, 1962.0)
+	var ok := true
+	# ---- 1) parking 未清：B 坪坠落必须回 A ----
+	if not _skip_to("parking", false):
+		print("[respawn-test] FAIL: skip-to parking")
+		get_tree().quit(1)
+		return
+	await _autotest_wait(0.4)
+	var alive_parking := int(_wave_call("wave_alive")) if _wave_call("wave_alive") != null else -1
+	var cp_before := checkpoint_phase
+	var fall_a := _force_fall_respawn(Vector3(0.0, -1.0, 1855.0))
+	var case1 := fall_a.distance_to(spawn_a) < 1.5 and checkpoint_phase == "roof_a"
+	ok = ok and case1 and cp_before == "roof_a"
+	print("[respawn-test] parking_uncleared alive=%d checkpoint=%s fall->(%.2f, %.2f, %.2f) %s" % [
+		alive_parking, cp_before, fall_a.x, fall_a.y, fall_a.z, "OK" if case1 else "FAIL"])
+	# ---- 2) parking 已清：仍然回 A（B 坪不再作为检查点）----
+	_wave_call("kill_all")
+	await _autotest_wait(0.5)
+	var alive_after := int(_wave_call("wave_alive")) if _wave_call("wave_alive") != null else -1
+	var fall_a2 := _force_fall_respawn(Vector3(0.0, -1.0, 1860.0))
+	var case2 := fall_a2.distance_to(spawn_a) < 1.5 and checkpoint_phase == "roof_a"
+	ok = ok and case2
+	print("[respawn-test] parking_cleared alive=%d checkpoint=%s fall->(%.2f, %.2f, %.2f) %s" % [
+		alive_after, checkpoint_phase, fall_a2.x, fall_a2.y, fall_a2.z, "OK" if case2 else "FAIL"])
+	# ---- 3) roof_c：回 C 楼顶 ----
+	if not _skip_to("roof_c", false):
+		print("[respawn-test] FAIL: skip-to roof_c")
+		get_tree().quit(1)
+		return
+	await _autotest_wait(0.3)
+	var fall_c := _force_fall_respawn(Vector3(0.0, -1.0, 1962.0))
+	var case3 := fall_c.distance_to(spawn_c) < 1.5 and checkpoint_phase == "roof_c"
+	ok = ok and case3
+	print("[respawn-test] roof_c fall->(%.2f, %.2f, %.2f) checkpoint=%s %s" % [
+		fall_c.x, fall_c.y, fall_c.z, checkpoint_phase, "OK" if case3 else "FAIL"])
+	# ---- 4) river：回当前乘坐车的甲板 ----
+	var traffic = _traffic_node()
+	if traffic != null and traffic.has_method("debug_set_convoy_x"):
+		traffic.debug_set_convoy_x(0.0, 62.0)
+		if traffic.get("paused") != null:
+			traffic.set("paused", true)
+	await _autotest_wait(0.2)
+	var car = traffic.get_main_car() if traffic != null and traffic.has_method("get_main_car") else null
+	var car_ok := car != null and is_instance_valid(car)
+	if car_ok:
+		_place_at(_car_stand_xf(car), true)
+		if traffic.has_method("_update_player_state"):
+			traffic.call("_update_player_state")
+		set_phase("river_wave", false)
+		await _autotest_wait(0.2)
+		var deck: Vector3 = (car.deck_transform() if car.has_method("deck_transform") else car.global_transform).origin / U
+		var fall_r := _force_fall_respawn(Vector3(deck.x, -3.0, deck.z))
+		var case4 := fall_r.distance_to(Vector3(deck.x, deck.y + 0.08 * U / U, deck.z)) < 1.5 \
+			and checkpoint_phase == "river_wave"
+		ok = ok and case4
+		print("[respawn-test] river deck=(%.2f, %.2f, %.2f) fall->(%.2f, %.2f, %.2f) checkpoint=%s %s" % [
+			deck.x, deck.y, deck.z, fall_r.x, fall_r.y, fall_r.z, checkpoint_phase,
+			"OK" if case4 else "FAIL"])
+		if traffic.get("paused") != null:
+			traffic.set("paused", false)
+	else:
+		ok = false
+		print("[respawn-test] river FAIL: no convoy car")
+	print("[respawn-test] %s" % ("PASS" if ok else "FAIL"))
+	get_tree().quit(0 if ok else 1)
+
+
+## 把玩家放到指定位置并立即跑一次 _check_respawn；返回复位后的位置（米）。
+func _force_fall_respawn(pos_m: Vector3) -> Vector3:
+	var rig = player.rig
+	_respawn_cd = 0.0
+	rig.global_position = pos_m * U
+	rig.ground_height = 0.0
+	rig.vertical_velocity = 0.0
+	rig.jump_state = "AIR"
+	_check_respawn()
+	return rig.global_position / U
 
 
 # ================================================================== 碰撞自检
@@ -688,10 +1199,29 @@ func _group_alive(group: Array) -> int:
 	return n
 
 
+func _autotest_snap(label: String) -> void:
+	if _autotest_shots_dir.is_empty():
+		return
+	await RenderingServer.frame_post_draw
+	var vp := get_viewport()
+	if vp == null:
+		return
+	var img := vp.get_texture().get_image()
+	if img == null or img.is_empty():
+		return
+	_autotest_shot_n += 1
+	var path := _autotest_shots_dir.path_join("%02d_%s.png" % [_autotest_shot_n, label])
+	var err := img.save_png(path)
+	_at("[autotest] shot %s (%s)" % [path, str(err)])
+
+
 func _autotest_wave(p: String, spawn_method: String, wave_name: String) -> bool:
 	if not _skip_to(p, false):
 		_at("[autotest] phase %s FAIL (skip-to)" % p)
 		return false
+	if p == "parking":
+		# 到达 B 坪后让距离分片把剩余哨兵补完，再统计完整一波。
+		await _autotest_wait(2.0)
 	var group: Array = []
 	for _try in 12:
 		var spawned = _wave_call(spawn_method)
@@ -700,6 +1230,9 @@ func _autotest_wave(p: String, spawn_method: String, wave_name: String) -> bool:
 			break
 		await _autotest_wait(0.4)
 	await _autotest_wait(0.4)
+	await _autotest_snap("%s_wave_a" % p)
+	await _autotest_wait(5.0)
+	await _autotest_snap("%s_wave_b" % p)
 	# 只统计本次 spawn 返回的组；清场的瞬间可能已经自动切下一阶段并刷下一波。
 	var before := _group_alive(group)
 	_wave_call("kill_all")
@@ -711,15 +1244,31 @@ func _autotest_wave(p: String, spawn_method: String, wave_name: String) -> bool:
 	return ok
 
 
+func _wait_loading_done(label: String, max_s := 60.0) -> void:
+	var t0 := Time.get_ticks_msec()
+	var session := get_node_or_null("/root/TurnSession")
+	while session != null and session.get("_loading") != null:
+		if float(Time.get_ticks_msec() - t0) / 1000.0 >= max_s:
+			break
+		await get_tree().create_timer(0.2).timeout
+	print("[%s] loading wait %.1fs" % [label, (Time.get_ticks_msec() - t0) / 1000.0])
+
+
 func _run_autotest() -> void:
 	autotest_result = "running"
 	autotest_log.clear()
-	_at("[autotest] begin")
+	await _wait_loading_done("autotest")
+	_at("[autotest] loading done")
+	_autotest_shots_dir = _flag_value("rooftop-autotest-shots")
+	if not _autotest_shots_dir.is_empty():
+		DirAccess.make_dir_recursive_absolute(_autotest_shots_dir)
+	_at("[autotest] begin (shots=%s)" % _autotest_shots_dir)
 	var ok := true
 	ok = await _autotest_wave("parking", "spawn_parking_wave", "parking") and ok
 
 	if _skip_to("roof_c", false):
 		_at("[autotest] phase roof_c OK")
+		await _autotest_snap("roof_c")
 	else:
 		ok = false
 		_at("[autotest] phase roof_c FAIL")
@@ -753,6 +1302,7 @@ func _run_autotest() -> void:
 			cars_n = all.size() if all is Array else 0
 		_at("[autotest] target spawn FAILED (all_cars=%d)" % cars_n)
 	if _skip_to("target_appears", false):
+		tcar = traffic.get_target_car() if traffic != null and traffic.has_method("get_target_car") else tcar
 		if tcar != null and is_instance_valid(tcar):
 			var ppos: Vector3 = player.rig.global_position
 			var txf: Transform3D = tcar.deck_transform()
@@ -778,6 +1328,7 @@ func _run_autotest() -> void:
 			on_target = pcar2 == tcar
 		_at("[autotest] target car=%s player_car_on_target=%s" % [
 			str(tcar.name) if tcar != null and is_instance_valid(tcar) else "null", str(on_target)])
+		await _autotest_snap("target_car")
 		var spawned = _wave_call("spawn_final_wave")
 		var fgroup: Array = spawned if spawned is Array else []
 		await _autotest_wait(0.6)
@@ -795,12 +1346,15 @@ func _run_autotest() -> void:
 
 	if _skip_to("ascent", false):
 		_at("[autotest] phase ascent OK")
+		await _autotest_wait(5.0)
+		await _autotest_snap("ascent")
 	else:
 		ok = false
 		_at("[autotest] phase ascent FAIL")
 
 	if _skip_to("finish", false):
 		_at("[autotest] phase finish OK")
+		await _autotest_snap("finish")
 	else:
 		ok = false
 		_at("[autotest] phase finish FAIL")
@@ -963,7 +1517,16 @@ func set_phase(p: String, announce := true) -> void:
 		return
 	phase = p
 	_apply_guard_for_phase(p)
-	if checkpoints.has(p):
+	if p == "parking":
+		_activate_parking_wave()
+	if RIVER_PHASES.has(p):
+		var tnode = _traffic_node()
+		if tnode != null and tnode.has_method("record_checkpoint_moment"):
+			tnode.record_checkpoint_moment(p, false)
+		checkpoint_phase = p
+		_notify_checkpoint(p)
+	# parking 检查点要等这一波清掉才生效（见 _checkpoint_ready）。
+	elif checkpoints.has(p) and _checkpoint_ready(p):
 		checkpoint_phase = p
 		_notify_checkpoint(p)
 	_notify_phase(p)
@@ -979,6 +1542,12 @@ func current_phase() -> String:
 	return phase
 
 
+## 重生点只保留三处：A 开局台、C 楼顶（进入 roof_c 后）、当前乘坐车。
+## B 坪不作为检查点：parking 阶段死亡/坠落一律回 A。
+func _checkpoint_ready(p: String) -> bool:
+	return p != "parking"
+
+
 func _update_phase_from_player() -> void:
 	if player == null or not player.alive:
 		return
@@ -988,13 +1557,48 @@ func _update_phase_from_player() -> void:
 			if absf(p.x) <= 8.0 and p.z >= 1836.5 and p.z <= 1916.5 and p.y >= 73.0 and p.y <= 77.2:
 				set_phase("parking")
 		"parking":
-			if absf(p.x) <= 8.0 and p.z >= 1928.0 and p.z <= 1988.5 and p.y >= 74.0:
-				set_phase("roof_c")
-			elif absf(p.x) <= 21.0 and p.z >= 1948.5 and p.z <= 1988.5 and p.y >= 75.0:
+			if absf(p.x) <= 21.0 and p.z >= 1948.5 and p.z <= 1988.5 and p.y >= 75.5:
 				set_phase("roof_c")
 		"roof_c":
-			if p.z >= 1988.4 and p.y < 76.5 and _over_ride_platform(player.rig.position):
+			# 只有真的落到车甲板（离甲板顶 ≤1.2 m）才切 river_wave，
+			# 避免从 4 m 高空擦过平台就提前关护栏。
+			var top := _ride_platform_top(player.rig.position)
+			if p.z >= 1988.4 and top > -INF * 0.5 and p.y <= top / U + 1.2:
 				set_phase("river_wave")
+
+
+## 玩家脚下最近的 ride platform 顶面（world units）；不在任何车甲板上方返回 -INF。
+func _point_over_platform(pos: Vector3, pl: Dictionary, above_u: float) -> bool:
+	var c: Vector3 = pl.get("c", Vector3.ZERO)
+	var top := float(pl.get("h", c.y))
+	if pos.y < top - 1.2 or pos.y > top + above_u:
+		return false
+	if pl.has("inv_xf"):
+		var inv_xf: Transform3D = pl["inv_xf"]
+		var lp: Vector3 = inv_xf * Vector3(pos.x, c.y, pos.z)
+		var lhx := float(pl.get("local_hx", pl.get("hx", 0.0))) + 0.95
+		var lhz := float(pl.get("local_hz", pl.get("hz", 0.0))) + 0.95
+		return absf(lp.x) <= lhx and absf(lp.z) <= lhz
+	var hx := float(pl.get("hx", 0.0))
+	var hz := float(pl.get("hz", 0.0))
+	return absf(pos.x - c.x) <= hx + 0.95 and absf(pos.z - c.z) <= hz + 0.95
+
+
+func _ride_platform_top(pos: Vector3) -> float:
+	var traffic = modules.get("traffic")
+	if traffic == null or not is_instance_valid(traffic) or not traffic.has_method("get_ride_platforms"):
+		return -INF
+	var plats = traffic.get_ride_platforms()
+	if not (plats is Array):
+		return -INF
+	var best := -INF
+	for pl in plats:
+		if not (pl is Dictionary):
+			continue
+		if _point_over_platform(pos, pl, 2.0):
+			var c: Vector3 = pl.get("c", Vector3.ZERO)
+			best = maxf(best, float(pl.get("h", c.y)))
+	return best
 
 
 func _over_ride_platform(pos: Vector3) -> bool:
@@ -1007,12 +1611,7 @@ func _over_ride_platform(pos: Vector3) -> bool:
 	for pl in plats:
 		if not (pl is Dictionary):
 			continue
-		var c: Vector3 = pl.get("c", Vector3.ZERO)
-		var top := float(pl.get("h", c.y))
-		var hx := float(pl.get("hx", 0.0))
-		var hz := float(pl.get("hz", 0.0))
-		if absf(pos.x - c.x) <= hx + 0.8 and absf(pos.z - c.z) <= hz + 0.8 \
-				and pos.y >= top - 1.2 and pos.y <= top + 4.0:
+		if _point_over_platform(pos, pl, 4.0):
 			return true
 	return false
 
@@ -1035,9 +1634,13 @@ func respawn_at_checkpoint() -> void:
 func _respawn(reason: String) -> void:
 	if _respawn_cd > 0.0 or player == null or player.rig == null:
 		return
+	if _ctest_active:
+		_ctest_respawned = true
+		_ctest_respawn_y = player.rig.position.y / U
 	_respawn_cd = 1.0
 	_skip_ride_car = null
-	_place_at(_checkpoint_xf(), true)
+	if not _mount_respawn_car_if_river(true):
+		_place_at(_checkpoint_xf(), true)
 	if waves != null and is_instance_valid(waves) and waves.has_method("after_respawn"):
 		waves.after_respawn()
 	player.invuln = maxf(player.invuln, 1.0)
@@ -1100,7 +1703,60 @@ func _pin_skip_ride() -> void:
 
 
 func step(dt: float, ctx: Dictionary) -> void:
-	super.step(dt, ctx)
+	_enemy_tick += 1
+	state_t += dt
+	var ppos: Vector3 = player.rig.global_position if (player != null and player.rig != null) else Vector3.ZERO
+	var cull_proc_d2 := (36.0 * U) * (36.0 * U)
+	for idx in enemies.size():
+		var e = enemies[idx]
+		if not is_instance_valid(e):
+			continue
+		if phase == "parking" and not _autotest_running and bool(e.get("alive")) and ppos != Vector3.ZERO and e is Node3D:
+			var n3: Node3D = e as Node3D
+			if not n3.visible:
+				n3.visible = true
+			var d2: float = n3.global_position.distance_squared_to(ppos)
+			if d2 > cull_proc_d2:
+				if n3.process_mode != Node.PROCESS_MODE_DISABLED:
+					n3.process_mode = Node.PROCESS_MODE_DISABLED
+				continue
+			if n3.process_mode != Node.PROCESS_MODE_INHERIT:
+				n3.process_mode = Node.PROCESS_MODE_INHERIT
+		elif e is Node:
+			var nd: Node = e as Node
+			if nd.process_mode != Node.PROCESS_MODE_INHERIT:
+				nd.process_mode = Node.PROCESS_MODE_INHERIT
+			if nd is Node3D and not (nd as Node3D).visible:
+				(nd as Node3D).visible = true
+		e.step(dt, ctx)
+		_clamp_enemy(e)
+	if shadow != null and is_instance_valid(shadow):
+		shadow.refresh()
+		var v_inten: float = clampf(P.getf("boss.shadow_intensity"), 0.0, 1.0)
+		if absf(v_inten - shadow.intensity) > 1e-4:
+			shadow.set_intensity(v_inten)
+		var v_soft: float = P.getf("boss.shadow_softness")
+		if absf(v_soft - shadow.softness) > 1e-4:
+			shadow.set_softness(v_soft)
+		var v_size: float = P.getf("boss.shadow_size")
+		if absf(v_size - shadow.caster_scale) > 1e-4:
+			shadow.set_caster_scale(v_size)
+	match state:
+		"intro":
+			if state_t > minf(1.4, P.getf("rules.banner_time") * 0.6):
+				state = "fight"
+				state_t = 0.0
+		"fight":
+			pass
+		"clear":
+			if state_t > P.getf("rules.banner_time"):
+				state = "finished"
+				state_t = 0.0
+		"dead":
+			if state_t > P.getf("rules.death_delay"):
+				start_level()
+		"finished":
+			pass
 	if _respawn_cd > 0.0:
 		_respawn_cd = maxf(0.0, _respawn_cd - dt)
 	_update_phase_from_player()
@@ -1119,15 +1775,16 @@ func _check_respawn() -> void:
 	if state == "dead" or _respawn_cd > 0.0:
 		return
 	var p: Vector3 = player.rig.position
-	if p.y < -20.0 * U:
-		_respawn("低于 -20 m")
+	# 坠落阈值放在真正的地板上：A 顶 80 m / C 顶 77 m 跳车的路上无论怎么
+	# 掉下去都先让玩家掉完，不再半空判死。河段水面 y=-8 m，掉进水里才复位。
+	if p.y < -2.0 * U:
+		_respawn("坠入河面")
 		return
-	var cp := _checkpoint_xf()
-	var drop_m := 8.0 if ROOF_PHASES.has(checkpoint_phase) else 20.0
-	if p.y < cp.origin.y - drop_m * U:
-		_respawn("坠落")
+	if p.y < 0.8 * U:
+		_respawn("坠落到街面")
 		return
-	if bool(_guard.get("enabled", false)):
+	# 只在贴近地面时才用横向护栏兜底（免得跳出去一点点就空中复位）。
+	if bool(_guard.get("enabled", false)) and p.y < 30.0 * U:
 		var half := float(_guard["half"])
 		if absf(p.x - float(_guard["cx"])) > half \
 				or p.z < float(_guard["z_min"]) or p.z > float(_guard["z_max"]):

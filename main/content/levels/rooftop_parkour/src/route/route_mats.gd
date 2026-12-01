@@ -85,31 +85,31 @@ static func build() -> Dictionary:
 	var m := {}
 
 	m["concrete"] = _surface({
-		"style": 0, "base_color": Color(0.39, 0.38, 0.36), "alt_color": Color(0.16, 0.16, 0.16),
-		"dirt_color": Color(0.035, 0.034, 0.032), "roughness_base": 0.86,
-		"metallic_base": 0.0, "noise_scale": 0.95, "grime": 0.48, "streak": 0.34,
+		"style": 0, "base_color": Color(0.175, 0.180, 0.190), "alt_color": Color(0.070, 0.074, 0.082),
+		"dirt_color": Color(0.022, 0.023, 0.026), "roughness_base": 0.86,
+		"metallic_base": 0.02, "noise_scale": 0.95, "grime": 0.50, "streak": 0.36,
 		"bump_strength": 0.62, "panel_size": 3.6, "rust": 0.0, "wetness": 0.62, "seed": 1.7,
 	})
 	m["concrete_dark"] = _surface({
-		"style": 0, "base_color": Color(0.185, 0.19, 0.195), "alt_color": Color(0.075, 0.08, 0.085),
-		"dirt_color": Color(0.025, 0.026, 0.028), "roughness_base": 0.82,
-		"metallic_base": 0.02, "noise_scale": 1.25, "grime": 0.55, "streak": 0.48,
+		"style": 0, "base_color": Color(0.125, 0.130, 0.138), "alt_color": Color(0.050, 0.054, 0.060),
+		"dirt_color": Color(0.020, 0.021, 0.024), "roughness_base": 0.82,
+		"metallic_base": 0.04, "noise_scale": 1.25, "grime": 0.55, "streak": 0.48,
 		"bump_strength": 0.55, "panel_size": 2.4, "rust": 0.0, "wetness": 0.55, "seed": 3.1,
 	})
 	m["concrete_warm"] = _surface({
-		"style": 0, "base_color": Color(0.36, 0.31, 0.255), "alt_color": Color(0.14, 0.12, 0.10),
-		"dirt_color": Color(0.045, 0.038, 0.030), "roughness_base": 0.88,
-		"metallic_base": 0.0, "noise_scale": 1.1, "grime": 0.5, "streak": 0.4,
+		"style": 0, "base_color": Color(0.170, 0.165, 0.160), "alt_color": Color(0.070, 0.066, 0.064),
+		"dirt_color": Color(0.025, 0.023, 0.022), "roughness_base": 0.88,
+		"metallic_base": 0.02, "noise_scale": 1.1, "grime": 0.5, "streak": 0.4,
 		"bump_strength": 0.55, "panel_size": 3.0, "rust": 0.0, "wetness": 0.5, "seed": 5.4,
 	})
 	m["roof"] = _surface({
-		"style": 1, "base_color": Color(0.242, 0.236, 0.224), "alt_color": Color(0.288, 0.277, 0.260),
+		"style": 1, "base_color": Color(0.345, 0.335, 0.318), "alt_color": Color(0.405, 0.392, 0.368),
 		"dirt_color": Color(0.025, 0.024, 0.022), "roughness_base": 0.90,
 		"metallic_base": 0.0, "noise_scale": 1.0, "grime": 0.50, "streak": 0.25,
 		"bump_strength": 0.55, "panel_size": 1.25, "wetness": 0.72, "seed": 2.3,
 	})
 	m["deck"] = _surface({
-		"style": 1, "base_color": Color(0.185, 0.188, 0.192), "alt_color": Color(0.085, 0.085, 0.090),
+		"style": 1, "base_color": Color(0.245, 0.250, 0.258), "alt_color": Color(0.120, 0.122, 0.128),
 		"dirt_color": Color(0.022, 0.022, 0.024), "roughness_base": 0.86,
 		"metallic_base": 0.02, "noise_scale": 1.2, "grime": 0.52, "streak": 0.3,
 		"bump_strength": 0.5, "panel_size": 1.1, "wetness": 0.72, "seed": 7.7,
@@ -178,24 +178,24 @@ static func build() -> Dictionary:
 	})
 
 	m["facade_office"] = _facade({
-		"frame_color": Color(0.055, 0.06, 0.07), "spandrel_color": Color(0.075, 0.083, 0.095),
-		"glass_color": Color(0.020, 0.032, 0.046), "warm_color": Color(1.0, 0.66, 0.34),
-		"cool_color": Color(0.46, 0.70, 0.98), "teal_color": Color(0.24, 0.86, 0.88),
-		"floor_h": 3.5, "bay_w": 2.9, "lit_ratio": 0.27, "window_glow": 1.35,
-		"wetness": 0.75, "seed": 2.0, "relief": 1.0,
+		"frame_color": Color(0.032, 0.037, 0.045), "spandrel_color": Color(0.046, 0.052, 0.062),
+		"glass_color": Color(0.010, 0.016, 0.025), "warm_color": Color(1.0, 0.72, 0.50),
+		"cool_color": Color(0.58, 0.74, 1.0), "teal_color": Color(0.24, 0.86, 0.88),
+		"floor_h": 3.5, "bay_w": 2.9, "lit_ratio": 0.22, "window_glow": 1.45,
+		"wetness": 0.80, "seed": 2.0, "relief": 1.0,
 	})
 	m["facade_res"] = _facade({
-		"frame_color": Color(0.075, 0.065, 0.062), "spandrel_color": Color(0.105, 0.09, 0.08),
-		"glass_color": Color(0.028, 0.030, 0.036), "warm_color": Color(1.0, 0.62, 0.30),
-		"cool_color": Color(0.50, 0.68, 0.92), "teal_color": Color(0.30, 0.78, 0.78),
-		"floor_h": 3.1, "bay_w": 2.55, "lit_ratio": 0.30, "window_glow": 0.85,
-		"wetness": 0.7, "seed": 6.0, "relief": 1.0,
+		"frame_color": Color(0.036, 0.040, 0.048), "spandrel_color": Color(0.052, 0.056, 0.066),
+		"glass_color": Color(0.012, 0.016, 0.024), "warm_color": Color(1.0, 0.70, 0.46),
+		"cool_color": Color(0.62, 0.76, 0.98), "teal_color": Color(0.30, 0.78, 0.78),
+		"floor_h": 3.1, "bay_w": 2.55, "lit_ratio": 0.22, "window_glow": 1.25,
+		"wetness": 0.78, "seed": 6.0, "relief": 1.0,
 	})
 	m["facade_dark"] = _facade({
-		"frame_color": Color(0.038, 0.043, 0.052), "spandrel_color": Color(0.060, 0.068, 0.082),
-		"glass_color": Color(0.012, 0.022, 0.034), "warm_color": Color(0.96, 0.58, 0.26),
-		"cool_color": Color(0.34, 0.62, 0.94), "teal_color": Color(0.18, 0.74, 0.86),
-		"floor_h": 4.1, "bay_w": 2.2, "lit_ratio": 0.30, "window_glow": 1.9,
+		"frame_color": Color(0.028, 0.032, 0.039), "spandrel_color": Color(0.042, 0.048, 0.058),
+		"glass_color": Color(0.009, 0.014, 0.022), "warm_color": Color(1.0, 0.68, 0.42),
+		"cool_color": Color(0.54, 0.72, 1.0), "teal_color": Color(0.18, 0.74, 0.86),
+		"floor_h": 4.1, "bay_w": 2.2, "lit_ratio": 0.20, "window_glow": 1.50,
 		"wetness": 0.9, "seed": 8.0, "relief": 1.0,
 	})
 

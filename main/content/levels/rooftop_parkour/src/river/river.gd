@@ -38,8 +38,8 @@ const CHUNK := 500.0
 const REFLECT_LAYER := 1  # bit 2: water/foam, excluded from the reflection camera
 
 @export var reflection_enabled := true
-@export var reflection_scale := 0.27
-@export var reflection_every_n_frames := 2
+@export var reflection_scale := 0.42
+@export var reflection_every_n_frames := 1
 @export var wave_scale := 1.0
 @export var rain_amount := 0.85
 @export var flow_speed := 0.6
@@ -231,9 +231,9 @@ func _build_materials() -> void:
 	_mat_water.set_shader_parameter("rain_amount", rain_amount)
 	_mat_water.set_shader_parameter("flow_speed", flow_speed)
 	_mat_water.set_shader_parameter("metres_per_unit", 0.547)
-	_mat_water.set_shader_parameter("reflection_strength", 0.42)
-	_mat_water.set_shader_parameter("reflection_blur", 4.0)
-	_mat_water.set_shader_parameter("planar_mix", 0.30)
+	_mat_water.set_shader_parameter("reflection_strength", 1.15)
+	_mat_water.set_shader_parameter("reflection_blur", 0.75)
+	_mat_water.set_shader_parameter("planar_mix", 1.0 if reflection_enabled else 0.0)
 
 	_mat_foam = ShaderMaterial.new()
 	_mat_foam.shader = FOAM_SHADER
@@ -458,8 +458,10 @@ func _is_water(x: float, z: float) -> bool:
 
 func _build_mirror_mass() -> void:
 	var proxies := Mirror.build_proxies(_mat_mirror)
+	proxies.visible = not reflection_enabled
 	_static_root.add_child(proxies)
 	var bed := Mirror.build_bed(_mat_bed)
+	bed.layers = 1 << REFLECT_LAYER
 	_static_root.add_child(bed)
 	_stats["mirror_tris"] = int(proxies.get_meta("tris", 0))
 	var ab: AABB = proxies.global_transform * proxies.mesh.get_aabb()
@@ -518,17 +520,6 @@ func _build_boats() -> void:
 	for spec in specs:
 		var node := Boats.build(spec, _mat_surface, _mat_glow, _mat_wake)
 		_boats_root.add_child(node)
-		var light := OmniLight3D.new()
-		light.light_color = spec.get("accent", Color(1, 1, 1))
-		light.light_energy = 2.2
-		light.omni_range = 19.0 * U
-		light.omni_attenuation = 1.2
-		light.shadow_enabled = false
-		light.position = Vector3(0, 1.1, 0) * U
-		light.distance_fade_enabled = true
-		light.distance_fade_begin = 500.0 * U
-		light.distance_fade_length = 120.0 * U
-		node.add_child(light)
 		var hull: MeshInstance3D = node.get_node_or_null("Bob/Hull")
 		if hull != null and hull.mesh != null:
 			_stats["boat_tris"] = int(_stats.get("boat_tris", 0)) + _mesh_tris(hull.mesh)
@@ -562,6 +553,8 @@ func _build_reflection() -> void:
 	_sv.name = "ReflectionViewport"
 	_sv.size = Vector2i(640, 360)
 	_sv.transparent_bg = false
+	_sv.use_hdr_2d = false
+	_sv.scaling_3d_scale = 1.0
 	_sv.msaa_3d = Viewport.MSAA_DISABLED
 	_sv.positional_shadow_atlas_size = 0
 	_sv.render_target_update_mode = SubViewport.UPDATE_DISABLED
@@ -569,13 +562,14 @@ func _build_reflection() -> void:
 	_refl_cam = Camera3D.new()
 	_refl_cam.name = "ReflectionCamera"
 	_refl_cam.fov = 70.0
-	_refl_cam.near = 0.2
+	_refl_cam.near = 0.5
 	_refl_cam.far = 12000.0
 	_refl_cam.cull_mask = 0xFFFFF & ~(1 << REFLECT_LAYER)
 	_refl_cam.keep_aspect = Camera3D.KEEP_HEIGHT
 	_sv.add_child(_refl_cam)
 	_refl_cam.current = true
 	_mat_water.set_shader_parameter("reflection_tex", _sv.get_texture())
+	_mat_water.set_shader_parameter("planar_mix", 1.0)
 	_stats["reflection"] = "planar subviewport %s" % str(_sv.size)
 
 
@@ -618,11 +612,15 @@ func _update_reflection(delta: float) -> void:
 	var wy := WATER_Y * U
 	var origin := xf.origin
 	origin.y = 2.0 * wy - origin.y
-	var mirror := Basis(Vector3(1, 0, 0), Vector3(0, -1, 0), Vector3(0, 0, 1))
-	_refl_cam.global_transform = Transform3D(mirror * xf.basis, origin)
+	var bx := Vector3(xf.basis.x.x, -xf.basis.x.y, xf.basis.x.z).normalized()
+	var bz := Vector3(xf.basis.z.x, -xf.basis.z.y, xf.basis.z.z).normalized()
+	var by := bz.cross(bx).normalized()
+	bx = by.cross(bz).normalized()
+	_refl_cam.global_transform = Transform3D(Basis(bx, by, bz), origin)
 	_refl_cam.fov = cam.fov
-	_refl_cam.near = cam.near
+	_refl_cam.near = maxf(cam.near, 0.5)
 	_refl_cam.far = minf(cam.far, 12000.0)
+	_refl_cam.keep_aspect = cam.keep_aspect
 	_sv.render_target_update_mode = SubViewport.UPDATE_ONCE
 
 

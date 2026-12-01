@@ -13,6 +13,7 @@ render_mode diffuse_burley, specular_schlick_ggx, cull_back;
 
 uniform sampler2D poster_tex : source_color, filter_linear_mipmap, repeat_disable;
 uniform vec4 uv_rect = vec4(0.0, 0.0, 0.25, 0.25);
+uniform bool flip_x = false;
 uniform float content_aspect = 0.5;     // cell height / width
 uniform float quad_aspect = 2.0;        // screen width / height
 uniform float brightness = 3.4;
@@ -49,12 +50,13 @@ float vnoise(vec2 p) {
 }
 
 void fragment() {
+	vec2 panel_uv = flip_x ? vec2(1.0 - UV.x, UV.y) : UV;
 	// ---------------------------------------------------------- fit content
 	float ca = max(content_aspect, 0.05);
 	float qa = max(quad_aspect, 0.05);
 	float t = ca * qa;
 	vec2 fit = t <= 1.0 ? vec2(1.0, t) : vec2(1.0 / t, 1.0);
-	vec2 q = (UV - 0.5) / fit + 0.5;
+	vec2 q = (panel_uv - 0.5) / fit + 0.5;
 	float inside = step(0.0, q.x) * step(q.x, 1.0) * step(0.0, q.y) * step(q.y, 1.0);
 	vec2 cq = clamp(q, 0.0, 1.0);
 
@@ -105,10 +107,10 @@ void fragment() {
 	float rain = 0.0;
 	if (rain_amount > 0.001) {
 		// streaks slide down slowly, slightly bent by the panel
-		vec2 rp = vec2(UV.x * 34.0, UV.y * 2.2 - TIME * 0.30);
+		vec2 rp = vec2(panel_uv.x * 34.0, panel_uv.y * 2.2 - TIME * 0.30);
 		float streak = smoothstep(0.90, 1.0, vnoise(rp * vec2(6.0, 0.35)));
 		// beads
-		vec2 bp = vec2(UV.x * 70.0, UV.y * 46.0 - TIME * 0.55);
+		vec2 bp = vec2(panel_uv.x * 70.0, panel_uv.y * 46.0 - TIME * 0.55);
 		vec2 bc = floor(bp);
 		vec2 bf = fract(bp) - 0.5;
 		float bead = step(0.86, h21(bc)) * smoothstep(0.42, 0.05, length(bf));
@@ -128,7 +130,7 @@ void fragment() {
 
 	// ------------------------------------------------------- bezel / margin
 	vec3 bezel = vec3(0.012, 0.016, 0.022);
-	float bezel_led = 0.5 + 0.5 * sin(UV.y * 220.0 + UV.x * 40.0);
+	float bezel_led = 0.5 + 0.5 * sin(panel_uv.y * 220.0 + panel_uv.x * 40.0);
 	bezel += vec3(0.03, 0.05, 0.06) * bezel_led * 0.6;
 	col = mix(bezel, col, inside);
 

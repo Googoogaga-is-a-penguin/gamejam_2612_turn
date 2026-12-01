@@ -80,30 +80,30 @@ void fragment() {
 			}
 			col = poster_col * (0.65 + grain * 0.35) * scan;
 			col = mix(col, tint * 0.55, 0.18);
-			emis = 1.35;
+			emis = 2.1;
 		} else if (mode == 1) {
 			float band = fract(uv.y * 3.2 - t * 0.22 + seed);
 			float core = smoothstep(0.0, 0.10, band) * smoothstep(0.34, 0.18, band);
 			col = mix(tint * 0.20, tint * 1.15 + vec3(0.28), core);
-			emis = 0.35 + core * 1.25;
+			emis = 0.45 + core * 1.9;
 		} else if (mode == 2) {
 			float band = fract(uv.x * 4.0 - t * 0.30 + seed * 3.0);
 			float core = smoothstep(0.0, 0.08, band) * smoothstep(0.28, 0.12, band);
 			col = mix(tint * 0.18, tint * 1.10 + vec3(0.22), core);
-			emis = 0.30 + core * 1.15;
+			emis = 0.40 + core * 1.8;
 		} else if (mode == 3) {
 			vec2 g = floor(uv * vec2(12.0, 6.0));
 			float blocks = step(0.58, h12(g + seed * 7.0));
 			float sweep = exp(-pow(fract(uv.x - t * 0.09 + seed) - 0.5, 2.0) * 42.0);
 			col = tint * (0.22 + blocks * 0.95 + sweep * 0.8);
-			emis = 0.55 + blocks * 0.8 + sweep * 0.7;
+			emis = 0.75 + blocks * 1.25 + sweep * 1.05;
 		} else {
 			// LED matrix / dot screen
 			vec2 cell = fract(uv * vec2(48.0, 26.0));
 			float dotm = smoothstep(0.34, 0.20, length(cell - 0.5));
 			float lit = step(0.62, h12(floor(uv * vec2(48.0, 26.0)) + floor(t * 2.0) * 0.13 + seed));
 			col = tint * (0.16 + dotm * (0.35 + lit * 1.0));
-			emis = 0.25 + dotm * (0.3 + lit * 0.9);
+			emis = 0.35 + dotm * (0.45 + lit * 1.45);
 		}
 		// all modes: wet glass attenuation + rain streaks + low-sat halo
 		col *= (1.0 - rain * 0.22) * (0.82 + grain * 0.30);

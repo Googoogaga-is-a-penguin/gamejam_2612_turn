@@ -70,15 +70,49 @@ static func shared_material(far := false) -> ShaderMaterial:
 	return _shared_far if far else _shared
 
 
+## Upper-city variant: brighter windows / media and a cooler neon family so the
+## far bank reads as a different, more electric district from C roof.
+static func upper_material(far := false) -> ShaderMaterial:
+	if far:
+		var mf := far_chunk_material()
+		mf.set_shader_parameter("upper_mode", 1.0)
+		mf.set_shader_parameter("haze_color", Color(0.012, 0.022, 0.068))
+		mf.set_shader_parameter("haze_top", Color(0.042, 0.058, 0.165))
+		mf.set_shader_parameter("lit_ratio", 0.36)
+		mf.set_shader_parameter("emissive_boost", 1.15)
+		return mf
+	var m := _new_material(-1, false)
+	m.set_shader_parameter("upper_mode", 1.0)
+	m.set_shader_parameter("emissive_boost", 1.18)
+	m.set_shader_parameter("ground_pool_gain", 2.0)
+	m.set_shader_parameter("neon_a", Color(0.24, 0.56, 1.00))
+	m.set_shader_parameter("neon_b", Color(1.00, 0.24, 0.68))
+	m.set_shader_parameter("neon_c", Color(0.64, 0.34, 1.00))
+	return m
+
+
+## Static upper-city backdrop: same procedural facade grammar, far LOD and a
+## cool-sapphire neon family.
+static func backdrop_material() -> ShaderMaterial:
+	var m := _new_material(-1, true)
+	m.set_shader_parameter("upper_mode", 1.0)
+	m.set_shader_parameter("emissive_boost", 1.30)
+	m.set_shader_parameter("ground_pool_gain", 2.0)
+	m.set_shader_parameter("neon_a", Color(0.24, 0.56, 1.00))
+	m.set_shader_parameter("neon_b", Color(1.00, 0.24, 0.68))
+	m.set_shader_parameter("neon_c", Color(0.64, 0.34, 1.00))
+	return m
+
+
 static func far_chunk_material() -> ShaderMaterial:
 	var m := ShaderMaterial.new()
 	m.shader = FAR_SHADER
-	m.set_shader_parameter("haze_color", Color(0.05, 0.062, 0.09))
-	m.set_shader_parameter("haze_top", Color(0.09, 0.09, 0.15))
-	m.set_shader_parameter("haze_start", 1300.0)
+	m.set_shader_parameter("haze_color", Color(0.008, 0.011, 0.018))
+	m.set_shader_parameter("haze_top", Color(0.018, 0.022, 0.038))
+	m.set_shader_parameter("haze_start", 1200.0)
 	m.set_shader_parameter("haze_end", 5800.0)
-	m.set_shader_parameter("lit_ratio", 0.10)
-	m.set_shader_parameter("emissive_boost", 0.26)
+	m.set_shader_parameter("lit_ratio", 0.16)
+	m.set_shader_parameter("emissive_boost", 0.48)
 	return m
 
 
@@ -118,7 +152,11 @@ static func _new_material(force_id: int, far := false) -> ShaderMaterial:
 	m.set_shader_parameter("tex_glass_r", _textures["glass_r"])
 	m.set_shader_parameter("wetness", _wetness)
 	m.set_shader_parameter("rain_amount", _rain)
-	m.set_shader_parameter("ground_pool_gain", 1.35)
+	m.set_shader_parameter("emissive_boost", 0.58)
+	m.set_shader_parameter("ground_pool_gain", 0.55)
+	m.set_shader_parameter("neon_a", Color(0.24, 0.56, 1.00))
+	m.set_shader_parameter("neon_b", Color(1.00, 0.24, 0.68))
+	m.set_shader_parameter("neon_c", Color(0.64, 0.34, 1.00))
 	m.set_shader_parameter("force_mat", force_id)
 	m.set_shader_parameter("far_lod", 1.0 if far else 0.0)
 	return m

@@ -287,11 +287,11 @@ static func _palette(rng: RandomNumberGenerator, style: int) -> Dictionary:
 		Color(0.32, 0.38, 0.42),
 	]
 	var neon_pairs := [
-		[Color(1.00, 0.46, 0.10), Color(0.10, 0.56, 0.60)],  # sodium + dirty cyan
-		[Color(0.12, 0.52, 0.55), Color(0.86, 0.72, 0.48)],  # cyan + warm white
-		[Color(0.52, 0.07, 0.32), Color(0.92, 0.62, 0.28)],  # dark magenta + sodium
-		[Color(0.62, 0.52, 0.34), Color(0.18, 0.42, 0.48)],  # aged brass + teal
-		[Color(0.78, 0.16, 0.36), Color(0.16, 0.48, 0.56)],  # muted red + steel cyan
+		[Color(0.26, 0.58, 1.00), Color(1.00, 0.24, 0.68)],  # tokyo blue + pink
+		[Color(0.64, 0.34, 1.00), Color(0.32, 0.68, 1.00)],  # violet + sky blue
+		[Color(1.00, 0.28, 0.66), Color(0.56, 0.36, 1.00)],  # hot pink + indigo
+		[Color(0.36, 0.62, 1.00), Color(0.84, 0.44, 1.00)],  # cobalt + magenta-violet
+		[Color(0.96, 0.22, 0.58), Color(0.28, 0.52, 1.00)],  # rose + sapphire
 	]
 	var pair: Array = neon_pairs[rng.randi() % neon_pairs.size()]
 	var glass: Color = glasses[(rng.randi() + style) % glasses.size()]
@@ -310,17 +310,17 @@ static func _palette(rng: RandomNumberGenerator, style: int) -> Dictionary:
 		"neon_b": pair[1],
 		"neon_w": Color(0.90, 0.84, 0.70),
 		"logo": Color(0.72, 0.86, 0.88),
-		"lamp_warm": Color(0.96, 0.80, 0.58),
-		"lamp_teal": Color(0.40, 0.58, 0.60),
+		"lamp_warm": Color(0.92, 0.74, 1.00),
+		"lamp_teal": Color(0.34, 0.62, 1.00),
 		"neon_mode": rng.randi() % 4,
-		"neon_gain": rng.randf_range(0.75, 1.35),
+		"neon_gain": rng.randf_range(0.85, 1.25),
 	}
 	pal["neon_a"] = (pal["neon_a"] as Color) * float(pal["neon_gain"])
 	pal["neon_b"] = (pal["neon_b"] as Color) * float(pal["neon_gain"])
 	pal["neon_w"] = (pal["neon_w"] as Color) * (0.85 * float(pal["neon_gain"]))
 	if style == 5:
-		pal["neon_a"] = Color(0.86, 0.30, 0.46)
-		pal["neon_b"] = Color(0.18, 0.58, 0.62)
+		pal["neon_a"] = Color(1.00, 0.26, 0.68)
+		pal["neon_b"] = Color(0.30, 0.58, 1.00)
 		pal["glass"] = Color(0.28, 0.22, 0.36)
 	if style == 1:
 		pal["metal"] = Color(0.68, 0.70, 0.72)
@@ -682,7 +682,7 @@ static func _ribs(g, poly: PackedVector2Array, y0: float, y1: float,
 
 ## 4 (or 8) vertical neon corner strips.
 static func _corner_neon(g, poly: PackedVector2Array, y0: float, y1: float,
-		col: Color, glow := 2.4, every := 2) -> void:
+		col: Color, glow := 1.15, every := 2) -> void:
 	var n := poly.size()
 	g.use(G.M_NEON, col, glow)
 	for i in range(0, n, every):
@@ -697,7 +697,7 @@ static func _corner_neon(g, poly: PackedVector2Array, y0: float, y1: float,
 
 ## Horizontal neon ring around a polygon at height y.
 static func _neon_ring(g, poly: PackedVector2Array, y: float, col: Color,
-		glow := 2.2, depth := 0.42, thick := 0.30) -> void:
+		glow := 1.10, depth := 0.42, thick := 0.30) -> void:
 	var n := poly.size()
 	g.use(G.M_NEON, col, glow)
 	for i in n:
@@ -948,7 +948,7 @@ static func _billboard_far(g, c: Vector3, nrm: Vector3, bw: float, bh: float,
 
 
 static func _logo(g, c: Vector3, nrm: Vector3, size: float, col: Color,
-		kind := 0, glow := 2.8) -> void:
+		kind := 0, glow := 1.25) -> void:
 	var n := nrm.normalized()
 	var right := Vector3(n.z, 0.0, -n.x).normalized()
 	var up := Vector3.UP

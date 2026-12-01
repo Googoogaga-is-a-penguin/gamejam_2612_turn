@@ -69,6 +69,7 @@ uniform float roughness = 0.44;
 uniform float instance_variation = 0.0;
 uniform int pattern : hint_range(0, 3) = 0;
 uniform bool use_vertex_color = false;
+uniform bool use_instance_color = false;
 
 uniform sampler2D normal_tex : hint_normal, filter_linear_mipmap_anisotropic, repeat_enable;
 uniform sampler2D detail_tex : filter_linear_mipmap_anisotropic, repeat_enable;
@@ -85,6 +86,7 @@ varying vec3 vcol;
 varying float v_obj_y;
 varying vec3 obj_pos;
 varying float v_inst;
+varying vec3 v_inst_color;
 
 void vertex() {
 	lp = VERTEX;
@@ -97,6 +99,7 @@ void vertex() {
 	v_obj_y = VERTEX.y;
 	obj_pos = VERTEX;
 	v_inst = INSTANCE_CUSTOM.a;
+	v_inst_color = INSTANCE_CUSTOM.rgb;
 }
 
 void fragment() {
@@ -389,12 +392,30 @@ void fragment() {
 		// ------------------------------------------------------------ traffic placeholder
 		float n = v_noise3(obj_pos * 1.55);
 		float streak = v_noise3(vec3(obj_pos.x * 4.2, obj_pos.y * 0.55, obj_pos.z * 0.75));
-		vec3 base = tint * (0.74 + 0.48 * n);
+		vec3 base = tint;
+		if (use_instance_color) {
+			base = v_inst_color;
+		}
+		base *= 0.74 + 0.48 * n;
 		float sx = abs(fract(obj_pos.x * 1.05) - 0.5);
 		float sz = abs(fract(obj_pos.z * 0.82) - 0.5);
 		float seam = min(sx, sz);
 		base *= 1.0 - 0.38 * smoothstep(0.465, 0.5, 0.5 - seam);
+		// Large cargo-deck panel grid: kills the single flat colour slab when
+		// the car is viewed from above.
+		float deck_x = abs(fract(obj_pos.x * 0.46) - 0.5);
+		float deck_z = abs(fract(obj_pos.z * 0.31) - 0.5);
+		float deck_seam = 1.0 - smoothstep(0.0, 0.018, min(deck_x, deck_z));
+		base *= 1.0 - deck_seam * 0.28;
 		base = mix(base, base * 0.58, grime * smoothstep(0.42, 0.82, streak));
+		// Traffic decks are cargo steel, not a painted billboard: from above the
+		// old full-face body colour read as one giant slab light.  Keep the
+		// colour on the flanks and use dark gunmetal with panel seams on top.
+		float up_face = smoothstep(0.55, 0.95, v_on.y);
+		vec3 deck = vec3(0.050, 0.056, 0.066) * (0.70 + 0.62 * n);
+		deck = mix(deck, base * 0.42, 0.16);
+		base = mix(base, deck, up_face * 0.84);
+		base *= 1.0 - deck_seam * 0.34 * up_face;
 		base *= 1.0 + (v_inst - 0.5) * instance_variation;
 		vec3 bump = vec3(
 			v_noise3(obj_pos * 8.0) - 0.5,

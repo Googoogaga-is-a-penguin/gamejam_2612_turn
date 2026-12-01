@@ -1,0 +1,55 @@
+shader_type spatial;
+render_mode cull_back, depth_draw_opaque;
+
+uniform sampler2D screen_tex : source_color, filter_linear_mipmap, repeat_disable;
+uniform vec3 tint_color : source_color = vec3(1.0, 1.0, 1.0);
+uniform float emission_energy : hint_range(0.0, 8.0) = 2.65;
+uniform float scanline_strength : hint_range(0.0, 0.8) = 0.22;
+uniform float rain_strength : hint_range(0.0, 1.0) = 0.24;
+uniform float glass_reflect : hint_range(0.0, 1.0) = 0.35;
+uniform vec2 tile_scale = vec2(1.0, 1.0);
+uniform vec2 pixel_density = vec2(180.0, 140.0);
+
+float hash12(vec2 p) {
+	vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+	p3 += dot(p3, p3.yzx + 33.33);
+	return fract((p3.x + p3.y) * p3.z);
+}
+
+void fragment() {
+	vec2 uv = fract(UV * tile_scale);
+	vec3 tex = texture(screen_tex, uv).rgb * tint_color;
+
+	// Anti-aliased horizontal scanline + LED subpixel fade at distance.
+	float line_fw = max(fwidth(uv.y) * pixel_density.y, 0.001);
+	float line_aa = 1.0 - smoothstep(0.35, 1.15, line_fw);
+	float scan = 1.0 - scanline_strength * 0.5 * (1.0 - cos(uv.y * pixel_density.y * 6.28318)) * line_aa;
+
+	float col_fw = max(fwidth(uv.x) * pixel_density.x, 0.001);
+	float col_aa = 1.0 - smoothstep(0.35, 1.15, col_fw);
+	float sub = 1.0 - (scanline_strength * 0.35) * (1.0 - cos(uv.x * pixel_density.x * 6.28318)) * col_aa;
+
+	// Thin glossy rain streaks gliding down the screen glass.
+	float streak_x = floor(uv.x * 96.0);
+	float streak_phase = hash12(vec2(streak_x, 11.7));
+	float streak_y = fract(uv.y * 1.4 - TIME * (0.28 + 0.35 * streak_phase) + streak_phase * 7.0);
+	float streak_line = smoothstep(0.35, 0.0, abs(fract(uv.x * 96.0) - 0.5)) * smoothstep(0.55, 0.98, streak_y);
+	float wet = streak_line * rain_strength;
+
+	// Subtle bezel vignette so edges frame crisply without hard cutoffs.
+	float edge_x = smoothstep(0.0, 0.012, uv.x) * smoothstep(1.0, 0.988, uv.x);
+	float edge_y = smoothstep(0.0, 0.012, uv.y) * smoothstep(1.0, 0.988, uv.y);
+	float frame_mask = mix(0.62, 1.0, edge_x * edge_y);
+
+	// Slight smooth power shimmer.
+	float pulse = 0.96 + 0.04 * sin(TIME * 2.1 + uv.y * 3.0);
+
+	float fresnel = pow(1.0 - max(dot(NORMAL, VIEW), 0.0), 3.0);
+	vec3 sky_spec = vec3(0.08, 0.22, 0.42) * fresnel * glass_reflect;
+
+	vec3 lit = tex * scan * sub * frame_mask * pulse;
+	ALBEDO = lit * 0.14 + sky_spec * 0.35;
+	ROUGHNESS = clamp(0.11 - wet * 0.06, 0.04, 0.25);
+	METALLIC = 0.18;
+	EMISSION = lit * emission_energy + vec3(0.15, 0.45, 0.72) * wet * 0.45 + sky_spec * 0.4;
+}

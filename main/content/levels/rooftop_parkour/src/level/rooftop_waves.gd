@@ -24,11 +24,13 @@ extends RefCounted
 
 const U := 1.0 / 0.547
 const BODY_RADIUS := 1.10          # world units（shard 相位 can_stand 半径）
+const Lots := preload("res://rooftop_parkour/src/city/city_lots.gd")
 
 const ArcMob := preload("res://src/game/arc_encounter.gd")
 const ShardMob := preload("res://src/game/shard_encounter.gd")
 const WheelMob := preload("res://src/game/wheel_encounter.gd")
 const DuelistMob := preload("res://src/game/duelist_encounter.gd")
+const DeathFracture = preload("res://core/death_fracture.gd")
 
 const B_DECK_Y := 75.0
 const LANDING := Vector3(0.0, B_DECK_Y, 1841.0)
@@ -42,6 +44,8 @@ const TURNS := [
 	{"sentinel": Vector3(-3.0, B_DECK_Y, 1867.0), "phantom": Vector3(-4.6, B_DECK_Y, 1872.0)},
 	{"sentinel": Vector3(3.0, B_DECK_Y, 1883.0), "phantom": Vector3(4.6, B_DECK_Y, 1888.0)},
 ]
+## C 楼前连廊上的额外哨兵：卡在连廊跳向 C 的起跳边缘旁边。
+const CORRIDOR_SENTINEL := Vector3(2.8, 76.0, 1934.2)
 const PARKING_ANCHORS_M := [
 	Vector3(0.0, B_DECK_Y, 1842.0), Vector3(-2.8, B_DECK_Y, 1844.0),
 	Vector3(2.8, B_DECK_Y, 1844.0), Vector3(4.4, B_DECK_Y, 1852.0),
@@ -67,10 +71,31 @@ var _last_phase := ""
 var _last_state := ""
 var _last_final_wait := ""
 var _killing_all := false
+## A 顶预加载的 parking 波：已建好但隐藏，不进 enemies/HUD；进 B 坪再激活。
+var _parking_prewarmed := false
+var _parking_active := false
+var _prewarmed_parking: Array = []
+var _parking_specs: Array = []
+var _parking_cursor := 0
+var _prewarm_clock := 0.0
+var _prewarm_units: Dictionary = {}
+var _pool: Dictionary = {"arc": [], "wheel": [], "duelist": []}
+var _prewarm_auto_done := false
+var _pool_cleanup_bound := false
 
 var _static_platforms: Array = []
+var _building_boxes: Array = []
+var _building_box_pos := Vector3(1e12, 0.0, 0.0)
 var _ride_platforms: Array = []
+var _carried_car = null
+var _carried_local := Vector3.ZERO
 var _platforms_captured := false
+
+
+func sync_platforms() -> void:
+	_ensure_refs()
+	if _arena is Dictionary and not _arena.is_empty():
+		_sync_ride_platforms()
 
 
 # ================================================================== setup / refs
@@ -90,7 +115,13 @@ func setup(level) -> void:
 		_ride_platforms.clear()
 		_platforms_captured = false
 		_traffic = null
+		if not _pool_cleanup_bound and level is Node:
+			_pool_cleanup_bound = true
+			(level as Node).tree_exiting.connect(Callable(self, "_free_pool"))
 	_ensure_refs()
+	# level-fix 会在 start_level 里显式调用 prewarm_parking；这里在 setup 末尾也做一次，
+	# 保证 loading 阶段就把 B 坪 9 个敌人建好（幂等）。
+	prewarm_parking()
 
 
 func _ensure_refs() -> void:
@@ -135,9 +166,21 @@ func _archers_array() -> Array:
 	return arr if arr is Array else []
 
 
+func _optimize_enemy_node(node: Node) -> void:
+	if node == null or not is_instance_valid(node):
+		return
+	if node is GeometryInstance3D:
+		(node as GeometryInstance3D).cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	elif node is OmniLight3D or node is SpotLight3D:
+		(node as Light3D).visible = false
+	for ch in node.get_children():
+		_optimize_enemy_node(ch)
+
+
 func _append_enemy(e, archer := false) -> void:
 	if e == null:
 		return
+	_optimize_enemy_node(e)
 	var arr := _enemies_array()
 	if not arr.has(e):
 		arr.append(e)
@@ -194,24 +237,278 @@ func spawn_wave_for_phase(phase: String) -> Array:
 	return []
 
 
-func spawn_parking_wave() -> Array:
-	if _groups.has("parking"):
-		return _groups["parking"].duplicate()
-	_ensure_refs()
+func prewarm_parking() -> bool:
+	## 分片预建：A 顶出发后按玩家前进距离逐个建立 B 坪敌人（隐藏/停 process），
+	## 玩家走近时已经全部就位；到达 B 坪只做 visible/process 激活，不再一次
+	## 创建 9 个 rig 造成几秒卡顿。
 	if _level == null:
-		return []
-	_arena["anchors"] = _parking_anchors()
+		return false
+	_ensure_refs()
+	if _arena.is_empty():
+		print("[waves] prewarm_parking skipped: arena not ready")
+		return false
+	if _groups.has("parking"):
+		_parking_active = true
+		return true
+	if _parking_prewarmed:
+		return true
+	_parking_prewarmed = true
+	_parking_specs = _make_parking_specs()
+	_parking_cursor = 0
+	_prewarm_clock = 0.0
+	# Build ALL 10 Building B parking-deck enemies while the loading screen is still
+	# up so they are physically visible across the gap with zero pop-in.
+	var t0 := Time.get_ticks_usec()
+	for _i in 10:
+		if _parking_cursor >= _parking_specs.size():
+			break
+		_build_parking_slice(_parking_specs[_parking_cursor])
+		_parking_cursor += 1
+	print("[waves] prewarm_parking: %d/%d slices in %.1f ms" % [
+		_parking_cursor, _parking_specs.size(),
+		float(Time.get_ticks_usec() - t0) / 1000.0])
+	return true
 
-	var group: Array = []
+
+func _make_parking_specs() -> Array:
+	var specs: Array = []
+	_arena["anchors"] = _parking_anchors()
+	# 连廊哨兵在玩家的必经跳跃点上，优先建好，绝不能等玩家跑到才出现。
+	specs.append({"kind": "arc", "pos": CORRIDOR_SENTINEL, "yaw": 0.0})
 	for p in LANDING_SENTINELS:
-		_add(group, _spawn_arc_static(p, _yaw_face(p, LANDING)))
+		specs.append({"kind": "arc", "pos": p, "yaw": _yaw_face(p, LANDING)})
 	for t in TURNS:
 		var sentinel: Vector3 = t["sentinel"]
 		var phantom: Vector3 = t["phantom"]
-		_add(group, _spawn_arc_static(sentinel, PI))
-		_add(group, _spawn_phantom_static(phantom, _nearest_anchor(phantom)))
+		specs.append({"kind": "arc", "pos": sentinel, "yaw": PI})
+		specs.append({"kind": "phantom", "pos": phantom,
+			"anchor": _nearest_anchor(phantom)})
+	specs.append({"kind": "wheel"})
+	specs.append({"kind": "duelist"})
+	# Pre-pool all river/upper/final deck enemies during rooftop traversal so wave
+	# spawns never hitch mid-combat.
+	for _i in 5:
+		specs.append({"kind": "pool_duelist"})
+	for _i in 8:
+		specs.append({"kind": "pool_wheel"})
+	for _i in 6:
+		specs.append({"kind": "pool_arc"})
+	return specs
+
+
+## Distance-sliced loading: one enemy every 0.14 s tapering to 0.05 s for
+## deck pool slices.  Never more than one per frame.
+func _pump_prewarm(dt: float) -> void:
+	if not _parking_prewarmed or _parking_cursor >= _parking_specs.size():
+		return
+	var z_m := 1792.0
+	if _player != null and _player.rig != null:
+		z_m = _player.rig.global_position.z / U
+	var progress := clampf((z_m - 1792.0) / 60.0, 0.0, 1.0)
+	var interval := lerpf(0.14, 0.06, progress)
+	if _parking_cursor >= 10:
+		interval = 0.045
+	_prewarm_clock += dt
+	var built := 0
+	while _prewarm_clock >= interval and _parking_cursor < _parking_specs.size() and built < 1:
+		_prewarm_clock -= interval
+		var spec: Dictionary = _parking_specs[_parking_cursor]
+		_parking_cursor += 1
+		_build_parking_slice(spec)
+		built += 1
+	if _parking_cursor >= _parking_specs.size():
+		print("[waves] prewarm + pool ready (units=%d, arc=%d, wheel=%d, duelist=%d)" % [
+			_prewarm_units.size(), (_pool["arc"] as Array).size(),
+			(_pool["wheel"] as Array).size(), (_pool["duelist"] as Array).size()])
+
+
+func _build_parking_slice(spec: Dictionary) -> void:
+	var kind := String(spec.get("kind", "arc"))
+	if kind.begins_with("pool_"):
+		_build_pool_mob(kind.substr(5))
+		return
+	var e = null
+	match kind:
+		"arc":
+			e = _spawn_arc_static(spec["pos"], float(spec.get("yaw", 0.0)))
+		"phantom":
+			e = _spawn_phantom_static(spec["pos"], int(spec.get("anchor", 0)))
+		"wheel":
+			e = _build_prewarm_wheel()
+		"duelist":
+			e = _build_prewarm_duelist()
+		_:
+			return
+	if e == null or not is_instance_valid(e):
+		return
+	if _parking_active and kind != "wheel" and kind != "duelist":
+		# 玩家已经到 B 坪：这个切片直接进当前波。
+		e.visible = true
+		e.process_mode = Node.PROCESS_MODE_INHERIT
+		_append_enemy(e)
+		var arr = _groups.get("parking", [])
+		if arr is Array and not arr.has(e):
+			arr.append(e)
+			_groups["parking"] = arr
+		return
+	# 预暖切片：B 坪守卫保持可见但停 process（零突然刷出）；波次怪隐藏进池。
+	_remove_enemy(e)
+	var is_parking_unit := (kind != "wheel" and kind != "duelist")
+	e.visible = is_parking_unit
+	e.process_mode = Node.PROCESS_MODE_DISABLED
+	if e.rig != null:
+		DeathFracture.prepare(e, e.rig)
+	_optimize_enemy_node(e)
+	if is_parking_unit:
+		_prewarmed_parking.append(e)
+
+
+func _build_pool_mob(kind: String) -> void:
+	if _level == null:
+		return
+	var p = _player if _player != null else _level.get("player")
+	var e = null
+	match kind:
+		"arc":
+			e = ArcMob.new()
+			_level.add_child(e)
+			e.set("level", _level)
+		"wheel":
+			e = WheelMob.new()
+			_level.add_child(e)
+			e.set("level", _level)
+			e.setup_sentry(0.0, 0.95)
+		"duelist":
+			if p == null:
+				return
+			e = DuelistMob.new()
+			_level.add_child(e)
+			e.set("level", _level)
+			e.setup_duelist(p, [], AABB(), Vector3.INF, 3.0)
+			if e.rig != null:
+				e.rig.position = Vector3.ZERO
+	if e == null or not is_instance_valid(e):
+		return
+	e.position = Vector3(0.0, -400.0, 0.0)
+	e.visible = false
+	e.process_mode = Node.PROCESS_MODE_DISABLED
+	if e.rig != null:
+		DeathFracture.prepare(e, e.rig)
+	_optimize_enemy_node(e)
+	if e.get_parent() != null:
+		e.get_parent().remove_child(e)
+	(_pool[kind] as Array).append(e)
+
+
+func _free_pool() -> void:
+	for arr in _pool.values():
+		if arr is Array:
+			for e in arr:
+				if is_instance_valid(e) and e.get_parent() == null:
+					e.queue_free()
+			arr.clear()
+	for k in _prewarm_units.keys():
+		var u = _prewarm_units[k]
+		if is_instance_valid(u) and u.get_parent() == null:
+			u.queue_free()
+	_prewarm_units.clear()
+
+
+func _take_pool(kind: String):
+	var arr: Array = _pool.get(kind, [])
+	while not arr.is_empty():
+		var e = arr.pop_back()
+		if e != null and is_instance_valid(e):
+			return e
+	return null
+
+
+func _build_prewarm_wheel():
+	if _prewarm_units.has("wheel"):
+		return null
+	var base := Vector3(0.0, 80.0, 1792.0) * U
+	if _player != null and _player.rig != null:
+		base = _player.rig.global_position
+	var wheel = WheelMob.new()
+	_level.add_child(wheel)
+	wheel.set("level", _level)
+	wheel.setup_sentry(0.0, 0.95)
+	wheel.global_position = base + Vector3(-3.0 * U, 0.0, 2.0 * U)
+	wheel.visible = false
+	wheel.process_mode = Node.PROCESS_MODE_DISABLED
+	if wheel.rig != null:
+		DeathFracture.prepare(wheel, wheel.rig)
+	_optimize_enemy_node(wheel)
+	if wheel.get_parent() != null:
+		wheel.get_parent().remove_child(wheel)
+	_prewarm_units["wheel"] = wheel
+	return wheel
+
+
+func _build_prewarm_duelist():
+	if _prewarm_units.has("duelist"):
+		return null
+	var p = _player
+	if p == null:
+		p = _level.get("player")
+	if p == null or p.rig == null:
+		return null
+	var base: Vector3 = p.rig.global_position
+	var duelist = DuelistMob.new()
+	_level.add_child(duelist)
+	duelist.set("level", _level)
+	duelist.setup_duelist(p, [], AABB(), Vector3.INF, 3.0)
+	duelist.rig.position = Vector3.ZERO
+	duelist.global_position = base + Vector3(3.0 * U, 0.0, 2.0 * U)
+	duelist.visible = false
+	duelist.process_mode = Node.PROCESS_MODE_DISABLED
+	if duelist.rig != null:
+		DeathFracture.prepare(duelist, duelist.rig)
+	_optimize_enemy_node(duelist)
+	if duelist.get_parent() != null:
+		duelist.get_parent().remove_child(duelist)
+	_prewarm_units["duelist"] = duelist
+	return duelist
+
+
+func spawn_parking_wave() -> Array:
+	if _groups.has("parking"):
+		return _groups["parking"].duplicate()
+	_parking_active = true
+	if not _parking_prewarmed:
+		prewarm_parking()
+	var group: Array = []
+	var moved: Array = _prewarmed_parking
+	_prewarmed_parking = []
+	for e in moved:
+		if e == null or not is_instance_valid(e):
+			continue
+		e.visible = true
+		e.process_mode = Node.PROCESS_MODE_INHERIT
+		_append_enemy(e)
+		group.append(e)
+	# 如果玩家跑得太快，队列里可能还有没建好的切片：先注册已就位的，
+	# 剩下的由 carry() 每帧补一两个，避免到 B 坪瞬间卡住。
+	if group.is_empty() and _parking_cursor < _parking_specs.size():
+		_build_parking_slice(_parking_specs[_parking_cursor])
+		_parking_cursor += 1
+		group = _groups.get("parking", [])
+		if not (group is Array):
+			group = []
 	_register("parking", group)
+	_pump_prewarm(0.0)
+	print("[waves] activate parking n=%d (slices %d/%d)" % [
+		group.size(), _parking_cursor, _parking_specs.size()])
 	return group
+
+
+func _remove_enemy(e) -> void:
+	var arr := _enemies_array()
+	arr.erase(e)
+	var archers := _archers_array()
+	archers.erase(e)
+
+
 
 
 func spawn_river_wave() -> Array:
@@ -347,6 +644,10 @@ func spawn_final_wave() -> Array:
 
 
 # ================================================================== wave queries
+func parking_active() -> bool:
+	return _parking_active
+
+
 func wave_alive(wave_name := "") -> int:
 	var name := String(wave_name) if String(wave_name) != "" else _current
 	var n := 0
@@ -363,6 +664,9 @@ func wave_alive(wave_name := "") -> int:
 
 func current_wave_clear() -> bool:
 	if _current == "" or not _groups.has(_current):
+		return false
+	# 分片还没建完的 parking 波不算清场。
+	if _current == "parking" and _parking_cursor < _parking_specs.size():
 		return false
 	return wave_alive(_current) == 0
 
@@ -530,13 +834,27 @@ func carry(dt: float) -> void:
 	if dt <= 0.0 or _level == null:
 		return
 	_ensure_refs()
+	_maybe_auto_prewarm()
+	_pump_prewarm(dt)
 	_tick_level_state()
 	_tick_phase()
 	_tick_upper_gate()
 	_sync_ride_platforms()
-	_carry_player()
+	_carry_player(dt)
 	_carry_deck_enemies()
 	_maybe_spawn_final()
+
+
+func _maybe_auto_prewarm() -> void:
+	## level-fix 也会显式调用 prewarm_parking()；这里兜底：只要还在 A 顶且
+	## 尚未 prewarm，就在第一帧把 B 坪 9 个敌人建好（隐藏/停 process）。
+	if _prewarm_auto_done or _level == null or _arena.is_empty():
+		return
+	if String(_level.get("phase")) != "roof_a":
+		_prewarm_auto_done = true
+		return
+	_prewarm_auto_done = true
+	prewarm_parking()
 
 
 func _tick_level_state() -> void:
@@ -702,6 +1020,36 @@ func _sync_ride_platforms() -> void:
 	var out: Array = _static_platforms.duplicate()
 	out.append_array(ride)
 	_arena["platforms"] = out
+	_sync_building_boxes()
+
+
+func _sync_building_boxes() -> void:
+	if _arena.is_empty() or _player == null or _player.rig == null:
+		return
+	var ppos: Vector3 = _player.rig.position
+	# Start buildings in A/B/C already have route/cover geometry; only query city towers once past A/B/C or outside route.
+	if ppos.z < 1990.0 * U:
+		if not _building_boxes.is_empty():
+			_building_boxes.clear()
+			_arena["building_boxes"] = _building_boxes
+		return
+	if not _building_boxes.is_empty() and ppos.distance_squared_to(_building_box_pos) < (10.0 * U) * (10.0 * U):
+		return
+	_building_box_pos = ppos
+	var city = _level.modules.get("city") if (_level != null and _level.get("modules") is Dictionary) else null
+	if city != null and is_instance_valid(city) and city.has_method("get_building_boxes_near"):
+		_building_boxes = city.get_building_boxes_near(ppos, 100.0)
+	else:
+		var boxes_m := Lots.get_building_boxes_near_m(ppos / U, 100.0, 1)
+		var scaled: Array = []
+		for b in boxes_m:
+			scaled.append({
+				"cx": float(b["cx"]) * U, "cz": float(b["cz"]) * U,
+				"hx": float(b["hx"]) * U, "hz": float(b["hz"]) * U,
+				"y0": float(b["y0"]) * U, "y1": float(b["y1"]) * U,
+			})
+		_building_boxes = scaled
+	_arena["building_boxes"] = _building_boxes
 
 
 func _capture_static_platforms() -> void:
@@ -714,33 +1062,19 @@ func _capture_static_platforms() -> void:
 	_platforms_captured = true
 
 
-func _carry_player() -> void:
+func _carry_player(_dt: float) -> void:
 	var player = _player
 	if player == null or not is_instance_valid(player):
 		return
 	if player.rig == null or not player.alive:
+		_carried_car = null
 		return
-	if String(player.rig.jump_state) == "AIR":
-		return
-	var car = _ride_car_at(player.rig.global_position)
+	var car = player.get("riding_car") if "riding_car" in player else null
 	if car == null or not is_instance_valid(car):
+		_carried_car = null
 		return
-	var prev: Transform3D = car.prev_transform
-	var curr: Transform3D = car.curr_transform
-	if prev.is_equal_approx(curr):
-		return
-	var local: Vector3 = prev.affine_inverse() * player.rig.global_position
-	var new_pos: Vector3 = curr * local
-	var delta: Vector3 = new_pos - player.rig.global_position
-	if delta.length_squared() < 1e-10:
-		return
-	player.rig.global_position = new_pos
-	if player.rig.get("weapon_xf") is Transform3D:
-		player.rig.weapon_xf.origin += delta
-	if player.get("_swing_cur_xf") is Transform3D:
-		player._swing_cur_xf.origin += delta
-	player.rig.ground_height = (curr * Vector3(local.x, 0.0, local.z)).y
-
+	_carried_car = car
+	_carried_local = car.curr_transform.affine_inverse() * player.rig.global_position
 
 func _ride_car_at(pos: Vector3):
 	var traffic = _get_traffic()
@@ -787,22 +1121,49 @@ func _carry_deck_enemies() -> void:
 func after_respawn() -> void:
 	# 下一次 carry 重新判定 phase（spawn_* 幂等）。
 	_last_phase = ""
-	# super.start_level() 已经 respawn 了 enemies 里的所有节点；把已清波次重新压掉。
-	for name in _cleared.keys():
-		if not bool(_cleared[name]):
-			continue
+	# super.start_level() 已经 respawn 了 enemies 里的所有节点；把已清波次重新压掉，
+	# 并复苏当前未清波次，让重新靠拢的警车带完整波次进来。
+	var level_cp := String(_level.get("checkpoint_phase")) if _level != null else ""
+	var active_wave := _current
+	match level_cp:
+		"river_wave":
+			active_wave = "river"
+		"upper_waves":
+			active_wave = "upper"
+		"target_appears":
+			active_wave = "final"
+	for name in _groups.keys():
+		var is_cleared: bool = bool(_cleared.get(name, false))
 		var arr = _groups.get(name, [])
 		if not (arr is Array):
 			continue
-		for e in arr:
-			if e == null or not is_instance_valid(e):
-				continue
-			e.set("alive", false)
-			e.visible = false
-			if e.has_method("finish_death"):
-				e.finish_death(1.0)
-	# 车顶敌人回局部 spawn（车辆可能已经开走）。
+		if is_cleared:
+			for e in arr:
+				if e == null or not is_instance_valid(e):
+					continue
+				e.set("alive", false)
+				e.visible = false
+				if e.has_method("finish_death"):
+					e.finish_death(1.0)
+			continue
+		if name == active_wave:
+			for e in arr:
+				if e == null or not is_instance_valid(e):
+					continue
+				if e.has_method("respawn"):
+					e.respawn()
+				if e.has_meta(&"spawn_local"):
+					e.position = e.get_meta(&"spawn_local")
+				var rig = e.get("rig")
+				if rig != null and is_instance_valid(rig):
+					rig.position = Vector3.ZERO
+					rig.visible = true
+					e.spawn_rig_xf = rig.transform
+				e.spawn_xf = e.global_transform
+	# 其余未清车顶敌人回局部 spawn（车辆可能已移动）。
 	for name in _groups:
+		if bool(_cleared.get(name, false)) or name == active_wave:
+			continue
 		var arr = _groups[name]
 		if not (arr is Array):
 			continue
@@ -934,9 +1295,17 @@ func _layout_2duelists(car) -> Array:
 
 
 func _spawn_arc_deck(car, half: Vector2, local_m: Vector3, yaw: float):
-	var e = ArcMob.new()
-	car.add_child(e)
-	e.set("level", _level)
+	var e = _take_pool("arc")
+	if e == null:
+		e = ArcMob.new()
+		car.add_child(e)
+		e.set("level", _level)
+	else:
+		if e.get_parent() != null:
+			e.get_parent().remove_child(e)
+		car.add_child(e)
+		e.visible = true
+		e.process_mode = Node.PROCESS_MODE_INHERIT
 	e.set_meta(&"deck", car)
 	e.set_meta(&"deck_half", half)
 	e.set_meta(&"deck_margin", 0.7 * U)
@@ -950,15 +1319,24 @@ func _spawn_arc_deck(car, half: Vector2, local_m: Vector3, yaw: float):
 		e.spawn_rig_xf = e.rig.transform
 	e.set_meta(&"spawn_local", e.position)
 	_append_enemy(e)
-	print("[waves][debug]   spawn_arc_deck %s pos=%s" % [str(e.name), str(e.position)])
 	return e
 
 
 func _spawn_wheel_deck(car, half: Vector2, local_m: Vector3, yaw: float):
-	var e = WheelMob.new()
-	car.add_child(e)
-	e.set("level", _level)
-	e.setup_sentry(yaw, 0.95)
+	var e = _take_pool("wheel")
+	if e == null:
+		e = WheelMob.new()
+		car.add_child(e)
+		e.set("level", _level)
+		e.setup_sentry(yaw, 0.95)
+	else:
+		if e.get_parent() != null:
+			e.get_parent().remove_child(e)
+		car.add_child(e)
+		e.visible = true
+		e.process_mode = Node.PROCESS_MODE_INHERIT
+		if e.rig != null:
+			e.rig.rotation.y = yaw
 	e.position = local_m * U
 	e.set_meta(&"deck", car)
 	e.set_meta(&"deck_half", half)
@@ -969,7 +1347,6 @@ func _spawn_wheel_deck(car, half: Vector2, local_m: Vector3, yaw: float):
 	e.spawn_rig_xf = e.rig.transform
 	e.set_meta(&"spawn_local", e.position)
 	_append_enemy(e, true)
-	print("[waves][debug]   spawn_wheel_deck %s pos=%s" % [str(e.name), str(e.position)])
 	return e
 
 
@@ -978,13 +1355,25 @@ func _spawn_duelist_deck(car, half: Vector2, local_m: Vector3, yaw: float, healt
 	if p == null:
 		p = _level.get("player") if _level != null else null
 	if p == null:
-		print("[waves][debug]   spawn_duelist_deck SKIP player=null")
 		return null
-	var e = DuelistMob.new()
-	car.add_child(e)
-	e.set("level", _level)
-	e.setup_duelist(p, [], AABB(), Vector3.INF, health)
-	# setup_duelist 末尾的 advance_pacing(0) 会把 rig 挪到 PACE_CENTER 附近；清零。
+	var e = _take_pool("duelist")
+	if e == null:
+		e = DuelistMob.new()
+		car.add_child(e)
+		e.set("level", _level)
+		e.setup_duelist(p, [], AABB(), Vector3.INF, health)
+	else:
+		if e.get_parent() != null:
+			e.get_parent().remove_child(e)
+		car.add_child(e)
+		e.visible = true
+		e.process_mode = Node.PROCESS_MODE_INHERIT
+		if "hp" in e:
+			e.hp = health
+		if "max_hp" in e:
+			e.max_hp = health
+		if "player" in e:
+			e.player = p
 	e.rig.position = Vector3.ZERO
 	e.position = local_m * U
 	e.rig.rotation.y = yaw
@@ -1008,7 +1397,6 @@ func _spawn_duelist_deck(car, half: Vector2, local_m: Vector3, yaw: float, healt
 	e.spawn_rig_xf = e.rig.transform
 	e.set_meta(&"spawn_local", e.position)
 	_append_enemy(e)
-	print("[waves][debug]   spawn_duelist_deck %s pos=%s" % [str(e.name), str(e.position)])
 	return e
 
 

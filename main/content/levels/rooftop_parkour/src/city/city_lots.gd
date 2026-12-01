@@ -21,17 +21,21 @@ const ROUTE_RECT := Rect2(-120.0, 1700.0, 240.0, 320.0)
 const TOWER_C := Vector2(0.0, 5450.0)
 const TOWER_R := 250.0
 
-# Traffic corridors from ARCH.md.  half = half width in metres; y = vehicle height.
+# Traffic corridors (metres).  half = symmetric clearance radius around centerline; y = deck height.
 const CORRIDORS := [
-	{"half": 40.0, "y": 62.0, "pts": [Vector2(-2200, 2000), Vector2(-300, 2000), Vector2(300, 2000), Vector2(600, 2040), Vector2(700, 2300), Vector2(720, 2800), Vector2(650, 3150)]},
-	{"half": 40.0, "y": 64.0, "pts": [Vector2(650, 3150), Vector2(350, 3250), Vector2(450, 3500), Vector2(420, 4000), Vector2(150, 4300), Vector2(-250, 4330), Vector2(-480, 4100), Vector2(-450, 3600), Vector2(-380, 3280), Vector2(-650, 3150), Vector2(-680, 3076), Vector2(680, 3076), Vector2(650, 3150)]},
-	{"half": 25.0, "y": 100.0, "pts": [Vector2(-850, 3150), Vector2(-850, 4700)]},
-	{"half": 25.0, "y": 110.0, "pts": [Vector2(-1100, 3150), Vector2(-1100, 4700)]},
-	{"half": 30.0, "y": 150.0, "pts": [Vector2(-1800, 4900), Vector2(1800, 4900)]},
-	{"half": 24.0, "y": 120.0, "pts": [Vector2(0, 4700), Vector2(250, 4500), Vector2(350, 4200), Vector2(0, 4000), Vector2(-350, 4200), Vector2(-250, 4500), Vector2(0, 4700)]},
+	{"half": 58.0, "y": 62.0, "pts": [Vector2(-2200, 2000), Vector2(-300, 2000), Vector2(300, 2000), Vector2(560, 2025), Vector2(660, 2100), Vector2(700, 2250), Vector2(720, 2500), Vector2(765, 2750), Vector2(805, 2960), Vector2(805, 3075), Vector2(765, 3140), Vector2(650, 3150)]},
+	{"half": 58.0, "y": 62.0, "pts": [Vector2(-680, 3105), Vector2(-740, 2800), Vector2(-750, 2400), Vector2(-720, 2090), Vector2(-690, 2015), Vector2(-650, 2000)]},
+	{"half": 58.0, "y": 64.0, "pts": [Vector2(650, 3150), Vector2(560, 3205), Vector2(350, 3250), Vector2(450, 3500), Vector2(440, 3750), Vector2(420, 4000), Vector2(300, 4180), Vector2(150, 4300), Vector2(-50, 4325), Vector2(-250, 4330), Vector2(-400, 4230), Vector2(-480, 4100), Vector2(-470, 3850), Vector2(-450, 3600), Vector2(-420, 3420), Vector2(-380, 3280), Vector2(-500, 3240), Vector2(-660, 3175), Vector2(-680, 3125), Vector2(-650, 3105), Vector2(0, 3105), Vector2(650, 3105), Vector2(680, 3125), Vector2(650, 3150)]},
+	{"half": 46.0, "y": 120.0, "pts": [Vector2(0, 4700), Vector2(250, 4500), Vector2(350, 4200), Vector2(0, 4000), Vector2(-350, 4200), Vector2(-250, 4500), Vector2(0, 4700)]},
+	{"half": 44.0, "y": 180.0, "pts": [Vector2(0, 4700), Vector2(0, 5450)]},
+	{"half": 36.0, "y": 100.0, "pts": [Vector2(-850, 3080), Vector2(-850, 4760), Vector2(-1100, 4760), Vector2(-1100, 3080), Vector2(-850, 3080)]},
+	{"half": 36.0, "y": 112.0, "pts": [Vector2(880, 3080), Vector2(880, 4760), Vector2(1120, 4760), Vector2(1120, 3080), Vector2(880, 3080)]},
+	{"half": 42.0, "y": 150.0, "pts": [Vector2(-1880, 4930), Vector2(1880, 4930)]},
+	{"half": 42.0, "y": 132.0, "pts": [Vector2(-1540, 3690), Vector2(1540, 3690)]},
 ]
 
 static var _hash_cache := {}
+static var _box_cache := {}
 
 
 static func chunk_origin(cx: int, cz: int) -> Vector3:
@@ -177,8 +181,15 @@ static func _height_for(zone: String, x: float, z: float, rng: RandomNumberGener
 		h *= rng.randf_range(0.62, 1.30)
 	else:
 		var t := clampf((z - 3000.0) / 2400.0, 0.0, 1.0)
-		h = lerpf(165.0, 395.0, smoothstep(0.0, 1.0, t))
-		h *= lerpf(0.55, 1.0, edge)
+		# Low-rise Bund waterfront ramping up to the CBD core: the five hand
+		# built landmarks must be the only tall silhouettes on the bank.
+		h = lerpf(58.0, 395.0, pow(clampf(t, 0.0, 1.0), 0.55))
+		h *= lerpf(0.60, 1.0, edge)
+		# The upper loop flies at ~64 m over the promenade; keep the first row
+		# behind the malls low so it reads as a connected waterfront, not a
+		# second wall of towers.  Vary the cap per lot so the roofline is a
+		# jagged low-rise band instead of a single hard shelf.
+
 		var d := Vector2(x, z).distance_to(TOWER_C)
 		h += 185.0 * smoothstep(1100.0, 260.0, d)
 		if rng.randf() < 0.07:
@@ -205,6 +216,12 @@ static func _blocked(c: Vector2, footprint: Vector2, height: float) -> bool:
 		return true
 	if c.y > RIVER_Z0 and c.y < RIVER_Z1:
 		return true
+	# Upper riverfront landmark strip (the "Bund" row) is hand-built by
+	# city_landmarks.gd; keep procedural towers out of the mall footprints.
+	# The promenade behind them stays buildable with low-rise roofs under the
+	# upper traffic loop, so the district has no hard empty seam.
+	if c.y > 2996.0 and c.y < 3048.0 and absf(c.x) < 820.0:
+		return true
 	if absf(c.x) > CITY_X1 - 8.0:
 		return true
 	# main player route + spawn approach
@@ -216,13 +233,87 @@ static func _blocked(c: Vector2, footprint: Vector2, height: float) -> bool:
 	# published traffic corridors (2D keep-out)
 	for cor in CORRIDORS:
 		var pts: Array = cor["pts"]
-		var reach: float = float(cor["half"]) + half_diag
+		var reach: float = float(cor["half"]) + half_diag + 6.0
+		var hit := false
 		for i in pts.size() - 1:
 			if _dist_point_seg(c, pts[i], pts[i + 1]) < reach:
-				return true
-		if pts.size() == 1 and c.distance_to(pts[0]) < reach:
+				hit = true
+				break
+		if not hit and pts.size() == 1 and c.distance_to(pts[0]) < reach:
+			hit = true
+		if hit:
+			# Low roofs may sit under a traffic corridor only with generous vertical clearance.
+			if height < float(cor["y"]) - 14.0:
+				continue
 			return true
 	return false
+
+
+static func is_segment_clear_of_corridors(a: Vector2, b: Vector2, y: float,
+		margin_h := 12.0, margin_y := 18.0) -> bool:
+	for k in 5:
+		var t := float(k) * 0.25
+		var p := a.lerp(b, t)
+		for cor in CORRIDORS:
+			if absf(y - float(cor["y"])) >= margin_y:
+				continue
+			var reach: float = float(cor["half"]) + margin_h
+			var pts: Array = cor["pts"]
+			for i in pts.size() - 1:
+				if _dist_point_seg(p, pts[i], pts[i + 1]) < reach:
+					return false
+	return true
+
+
+static func get_landmark_boxes_m() -> Array:
+	var out: Array = []
+	for cx in [-640.0, -320.0, 0.0, 320.0, 640.0]:
+		out.append({"cx": cx, "cz": 3028.0, "hx": 100.0, "hz": 24.0, "y0": 0.0, "y1": 72.0})
+		for sx in [-1.0, 1.0]:
+			out.append({"cx": cx + sx * 78.0, "cz": 3028.0, "hx": 15.0, "hz": 15.0, "y0": 0.0, "y1": 260.0})
+	out.append({"cx": 0.0, "cz": 5450.0, "hx": 36.0, "hz": 36.0, "y0": 0.0, "y1": 526.0})
+	return out
+
+
+static func chunk_boxes_m(cx: int, cz: int, detail := 1) -> Array:
+	var key := (cx & 0xfff) | ((cz & 0xfff) << 12) | ((detail & 3) << 24)
+	if _box_cache.has(key):
+		return _box_cache[key]
+	var out: Array = []
+	if is_active(cx, cz):
+		var plan := plan_chunk(cx, cz, detail)
+		for lot in plan.get("lots", []):
+			var c: Vector3 = lot["center"]
+			var fp: Vector2 = lot["footprint"]
+			var h: float = float(lot["height"])
+			out.append({
+				"cx": c.x, "cz": c.z,
+				"hx": fp.x * 0.5, "hz": fp.y * 0.5,
+				"y0": 0.0, "y1": h,
+			})
+	_box_cache[key] = out
+	return out
+
+
+static func get_building_boxes_near_m(pos_m: Vector3, radius_m: float, detail := 1) -> Array:
+	var out: Array = []
+	var cx0 := maxi(0, int(floor((pos_m.x - radius_m - CITY_X0) / CHUNK)))
+	var cx1 := mini(CX_COUNT - 1, int(floor((pos_m.x + radius_m - CITY_X0) / CHUNK)))
+	var cz0 := maxi(0, int(floor((pos_m.z - radius_m - CITY_Z0) / CHUNK)))
+	var cz1 := mini(CZ_COUNT - 1, int(floor((pos_m.z + radius_m - CITY_Z0) / CHUNK)))
+	for cz in range(cz0, cz1 + 1):
+		for cx in range(cx0, cx1 + 1):
+			for b in chunk_boxes_m(cx, cz, detail):
+				var dx: float = maxf(absf(pos_m.x - float(b["cx"])) - float(b["hx"]), 0.0)
+				var dz: float = maxf(absf(pos_m.z - float(b["cz"])) - float(b["hz"]), 0.0)
+				if dx * dx + dz * dz <= radius_m * radius_m:
+					out.append(b)
+	for b in get_landmark_boxes_m():
+		var dx2: float = maxf(absf(pos_m.x - float(b["cx"])) - float(b["hx"]), 0.0)
+		var dz2: float = maxf(absf(pos_m.z - float(b["cz"])) - float(b["hz"]), 0.0)
+		if dx2 * dx2 + dz2 * dz2 <= radius_m * radius_m:
+			out.append(b)
+	return out
 
 
 static func _dist_point_seg(p: Vector2, a: Vector2, b: Vector2) -> float:

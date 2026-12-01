@@ -372,8 +372,11 @@ func _input(event: InputEvent) -> void:
 
 func _pause_on_focus_loss() -> void:
 	# 自动基准需要无人值守连续跑，焦点丢失不打断模拟。
-	if DisplayServer.get_name() != "headless" and "--play-bench" not in OS.get_cmdline_user_args() \
-			and "--rooftop-capture" not in OS.get_cmdline_user_args():
+	var args := OS.get_cmdline_user_args()
+	var unattended := "--play-bench" in args or "--rooftop-capture" in args \
+		or "--rooftop-autotest" in args or "--rooftop-c-jump-test" in args \
+		or "--rooftop-respawn-test" in args
+	if DisplayServer.get_name() != "headless" and not unattended:
 		_open_pause(true)
 
 

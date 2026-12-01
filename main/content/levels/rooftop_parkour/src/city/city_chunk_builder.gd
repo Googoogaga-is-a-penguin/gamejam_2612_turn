@@ -135,18 +135,18 @@ static func build(cx: int, cz: int, detail: int, mats: Dictionary, material: Mat
 				res = Fallback.build_lot(lot, ld, mats)
 			var lt := _res_tris(res)
 			if ld == 1:
-				var cap := 32000 if hlevel == 2 else (24000 if hero else 45000)
+				var cap := 22000 if hlevel == 2 else (18000 if hero else 28000)
 				if lt > cap:
 					# A single building cannot eat the whole chunk budget.
 					res = _cheap_far_lot(lot)
 					lt = _res_tris(res)
 					ld = 0
-				elif detail_tris + lt > 150000:
+				elif detail_tris + lt > 75000:
 					res = _cheap_far_lot(lot)
 					lt = _res_tris(res)
 					ld = 0
 			if ld == 0:
-				if lt > 5000 or far_tris + lt > 20000:
+				if lt > 4000 or far_tris + lt > 12000:
 					res = _cheap_far_lot(lot)
 					lt = _res_tris(res)
 				far_tris += lt
@@ -225,6 +225,9 @@ static func _far_lod_parts(parts: Array, lots: Array) -> void:
 		var g: Geo = _geo(geos, mat)
 		var uvo := Vector2(float(int(lot["seed"]) & 255) * 0.7, float((int(lot["seed"]) >> 8) & 255) * 0.5)
 		g.add_box(Vector3(fp.x, lower_h, fp.y), c + Vector3(0, lower_h * 0.5, 0), 0.0, Color.WHITE, 1.0, uvo)
+		var cap_w := fp.x
+		var cap_d := fp.y
+		var cap_h := lower_h
 		if style == 3:
 			g.add_box(Vector3(fp.x * 0.45, h * 0.66, fp.y * 0.55),
 				c + Vector3(fp.x * 0.28, h * 0.33, -fp.y * 0.2), 0.0, Color.WHITE, 1.0, uvo)
@@ -238,6 +241,7 @@ static func _far_lod_parts(parts: Array, lots: Array) -> void:
 			g.add_cylinder(minf(fp.x, fp.y) * 0.28, h * 0.9, 12,
 				c + Vector3(fp.x * 0.14, lower_h * 0.2, fp.y * 0.12))
 		elif style == 2:
+			cap_h = h
 			for sx in [-1.0, 1.0]:
 				_geo(geos, "metal").add_box(Vector3(0.5, h - 2.0, 0.5),
 					c + Vector3(sx * fp.x * 0.5, h * 0.5, fp.y * 0.5))
@@ -246,7 +250,10 @@ static func _far_lod_parts(parts: Array, lots: Array) -> void:
 				var up_fp := Vector2(fp.x * 0.84, fp.y * 0.84)
 				g.add_box(Vector3(up_fp.x, upper_h, up_fp.y),
 					c + Vector3(0, lower_h + upper_h * 0.5, 0), 0.0, Color.WHITE, 1.0, uvo)
-		_geo(geos, "roof").add_box(Vector3(fp.x * 0.9, 0.6, fp.y * 0.9), c + Vector3(0, h + 0.3, 0))
+				cap_w = up_fp.x
+				cap_d = up_fp.y
+				cap_h = h
+		_geo(geos, "roof").add_box(Vector3(cap_w * 0.9, 0.6, cap_d * 0.9), c + Vector3(0, cap_h + 0.3, 0))
 		if style >= 5 and h > 130.0 and (int(lot["seed"]) & 3) == 0:
 			_geo(geos, "neon").add_box(Vector3(0.35, 0.5, fp.y * 0.32),
 				c + Vector3(fp.x * 0.5 + 0.15, h * 0.72, 0), 0.0, Color(0.35, 0.62, 0.58))
@@ -416,9 +423,9 @@ static func _res_tris(res: Dictionary) -> int:
 			var arr: Array = mm.surface_get_arrays(s)
 			if arr.is_empty():
 				continue
-			if arr[Mesh.ARRAY_INDEX] != null:
+			if arr.size() > Mesh.ARRAY_INDEX and arr[Mesh.ARRAY_INDEX] != null:
 				t += (arr[Mesh.ARRAY_INDEX] as PackedInt32Array).size() / 3
-			elif arr[Mesh.ARRAY_VERTEX] != null:
+			elif arr.size() > Mesh.ARRAY_VERTEX and arr[Mesh.ARRAY_VERTEX] != null:
 				t += (arr[Mesh.ARRAY_VERTEX] as PackedVector3Array).size() / 3
 	return t
 
@@ -527,9 +534,10 @@ static func _near_shell(lot: Dictionary, rng: RandomNumberGenerator, dense := fa
 		var yy2 := rng.randf_range(14.0, maxf(15.0, h - 10.0))
 		neon.add_box(Vector3(fp.x + 1.4, 0.10, 0.10), Vector3(c.x, yy2, c.z + fp.y * 0.5 + 0.42), 0.0, col)
 	# vertical neon spines at two corners + podium light band
-	var sh := h * rng.randf_range(0.35, 0.60)
-	for sx in [-1.0, 1.0]:
-		neon.add_box(Vector3(0.20, sh, 0.20), Vector3(c.x + sx * (fp.x * 0.5 + 0.18), h * 0.26, c.z + fp.y * 0.5 + 0.18), 0.0, col)
+	var sh := h * rng.randf_range(0.30, 0.52)
+	if rng.randf() < 0.45:
+		var sx: float = -1.0 if rng.randf() < 0.5 else 1.0
+		neon.add_box(Vector3(0.16, sh, 0.16), Vector3(c.x + sx * (fp.x * 0.5 + 0.18), h * 0.26, c.z + fp.y * 0.5 + 0.18), 0.0, col)
 	var by := rng.randf_range(5.5, 8.5)
 	neon.add_box(Vector3(fp.x + 0.6, 0.14, 0.14), Vector3(c.x, by, c.z + fp.y * 0.5 + 0.30), 0.0, col)
 	neon.add_box(Vector3(fp.x + 0.6, 0.14, 0.14), Vector3(c.x, by, c.z - fp.y * 0.5 - 0.30), 0.0, col)
@@ -658,9 +666,14 @@ static func _append_parts(out: Array, parts: Array, style: int, seed01: float) -
 		var mm = q.get("mesh")
 		if mm is Mesh and (mm as Mesh).get_surface_count() > 0:
 			var aa: Array = (mm as Mesh).surface_get_arrays(0)
-			var vv: PackedVector3Array = aa[Mesh.ARRAY_VERTEX] if aa[Mesh.ARRAY_VERTEX] != null else PackedVector3Array()
+			if aa.is_empty():
+				q["_style"] = style
+				q["_seed"] = seed01
+				out.append(q)
+				continue
+			var vv: PackedVector3Array = aa[Mesh.ARRAY_VERTEX] if (aa.size() > Mesh.ARRAY_VERTEX and aa[Mesh.ARRAY_VERTEX] != null) else PackedVector3Array()
 			if vv.size() == 4:
-				var uu: PackedVector2Array = aa[Mesh.ARRAY_TEX_UV] if aa[Mesh.ARRAY_TEX_UV] != null else PackedVector2Array()
+				var uu: PackedVector2Array = aa[Mesh.ARRAY_TEX_UV] if (aa.size() > Mesh.ARRAY_TEX_UV and aa[Mesh.ARRAY_TEX_UV] != null) else PackedVector2Array()
 				var wide := false
 				if uu.size() == 4:
 					var lo := Vector2(1e20, 1e20)

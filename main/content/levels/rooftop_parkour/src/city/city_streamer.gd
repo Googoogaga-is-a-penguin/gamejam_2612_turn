@@ -25,21 +25,24 @@ const FarSkyline = preload("res://rooftop_parkour/src/city/far_skyline.gd")
 const Backdrop = preload("res://rooftop_parkour/src/city/city_backdrop.gd")
 const Billboards = preload("res://rooftop_parkour/src/billboards/billboard_library.gd")
 const CityMedia = preload("res://rooftop_parkour/src/city/city_media.gd")
+const Landmarks = preload("res://rooftop_parkour/src/city/city_landmarks.gd")
 
 const U := 1.0 / 0.547
 const CHUNK := Lots.CHUNK
-const DETAIL_R := 300.0
-const FAR_R := 700.0
-const DETAIL_KEEP := 560.0
-const QUEUE_INTERVAL := 0.18
+const DETAIL_R := 175.0
+const FAR_R := 620.0
+const DETAIL_KEEP := 215.0
+const QUEUE_INTERVAL := 0.40
 const MAX_CHUNKS_PER_FRAME := 2
-const FRAME_BUDGET_US := 8000
+const FRAME_BUDGET_US := 2500
 
 var _started := false
 var _ctx := {}
 var _mats := {}
 var _mat: ShaderMaterial
 var _mat_far: ShaderMaterial
+var _mat_upper: ShaderMaterial
+var _mat_far_upper: ShaderMaterial
 var _world: Node3D
 var _far: MeshInstance3D
 var _bd_upper: Node3D
@@ -106,22 +109,42 @@ func _start() -> void:
 	var t_tex := Time.get_ticks_usec()
 	_mat = Materials.shared_material(false)
 	_mat_far = Materials.far_chunk_material()
+	_mat_upper = Materials.upper_material(false)
+	_mat_far_upper = Materials.upper_material(true)
 	var arch_info := Builder.archetype_status()
 	var t_arch := Time.get_ticks_usec()
 	_world = Node3D.new()
 	_world.name = "CityChunks"
 	add_child(_world)
+	# Always-resident riverfront landmarks: the "Bund" row that makes the
+	# upper city readable from C roof long before its chunks stream in.
+	var t_lm := Time.get_ticks_usec()
+	if "--city-no-landmarks" not in OS.get_cmdline_user_args():
+		var landmarks := Landmarks.build(Backdrop.make_material(true))
+		add_child(landmarks)
+		print("[city] riverfront landmarks: %.0f ms" % [float(Time.get_ticks_usec() - t_lm) / 1000.0])
 	var tsky := Time.get_ticks_usec()
-	_far = FarSkyline.build()
+	if "--city-no-farskyline" not in OS.get_cmdline_user_args():
+		_far = FarSkyline.build()
+		add_child(_far)
 	var t_sky_done := Time.get_ticks_usec()
-	add_child(_far)
 	# Static coarse districts beyond the streamed 1.4 km ring.
 	var tbd := Time.get_ticks_usec()
-	var bd := Backdrop.build(Backdrop.make_material())
-	_bd_upper = bd["upper_root"]
-	_bd_lower = bd["lower_root"]
-	_bd_upper_bands = bd["upper_bands"]
-	_bd_lower_bands = bd["lower_bands"]
+	if "--city-no-backdrop" in OS.get_cmdline_user_args():
+		var empty_upper := Node3D.new()
+		empty_upper.name = "UpperBackdrop"
+		var empty_lower := Node3D.new()
+		empty_lower.name = "LowerBackdrop"
+		_bd_upper = empty_upper
+		_bd_lower = empty_lower
+		_bd_upper_bands = []
+		_bd_lower_bands = []
+	else:
+		var bd := Backdrop.build(Backdrop.make_material(true), Backdrop.make_material(false))
+		_bd_upper = bd["upper_root"]
+		_bd_lower = bd["lower_root"]
+		_bd_upper_bands = bd["upper_bands"]
+		_bd_lower_bands = bd["lower_bands"]
 	add_child(_bd_upper)
 	add_child(_bd_lower)
 	var bd_ms := float(Time.get_ticks_usec() - tbd) / 1000.0
@@ -136,7 +159,7 @@ func _start() -> void:
 	_focus = _resolve_focus()
 	_refresh_queue()
 	print("[city] streamer ready: textures %.0f ms, skyline %.1f ms / %d tris, grid %dx%d chunks" % [
-		Materials.build_ms(), sky_ms, int(_far.get_meta("tris", 0)),
+		Materials.build_ms(), sky_ms, int(_far.get_meta("tris", 0)) if _far != null else 0,
 		Lots.CX_COUNT, Lots.CZ_COUNT])
 	print("[city] archetypes: %s" % str(Builder.archetype_status()))
 	_stats_t = -2.0
@@ -341,7 +364,10 @@ func _generate(e: Dictionary) -> void:
 	var t0 := Time.get_ticks_usec()
 	var mat_use := _mat
 	var dist_now := _rect_dist(cx, cz, _focus)
-	if detail == 0:
+	var is_upper := Lots.chunk_origin(cx, cz).z >= 3000.0
+	if is_upper:
+		mat_use = _mat_far_upper if (detail == 0 and dist_now > 380.0) else _mat_upper
+	elif detail == 0:
 		mat_use = _mat_far if dist_now > 380.0 else _mat
 	var res := Builder.build(cx, cz, detail, _mats, mat_use, _focus)
 	var ms := float(Time.get_ticks_usec() - t0) / 1000.0
@@ -373,6 +399,7 @@ func _generate(e: Dictionary) -> void:
 	_chunks[key] = {
 		"node": mi, "detail": detail, "tris": int(res["tris"]),
 		"lots": int(res.get("lots", 0)), "bridges": int(res.get("bridge_count", 0)),
+		"boxes_m": Lots.chunk_boxes_m(cx, cz, detail),
 		"ms": ms, "t_plan": float(res.get("t_plan_ms", 0.0)),
 		"t_parts": float(res.get("t_parts_ms", 0.0)),
 		"t_conn": float(res.get("t_conn_ms", 0.0)),
@@ -660,6 +687,43 @@ func get_stats() -> Dictionary:
 
 func get_platforms() -> Array:
 	return _platforms
+
+
+func get_building_boxes_near_m(pos_m: Vector3, radius_m := 95.0) -> Array:
+	var out: Array = []
+	var cx0 := maxi(0, int(floor((pos_m.x - radius_m - Lots.CITY_X0) / CHUNK)))
+	var cx1 := mini(Lots.CX_COUNT - 1, int(floor((pos_m.x + radius_m - Lots.CITY_X0) / CHUNK)))
+	var cz0 := maxi(0, int(floor((pos_m.z - radius_m - Lots.CITY_Z0) / CHUNK)))
+	var cz1 := mini(Lots.CZ_COUNT - 1, int(floor((pos_m.z + radius_m - Lots.CITY_Z0) / CHUNK)))
+	var r2 := radius_m * radius_m
+	for cz in range(cz0, cz1 + 1):
+		for cx in range(cx0, cx1 + 1):
+			var key := Vector2i(cx, cz)
+			var st = _chunks.get(key, null)
+			var boxes: Array = st.get("boxes_m", []) if st is Dictionary else Lots.chunk_boxes_m(cx, cz, 1)
+			for b in boxes:
+				var dx: float = maxf(absf(pos_m.x - float(b["cx"])) - float(b["hx"]), 0.0)
+				var dz: float = maxf(absf(pos_m.z - float(b["cz"])) - float(b["hz"]), 0.0)
+				if dx * dx + dz * dz <= r2:
+					out.append(b)
+	for b in Lots.get_landmark_boxes_m():
+		var dx2: float = maxf(absf(pos_m.x - float(b["cx"])) - float(b["hx"]), 0.0)
+		var dz2: float = maxf(absf(pos_m.z - float(b["cz"])) - float(b["hz"]), 0.0)
+		if dx2 * dx2 + dz2 * dz2 <= r2:
+			out.append(b)
+	return out
+
+
+func get_building_boxes_near(pos_u: Vector3, radius_m := 95.0) -> Array:
+	var boxes_m := get_building_boxes_near_m(pos_u / U, radius_m)
+	var out: Array = []
+	for b in boxes_m:
+		out.append({
+			"cx": float(b["cx"]) * U, "cz": float(b["cz"]) * U,
+			"hx": float(b["hx"]) * U, "hz": float(b["hz"]) * U,
+			"y0": float(b["y0"]) * U, "y1": float(b["y1"]) * U,
+		})
+	return out
 
 
 func set_wetness(wetness: float, rain := 0.0) -> void:

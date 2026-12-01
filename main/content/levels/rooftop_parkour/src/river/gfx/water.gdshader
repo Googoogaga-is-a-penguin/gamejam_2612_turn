@@ -8,7 +8,7 @@
 shader_type spatial;
 render_mode diffuse_burley, specular_schlick_ggx, cull_back, blend_mix, depth_draw_never;
 
-uniform sampler2D reflection_tex : source_color, filter_linear, repeat_disable;
+uniform sampler2D reflection_tex : source_color, hint_default_black, filter_linear, repeat_disable;
 uniform sampler2D shore_tex : filter_linear, repeat_disable;
 uniform float reflection_strength : hint_range(0.0, 2.0) = 1.0;
 uniform float reflection_blur : hint_range(0.0, 3.0) = 1.0;
@@ -56,12 +56,14 @@ void vertex() {
 // Returns height in metres at water-plane position p (metres).
 float wave_height(vec2 p, float t) {
 	float h = 0.0;
-	h += 0.040 * sin(dot(p, vec2(0.62, 0.28)) * 1.55 + t * 0.85);
-	h += 0.026 * sin(dot(p, vec2(-0.34, 0.71)) * 2.6 + t * 1.22);
-	h += 0.014 * sin(dot(p, vec2(0.88, -0.41)) * 4.7 + t * 1.9);
-	h += 0.008 * sin(dot(p, vec2(-0.72, -0.63)) * 8.3 + t * 2.6);
-	float n = fbm2(p * 0.42 + vec2(t * flow_speed * 0.11, t * 0.028));
-	h += (n - 0.5) * 0.075;
+	h += 0.068 * sin(dot(p, vec2(0.24, 0.14)) * 0.42 + t * 0.72);
+	h += 0.048 * sin(dot(p, vec2(-0.18, 0.31)) * 0.78 + t * 1.05);
+	h += 0.036 * sin(dot(p, vec2(0.62, 0.28)) * 1.55 + t * 1.25);
+	h += 0.024 * sin(dot(p, vec2(-0.34, 0.71)) * 2.6 + t * 1.65);
+	h += 0.014 * sin(dot(p, vec2(0.88, -0.41)) * 4.7 + t * 2.15);
+	h += 0.008 * sin(dot(p, vec2(-0.72, -0.63)) * 8.3 + t * 2.75);
+	float n = fbm2(p * 0.36 + vec2(t * flow_speed * 0.12, t * 0.032));
+	h += (n - 0.5) * 0.085;
 	return h * wave_scale;
 }
 
@@ -86,11 +88,11 @@ void rain_rings(vec2 p, float t, inout float h, inout vec2 grad) {
 
 // ---------------------------------------------------------------- fake city reflection
 vec3 neon_palette(float h) {
-	if (h < 0.22) return vec3(0.15, 0.80, 1.00);
-	if (h < 0.44) return vec3(1.00, 0.20, 0.55);
-	if (h < 0.64) return vec3(1.00, 0.55, 0.18);
-	if (h < 0.82) return vec3(0.35, 1.00, 0.65);
-	return vec3(0.82, 0.88, 1.00);
+	if (h < 0.30) return vec3(0.22, 0.54, 1.00);  // sapphire blue
+	if (h < 0.54) return vec3(0.36, 0.70, 1.00);  // electric cobalt
+	if (h < 0.76) return vec3(0.62, 0.32, 1.00);  // neon violet
+	if (h < 0.90) return vec3(1.00, 0.24, 0.68);  // hot pink
+	return vec3(0.92, 0.36, 0.88);                // magenta rose
 }
 
 // Vertical neon bands anchored at the far bank and stretching toward the viewer.
@@ -99,39 +101,34 @@ vec3 neon_palette(float h) {
 vec3 fake_city_streaks(vec2 p, float t) {
 	const float far_z = 3000.0;
 	float reach = clamp((far_z - p.y) / 1080.0, 0.0, 1.0);
-	// only the far half of the river carries strong bands; the near water stays dark
-	float zone = smoothstep(0.0, 0.02, reach) * pow(1.0 - reach, 0.95);
+	float zone = smoothstep(0.0, 0.025, reach) * pow(1.0 - reach, 0.88);
 	vec3 acc = vec3(0.0);
-	for (int layer = 0; layer < 2; layer++) {
-		float spacing = layer == 0 ? 74.0 : 188.0;
-		float cell = floor((p.x + 260.0) / spacing);
-		float cx = (cell + 0.5) * spacing - 260.0;
+	for (int layer = 0; layer < 3; layer++) {
+		float spacing = layer == 0 ? 52.0 : (layer == 1 ? 112.0 : 210.0);
+		float cell = floor((p.x + 320.0) / spacing);
+		float cx = (cell + 0.5) * spacing - 320.0;
 		float h = h12(vec2(cell, float(layer) * 7.1));
 		float h2 = h12(vec2(cell * 1.7 + 3.0, float(layer) + 2.0));
-		if (h < 0.22) continue;
-		// irregular spacing + a slow meander so the bands never form a ruler grid
-		cx += (h2 - 0.5) * spacing * 0.42;
-		float sway = sin(p.y * 0.06 + TIME * (0.55 + h2 * 0.8) + cell * 1.73)
-			* (0.6 + 2.2 * reach);
-		sway += sin(p.y * 0.31 + TIME * 1.7 + cell * 2.7) * (0.2 + 0.9 * reach);
-		sway += sin(p.x * 0.008 + p.y * 0.018 + cell) * 3.0;
+		if (h < 0.14) continue;
+		cx += (h2 - 0.5) * spacing * 0.46;
+		float sway = sin(p.y * 0.06 + t * (0.55 + h2 * 0.8) + cell * 1.73)
+			* (1.0 + 2.8 * reach);
+		sway += sin(p.y * 0.31 + t * 1.7 + cell * 2.7) * (0.3 + 1.2 * reach);
+		sway += sin(p.x * 0.008 + p.y * 0.018 + cell) * 3.2;
 		float dx = p.x - cx - sway;
-		float width = (0.5 + 1.35 * reach) * (layer == 0 ? 1.0 : 1.55);
+		float width = (1.15 + 2.45 * reach) * (layer == 0 ? 1.0 : (layer == 1 ? 1.45 : 2.1));
 		float core = exp(-dx * dx / (width * width));
-		core += 0.28 * exp(-dx * dx / (width * width * 0.18));
-		// shatter into broken glints; more gaps near the viewer
-		float shatter = vnoise(vec2(p.x * 0.55, p.y * 0.16 + TIME * 0.75))
-			+ 0.30 * sin(p.y * 0.42 - TIME * 1.9 + cell);
-		shatter = smoothstep(0.36, 0.78, shatter);
-		float streak = core * (0.22 + 0.78 * h2) * shatter
-			* (1.0 - reach * 0.72);
-		acc += neon_palette(h) * streak * (layer == 0 ? 1.0 : 0.42);
+		core += 0.36 * exp(-dx * dx / (width * width * 0.24));
+		float shatter = vnoise(vec2(p.x * 0.48, p.y * 0.14 + t * 0.70))
+			+ 0.28 * sin(p.y * 0.38 - t * 1.8 + cell);
+		shatter = smoothstep(0.28, 0.72, shatter);
+		float streak = core * (0.35 + 0.65 * h2) * shatter * (1.0 - reach * 0.52);
+		acc += neon_palette(h) * streak * (layer == 0 ? 1.15 : (layer == 1 ? 0.75 : 0.45));
 	}
-	// small warm haze right at the far quay
-	float bank_glow = exp(-max(far_z - p.y, 0.0) / 28.0);
-	acc += vec3(1.0, 0.5, 0.24) * bank_glow * 0.06;
-	acc *= 0.75 + 0.35 * vnoise(p * vec2(0.9, 0.5) + vec2(TIME * 0.7, 0.0));
-	return acc * zone * 1.30;
+	float bank_glow = exp(-max(far_z - p.y, 0.0) / 52.0);
+	acc += vec3(0.20, 0.58, 1.0) * bank_glow * 0.24;
+	acc *= 0.80 + 0.30 * vnoise(p * vec2(0.85, 0.45) + vec2(t * 0.65, 0.0));
+	return acc * zone * 2.10;
 }
 
 void fragment() {
@@ -158,62 +155,50 @@ void fragment() {
 	grad += chop * 0.16 * mix(1.0, 0.15, smoothstep(40.0, 500.0, dist0));
 	grad *= mix(1.0, 0.58, smoothstep(50.0, 900.0, dist0));
 
-	float gscale = 0.55;
+	float gscale = 0.68;
 	vec3 n_world = normalize(vec3(-grad.x * gscale, 1.0, -grad.y * gscale));
 	NORMAL = normalize((VIEW_MATRIX * vec4(n_world, 0.0)).xyz);
 
 	// ---------------------------------------------------------- reflection
-	float dist = dist0;
-	vec2 suv = SCREEN_UV;
-	vec3 n_low = normalize(mix(n_world, vec3(0.0, 1.0, 0.0), 0.52));
-	float wob = 0.7 + 0.6 * vnoise(vec2(p.x * 0.11, p.y * 0.07 + TIME * 0.35));
-	vec2 distort = vec2(n_low.x, n_low.z) * 0.085 * wob;
-	// fine, incoherent jitter: breaks the reflected window grid into wet glints
-	vec2 jit = vec2(
-		vnoise(vec2(p.x * 1.35, p.y * 0.55 + TIME * 0.9)),
-		vnoise(vec2(p.x * 0.75 - TIME * 0.4, p.y * 1.55))) - 0.5;
-	distort += jit * 0.030;
-	vec3 refl = fake_city_streaks(vec2(p.x, p.y), t);
-	// optional planar reflection (low-res mirrored camera). A wide cross blur
-	// destroys the regular window grid of the city facade and leaves coloured
-	// light smears; the fake streaks above carry the long vertical bands.
+	vec3 refl = vec3(0.0);
 	if (planar_mix > 0.001) {
-		vec3 planar = vec3(0.0);
-		float pw = 0.0;
-		for (int i = 0; i < 3; i++) {
-			for (int j = 0; j < 3; j++) {
-				float fx = float(i) - 1.0;
-				float fy = float(j) - 1.0;
-				float w = (i == 1 ? 1.0 : 0.62) * (j == 1 ? 1.0 : 0.72);
-				vec2 uv = suv + distort
-					+ vec2(fx * 0.0085 * reflection_blur, fy * 0.010 * reflection_blur + 0.006 * abs(fx));
-				planar += texture(reflection_tex, clamp(uv, vec2(0.001), vec2(0.999))).rgb * w;
-				pw += w;
-			}
-		}
-		planar /= max(pw, 0.0001);
-		refl += planar * planar_mix;
+		vec2 base_uv = vec2(SCREEN_UV.x, 1.0 - SCREEN_UV.y);
+		float dist_att = mix(1.0, 0.36, smoothstep(60.0, 1400.0, dist0));
+		vec2 wave_dist = vec2(n_world.x * 0.065, n_world.z * 0.125) * dist_att;
+		vec2 jit = (vec2(
+			vnoise(vec2(p.x * 1.2, p.y * 0.55 + t * 0.95)),
+			vnoise(vec2(p.x * 0.7 - t * 0.45, p.y * 1.45))) - 0.5) * 0.008 * dist_att;
+		vec2 duv = base_uv + wave_dist + jit;
+		float bx = 0.0025 * reflection_blur;
+		float by = 0.0050 * reflection_blur;
+		vec3 p0 = texture(reflection_tex, clamp(duv, vec2(0.002), vec2(0.998))).rgb;
+		vec3 px0 = texture(reflection_tex, clamp(duv + vec2(-bx, 0.0), vec2(0.002), vec2(0.998))).rgb;
+		vec3 px1 = texture(reflection_tex, clamp(duv + vec2(bx, 0.0), vec2(0.002), vec2(0.998))).rgb;
+		vec3 py0 = texture(reflection_tex, clamp(duv + vec2(0.0, -by), vec2(0.002), vec2(0.998))).rgb;
+		vec3 py1 = texture(reflection_tex, clamp(duv + vec2(0.0, by), vec2(0.002), vec2(0.998))).rgb;
+		vec3 planar = (p0 * 1.4 + px0 + px1 + py0 + py1) / 5.4;
+		refl = planar * planar_mix;
+	} else {
+		refl = fake_city_streaks(vec2(p.x, p.y), t);
 	}
-	float fres = pow(1.0 - clamp(dot(NORMAL, VIEW), 0.0, 1.0), 3.0);
-	refl *= reflection_strength * (0.85 + 0.30 * fres);
-	float mirror = clamp(0.62 + 0.35 * fres, 0.0, 1.0);
-	// semi-transparent surface: the mirrored light mass below shows through and
-	// reads as the city's reflection; the surface still supplies waves/rain/foam.
-	float alpha = clamp(0.46 + 0.20 * fres, 0.44, 0.64);
+	float ndv = clamp(dot(NORMAL, VIEW), 0.0, 1.0);
+	float fres = clamp(0.18 + 0.82 * pow(1.0 - ndv, 3.5), 0.18, 1.0);
+	float crest_glint = smoothstep(0.03, 0.11, h) * 0.10 * rain_amount * shore_fade;
+	float alpha = 0.99;
 
-	vec3 deep = vec3(0.0035, 0.0080, 0.0125);
-	vec3 shallow = vec3(0.010, 0.024, 0.028);
+	vec3 deep = vec3(0.003, 0.008, 0.020);
+	vec3 shallow = vec3(0.007, 0.016, 0.038);
 	float shallowness = 1.0 - smoothstep(0.0, 34.0, shore);
-	vec3 alb = mix(deep, shallow, shallowness * 0.75);
+	vec3 alb = mix(deep, shallow, shallowness * 0.70);
 	// faint oil-slick/neon colour in the chop
-	alb += vec3(0.020, 0.006, 0.030) * smoothstep(0.55, 1.0, h * 3.0 + 0.5) * shore_fade;
+	alb += vec3(0.010, 0.004, 0.018) * smoothstep(0.55, 1.0, h * 3.0 + 0.5) * shore_fade;
 
 	ALBEDO = alb;
 	ALPHA = alpha;
-	METALLIC = 0.0;
-	ROUGHNESS = mix(0.075, 0.22, shallowness) + 0.04 * rain_amount;
-	SPECULAR = 0.0;
-	EMISSION = refl * mirror * (0.80 + 0.35 * night);
+	METALLIC = 0.05;
+	ROUGHNESS = mix(0.045, 0.16, shallowness) + 0.02 * rain_amount;
+	SPECULAR = 0.65;
+	EMISSION = refl * fres * reflection_strength * (0.95 + 0.20 * night) + vec3(0.08, 0.18, 0.42) * crest_glint;
 
 	// shoreline foam / wet edge
 	float foam_band = 1.0 - smoothstep(0.5, 5.5, shore);

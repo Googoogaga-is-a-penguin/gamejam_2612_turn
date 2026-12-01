@@ -12,7 +12,7 @@ const Geo = preload("res://rooftop_parkour/src/city/city_geo.gd")
 const Lots = preload("res://rooftop_parkour/src/city/city_lots.gd")
 const IDENTITY := Transform3D.IDENTITY
 const NEON := [
-	Color(0.95, 0.68, 0.34), Color(0.22, 0.68, 0.64), Color(0.62, 0.20, 0.38),
+	Color(0.26, 0.58, 1.00), Color(0.64, 0.34, 1.00), Color(1.00, 0.26, 0.68),
 ]
 const ROUTE_CLEAR_Y := 77.0
 const ROUTE_CLEAR_HALF := 20.0
@@ -97,7 +97,7 @@ static func build(lots: Array, detail: int, neighbors: Array = [], focus_m := Ve
 			var y := base_y + step * float(k)
 			if y > hmax or y > 200.0:
 				break
-			if not _clear(mid, y):
+			if not _clear(start, end, y):
 				continue
 			_add_bridge(geos, start, end, y, length, detail, a, b)
 			built += 1
@@ -130,16 +130,11 @@ static func rng_height(a: Dictionary, b: Dictionary) -> float:
 	return 34.0 + f * 120.0
 
 
-static func _clear(mid: Vector3, y: float) -> bool:
+static func _clear(start: Vector3, end: Vector3, y: float) -> bool:
+	var mid := (start + end) * 0.5
 	if absf(y - ROUTE_CLEAR_Y) < ROUTE_CLEAR_HALF and Lots.ROUTE_RECT.grow(60.0).has_point(Vector2(mid.x, mid.z)):
 		return false
-	for cor in Lots.CORRIDORS:
-		var pts: Array = cor["pts"]
-		for i in pts.size() - 1:
-			if Lots._dist_point_seg(Vector2(mid.x, mid.z), pts[i], pts[i + 1]) < float(cor["half"]) + 4.0:
-				if absf(y - float(cor["y"])) < 14.0:
-					return false
-	return true
+	return Lots.is_segment_clear_of_corridors(Vector2(start.x, start.z), Vector2(end.x, end.z), y, 10.0, 18.0)
 
 
 static func _add_bridge(geos: Dictionary, start: Vector3, end: Vector3, y: float,

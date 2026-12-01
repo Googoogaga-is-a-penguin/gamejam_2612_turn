@@ -17,11 +17,11 @@ const MIRROR_ORIGIN := -24.0  # 2*WATER_Y - water_y_offset for 2x stretch
 const STRETCH := 2.0
 
 const PALETTE := [
-	Color(0.30, 0.82, 1.00),  # cyan
-	Color(1.00, 0.28, 0.62),  # magenta
-	Color(1.00, 0.62, 0.24),  # amber
-	Color(0.38, 1.00, 0.70),  # mint
-	Color(0.82, 0.88, 1.00),  # cool white
+	Color(0.20, 0.84, 1.00),  # electric cyan
+	Color(0.95, 0.26, 0.72),  # magenta
+	Color(1.00, 0.68, 0.26),  # amber-gold
+	Color(0.24, 0.56, 1.00),  # sapphire blue
+	Color(0.72, 0.90, 1.00),  # cool ice
 ]
 
 

@@ -512,9 +512,10 @@ static func _build_b(kit, ctx: Dictionary) -> void:
 	for z in [1847.0, 1854.0, 1874.0, 1888.0, 1902.0]:
 		_louver_panel(kit, Vector3(B_TOWER_X0 - 0.13, B_DECK + 1.2, z), Vector2(1.5, 1.1), Vector3(-1, 0, 0),
 			Color(1.0, 0.55, 0.16, 0.7))
-	# Small warning / info signs.
+	# Small warning / info signs anchored on stanchion posts.
 	for p in [Vector3(3.2, B_DECK + 2.2, 1847.5), Vector3(-3.2, B_DECK + 2.2, 1863.5),
 			Vector3(3.2, B_DECK + 2.2, 1881.5)]:
+		kit.box("steel_dark", Vector3(0.08, 2.2, 0.08), Vector3(p.x, B_DECK + 1.1, p.z), Basis.IDENTITY, C_METAL)
 		kit.box("metal_dark", Vector3(1.4, 0.9, 0.08), p + Vector3(0, 0, 0), Basis.IDENTITY, C_DARK)
 		kit.box("paint_yellow", Vector3(1.24, 0.12, 0.02), p + Vector3(0, 0.2, 0.05), Basis.IDENTITY, C_PAINT_Y)
 		kit.box("paint_white", Vector3(1.24, 0.08, 0.02), p + Vector3(0, 0.0, 0.05), Basis.IDENTITY, C_PAINT_W)
@@ -667,13 +668,16 @@ static func _build_bridge(kit, ctx: Dictionary) -> void:
 		_fbox(kit, "glass_rail", sx * (BR_HX - 0.10) - 0.025, sx * (BR_HX - 0.10) + 0.025,
 			BR_TOP + 0.12, BR_TOP + 1.05, BR_CZ - BR_HZ + 0.2, BR_CZ + BR_HZ - 0.2, Color.WHITE)
 
-	# Roof canopy: 4 posts, deep fascia, neon underside, raised at 80.5.
+	# Roof canopy: 4 corner posts + open side mullions, deep fascia, neon underside, raised at 80.5.
 	for sx in [-1.0, 1.0]:
 		for sz in [-1.0, 1.0]:
 			_fbox(kit, "steel", sx * (BR_HX - 0.32) - 0.11, sx * (BR_HX - 0.32) + 0.11,
 				BR_TOP, BR_ROOF - 0.25, BR_CZ + sz * (BR_HZ - 0.32) - 0.11, BR_CZ + sz * (BR_HZ - 0.32) + 0.11, C_METAL)
-		_fbox(kit, "steel_dark", sx * (BR_HX - 0.32) - 0.06, sx * (BR_HX - 0.32) + 0.06,
-			BR_TOP + 1.2, BR_ROOF - 0.25, BR_CZ - BR_HZ + 0.3, BR_CZ + BR_HZ - 0.3, C_DARK)
+		for mz in [BR_CZ - 2.2, BR_CZ, BR_CZ + 2.2]:
+			_fbox(kit, "steel_dark", sx * (BR_HX - 0.32) - 0.05, sx * (BR_HX - 0.32) + 0.05,
+				BR_TOP + 1.15, BR_ROOF - 0.25, mz - 0.05, mz + 0.05, C_METAL)
+		_fbox(kit, "steel_dark", sx * (BR_HX - 0.32) - 0.07, sx * (BR_HX - 0.32) + 0.07,
+			BR_ROOF - 0.42, BR_ROOF - 0.25, BR_CZ - BR_HZ + 0.3, BR_CZ + BR_HZ - 0.3, C_DARK)
 	_fbox(kit, "metal", -BR_HX - 0.35, BR_HX + 0.35, BR_ROOF - 0.25, BR_ROOF, BR_CZ - BR_HZ - 0.35, BR_CZ + BR_HZ + 0.35, C_METAL)
 	_fbox(kit, "metal_dark", -BR_HX + 0.1, BR_HX - 0.1, BR_ROOF - 0.42, BR_ROOF - 0.25,
 		BR_CZ - BR_HZ + 0.1, BR_CZ + BR_HZ - 0.1, C_DARK)
@@ -702,9 +706,6 @@ static func _build_bridge(kit, ctx: Dictionary) -> void:
 	_fbox(kit, "steel_dark", -4.0, 4.0, 79.60, 79.95, BR_CZ + BR_HZ - 0.10, BR_CZ + BR_HZ + 0.22, C_METAL)
 	kit.box("neon", Vector3(7.6, 0.035, 0.035), Vector3(0.0, 79.58, BR_CZ + BR_HZ + 0.25), Basis.IDENTITY,
 		Color(0.2, 0.82, 1.0, 0.45))
-	# Near-end sign visible from B.
-	_wall_sign(kit, Vector3(0.0, BR_TOP + 2.9, BR_CZ - BR_HZ - 0.18), Vector2(5.2, 1.0),
-		Vector3(0, 0, -1), Color(1.0, 0.6, 0.18, 0.8), Color(0.2, 0.9, 1.0, 0.9), 0.5)
 
 
 # ============================================================================
@@ -2015,7 +2016,8 @@ static func _lights(root: Node3D, ctx: Dictionary) -> void:
 	_omni(root, Vector3(0.0, BR_TOP + 0.8, BR_CZ + BR_HZ - 1.0) + o, Color(0.55, 0.78, 1.0), 5.0, 8.0)
 	_omni(root, Vector3(0.0, BR_TOP + 0.6, BR_CZ + 3.0) + o, Color(0.25, 0.75, 1.0), 2.0, 6.0)
 	# C roof.
-	_omni(root, Vector3(0.0, C_TOP + 4.6, 1962.0) + o, Color(0.70, 0.84, 1.0), 12.0, 44.0)
+	_omni(root, Vector3(0.0, C_TOP + 4.6, 1962.0) + o, Color(0.70, 0.84, 1.0), 16.0, 50.0)
+	_omni(root, Vector3(0.0, C_TOP + 9.0, 1978.0) + o, Color(0.58, 0.74, 1.0), 9.0, 34.0)
 	_omni(root, Vector3(-12.0, C_TOP + 2.8, 1974.0) + o, Color(1.0, 0.62, 0.30), 5.0, 20.0)
 	_omni(root, Vector3(10.0, C_TOP + 2.8, 1971.0) + o, Color(1.0, 0.55, 0.22), 4.5, 22.0)
 	_omni(root, Vector3(0.0, C_TOP + 2.4, 1984.0) + o, Color(0.50, 0.80, 1.0), 4.0, 18.0)
@@ -2025,6 +2027,8 @@ static func _lights(root: Node3D, ctx: Dictionary) -> void:
 
 static func _omni(root: Node3D, pos_m: Vector3, color: Color, energy: float, range_m: float,
 		attenuation := 1.1) -> OmniLight3D:
+	if energy < 4.5:
+		return null
 	var l := OmniLight3D.new()
 	l.position = pos_m * U
 	l.light_color = color
@@ -2033,7 +2037,7 @@ static func _omni(root: Node3D, pos_m: Vector3, color: Color, energy: float, ran
 	l.omni_attenuation = attenuation
 	l.shadow_enabled = false
 	l.distance_fade_enabled = true
-	l.distance_fade_begin = range_m * 2.0 * U
-	l.distance_fade_length = range_m * U
+	l.distance_fade_begin = minf(range_m * 1.4, 18.0) * U
+	l.distance_fade_length = minf(range_m * 0.6, 8.0) * U
 	root.add_child(l)
 	return l

@@ -18,12 +18,13 @@ const AMBER := Color(0.95, 0.68, 0.34)
 static func make_material() -> ShaderMaterial:
 	var m := ShaderMaterial.new()
 	m.shader = SHADER
-	m.set_shader_parameter("haze_color", Color(0.055, 0.070, 0.095))
-	m.set_shader_parameter("haze_top", Color(0.10, 0.10, 0.16))
-	m.set_shader_parameter("haze_start", 1500.0)
+	m.set_shader_parameter("upper_mode", 1.0)
+	m.set_shader_parameter("haze_color", Color(0.025, 0.045, 0.105))
+	m.set_shader_parameter("haze_top", Color(0.068, 0.115, 0.245))
+	m.set_shader_parameter("haze_start", 1400.0)
 	m.set_shader_parameter("haze_end", 6800.0)
-	m.set_shader_parameter("lit_ratio", 0.26)
-	m.set_shader_parameter("emissive_boost", 1.15)
+	m.set_shader_parameter("lit_ratio", 0.34)
+	m.set_shader_parameter("emissive_boost", 1.25)
 	return m
 
 
@@ -33,9 +34,7 @@ static func build() -> MeshInstance3D:
 	var geos := {}
 	_band(geos, rng, Vector2(2150, -900), Vector2(3600, 7000), 110, 1.15)
 	_band(geos, rng, Vector2(-3600, -900), Vector2(-2150, 7000), 110, 1.15)
-	_band(geos, rng, Vector2(-4200, 6200), Vector2(4200, 7900), 96, 1.45)
 	_band(geos, rng, Vector2(-4200, -1500), Vector2(4200, -320), 74, 1.2)
-	_band(geos, rng, Vector2(-5600, -2000), Vector2(5600, 8600), 104, 1.05)
 	_spires(geos, rng)
 	_bridges(geos)
 	var parts: Array = []
@@ -212,6 +211,6 @@ static func _bridges(geos: Dictionary) -> void:
 				var d := b - a
 				var length := d.length()
 				var yaw := atan2(-d.z, d.x)
-				_box(geos, "metal", Vector3(length, 2.2, 2.2), mid, yaw)
+				_box(geos, "neon" if absf(dz) > 100.0 else "metal", Vector3(length, 2.0, 2.0), mid, yaw, CYAN)
 		for dz in [-1.0, 1.0]:
 			_box(geos, "concrete", Vector3(20.0, 7.0, 420.0), Vector3(x, 72.0, 2500.0 + dz * 720.0), 0.0, Color.WHITE, uvo)

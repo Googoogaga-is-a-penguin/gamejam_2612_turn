@@ -25,6 +25,7 @@ var _traffic: Node3D
 var _cam: Camera3D
 var _out := DEFAULT_OUT
 var _bench_seconds := 6.0
+var _bench_scaling := 1.0
 var _do_shots := true
 var _logic_only := false
 var _captured: Array = []
@@ -41,6 +42,8 @@ func _ready() -> void:
 			_out = a.trim_prefix("--out=")
 		elif a.begins_with("--bench="):
 			_bench_seconds = float(a.trim_prefix("--bench="))
+		elif a.begins_with("--bench-scaling="):
+			_bench_scaling = clampf(float(a.trim_prefix("--bench-scaling=")), 0.5, 1.0)
 		elif a == "--no-shots":
 			_do_shots = false
 		elif a == "--logic":
@@ -284,6 +287,14 @@ func _run_shots() -> void:
 	_traffic.debug_set_convoy_x(0.0)
 	_traffic.advance(1.0)
 	await _shot("01_c_roof_view", Vector3(0, 82.0, 1988.9), Vector3(0, 63.0, 2008), 62)
+	await _shot("01c_c_layers", Vector3(0, 110.0, 1940.0), Vector3(0, 60.0, 2060.0), 78)
+	# Worst-case shuttle end: leader x=120, C point x=0 must still be on the
+	# last car's deck (car5 slot 120 -> deck x -8..8).
+	_traffic.debug_set_convoy_x(120.0)
+	_traffic.advance(0.1)
+	await _shot("01d_c_edge_end", Vector3(0, 79.5, 1988.8), Vector3(0, 62.0, 2000.0), 60)
+	_traffic.debug_set_convoy_x(0.0)
+	_traffic.advance(0.1)
 	await _shot("01b_river_reflection", Vector3(0, 22.0, 2056), Vector3(0, 58.0, 2002), 62)
 	await _shot("02_boarding_truck", Vector3(13, 71.5, 1989), Vector3(0, 66.0, 2001), 48)
 	await _shot("03_convoy_decks", Vector3(17, 71.0, 1994), Vector3(0, 64.0, 2004), 60)
@@ -389,6 +400,10 @@ func _shot(shot_name: String, pos_m: Vector3, target_m: Vector3, fov: float) -> 
 
 # ------------------------------------------------------------------ bench
 func _run_bench() -> void:
+	if _bench_scaling < 0.999:
+		get_viewport().scaling_3d_mode = Viewport.SCALING_3D_MODE_FSR
+		get_viewport().scaling_3d_scale = _bench_scaling
+		print("[preview] bench 3D scaling=%.2f FSR" % _bench_scaling)
 	_traffic.paused = false
 	_frame_times.clear()
 	_last_usec = 0
@@ -413,6 +428,8 @@ func _run_bench() -> void:
 	print("[preview] bench %.2fs frames=%d avg_fps=%.1f" % [
 		elapsed, _frame_times.size(), float(_frame_times.size()) / maxf(0.01, elapsed)])
 	_traffic.paused = true
+	if _bench_scaling < 0.999:
+		get_viewport().scaling_3d_scale = 1.0
 
 
 func _write_manifest() -> void:

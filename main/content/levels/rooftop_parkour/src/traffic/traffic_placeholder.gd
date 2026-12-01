@@ -146,16 +146,16 @@ func build(kind: String) -> void:
 			deck_size_m = Vector2(8.2, 13.0)
 			cruise_speed_mps = 18.0
 		"sedan":
-			length_m = 6.0
-			width_m = 2.9
+			length_m = 6.2
+			width_m = 3.2
 			height_m = 1.9
-			deck_size_m = Vector2(2.9, 2.4)
+			deck_size_m = Vector2(3.2, 6.2)
 			cruise_speed_mps = 18.0
 		"luxury":
-			length_m = 5.6
-			width_m = 2.5
+			length_m = 6.0
+			width_m = 3.2
 			height_m = 1.7
-			deck_size_m = Vector2(2.5, 2.2)
+			deck_size_m = Vector2(3.2, 6.0)
 			cruise_speed_mps = 20.0
 
 	var mesh := _build_near_mesh(kind)
@@ -417,44 +417,43 @@ static func far_mesh(kind: String) -> ArrayMesh:
 	glow.begin(Mesh.PRIMITIVE_TRIANGLES)
 	match kind:
 		"truck":
-			_far_box(body, Vector3(8.4, 2.9, 14.6), Vector3(0, -1.55, 0))
-			_far_box(glow, Vector3(5.6, 0.02, 12.5), Vector3(0, -2.62, 0))
+			_far_box(body, Vector3(8.4, 2.8, 14.6), Vector3(0, -1.55, 0))
 			_far_box(body, Vector3(6.6, 1.5, 3.2), Vector3(0, -0.9, -6.5))
-			_far_box(body, Vector3(2.0, 2.2, 2.0), Vector3(0, -2.8, 3.8))
 			for sx in [-1.0, 1.0]:
-				_far_disc(glow, 1.25, Vector3(sx * 2.7, -4.2, 3.9))
-				_far_box(glow, Vector3(1.6, 0.12, 0.1), Vector3(sx * 2.2, -0.9, -8.2))
-				_far_box(glow, Vector3(0.10, 0.10, 11.0), Vector3(sx * 4.22, -0.75, 0.2))
-				_far_box(glow, Vector3(1.4, 0.10, 0.10), Vector3(sx * 2.2, -0.9, 8.1))
+				_far_box(body, Vector3(2.4, 2.6, 2.4), Vector3(sx * 2.7, -3.0, 3.9))
+				_far_disc(glow, 1.30, Vector3(sx * 2.7, -4.35, 3.9))
+				_far_box(glow, Vector3(1.8, 0.22, 0.14), Vector3(sx * 2.2, -0.9, -8.25))
+				_far_box(glow, Vector3(0.14, 0.14, 11.2), Vector3(sx * 4.24, -0.70, 0.2))
+				_far_box(glow, Vector3(1.9, 0.22, 0.14), Vector3(sx * 2.2, -0.9, 8.15))
 		"police":
-			_far_box(body, Vector3(8.0, 2.2, 13.0), Vector3(0, -1.2, 0))
-			_far_box(glow, Vector3(5.8, 0.02, 10.8), Vector3(0, -2.02, 0))
-			_far_box(body, Vector3(6.8, 1.0, 3.0), Vector3(0, -0.7, -6.2))
-			_far_box(glow, Vector3(4.8, 0.14, 0.3), Vector3(0, 0.02, -5.3))
+			_far_box(body, Vector3(8.0, 2.1, 13.0), Vector3(0, -1.18, 0))
+			_far_box(body, Vector3(6.8, 0.95, 3.0), Vector3(0, -0.7, -6.2))
+			_far_box(glow, Vector3(4.8, 0.14, 0.34), Vector3(0, 0.04, -5.3))
+			_far_disc(glow, 1.05, Vector3(0, -1.35, 6.95))
 			for sx in [-1.0, 1.0]:
-				_far_box(glow, Vector3(0.10, 0.10, 9.6), Vector3(sx * 4.02, -0.8, 0.3))
+				_far_box(glow, Vector3(0.14, 0.14, 9.6), Vector3(sx * 4.02, -0.8, 0.3))
 				for sz in [-1.0, 1.0]:
-					_far_disc(glow, 0.75, Vector3(sx * 3.2, -2.1, sz * 4.0))
+					_far_disc(glow, 0.72, Vector3(sx * 3.2, -2.2, sz * 4.0))
 		"luxury":
 			_far_box(body, Vector3(2.5, 0.55, 5.5), Vector3(0, -0.6, 0))
-			_far_box(glow, Vector3(1.9, 0.02, 4.4), Vector3(0, -0.95, 0))
 			_far_box(body, Vector3(2.0, 0.4, 2.0), Vector3(0, -0.2, -1.9), Vector3(0, 0, 0.22))
 			_far_box(body, Vector3(1.8, 0.3, 1.8), Vector3(0, -0.35, 2.3))
 			for sx in [-1.0, 1.0]:
-				_far_box(glow, Vector3(0.06, 0.06, 3.8), Vector3(sx * 1.22, -0.68, 0.0))
+				_far_box(glow, Vector3(0.55, 0.12, 0.12), Vector3(sx * 0.75, -0.72, -2.78))
+				_far_box(glow, Vector3(0.65, 0.12, 0.12), Vector3(sx * 0.78, -0.72, 2.75))
+				_far_box(glow, Vector3(0.06, 0.06, 3.6), Vector3(sx * 1.24, -0.68, 0.0))
 			for i in 4:
 				var a := float(i) / 4.0 * TAU + 0.4
-				_far_disc(glow, 0.24, Vector3(cos(a) * 0.9, -0.9, sin(a) * 2.0))
+				_far_disc(glow, 0.24, Vector3(cos(a) * 0.9, -0.92, sin(a) * 2.0))
 		_:
 			_far_box(body, Vector3(2.9, 0.85, 5.8), Vector3(0, -0.7, 0))
-			_far_box(glow, Vector3(2.0, 0.02, 4.6), Vector3(0, -1.12, 0))
 			_far_box(body, Vector3(2.3, 0.55, 2.5), Vector3(0, -0.3, 0.2))
 			for sx in [-1.0, 1.0]:
-				_far_box(glow, Vector3(0.07, 0.07, 4.6), Vector3(sx * 1.46, -0.62, 0.0))
+				_far_box(glow, Vector3(0.10, 0.10, 4.4), Vector3(sx * 1.46, -0.62, 0.0))
 				for sz in [-1.0, 1.0]:
-					_far_disc(glow, 0.24, Vector3(sx * 1.05, -1.05, sz * 1.95))
-				_far_box(glow, Vector3(0.6, 0.1, 0.08), Vector3(sx * 0.9, -0.8, -2.95))
-				_far_box(glow, Vector3(0.6, 0.1, 0.08), Vector3(sx * 0.9, -0.8, 2.95))
+					_far_disc(glow, 0.25, Vector3(sx * 1.05, -1.08, sz * 1.95))
+				_far_box(glow, Vector3(0.9, 0.16, 0.12), Vector3(sx * 0.9, -0.8, -2.96))
+				_far_box(glow, Vector3(0.9, 0.16, 0.12), Vector3(sx * 0.9, -0.8, 2.96))
 
 	var mesh := ArrayMesh.new()
 	var body_arrays: Array = body.commit_to_arrays()
@@ -463,9 +462,11 @@ static func far_mesh(kind: String) -> ArrayMesh:
 	mat.shader = SH_PAINT
 	mat.set_shader_parameter("style", 5)
 	mat.set_shader_parameter("tint", _far_tint(kind))
-	mat.set_shader_parameter("metallic", 0.72)
-	mat.set_shader_parameter("roughness", 0.42)
-	mat.set_shader_parameter("grime", 0.4)
+	mat.set_shader_parameter("metallic", 0.68)
+	mat.set_shader_parameter("roughness", 0.28)
+	mat.set_shader_parameter("grime", 0.25)
+	mat.set_shader_parameter("clearcoat_amount", 0.60)
+	mat.set_shader_parameter("use_instance_color", true)
 	mat.set_shader_parameter("instance_variation", 0.35)
 	mesh.surface_set_material(0, mat)
 	var glow_arrays: Array = glow.commit_to_arrays()
@@ -475,7 +476,7 @@ static func far_mesh(kind: String) -> ArrayMesh:
 	gmat.set_shader_parameter("style", 4)
 	gmat.set_shader_parameter("glow_color", _far_glow(kind))
 	gmat.set_shader_parameter("hot_color", _far_glow(kind))
-	gmat.set_shader_parameter("strength", 3.6)
+	gmat.set_shader_parameter("strength", 3.2)
 	gmat.set_shader_parameter("radial_power", 1.6)
 	gmat.set_shader_parameter("noise_scale", 6.0)
 	mesh.surface_set_material(1, gmat)
