@@ -1,5 +1,6 @@
 extends Node3D
 ## 能量刀划过地形留下的灼烧痕迹（MultiMesh 单次绘制，零节点分配，FIFO 环形覆盖）。
+## 支持附着到可移动/旋转表面（LevelGeometry 障碍字典或 Node3D），表面移动或销毁时自动同步。
 
 const MAX_MARKS := 180
 
@@ -10,7 +11,7 @@ var _mm: MultiMesh
 var _mmi: MultiMeshInstance3D
 var _cursor := 0
 var _count := 0
-var _marks: Array = []    # [{xf: Transform3D, born_s: float, seed: float}]
+var _marks: Array = []    # [{xf, local_xf, surface, surface_ver, node, born_s, seed, alive}]
 
 
 static func ensure_material() -> ShaderMaterial:
@@ -76,7 +77,8 @@ func _ready() -> void:
 	_marks.resize(MAX_MARKS)
 
 
-func add_mark(point: Vector3, normal: Vector3, tangent: Vector3, length := 0.48, width := 0.14) -> void:
+func add_mark(point: Vector3, normal: Vector3, tangent: Vector3,
+		length := 0.48, width := 0.14, surface: Variant = null) -> void:
 	if _mm == null:
 		return
 	var n := normal.normalized() if normal.length_squared() > 1e-6 else Vector3.UP
@@ -95,10 +97,81 @@ func add_mark(point: Vector3, normal: Vector3, tangent: Vector3, length := 0.48,
 	_count = mini(_count + 1, MAX_MARKS)
 	var now_s := Time.get_ticks_msec() / 1000.0
 	var sd := fmod(float(idx) * 0.371 + now_s * 0.13, 1.0)
-	_marks[idx] = {"xf": xf, "born_s": now_s, "seed": sd}
+	var entry := {
+		"xf": xf,
+		"local_xf": xf,
+		"surface": null,
+		"surface_ver": 0,
+		"node": null,
+		"born_s": now_s,
+		"seed": sd,
+		"alive": true,
+	}
+	if surface is Dictionary:
+		var surf_xf: Transform3D = surface.get("xf", Transform3D.IDENTITY)
+		entry["surface"] = surface
+		entry["surface_ver"] = int(surface.get("version", 0))
+		entry["local_xf"] = surf_xf.affine_inverse() * xf
+	elif surface is Node3D and is_instance_valid(surface):
+		var node := surface as Node3D
+		entry["node"] = node
+		entry["local_xf"] = node.global_transform.affine_inverse() * xf
+	_marks[idx] = entry
 	_mm.set_instance_transform(idx, xf)
 	_mm.set_instance_custom_data(idx, Color(1.0, sd, 0.0, 0.0))
 	_mm.visible_instance_count = _count
+
+
+## 当关卡重建 LevelGeometry 时，把已附着的划痕重绑到新几何中的对应表面；
+## 若原表面已消失（例如可破坏货箱被击碎），则隐藏对应划痕避免悬空。
+func rebind_geometry(new_geometry) -> void:
+	if _count == 0 or _mm == null:
+		return
+	var obstacles: Array = new_geometry.obstacles if new_geometry != null else []
+	for i in _count:
+		var m: Variant = _marks[i]
+		if not (m is Dictionary):
+			continue
+		var md: Dictionary = m
+		if not bool(md.get("alive", true)):
+			continue
+		var old_surf: Variant = md.get("surface")
+		if not (old_surf is Dictionary):
+			continue
+		var old_aabb: AABB = (old_surf as Dictionary).get("aabb", AABB())
+		var old_kind := String((old_surf as Dictionary).get("kind", ""))
+		var cur_xf: Transform3D = md["xf"]
+		var matched: Variant = null
+		for o in obstacles:
+			if String(o["kind"]) != old_kind:
+				continue
+			var oa: AABB = o["aabb"]
+			if oa.position.is_equal_approx(old_aabb.position) and oa.size.is_equal_approx(old_aabb.size):
+				matched = o
+				break
+		if matched == null:
+			# 退回空间近邻匹配：检查是否有仍覆盖划痕原点的表面
+			for o in obstacles:
+				if String(o["kind"]) == "floor":
+					continue
+				if (o["aabb"] as AABB).grow(0.12).has_point(cur_xf.origin):
+					matched = o
+					break
+		if matched != null:
+			var new_surf: Dictionary = matched
+			var surf_xf: Transform3D = new_surf.get("xf", Transform3D.IDENTITY)
+			md["surface"] = new_surf
+			md["surface_ver"] = int(new_surf.get("version", 0))
+			md["local_xf"] = surf_xf.affine_inverse() * cur_xf
+		else:
+			_hide_mark(i, md)
+
+
+func _hide_mark(idx: int, md: Dictionary) -> void:
+	md["alive"] = false
+	md["surface"] = null
+	md["node"] = null
+	_mm.set_instance_transform(idx, Transform3D(Basis.from_scale(Vector3.ZERO), Vector3.ZERO))
 
 
 func clear() -> void:
@@ -108,7 +181,7 @@ func clear() -> void:
 		_mm.visible_instance_count = 0
 
 
-func _process(_dt: float) -> void:
+func sync_marks() -> void:
 	if _count == 0 or _mm == null:
 		return
 	var now_s := Time.get_ticks_msec() / 1000.0
@@ -117,7 +190,35 @@ func _process(_dt: float) -> void:
 		if not (m is Dictionary):
 			continue
 		var md: Dictionary = m
+		if not bool(md.get("alive", true)):
+			continue
+		var surf: Variant = md.get("surface")
+		if surf is Dictionary:
+			var sd_dict := surf as Dictionary
+			if not bool(sd_dict.get("alive", true)):
+				_hide_mark(i, md)
+				continue
+			var ver := int(sd_dict.get("version", 0))
+			if ver != int(md["surface_ver"]):
+				var new_xf: Transform3D = (sd_dict["xf"] as Transform3D) * (md["local_xf"] as Transform3D)
+				md["xf"] = new_xf
+				md["surface_ver"] = ver
+				_mm.set_instance_transform(i, new_xf)
+		else:
+			var node: Variant = md.get("node")
+			if node != null:
+				if not is_instance_valid(node) or not (node as Node3D).is_visible_in_tree():
+					_hide_mark(i, md)
+					continue
+				var new_xf: Transform3D = (node as Node3D).global_transform * (md["local_xf"] as Transform3D)
+				if not new_xf.is_equal_approx(md["xf"]):
+					md["xf"] = new_xf
+					_mm.set_instance_transform(i, new_xf)
 		var age := now_s - float(md["born_s"])
 		var heat := clampf(1.0 - age / 1.8, 0.0, 1.0)
 		if heat > 0.0 or age < 1.95:
 			_mm.set_instance_custom_data(i, Color(heat, float(md["seed"]), 0.0, 0.0))
+
+
+func _process(_dt: float) -> void:
+	sync_marks()

@@ -11,26 +11,29 @@ func container(origin: Vector3, key: String = "container_a", yaw: float = 0.0,
 	kit.begin_part(0.33, 24.0)
 	kit.set_height_range(0.0, size.y)
 	if inspection:
-		kit.box("tread", Vector3(size.x, 0.12, size.z), Vector3(0, -0.045, 0))
+		var wall_h := maxf(0.2, size.y - 0.30)
+		kit.box("tread", Vector3(size.x - 0.04, 0.12, size.z - 0.04), Vector3(0, -0.045, 0))
 		kit.box(key, Vector3(size.x, 0.30, size.z), Vector3(0, size.y - 0.15, 0))
-		kit.box(key, Vector3(0.30, size.y, size.z), Vector3(-size.x * 0.5 + 0.15, size.y * 0.5, 0))
+		kit.box(key, Vector3(0.30, wall_h, maxf(0.2, size.z - 0.50)), Vector3(-size.x * 0.5 + 0.15, wall_h * 0.5, 0))
 		for side in [-1.0, 1.0]:
-			kit.box(key, Vector3(size.x, size.y, 0.25),
-				Vector3(0, size.y * 0.5, side * (size.z * 0.5 - 0.125)))
+			kit.box(key, Vector3(size.x, wall_h, 0.25),
+				Vector3(0, wall_h * 0.5, side * (size.z * 0.5 - 0.125)))
 	else:
 		kit.box("metal_dark", size - Vector3.ONE * 0.10, Vector3(0, size.y * 0.5, 0))
 		kit.box_bevel(key, size, Vector3(0, size.y * 0.5, 0), 0.045)
 	if refined_cargo:
 		# Corrugation comes from a tangent-space normal texture; retain structural frames.
+		# Inset horizontal frame length cleanly inside corner castings to eliminate ±X coplanar Z-fighting.
 		for side in [-1.0, 1.0]:
 			for yy in [0.12, size.y - 0.12]:
-				kit.box_bevel("orion_frame", Vector3(size.x, 0.16, 0.14), Vector3(0, yy, side * size.z * 0.5), 0.025)
-	# corner castings
+				kit.box_bevel("orion_frame", Vector3(maxf(0.4, size.x - 0.16), 0.16, 0.14), Vector3(0, yy, side * size.z * 0.5), 0.025)
+	# corner castings (sit 1cm proud of main shell top/bottom to eliminate Y coplanar Z-fighting)
 	for sx in [-1.0, 1.0]:
 		for sz in [-1.0, 1.0]:
 			for sy in [0.0, 1.0]:
-				kit.box("metal_dark", Vector3(0.24, 0.28, 0.24),
-					Vector3(sx * (size.x * 0.5 - 0.09), 0.14 + sy * (size.y - 0.28), sz * (size.z * 0.5 - 0.09)))
+				var cy := 0.135 if sy < 0.5 else size.y - 0.135
+				kit.box("metal_dark", Vector3(0.24, 0.29, 0.24),
+					Vector3(sx * (size.x * 0.5 - 0.09), cy, sz * (size.z * 0.5 - 0.09)))
 	# door bars on one end
 	if not inspection:
 		for k in 3:

@@ -133,7 +133,7 @@ static func update_traffic(arena: Dictionary, seconds: float, geometry, dt := 0.
 				continue
 			body.position = center
 			solids[index] = AABB(old.position + delta, old.size)
-			if not geometry.translate_box(old, delta):
+			if not geometry.translate_box(old, delta, pose):
 				indexed = false
 	return indexed
 

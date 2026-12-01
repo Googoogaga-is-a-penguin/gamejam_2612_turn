@@ -107,7 +107,8 @@ static func build(arena: Dictionary) -> RefCounted:
 
 
 ## Translate a registered box and update only the broad-phase cells it enters or leaves.
-func translate_box(bounds: AABB, offset: Vector3) -> bool:
+## Optional visual_xf lets rotating+translating bodies (e.g. curve-following freight) drive attached decals.
+func translate_box(bounds: AABB, offset: Vector3, visual_xf: Variant = null) -> bool:
 	for i in obstacles.size():
 		var obstacle: Dictionary = obstacles[i]
 		var box: AABB = obstacle["aabb"]
@@ -125,6 +126,13 @@ func translate_box(bounds: AABB, offset: Vector3) -> bool:
 		var moved := AABB(box.position + offset, box.size)
 		obstacle["v"] = verts
 		obstacle["aabb"] = moved
+		if visual_xf is Transform3D:
+			obstacle["xf"] = visual_xf
+		else:
+			var cur_xf: Transform3D = obstacle["xf"]
+			cur_xf.origin += offset
+			obstacle["xf"] = cur_xf
+		obstacle["version"] = int(obstacle.get("version", 0)) + 1
 		_reindex_translation(i, _box_cells(box), _box_cells(moved))
 		return true
 	return false
@@ -171,8 +179,11 @@ func _add_convex(verts: PackedVector3Array, planes: Array, kind: String) -> void
 	for p in verts:
 		lo = lo.min(p)
 		hi = hi.max(p)
+	var box := AABB(lo, hi - lo)
 	obstacles.append({"v": verts, "planes": planes,
-		"aabb": AABB(lo, hi - lo), "kind": kind})
+		"aabb": box, "kind": kind,
+		"xf": Transform3D(Basis.IDENTITY, box.position),
+		"version": 0, "alive": true})
 
 
 ## OBB：center + basis（各轴单位向量）+ 半尺寸。
@@ -538,7 +549,7 @@ func raycast(a: Vector3, b: Vector3, radius := 0.0) -> Dictionary:
 		var t := float(hit["t0"])
 		if t < best_t:
 			best_t = t
-			best = {"t": t, "point": a.lerp(b, t), "normal": hit["n0"], "bounds": oaabb}
+			best = {"t": t, "point": a.lerp(b, t), "normal": hit["n0"], "bounds": oaabb, "obstacle": o}
 	return best
 
 

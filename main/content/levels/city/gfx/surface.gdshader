@@ -87,11 +87,21 @@ float fbm2(vec2 p) {
 vec3 bump_map(vec3 n_world, vec3 p, float hgt, float strength) {
 	vec3 dpx = dFdx(p);
 	vec3 dpy = dFdy(p);
+	float foot = max(length(dpx), length(dpy));
+	float foot_fade = 1.0 - smoothstep(0.015, 0.085, foot);
+	float w = strength * foot_fade;
+	if (w <= 0.0005) {
+		return n_world;
+	}
 	vec3 r1 = cross(dpy, n_world);
 	vec3 r2 = cross(n_world, dpx);
 	float det = dot(dpx, r1);
-	vec3 grad = sign(det) * (dFdx(hgt) * r1 + dFdy(hgt) * r2);
-	return normalize(abs(det) * n_world - grad * strength);
+	float inv_det = det / (det * det + 1e-6);
+	vec3 slope = (dFdx(hgt) * r1 + dFdy(hgt) * r2) * inv_det * w;
+	slope *= smoothstep(1e-6, 1e-4, abs(det));
+	float sl = length(slope);
+	slope /= (1.0 + sl / 0.38);
+	return normalize(n_world - slope);
 }
 
 // window field: returns rgb = window emissive, a = window mask, b via mask

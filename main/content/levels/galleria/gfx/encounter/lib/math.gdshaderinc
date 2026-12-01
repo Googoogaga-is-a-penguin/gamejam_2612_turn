@@ -158,15 +158,27 @@ float m_bevel_line(vec2 f, float width) {
 vec3 m_bump(vec3 N, vec3 P, float h, float strength) {
 	vec3 dpdx = dFdx(P);
 	vec3 dpdy = dFdy(P);
-	float dhdx = dFdx(h) * strength;
-	float dhdy = dFdy(h) * strength;
+	float foot = max(length(dpdx), length(dpdy));
+	// Fade out screen-space derivative bump at grazing angles and large pixel footprints
+	// so sub-pixel seams/noise do not alias or flip normals when the camera rotates.
+	float foot_fade = 1.0 - smoothstep(0.012, 0.075, foot);
+	float ndv = abs(dot(N, normalize(-P)));
+	float view_fade = smoothstep(0.08, 0.35, ndv);
+	float w = strength * foot_fade * view_fade;
+	if (w <= 0.001) {
+		return N;
+	}
+	float dhdx = dFdx(h) * w;
+	float dhdy = dFdy(h) * w;
 	vec3 r1 = cross(dpdy, N);
 	vec3 r2 = cross(N, dpdx);
 	float det = dot(dpdx, r1);
-	vec3 grad = sign(det) * (dhdx * r1 + dhdy * r2);
-	// Cap grazing-angle gradients instead of flipping the entire lit surface.
-	vec3 slope = grad / max(abs(det), 1e-8);
-	slope /= max(1.0, length(slope) / 1.2);
+	// Smooth signed reciprocal avoids sign(det) flip and division blow-up near det = 0.
+	float inv_det = det / (det * det + 1e-6);
+	vec3 slope = (dhdx * r1 + dhdy * r2) * inv_det;
+	slope *= smoothstep(1e-6, 1e-4, abs(det));
+	float sl = length(slope);
+	slope /= (1.0 + sl / 0.38);
 	return normalize(N - slope);
 }
 

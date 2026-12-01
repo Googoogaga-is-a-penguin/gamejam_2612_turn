@@ -1259,25 +1259,64 @@ func _update_fx(dt: float) -> void:
 ## The exact nodes hidden are recorded so restore is lossless (a node that was
 ## already invisible stays invisible).
 var _fp_hidden: Array = []
+var _fp_neck_cap: MeshInstance3D = null
+
+func _ensure_fp_neck_cap() -> MeshInstance3D:
+	if _fp_neck_cap != null and is_instance_valid(_fp_neck_cap):
+		return _fp_neck_cap
+	if torso == null:
+		return null
+	var cap := MeshInstance3D.new()
+	cap.name = "FpNeckSealCap"
+	var sph := SphereMesh.new()
+	sph.radius = 1.0
+	sph.height = 2.0
+	sph.radial_segments = 28
+	sph.rings = 14
+	cap.mesh = sph
+	cap.position = Vector3(0.0, 0.538, -0.004)
+	cap.scale = Vector3(0.122, 0.024, 0.104)
+	var mat := StandardMaterial3D.new()
+	mat.albedo_color = Color(0.46, 0.52, 0.62)
+	mat.metallic = 0.58
+	mat.roughness = 0.32
+	cap.material_override = mat
+	cap.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	torso.add_child(cap)
+	_fp_neck_cap = cap
+	return _fp_neck_cap
 
 func set_body_hidden(hidden: bool) -> void:
 	if hidden:
-		_fp_hidden.clear()
+		if not _fp_hidden.is_empty():
+			if _fp_neck_cap != null and is_instance_valid(_fp_neck_cap):
+				_fp_neck_cap.visible = true
+			return
 		var cand: Array = []
-		if lower_body != null:
-			cand.append(lower_body)
-		if contact_shadow != null:
-			cand.append(contact_shadow)
+		# 第一人称保留躯干、肩甲、手臂、下肢与大剑，仅隐藏头部、头发与高耸脖颈环，
+		# 并用领口封盖封住躯干上口，避免低头时看到手臂截面或空心躯干穿帮。
+		if head != null:
+			cand.append(head)
+		if hair != null:
+			cand.append(hair)
 		if torso != null:
 			for c in torso.get_children():
-				if c is Node3D and c != weapon_root \
-						and not String(c.name).begins_with("Shoulder"):
-					cand.append(c)
+				if c is MeshInstance3D and c != _fp_neck_cap:
+					var mi := c as MeshInstance3D
+					if mi.mesh != null:
+						var y_min := mi.position.y + mi.get_aabb().position.y
+						if y_min >= 0.48:
+							cand.append(mi)
 		for c in cand:
-			if c.visible:
+			if is_instance_valid(c) and c.visible:
 				c.visible = false
 				_fp_hidden.append(c)
+		var cap := _ensure_fp_neck_cap()
+		if cap != null:
+			cap.visible = true
 	else:
+		if _fp_neck_cap != null and is_instance_valid(_fp_neck_cap):
+			_fp_neck_cap.visible = false
 		for c in _fp_hidden:
 			if is_instance_valid(c):
 				c.visible = true
