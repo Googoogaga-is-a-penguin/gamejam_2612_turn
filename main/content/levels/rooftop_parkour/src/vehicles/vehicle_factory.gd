@@ -225,6 +225,28 @@ static func _make_siren_mat(is_blue: bool, phase_offset: float, halo_mode: bool,
 	return sm
 
 
+static func _add_headlight_beams(parent: Node3D, lod: int, positions_m: Array,
+		r_near_m: float, r_far_m: float, length_m: float, warm: bool) -> void:
+	var segs: int = 12 if lod == 0 else (8 if lod == 1 else 6)
+	var beam_len_m: float = length_m if lod <= 1 else length_m * 0.80
+	var cache_key: String = "head_cone_%d_%.2f_%.2f_%.1f" % [segs, r_near_m, r_far_m, beam_len_m]
+	var cone_mesh: ArrayMesh = _cached_plume_cone(cache_key, _m(r_near_m), _m(r_far_m), _m(beam_len_m), segs)
+	var mat_key: String = "headlight_beam_warm" if warm else "headlight_beam_cool"
+	var outer_c: Color = Color(0.58, 0.44, 0.16) if warm else Color(0.24, 0.48, 0.78)
+	var mid_c: Color = Color(1.00, 0.88, 0.58) if warm else Color(0.78, 0.92, 1.00)
+	var core_c: Color = Color(1.00, 0.98, 0.88) if warm else Color(0.96, 0.99, 1.00)
+	var beam_mat: ShaderMaterial = _get_thruster_mat(
+		mat_key, outer_c, mid_c, core_c,
+		0, 0.72, 1.2, 0.3, 2.25, 0.0, 4.0, 6.0
+	)
+	for i in positions_m.size():
+		var pos_m: Vector3 = positions_m[i]
+		# Rotate +90 deg on X so cone -Y axis projects straight forward (-Z)
+		var mi: MeshInstance3D = _add_mesh(parent, "HeadlightBeam_%d" % i,
+			cone_mesh, beam_mat, _mv(pos_m.x, pos_m.y, pos_m.z), Vector3(90.0, 0.0, 0.0))
+		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+
+
 # =============================================================================
 # VEHICLE 1: NORMAL HOVER SEDAN ("sedan_normal") — 4.8m x 2.1m x 1.5m
 # Streamlined capsule body, reflective windshield, air intake grille, roof flow
@@ -239,12 +261,12 @@ static func _build_sedan_normal(root: Node3D, lod: int) -> void:
 		0.84, 0.36, Vector2(3.0, 2.0), 0.32, Vector2(2.0, 2.0), 0.58, 0.35)
 	var mat_glass := _get_body_mat("sedan_glass", "metal_armor", Color(0.10, 0.18, 0.28),
 		0.88, 0.08, Vector2(1.5, 1.5), 0.0, Vector2(1.0, 1.0), 0.85, 0.90, 1.0)
-	var mat_headlight := _get_body_mat("sedan_head_led", "brushed_metal", Color(0.92, 0.96, 1.0),
-		0.4, 0.12, Vector2(1.0, 1.0), 0.0, Vector2(1.0, 1.0), 0.3, 0.5, 0.0,
-		Color(0.86, 0.94, 1.0), 4.2)
-	var mat_taillight := _get_body_mat("sedan_tail_led", "brushed_metal", Color(1.0, 0.16, 0.10),
-		0.4, 0.12, Vector2(1.0, 1.0), 0.0, Vector2(1.0, 1.0), 0.3, 0.5, 0.0,
-		Color(1.0, 0.15, 0.08), 3.8)
+	var mat_headlight := _get_body_mat("sedan_head_led", "brushed_metal", Color(0.96, 0.98, 1.0),
+		0.3, 0.10, Vector2(1.0, 1.0), 0.0, Vector2(1.0, 1.0), 0.2, 0.5, 0.0,
+		Color(0.92, 0.97, 1.0), 6.5)
+	var mat_taillight := _get_body_mat("sedan_tail_led", "brushed_metal", Color(1.0, 0.10, 0.05),
+		0.3, 0.10, Vector2(1.0, 1.0), 0.0, Vector2(1.0, 1.0), 0.2, 0.5, 0.0,
+		Color(1.0, 0.08, 0.04), 6.5)
 	var mat_nozzle := _get_body_mat("sedan_nozzle", "brushed_metal", Color(0.12, 0.11, 0.13),
 		0.90, 0.42, Vector2(2.0, 2.0), 0.25, Vector2(2.0, 2.0), 0.40, 0.20)
 	var mat_emitter := _get_body_mat("sedan_emitter_hot", "brushed_metal", Color(1.0, 0.52, 0.14),
@@ -302,13 +324,13 @@ static func _build_sedan_normal(root: Node3D, lod: int) -> void:
 			_add_mesh(root, "GrilleSlat_%d" % i, slat_mesh, mat_body, _mv(0.0, 0.35 + float(i) * 0.07, -2.38))
 
 	# 6. Front & Rear LED headlights / taillights
-	var head_mesh: ArrayMesh = _cached_beveled_box("sedan_head_led", _mv(0.44, 0.08, 0.10), _m(0.02))
-	var tail_mesh: ArrayMesh = _cached_beveled_box("sedan_tail_led", _mv(1.48, 0.09, 0.10), _m(0.02))
-	if lod <= 1:
-		for sx in [-1.0, 1.0]:
-			_add_mesh(root, "Headlight_%s" % ("R" if sx > 0 else "L"), head_mesh, mat_headlight,
-				_mv(0.64 * sx, 0.62, -2.24), Vector3(0.0, -14.0 * sx, 0.0))
-		_add_mesh(root, "RearTaillightBar", tail_mesh, mat_taillight, _mv(0.0, 0.68, 2.34))
+	var head_mesh: ArrayMesh = _cached_beveled_box("sedan_head_led", _mv(0.52, 0.11, 0.12), _m(0.02))
+	var tail_mesh: ArrayMesh = _cached_beveled_box("sedan_tail_led", _mv(1.64, 0.13, 0.12), _m(0.02))
+	for sx in [-1.0, 1.0]:
+		_add_mesh(root, "Headlight_%s" % ("R" if sx > 0 else "L"), head_mesh, mat_headlight,
+			_mv(0.64 * sx, 0.62, -2.24), Vector3(0.0, -14.0 * sx, 0.0))
+	_add_mesh(root, "RearTaillightBar", tail_mesh, mat_taillight, _mv(0.0, 0.68, 2.35))
+	_add_headlight_beams(root, lod, [Vector3(-0.64, 0.62, -2.30), Vector3(0.64, 0.62, -2.30)], 0.14, 1.30, 9.5, false)
 
 	# 7. Four independent corner hover thruster pods with downward orange-red flames
 	var pod_seg: int = 20 if lod == 0 else (12 if lod == 1 else 6)
@@ -390,9 +412,9 @@ static func _build_sedan_luxury(root: Node3D, lod: int) -> void:
 	var mat_neon_cyan := _get_body_mat("lux_neon_cyan", "brushed_metal", Color(0.75, 0.95, 1.0),
 		0.2, 0.10, Vector2(1.0, 1.0), 0.0, Vector2(1.0, 1.0), 0.2, 0.5, 0.0,
 		Color(0.28, 0.84, 1.0), 5.2)
-	var mat_neon_rear := _get_body_mat("lux_neon_rear", "brushed_metal", Color(1.0, 0.22, 0.48),
+	var mat_neon_rear := _get_body_mat("lux_neon_rear", "brushed_metal", Color(1.0, 0.10, 0.08),
 		0.2, 0.10, Vector2(1.0, 1.0), 0.0, Vector2(1.0, 1.0), 0.2, 0.5, 0.0,
-		Color(1.0, 0.18, 0.46), 4.6)
+		Color(1.0, 0.08, 0.05), 6.8)
 
 	# 1. Faceted flattened-tetrahedron / sharp wedge hull (5.4m L x 2.3m W x 1.35m H)
 	var wedge_stations: Array = [
@@ -452,8 +474,15 @@ static func _build_sedan_luxury(root: Node3D, lod: int) -> void:
 		for sx in [-1.0, 1.0]:
 			_add_mesh(root, "SideNeonStrip_%s" % ("R" if sx > 0 else "L"), side_strip, mat_neon_cyan,
 				_mv(1.13 * sx, 0.36, 0.12))
-	var rear_strip: ArrayMesh = _cached_beveled_box("lux_rear_neon", _mv(1.82, 0.055, 0.07), _m(0.01))
-	_add_mesh(root, "RearLaserBar", rear_strip, mat_neon_rear, _mv(0.0, 0.78, 2.66))
+	var mat_lux_head := _get_body_mat("lux_head_led", "brushed_metal", Color(0.95, 0.98, 1.0),
+		0.2, 0.10, Vector2(1.0, 1.0), 0.0, Vector2(1.0, 1.0), 0.2, 0.5, 0.0, Color(0.90, 0.96, 1.0), 6.5)
+	var lux_head_mesh: ArrayMesh = _cached_beveled_box("lux_head_mesh", _mv(0.54, 0.08, 0.10), _m(0.015))
+	for sx in [-1.0, 1.0]:
+		_add_mesh(root, "LuxuryHeadlight_%s" % ("R" if sx > 0 else "L"), lux_head_mesh, mat_lux_head,
+			_mv(0.62 * sx, 0.42, -2.42), Vector3(0.0, -24.0 * sx, 0.0))
+	var rear_strip: ArrayMesh = _cached_beveled_box("lux_rear_neon", _mv(1.98, 0.12, 0.09), _m(0.015))
+	_add_mesh(root, "RearLaserBar", rear_strip, mat_neon_rear, _mv(0.0, 0.78, 2.67))
+	_add_headlight_beams(root, lod, [Vector3(-0.62, 0.42, -2.46), Vector3(0.62, 0.42, -2.46)], 0.13, 1.40, 11.5, false)
 
 	# 5. Recessed underbody TRIANGULAR ANNULAR THRUSTER RING (apex -Z, wide base +Z)
 	var tri_subdiv: int = 8 if lod == 0 else (4 if lod == 1 else 2)
@@ -506,12 +535,12 @@ static func _build_cargo_truck(root: Node3D, lod: int) -> void:
 		0.86, 0.42, Vector2(3.0, 3.0), 0.36, Vector2(2.0, 2.0), 0.52, 0.25)
 	var mat_glass := _get_body_mat("truck_glass", "metal_armor", Color(0.08, 0.16, 0.22),
 		0.86, 0.08, Vector2(1.5, 1.5), 0.0, Vector2(1.0, 1.0), 0.80, 0.85, 1.0)
-	var mat_flood := _get_body_mat("truck_flood", "brushed_metal", Color(1.0, 0.90, 0.68),
-		0.3, 0.15, Vector2(1.0, 1.0), 0.0, Vector2(1.0, 1.0), 0.2, 0.4, 0.0,
-		Color(1.0, 0.84, 0.52), 4.2)
-	var mat_tail := _get_body_mat("truck_tail", "brushed_metal", Color(1.0, 0.18, 0.08),
-		0.3, 0.15, Vector2(1.0, 1.0), 0.0, Vector2(1.0, 1.0), 0.2, 0.4, 0.0,
-		Color(1.0, 0.14, 0.06), 3.6)
+	var mat_flood := _get_body_mat("truck_flood", "brushed_metal", Color(1.0, 0.94, 0.76),
+		0.2, 0.12, Vector2(1.0, 1.0), 0.0, Vector2(1.0, 1.0), 0.2, 0.4, 0.0,
+		Color(1.0, 0.90, 0.60), 6.6)
+	var mat_tail := _get_body_mat("truck_tail", "brushed_metal", Color(1.0, 0.10, 0.05),
+		0.2, 0.12, Vector2(1.0, 1.0), 0.0, Vector2(1.0, 1.0), 0.2, 0.4, 0.0,
+		Color(1.0, 0.08, 0.04), 6.5)
 
 	# 1. Heavy corrugated main cargo container (8.6m L x 3.8m W x 3.35m H, z from -2.85m to +5.75m)
 	var box_mesh: ArrayMesh = _cached_beveled_box("truck_cargo_box", _mv(3.76, 3.25, 8.60), _m(0.12))
@@ -553,14 +582,16 @@ static func _build_cargo_truck(root: Node3D, lod: int) -> void:
 				_mv(1.76 * sx, 2.46, -4.85))
 
 	# Heavy front headlights & rear taillights
-	var flood_mesh: ArrayMesh = _cached_beveled_box("truck_flood_mesh", _mv(0.56, 0.20, 0.10), _m(0.02))
-	var tail_mesh: ArrayMesh = _cached_beveled_box("truck_tail_mesh", _mv(0.52, 0.22, 0.10), _m(0.02))
-	if lod <= 1:
-		for sx in [-1.0, 1.0]:
-			_add_mesh(root, "FrontFloodlight_%s" % ("R" if sx > 0 else "L"), flood_mesh, mat_flood,
-				_mv(1.24 * sx, 0.96, -5.76))
-			_add_mesh(root, "RearTaillight_%s" % ("R" if sx > 0 else "L"), tail_mesh, mat_tail,
-				_mv(1.38 * sx, 0.96, 5.76))
+	var flood_mesh: ArrayMesh = _cached_beveled_box("truck_flood_mesh", _mv(0.68, 0.24, 0.12), _m(0.02))
+	var tail_mesh: ArrayMesh = _cached_beveled_box("truck_tail_mesh", _mv(0.62, 0.26, 0.12), _m(0.02))
+	for sx in [-1.0, 1.0]:
+		_add_mesh(root, "FrontFloodlight_%s" % ("R" if sx > 0 else "L"), flood_mesh, mat_flood,
+			_mv(1.24 * sx, 0.96, -5.77))
+		_add_mesh(root, "RearTaillight_%s" % ("R" if sx > 0 else "L"), tail_mesh, mat_tail,
+			_mv(1.38 * sx, 0.96, 5.77))
+	var truck_tail_bar: ArrayMesh = _cached_beveled_box("truck_tail_bar", _mv(3.30, 0.16, 0.10), _m(0.02))
+	_add_mesh(root, "RearTaillightBar", truck_tail_bar, mat_tail, _mv(0.0, 3.22, 5.77))
+	_add_headlight_beams(root, lod, [Vector3(-1.24, 0.96, -5.82), Vector3(1.24, 0.96, -5.82)], 0.26, 2.15, 14.0, true)
 
 	# 6. TWO DETACHED GIANT OUTBOARD CYLINDRICAL THRUSTERS on heavy mechanical cantilever arms
 	var cyl_seg: int = 24 if lod == 0 else (14 if lod == 1 else 8)
@@ -688,6 +719,16 @@ static func _build_police_car(root: Node3D, lod: int, is_target_blue: bool) -> v
 	_add_mesh(root, "ArmoredCockpitVisor", visor_mesh, mat_glass, _mv(0.0, 1.28, -3.48), Vector3(-18.0, 0.0, 0.0))
 	var prow_mesh: ArrayMesh = _cached_beveled_box("pol_prow", _mv(3.40, 0.38, 0.30), _m(0.06))
 	_add_mesh(root, "RammingProw", prow_mesh, mat_trim, _mv(0.0, 0.62, -3.56))
+	var mat_pol_head := _get_body_mat("pol_head_led", "brushed_metal", Color(0.95, 0.98, 1.0),
+		0.2, 0.10, Vector2(1.0, 1.0), 0.0, Vector2(1.0, 1.0), 0.2, 0.4, 0.0, Color(0.90, 0.96, 1.0), 6.6)
+	var mat_pol_tail := _get_body_mat("pol_tail_led", "brushed_metal", Color(1.0, 0.10, 0.05),
+		0.2, 0.10, Vector2(1.0, 1.0), 0.0, Vector2(1.0, 1.0), 0.2, 0.4, 0.0, Color(1.0, 0.08, 0.04), 6.4)
+	var pol_head_mesh: ArrayMesh = _cached_beveled_box("pol_head_mesh", _mv(0.76, 0.20, 0.12), _m(0.02))
+	for sx in [-1.0, 1.0]:
+		_add_mesh(root, "PoliceHeadlight_%s" % ("R" if sx > 0 else "L"), pol_head_mesh, mat_pol_head, _mv(1.24 * sx, 0.92, -3.58))
+	var pol_tail_mesh: ArrayMesh = _cached_beveled_box("pol_tail_mesh", _mv(3.40, 0.15, 0.12), _m(0.02))
+	_add_mesh(root, "PoliceRearTaillightBar", pol_tail_mesh, mat_pol_tail, _mv(0.0, 1.56, 3.60))
+	_add_headlight_beams(root, lod, [Vector3(-1.24, 0.92, -3.64), Vector3(1.24, 0.92, -3.64)], 0.22, 1.85, 12.5, false)
 
 	# 4. FLASHING RED / BLUE SIRENS (underbody strobe bars + flank bars + corner beacons + lightweight halos)
 	var siren_mat_a: ShaderMaterial = _make_siren_mat(is_target_blue, 0.0, false, 3.6)

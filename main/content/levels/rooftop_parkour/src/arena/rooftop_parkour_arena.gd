@@ -104,12 +104,12 @@ static func build(origin := Vector3.ZERO) -> Dictionary:
 static func _build_environment(root: Node3D) -> void:
 	var env := Environment.new()
 	var sky_mat := ProceduralSkyMaterial.new()
-	sky_mat.sky_top_color = Color(0.018, 0.028, 0.068)
-	sky_mat.sky_horizon_color = Color(0.095, 0.125, 0.235)
-	sky_mat.ground_bottom_color = Color(0.014, 0.020, 0.040)
-	sky_mat.ground_horizon_color = Color(0.080, 0.095, 0.180)
-	sky_mat.sky_curve = 0.24
-	sky_mat.sky_energy_multiplier = 1.12
+	sky_mat.sky_top_color = Color(0.015, 0.022, 0.040)
+	sky_mat.sky_horizon_color = Color(0.055, 0.075, 0.115)
+	sky_mat.ground_bottom_color = Color(0.008, 0.012, 0.022)
+	sky_mat.ground_horizon_color = Color(0.042, 0.058, 0.092)
+	sky_mat.sky_curve = 0.22
+	sky_mat.sky_energy_multiplier = 0.96
 
 	var sky := Sky.new()
 	sky.sky_material = sky_mat
@@ -139,7 +139,7 @@ static func _build_environment(root: Node3D) -> void:
 	env.fog_enabled = true
 	env.fog_mode = Environment.FOG_MODE_EXPONENTIAL
 	env.fog_density = 0.00011
-	env.fog_light_color = Color(0.085, 0.125, 0.225)
+	env.fog_light_color = Color(0.055, 0.075, 0.115)
 	env.fog_sky_affect = 0.24
 
 	var we := WorldEnvironment.new()
