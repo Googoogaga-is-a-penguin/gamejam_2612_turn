@@ -138,9 +138,15 @@ func _run() -> void:
 	mm.instance_count = 1
 	mmi.multimesh = mm
 	_root.add_child(mmi)
+	var exhaust_mmi := MultiMeshInstance3D.new()
+	var exhaust_mm := MultiMesh.new()
+	exhaust_mm.transform_format = MultiMesh.TRANSFORM_3D
+	exhaust_mm.instance_count = 1
+	exhaust_mmi.multimesh = exhaust_mm
+	_root.add_child(exhaust_mmi)
 	var flight := {
 		"route": curve, "cycle": 30.0, "phase": 0.0, "transfer": true,
-		"lane_id": 0, "trim": 0.0, "solid": 0, "body": body,
+		"lane_id": 0, "trim": 0.0, "solid": 0, "body": body, "exhaust_slot": 0,
 	}
 	var u: float = float(Freight.U)
 	var flight_proxy: Vector3 = Freight.FLIGHT_PROXY
@@ -151,19 +157,22 @@ func _run() -> void:
 	var arena := {
 		"cargo_traffic": [{"lanes": [flight], "batch": mmi}],
 		"solids": [box_0],
+		"solid_orientations": {box_0: pose_0.basis},
+		"cargo_exhaust": exhaust_mmi,
 		"breakable_freight": [],
 	}
 	var geo_freight = LevelGeometry.build({
 		"bounds": AABB(Vector3(-40, 0, -40), Vector3(80, 20, 80)),
 		"floor_y": 0.0,
 		"solids": [box_0],
+		"solid_orientations": {box_0: pose_0.basis},
 	})
 	# First step establishes the decorative pose on the obstacle.
 	Freight.update_traffic(arena, 0.01, geo_freight, 0.01)
 	var pose_a: Transform3D = Freight._flight_pose(flight, 0.01)
 	var center_a := pose_a.origin + body_center * u
 	var box_a := AABB(center_a - flight_proxy * u * 0.5, flight_proxy * u)
-	var surf_f: Dictionary = _solid_at(geo_freight, box_a)
+	var surf_f: Dictionary = _first_solid(geo_freight)
 	_ok(not surf_f.is_empty(), "freight solid registered")
 	var pose_b: Transform3D = Freight._flight_pose(flight, 1.0)
 	var mark_pt := box_a.get_center() + Vector3(0, box_a.size.y * 0.5, 0)
@@ -219,6 +228,13 @@ func _solid_at(geo, box: AABB) -> Dictionary:
 			var a: AABB = o["aabb"]
 			if a.position.is_equal_approx(box.position) and a.size.is_equal_approx(box.size):
 				return o
+	return {}
+
+
+func _first_solid(geo) -> Dictionary:
+	for o in geo.obstacles:
+		if String(o["kind"]) == "solid":
+			return o
 	return {}
 
 

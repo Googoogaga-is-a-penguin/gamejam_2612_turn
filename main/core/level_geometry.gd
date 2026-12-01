@@ -154,17 +154,22 @@ func set_oriented_box(id: int, bounds: AABB, basis: Basis, visual_xf: Variant = 
 	if not _oriented_indices.has(id):
 		return false
 	var index: int = _oriented_indices[id]
-	var previous: Dictionary = obstacles[index]
-	var previous_aabb: AABB = previous["aabb"]
-	var obstacle := _obb_data(bounds.get_center(), basis, bounds.size * 0.5, "solid")
+	# Mutate the existing dictionary in place: blade decals keep a reference to
+	# it, so replacing the dictionary would leave their surface stale.
+	var obstacle: Dictionary = obstacles[index]
+	var previous_aabb: AABB = obstacle["aabb"]
+	var previous_version := int(obstacle.get("version", 0))
+	var previous_xf: Transform3D = obstacle.get("xf", Transform3D.IDENTITY)
+	var fresh := _obb_data(bounds.get_center(), basis, bounds.size * 0.5, "solid")
+	for key in fresh.keys():
+		obstacle[key] = fresh[key]
 	obstacle["bounds"] = bounds
 	if visual_xf is Transform3D:
 		obstacle["xf"] = visual_xf
-		obstacle["version"] = int(previous.get("version", 0)) + 1
+		obstacle["version"] = previous_version + 1
 	else:
-		obstacle["xf"] = previous.get("xf", obstacle["xf"])
-		obstacle["version"] = int(previous.get("version", 0))
-	obstacles[index] = obstacle
+		obstacle["xf"] = previous_xf
+		obstacle["version"] = previous_version
 	_reindex_translation(index, _box_cells(previous_aabb), _box_cells(obstacle["aabb"]))
 	return true
 
