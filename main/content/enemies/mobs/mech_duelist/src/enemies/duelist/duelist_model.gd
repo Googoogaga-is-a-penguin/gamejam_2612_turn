@@ -30,6 +30,9 @@ const UPPER_ARM := 0.89
 const FOREARM := 0.87
 const OPTIC_TINT := Color("8cffe1")
 const SIGNAL_TINT := Color("ff2417")
+## 胸灯：待机绿、攻击红（可读性提示）
+const CHEST_IDLE := Color("34ff7d")
+const CHEST_ATTACK := Color("ff2a1f")
 const STATUS_TINT := Color("4ce1c2")
 const ARM_TINT := Color("54ebd0")
 const SHOULDER_TINT := Color("64f9d6")
@@ -851,6 +854,9 @@ func set_charge_state(age: float, blade_discharge := 0.0, attack_glow := 0.0) ->
 	_temple.emission_energy_multiplier = lerpf(lerpf(2.0, 4.7, maxf(red_heat * 0.43, attack_glow)), 8.0, flash)
 	_optic.emission_energy_multiplier = lerpf(lerpf(3.8, 6.1, attack_glow), 12.0, flash)
 	_core_spill.light_energy = lerpf(lerpf(0.65 - dip * 0.50 + feed * 0.45, 1.7, attack_glow), 3.15, flash)
+	# 胸灯：正常绿、攻击红；灯体比原来大一圈（2.05 → 3.3/4.4）
+	_core_spill.light_color = CHEST_IDLE.lerp(CHEST_ATTACK, attack_glow)
+	_core_spill.omni_range = lerpf(3.3, 4.4, attack_glow)
 	_visor_spill.light_color = _optic.emission
 	_visor_spill.light_energy = lerpf(lerpf(0.22, 1.25, attack_glow), 2.65, flash)
 
