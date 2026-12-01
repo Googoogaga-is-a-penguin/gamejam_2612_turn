@@ -2,6 +2,7 @@ extends Node
 ## The archive recall and the return to the console are separate cinematics.
 
 const Style := preload("res://ui/turn_style.gd")
+const Airlock := preload("res://panopticon/src/arena/panopticon_airlock.gd")
 
 enum Shot { RECALL, RETURN, AIRLOCK }
 
@@ -210,6 +211,8 @@ func _step_return(dt: float) -> void:
 		_apply_armed_state()
 		Snd.play_at("clang", button, {"gain": 0.37, "rate": 1.31})
 		Snd.play_at("ping", display, {"gain": 0.39, "rate": 0.75})
+		var core: Node3D = _arena["energy_eye"]
+		_play_recording("self_destruct_rise", core.global_position, 0.92)
 	if _armed:
 		var energy := smoothstep(PRESS_TIME, RETURN_DURATION, _time)
 		_arena["energy_eye"].set_instability(energy * 0.76)
@@ -255,6 +258,10 @@ func _step_pressure_loss(dt: float) -> void:
 	var inner_aim := airlock_at + Vector3(0.0, 3.0, -0.85)
 	var inner := smoothstep(1.75, 2.72, _time)
 	var outer := smoothstep(1.34, 2.28, _time)
+	if outer > 0.0 and airlock.get("outer_fraction") == 0.0:
+		_play_recording("airlock_door_drive", airlock.to_global(Vector3(0, 2.83, Airlock.OUTER_Z)), 0.75)
+	if inner > 0.0 and airlock.get("inner_fraction") == 0.0:
+		_play_recording("airlock_door_drive", airlock.to_global(Vector3(0, 2.83, Airlock.INNER_Z)), 0.66)
 	_level.set_airlock_doors(inner, outer)
 	if not _override and _time >= 0.83:
 		_override = true
@@ -298,6 +305,12 @@ func _step_pressure_loss(dt: float) -> void:
 	_shot.rotate_object_local(Vector3.BACK, -0.11 * brace + 0.25 * lift)
 	_shot.fov = lerpf(_departure_fov, 77.0, out)
 	_fade.color = Color(DARK, smoothstep(7.08, AIRLOCK_DURATION, _time))
+
+
+func _play_recording(cue: String, at: Vector3, gain: float) -> void:
+	var recordings := get_node_or_null("/root/TurnEnemyAudio")
+	if recordings != null:
+		recordings.play_level_at(_level, cue, at, Snd, gain)
 
 
 func _pose_body(feet: Vector3, heading: float, dt: float, brace: float, drift: float) -> void:

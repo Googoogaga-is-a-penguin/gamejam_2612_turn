@@ -17,6 +17,8 @@ const CEILING := 20.0
 const PLAYER_SPAWN := Vector3(-18, 0, 39)
 const PRINT_BED_HEIGHT := 0.14
 const PRINT_BED_FRONT := 35.9
+const BIRTH_DOOR_AT := Vector3(-18, 0, 29.19)
+const BIRTH_DOOR_SIZE := Vector3(8.04, 5.73, 0.20)
 const SECURITY_X := -7.50
 const SECURITY_DOOR_Z := -24.80
 const BASIC_SPAWN := Vector3(SECURITY_X, 0, -30.8)
@@ -203,7 +205,30 @@ func _birth_container() -> Dictionary:
 		_kit.box_bevel("orion_frame", Vector3(8.82, 0.27, 0.28), Vector3(x, 6.42, z), 0.05)
 	_panel("C-02", Vector3(x, 6.04, 28.72), 0.14, PI)
 	_stamp_logo(_root, Vector3(x, 4.25, 42.84), Vector2(4.2, 1.68), PI, true)
-	return _fabricator(x)
+	var printer := _fabricator(x)
+	var slat := Kit.new()
+	for key in ["container_1", "orion_frame", "bare_steel"]:
+		slat.material(key, _kit.mats[key])
+	var pitch := BIRTH_DOOR_SIZE.y / 12.0
+	slat.box_bevel("container_1", Vector3(BIRTH_DOOR_SIZE.x, pitch - 0.008, BIRTH_DOOR_SIZE.z),
+		Vector3.ZERO, 0.026)
+	slat.box("orion_frame", Vector3(BIRTH_DOOR_SIZE.x - 0.12, 0.035, 0.035),
+		Vector3(0, -pitch * 0.34, -0.10))
+	slat.box("bare_steel", Vector3(BIRTH_DOOR_SIZE.x - 0.24, 0.014, 0.018),
+		Vector3(0, pitch * 0.27, 0.10))
+	var shutter := Node3D.new()
+	shutter.name = "BirthContainerShutter"
+	shutter.position = BIRTH_DOOR_AT
+	_root.add_child(shutter)
+	var section: Node3D = slat.commit(shutter, "Slat")
+	section.position.y = pitch * 0.5
+	for i in range(1, 12):
+		var copy := section.duplicate() as Node3D
+		copy.position.y = (i + 0.5) * pitch
+		shutter.add_child(copy)
+	printer["exit_shutter"] = shutter
+	printer["exit_body"] = _body(BIRTH_DOOR_AT + Vector3.UP * BIRTH_DOOR_SIZE.y * 0.5, BIRTH_DOOR_SIZE)
+	return printer
 
 
 func _fabricator(x: float) -> Dictionary:

@@ -10,6 +10,8 @@ const PRINT_DONE := 7.75
 const TRANSFER_START := 8.15
 const TRANSFER_CUT := 10.05
 const WAKE_SHOT := 10.65
+const BIRTH_DOOR_START := 11.84
+const BIRTH_DOOR_END := 13.23
 const WALK_START := OpeningRig.WALK_START
 const EYE_SHOT := 17.70
 const DURATION := 19.10
@@ -26,6 +28,7 @@ var _voice := -1
 var _printing := false
 var _machining_at := Vector3.ZERO
 var _last_cue_stage := -1
+var _birth_door_fraction := -1.0
 
 
 func begin(player: PlayerUnit, cam: GameCam, arena: Dictionary) -> void:
@@ -45,6 +48,7 @@ func begin(player: PlayerUnit, cam: GameCam, arena: Dictionary) -> void:
 	_sound_cue = 0
 	_printing = true
 	_last_cue_stage = -1
+	_birth_door_fraction = -1.0
 	_cam.set_first_person(false)
 	_player.rig.opening_pose = true
 	_player.rig.opening_iris = 0.0
@@ -68,8 +72,31 @@ func step(dt: float) -> void:
 func _apply_frame(dt: float) -> void:
 	_pose_actor(dt)
 	_pose_printer(dt)
+	_pose_birth_door()
 	_sound()
 	_shot()
+
+
+func _pose_birth_door() -> void:
+	var fraction := smoothstep(BIRTH_DOOR_START, BIRTH_DOOR_END, time)
+	if fraction == _birth_door_fraction:
+		return
+	_birth_door_fraction = fraction
+	var shutter: Node3D = _printer["exit_shutter"]
+	var height := CargoArena.BIRTH_DOOR_SIZE.y
+	var bottom := height * fraction
+	var pitch := height / shutter.get_child_count()
+	for i in shutter.get_child_count():
+		var slat: Node3D = shutter.get_child(i)
+		slat.position.y = bottom + (i + 0.5) * pitch
+		slat.visible = slat.position.y - pitch * 0.5 < height - 0.001
+	var body: StaticBody3D = _printer["exit_body"]
+	var collision: CollisionShape3D = body.get_child(0)
+	var size := CargoArena.BIRTH_DOOR_SIZE
+	size.y = maxf(0.01, height - bottom)
+	body.position.y = bottom + size.y * 0.5
+	(collision.shape as BoxShape3D).size = size
+	collision.set_deferred("disabled", fraction >= 1.0)
 
 
 func _pose_actor(dt: float) -> void:

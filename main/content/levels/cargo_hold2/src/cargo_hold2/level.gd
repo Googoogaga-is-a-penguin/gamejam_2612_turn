@@ -122,7 +122,10 @@ func _spawn_encounters() -> void:
 
 
 func step_cinematic(dt: float) -> void:
+	var previous_time: float = opening.time
 	opening.step(dt)
+	if _recorded_audio != null and previous_time <= Opening.BIRTH_DOOR_START and opening.time > Opening.BIRTH_DOOR_START:
+		_recorded_audio.play_level_at(self, "spawn_container_open", CargoArena.BIRTH_DOOR_AT + Vector3.UP * 2.7, Snd, 0.77)
 	if opening.active:
 		return
 	P.set_value("cam.mode", "first")
@@ -226,6 +229,7 @@ func _step_evacuation(dt: float, ctx: Dictionary) -> void:
 	var gate: Dictionary = arena["gate"]
 	if state_t >= ROUTE_ARRIVAL:
 		var lift := smoothstep(ROUTE_ARRIVAL, ROUTE_ARRIVAL + GATE_OPEN_TIME, state_t)
+		_play_evac_hatch_start(gate, lift)
 		_move_passage(gate, float(gate["stroke"]) * lift)
 	_alarm_due -= dt
 	if _alarm_due <= 0.0:
@@ -246,7 +250,9 @@ func _step_evacuation(dt: float, ctx: Dictionary) -> void:
 	if _inner_hatch_time > 0.0 or (not bool(gate["closed"]) and at.y < CargoArena.EXIT_ROOF_Y
 			and at.z < -36.1 and absf(at.x - CargoArena.EXIT_X) < 4.20):
 		_inner_hatch_time = minf(_inner_hatch_time + dt, GATE_OPEN_TIME)
-		_move_passage(inner, inner["stroke"] * smoothstep(0.0, GATE_OPEN_TIME, _inner_hatch_time))
+		var lift := smoothstep(0.0, GATE_OPEN_TIME, _inner_hatch_time)
+		_play_evac_hatch_start(inner, lift)
+		_move_passage(inner, inner["stroke"] * lift)
 	if (not bool(inner["closed"]) and _route_sent and at.y < CargoArena.EXIT_ROOF_Y
 			and CargoArena.EXIT_TRIGGER.has_point(Vector2(at.x, at.z))):
 		_stop_alarm()
@@ -254,6 +260,13 @@ func _step_evacuation(dt: float, ctx: Dictionary) -> void:
 		instruction_changed.emit("")
 		state = "clear"
 		state_t = 0.0
+
+
+func _play_evac_hatch_start(door: Dictionary, lift: float) -> void:
+	var panel: Node3D = door["panel"]
+	if _recorded_audio != null and lift > 0.0 and panel.position.y == 0.0:
+		var closed: AABB = door["box"]
+		_recorded_audio.play_level_at(self, "evac_hatch_drive", closed.get_center(), Snd, 0.80)
 
 
 func _move_passage(door: Dictionary, height: float) -> void:

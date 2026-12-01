@@ -82,8 +82,9 @@ func connect_console(lever: Node3D, open_lamp: MeshInstance3D, closed_lamp: Mesh
 	_closed_lamp = closed_lamp
 
 
-func toggle_shutter() -> void:
+func toggle_shutter() -> Vector3:
 	_requested_open = not _requested_open
+	return _shutter.global_position
 
 
 func reset_experiment() -> void:

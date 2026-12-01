@@ -41,8 +41,10 @@ func start_level() -> void:
 	_reader.hide()
 	_ending.reset(arena)
 	_recorded_audio = get_node_or_null("/root/TurnEnemyAudio")
-	if _recorded_audio != null and _energy_hum == null:
-		_energy_hum = _recorded_audio.make_level_loop(arena["energy_eye"], "energy_eye_hum_loop")
+	if _recorded_audio != null:
+		_recorded_audio.stop_one_shots(self)
+		if _energy_hum == null:
+			_energy_hum = _recorded_audio.make_level_loop(arena["energy_eye"], "energy_eye_hum_loop")
 	arena["experiment_panel"]["prompt_label"].hide()
 	arena["experiment_panel"]["experiment"].reset_experiment()
 	if "--panopticon-after-flashback" in TurnSession.level_arguments():
@@ -181,7 +183,9 @@ func step(dt: float, ctx: Dictionary) -> void:
 	if not B.just("interact"):
 		return
 	if nearest.has("experiment"):
-		nearest["experiment"].toggle_shutter()
+		var motor_at: Vector3 = nearest["experiment"].toggle_shutter()
+		if _recorded_audio != null:
+			_recorded_audio.play_level_at(self, "shutter_motor", motor_at, Snd, 0.78)
 		Snd.play_at("clang", prompt.global_position, {"gain": 0.23})
 		return
 	Snd.play_at("ping", prompt.global_position, {"gain": 0.47})

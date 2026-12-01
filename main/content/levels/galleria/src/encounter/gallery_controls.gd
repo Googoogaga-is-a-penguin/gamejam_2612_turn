@@ -50,7 +50,7 @@ func reset() -> void:
 
 
 func step(dt: float, eye: Transform3D, geometry: Geometry, enabled: bool,
-		enemies: Array, door_open: bool, door_travel: float) -> void:
+		enemies: Array, door_open: bool, door_travel: float, owner: Node3D) -> void:
 	_door_open = door_open
 	_step_supply(dt)
 	if directory["model"].visible:
@@ -78,14 +78,14 @@ func step(dt: float, eye: Transform3D, geometry: Geometry, enabled: bool,
 		_prompt.hide()
 		return
 	if B.just("interact"):
-		_activate(selected["id"])
+		_activate(selected["id"], owner)
 		Snd.play_at("chime", selected["at"], {"gain": 0.22})
 	_prompt.text = key
 	_prompt.position = selected["at"] + Vector3.UP * 0.34
 	_prompt.show()
 
 
-func _activate(id: String) -> void:
+func _activate(id: String, owner: Node3D) -> void:
 	match id:
 		"directory":
 			var map: Node3D = directory["model"]
@@ -94,6 +94,9 @@ func _activate(id: String) -> void:
 			supply["open"] = not supply["open"]
 			_scan_left = SCAN_TIME if supply["open"] else 0.0
 			supply["status"].text = "读取运输标签" if supply["open"] else "货舱 02  /  补给查验"
+			var recordings := owner.get_node_or_null("/root/TurnEnemyAudio")
+			if recordings != null:
+				recordings.play_level_at(owner, "supply_cover", supply["at"], Snd, 0.76)
 		"interlock":
 			interlock["screen"].visible = not interlock["screen"].visible
 			if not interlock["screen"].visible:

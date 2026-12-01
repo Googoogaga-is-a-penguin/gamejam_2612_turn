@@ -257,7 +257,7 @@ def inject_cooked_hooks(text, episode, relative):
         ("cargo", "src/cargo_hold2/arena.gd"): (
             "static func build() -> Dictionary:\n",
             '\tvar _cooked := TurnCookedAssets.load_arena("cargo_hold_02")\n'
-            '\tif not _cooked.is_empty():\n'
+            '\tif _cooked.get("printer", {}).has("exit_shutter"):\n'
             '\t\treturn _cooked\n',
         ),
         ("galleria", "src/encounter/arena.gd"): (
