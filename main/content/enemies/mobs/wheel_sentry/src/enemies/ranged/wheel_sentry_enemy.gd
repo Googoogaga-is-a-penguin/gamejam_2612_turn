@@ -222,7 +222,7 @@ func step(dt: float, ctx: Dictionary) -> void:
 		Phase.CHARGE:
 			_charge_beam(dt)
 		Phase.FIRING:
-			_fire_beam()
+			_fire_beam(dt)
 		Phase.RECOVERY:
 			var pose := 1.0 - smoothstep(0.0, RECOVER_DURATION, phase_age)
 			rig.set_deployment(pose)
@@ -244,15 +244,17 @@ func _patrol(dt: float) -> void:
 		return
 	_aim_at(_target_point(), 1.0 - exp(-7.0 * dt))
 	var distance := _navigate_zero_g(dt) if zero_g_mode else _navigate(dt)
-	if distance >= P.getf("archer.aggro_range"):
+	var aggro_range := 320.0 if zero_g_mode else P.getf("archer.aggro_range")
+	if distance >= aggro_range:
 		return
 	if level != null and level.state != "fight":
 		return
-	# A pursuer cutting off a retreat can prompt the long beam after the first light shot.
-	var beam_due := _light_count >= LIGHTS_PER_BEAM and _fire_cd <= 0.0
-	var pressured := _retreating and _light_count > 0 and distance <= PRESSURED_BEAM_DISTANCE
+	# 零重力太空关：12 发短激光（3 发/秒）后发射 1 次缓慢跟踪长激光；其他关卡保持原逻辑
+	var lights_quota := 12 if zero_g_mode else LIGHTS_PER_BEAM
+	var beam_due := _light_count >= lights_quota and _fire_cd <= 0.0
+	var pressured := (not zero_g_mode) and _retreating and _light_count > 0 and distance <= PRESSURED_BEAM_DISTANCE
 	var wants_beam := distance >= MIN_FIRE_DISTANCE and (beam_due or pressured)
-	var wants_light := _light_count < LIGHTS_PER_BEAM and _fire_cd <= 0.0
+	var wants_light := _light_count < lights_quota and _fire_cd <= 0.0
 	if not (wants_beam or wants_light) or not _has_shot(_target_point()):
 		return
 	if wants_beam:
@@ -261,7 +263,7 @@ func _patrol(dt: float) -> void:
 		else:
 			_enter(Phase.BRAKE)
 	else:
-		_light_duration = maxf(0.05, P.getf("archer.telegraph"))
+		_light_duration = 0.14 if zero_g_mode else maxf(0.05, P.getf("archer.telegraph"))
 		_enter(Phase.LIGHT)
 
 
@@ -493,7 +495,8 @@ func _charge_light(dt: float) -> void:
 		Fx.shake(0.24)
 		_play_sound("laser_small", "laser", origin, {"gain": 0.40})
 	rig.set_attack_charge(0.0, false)
-	_fire_cd = P.getf("archer.fire_interval")
+	# 零重力太空关：0.14s 前摇 + 0.193s 间隔 ≈ 0.333s（1 秒 3 发）
+	_fire_cd = 0.193 if zero_g_mode else P.getf("archer.fire_interval")
 	_enter(Phase.PATROL)
 
 
@@ -551,17 +554,32 @@ func _charge_beam(dt: float) -> void:
 	Fx.impact_ring(rig.global_position, 2.0, 1.7)
 	Fx.shake(1.42)
 	_play_sound("laser_heavy", "laser", beam.start, {"gain": 1.45, "rate": 0.8, "prio": 4})
-	_fire_beam()
+	_fire_beam(0.0)
 
 
-func _fire_beam() -> void:
-	if phase_age >= BEAM_DURATION:
+func _fire_beam(dt: float) -> void:
+	var beam_dur := 1.65 if zero_g_mode else BEAM_DURATION
+	if phase_age >= beam_dur:
 		_clear_beam()
 		_recover(BEAM_COOLDOWN)
 		return
 	_hold_beam_pose()
-	beam.show_fire(phase_age, BEAM_DURATION)
-	rig.set_attack_charge(1.0 - phase_age / BEAM_DURATION, true)
+	if zero_g_mode and dt > 0.0 and player.alive and is_instance_valid(beam):
+		# 太空关长激光发射期间朝着玩家以很慢的角速度持续转向跟踪
+		var beam_start: Vector3 = beam.start
+		var want_dir: Vector3 = (_target_point() - beam_start).normalized()
+		var cur_dir: Vector3 = (beam.direction as Vector3).normalized()
+		var ang: float = cur_dir.angle_to(want_dir)
+		if ang > 0.0005:
+			var max_step: float = 0.24 * dt
+			var frac: float = clampf(max_step / ang, 0.0, 1.0)
+			var axis: Vector3 = cur_dir.cross(want_dir)
+			var next_dir: Vector3 = cur_dir.rotated(axis.normalized(), ang * frac).normalized() if axis.length_squared() > 1e-6 else want_dir
+			_aim_at(beam_start + next_dir * 40.0, 1.0)
+			_locked_turret = rig.turret.global_transform
+			beam.update_aim(fire_origin(), next_dir, arena)
+	beam.show_fire(phase_age, beam_dur)
+	rig.set_attack_charge(1.0 - phase_age / beam_dur, true)
 	if _beam_hit or not player.alive or player.invuln > 0.0:
 		return
 	var from: Vector3 = beam.start
@@ -780,10 +798,10 @@ func _navigate_zero_g(dt: float) -> float:
 		radial = -1.15
 	var vert_bob := sin(Time.get_ticks_msec() * 0.0018 + float(get_instance_id() % 17)) * 0.35
 	var desired_dir := (dir * radial + tangent * 0.85 + Vector3.UP * vert_bob).normalized()
-	# 太空远程怪机动性低于玩家，便于玩家冲刺追上近战击破
-	var max_spd := 20.0 if dist > keep * 1.4 else 14.0
+	# 太空远程怪机动性减半，便于玩家冲刺追上近战击破
+	var max_spd := 10.0 if dist > keep * 1.4 else 7.0
 	var desired_vel := desired_dir * max_spd
-	var accel := (desired_vel - zero_g_vel).limit_length(28.0)
+	var accel := (desired_vel - zero_g_vel).limit_length(14.0)
 	zero_g_vel += accel * dt
 	rig.global_position += zero_g_vel * dt
 	rig.wheel_frame.rotation.y = rotate_toward(rig.wheel_frame.rotation.y, atan2(-dir.x, -dir.z), dt * 6.5)

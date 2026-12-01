@@ -613,7 +613,9 @@ func _step_zero_g(dt: float) -> void:
 			zero_g_vel += accel * dt
 			rig.global_position += zero_g_vel * dt
 			rig.rotation.y = rotate_toward(rig.rotation.y, atan2(-dir3.x, -dir3.z), dt * 12.0)
-			if dist <= 5.6 or _zg_opening_t >= 1.15:
+			var open_close := maxf(0.0, (zero_g_vel - pvel).dot(dir3))
+			var open_trigger := 4.4 + clampf(open_close * 0.30, 0.0, 15.0)
+			if dist <= open_trigger or _zg_opening_t >= 1.15:
 				_zg_opening_done = true
 				phase = Phase.MELEE
 				_normal_strike = 0
@@ -628,16 +630,24 @@ func _step_zero_g(dt: float) -> void:
 		sequence.advance_guard(dt, _focus())
 		return
 
-	# 进入传统近战挥刀：按 3D 距离推进并执行标准刀法连段
+	# 进入传统近战挥刀：按相对接近速度提前起手，前摇期间精准飞抵主角身前使挥斩恰好命中
+	var pvel2: Vector3 = player.zero_g_velocity if player.get("zero_g_velocity") != null else Vector3.ZERO
 	if not sequence.normal_pose.is_empty():
-		var saved_y: float = rig.global_position.y
+		var saved_pos: Vector3 = rig.global_position
 		_step_normal(dt)
-		# 保持 3D 高度跟踪，不掉回 y=0 地面
-		rig.global_position.y = lerpf(saved_y, target.y, clampf(dt * 4.5, 0.0, 1.0))
-		accel = -zero_g_vel * 4.0
+		var windup_end: float = float(sequence.normal_move.WINDUP_END) if sequence.normal_move != null else 0.30
+		var rem_w := windup_end - float(sequence.normal_time)
+		var want_v := pvel2
+		if rem_w > 0.02:
+			var strike_spot := target + pvel2 * rem_w - dir3 * 3.1
+			want_v = ((strike_spot - saved_pos) / rem_w).limit_length(82.0)
+		else:
+			want_v = pvel2 + dir3 * clampf((dist - 2.9) * 4.5, -6.0, 10.0)
+		accel = (want_v - zero_g_vel).limit_length(210.0)
 		zero_g_vel += accel * dt
+		rig.global_position = saved_pos + zero_g_vel * dt
+		rig.rotation.y = rotate_toward(rig.rotation.y, atan2(-dir3.x, -dir3.z), dt * 10.0)
 	else:
-		var pvel2: Vector3 = player.zero_g_velocity if player.get("zero_g_velocity") != null else Vector3.ZERO
 		var lead_dir2 := ((target + pvel2 * clampf(dist / 84.0, 0.0, 0.50)) - center_at).normalized()
 		var max_spd := 84.0 if dist > 14.0 else 64.0
 		var desired_vel := lead_dir2 * max_spd
@@ -645,7 +655,9 @@ func _step_zero_g(dt: float) -> void:
 		zero_g_vel += accel * dt
 		rig.global_position += zero_g_vel * dt
 		rig.rotation.y = rotate_toward(rig.rotation.y, atan2(-dir3.x, -dir3.z), dt * 10.0)
-		if dist <= 5.5:
+		var rel_close2 := maxf(0.0, (zero_g_vel - pvel2).dot(dir3))
+		var melee_trigger := 4.4 + clampf(rel_close2 * 0.30, 0.0, 14.0)
+		if dist <= melee_trigger:
 			swung_serial += 1
 			sequence.begin_normal(_focus(), _normal_strike)
 			_normal_strike = (_normal_strike + 1) % maxi(1, sequence.normal_move.STRIKES.size())

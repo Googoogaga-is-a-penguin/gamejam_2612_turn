@@ -128,13 +128,14 @@ func _build_shell() -> void:
 		_corp_plaque(Vector3(plaque_x, 3.25, -19.5), Vector2(4.8, 2.1), yaw, "艾瑟尔环球 · 中庭管理处")
 	# Entrance south wall (facing into the atrium, yaw = PI): four monumental portrait frames (2 left, 2 right)
 	var portraits := [
-		[-32.2, "第一任总执政官 · 待绘影像", "ARCHIVE // PORTRAIT-01"],
-		[-19.2, "首席架构师 · 待绘影像", "ARCHIVE // PORTRAIT-02"],
-		[19.2, "最高执政官 · 待绘影像", "ARCHIVE // PORTRAIT-03"],
-		[32.2, "核心系统总工 · 待绘影像", "ARCHIVE // PORTRAIT-04"],
+		[-32.2, "第一任总执政官 · 待绘影像", "ARCHIVE // PORTRAIT-01", ""],
+		[-19.2, "首席架构师", "ARCHIVE // PORTRAIT-02", "res://assets/portraits/chief_architect.jpg"],
+		[19.2, "最高执政官 · 待绘影像", "ARCHIVE // PORTRAIT-03", ""],
+		[32.2, "核心系统总工 · 待绘影像", "ARCHIVE // PORTRAIT-04", ""],
 	]
 	for p in portraits:
-		_portrait_frame(Vector3(float(p[0]), 14.5, 31.88), PI, String(p[1]), String(p[2]), Vector2(6.6, 8.6))
+		_portrait_frame(Vector3(float(p[0]), 14.5, 31.88), PI, String(p[1]), String(p[2]),
+			Vector2(6.6, 8.6), String(p[3]))
 	block("wall", Vector3(span, 25, 0.90), Vector3(0, 12.50, 32.45))
 	block("wall", Vector3(span, 17.0, 0.90), Vector3(0, 16.50, -32.45))
 	for side in [-1.0, 1.0]:
@@ -892,7 +893,23 @@ func _corp_plaque(at: Vector3, sz: Vector2, yaw: float, caption := "") -> void:
 		lbl.modulate = Color("d8c49a")
 
 
-func _portrait_frame(at: Vector3, yaw: float, title: String, code: String, dim := Vector2(6.6, 8.6)) -> void:
+func _portrait_texture(path: String) -> Texture2D:
+	if ResourceLoader.exists(path):
+		var loaded: Resource = ResourceLoader.load(path)
+		if loaded is Texture2D:
+			return loaded as Texture2D
+	# The .import database may lag a freshly added file; load the PNG bytes directly.
+	var abs_path: String = ProjectSettings.globalize_path(path)
+	if FileAccess.file_exists(abs_path):
+		var img := Image.new()
+		if img.load(abs_path) == OK:
+			img.generate_mipmaps()
+			return ImageTexture.create_from_image(img)
+	return null
+
+
+func _portrait_frame(at: Vector3, yaw: float, title: String, code: String,
+		dim := Vector2(6.6, 8.6), texture_path := "") -> void:
 	var w := dim.x
 	var h := dim.y
 	var s := clampf(w / 3.0, 1.0, 2.6)
@@ -916,8 +933,25 @@ func _portrait_frame(at: Vector3, yaw: float, title: String, code: String, dim :
 	kit.box_bevel("bronze", Vector3(w * 0.68, 0.92, 0.12), Vector3(0, -h * 0.5 - 0.95, 0.09), 0.025)
 	kit.box("dark", Vector3(w * 0.64, 0.72, 0.05), Vector3(0, -h * 0.5 - 0.95, 0.15))
 	kit.pop_xf()
-	# Clean placeholder corporate emblem inside the recessed portrait frame (awaiting portrait art)
-	_mount_logo(root, xf * Vector3(0, 0.08, 0.275), Vector2(w * 0.34, w * 0.34), yaw, false)
+	var tex: Texture2D = null if texture_path.is_empty() else _portrait_texture(texture_path)
+	if tex != null:
+		var canvas := Vector2(w - 0.88, h - 0.88)
+		var scale := minf(canvas.x / tex.get_width(), canvas.y / tex.get_height())
+		var pm := MeshInstance3D.new()
+		var quad := QuadMesh.new()
+		quad.size = Vector2(tex.get_width(), tex.get_height()) * scale
+		pm.mesh = quad
+		pm.transform = xf * Transform3D(Basis(), Vector3(0, 0.08, 0.275))
+		pm.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		var pm_mat := StandardMaterial3D.new()
+		pm_mat.albedo_texture = tex
+		pm_mat.roughness = 0.62
+		pm_mat.metallic = 0.05
+		pm.material_override = pm_mat
+		root.add_child(pm)
+	else:
+		# Clean placeholder corporate emblem inside the recessed portrait frame (awaiting portrait art)
+		_mount_logo(root, xf * Vector3(0, 0.08, 0.275), Vector2(w * 0.34, w * 0.34), yaw, false)
 	var p_title := _sign(title, xf * Vector3(0, -h * 0.5 - 0.80, 0.195), 0.0020 * s, yaw)
 	p_title.modulate = Color("e2cea2")
 	var p_code := _sign(code, xf * Vector3(0, -h * 0.5 - 1.10, 0.195), 0.0013 * s, yaw)

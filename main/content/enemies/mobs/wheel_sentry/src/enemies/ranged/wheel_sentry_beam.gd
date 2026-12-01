@@ -141,6 +141,20 @@ func _add_warning_surface(builder: SurfaceTool, region: Rect2, height: float, fl
 	return count
 
 
+func update_aim(origin: Vector3, forward: Vector3, arena: Dictionary) -> void:
+	start = origin
+	direction = forward.normalized()
+	obstruction_distance = trace_obstruction(start, direction, arena)
+	var camera := get_viewport().get_camera_3d()
+	var camera_far := camera.far if camera != null else 500.0
+	var bounds: AABB = arena.get("bounds", AABB())
+	var visible_distance := camera_far * 2.0 + bounds.size.length()
+	end = start + direction * (obstruction_distance if is_finite(obstruction_distance) else visible_distance)
+	global_position = start
+	var up := Vector3.FORWARD if absf(direction.y) > 0.999 else Vector3.UP
+	look_at(start + direction, up)
+
+
 func show_warning(progress: float) -> void:
 	_core.hide()
 	_sheath.hide()

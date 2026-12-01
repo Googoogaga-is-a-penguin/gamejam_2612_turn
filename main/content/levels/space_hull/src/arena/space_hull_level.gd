@@ -30,7 +30,9 @@ var _eject_t := 0.0
 var _eject_sfx_played := false
 const EJECT_CORRIDOR_DUR := 1.55
 const EJECT_DURATION := 2.85
+const HUB1_GUIDE_TEXT := "那是前面激光防空武器的能量中枢 摧毁它你才能过去"
 const DOCK_GUIDE_TEXT := "继续往前,去后面的机库,那里有逃生飞船,可以赶在飞船爆炸前离开"
+var _hub1_dialogue_shown := false
 var _dock_dialogue_shown := false
 var _dialogue_layer: CanvasLayer = null
 var _dialogue_card: PanelContainer = null
@@ -50,6 +52,7 @@ func start_level() -> void:
 	_eject_active = true
 	_eject_t = 0.0
 	_eject_sfx_played = false
+	_hub1_dialogue_shown = false
 	_dock_dialogue_shown = false
 	_dialogue_left = 0.0
 	_ensure_dialogue_ui()
@@ -343,10 +346,16 @@ func choose_phase_point(enemy) -> int:
 		if i == enemy.anchor_index:
 			continue
 		var d := _space_anchors[i].distance_to(ppos)
-		if d >= 10.0 * U and d <= 68.0 * U:
+		if d >= 10.0 * U and d <= 95.0 * U:
 			choices.append(i)
 	if choices.is_empty():
+		for i in _space_anchors.size():
+			if i != enemy.anchor_index:
+				choices.append(i)
+	if choices.is_empty():
 		return -1
+	if enemy.has_method("pick_behind_anchor"):
+		return enemy.pick_behind_anchor(choices)
 	return choices[_rng.randi_range(0, choices.size() - 1)]
 
 
@@ -382,16 +391,13 @@ func step(dt: float, ctx: Dictionary) -> void:
 	_time += dt
 	state_t += dt
 
-	# 仅激活距离玩家足够近的波次，避免全图 3km 怪同时从远端冲来
+	# 玩家进入对应波次空域时，该波所有近战与远程怪同时激活一拥而上
 	var ppos: Vector3 = player.rig.global_position if player != null and player.rig != null else Vector3.ZERO
 	var wave_z_m: Array = arena.get("wave_z_m", [])
 	for wi in 3:
 		if not _wave_activated[wi] and wi < wave_z_m.size():
-			# 严格按枢纽进度门控：第 1 座枢纽未摧毁前绝不刷第 2 波，第 2 座未摧毁前绝不刷第 3 波
-			if wi > 0 and (wi - 1) < _hubs.size() and is_instance_valid(_hubs[wi - 1]) and _hubs[wi - 1].alive:
-				continue
 			var wz := float(wave_z_m[wi]) * U
-			if wi == 0 or absf(ppos.z - wz) < 340.0 * U:
+			if ppos.z <= wz + 145.0 * U:
 				_ensure_wave_spawned(wi)
 				_wave_activated[wi] = true
 
@@ -596,25 +602,33 @@ func _fit_dialogue_card() -> void:
 		_dialogue_card.custom_minimum_size.x = clampf(get_viewport().get_visible_rect().size.x * 0.62, 330.0, 850.0)
 
 
-func _trigger_dock_dialogue() -> void:
-	if _dock_dialogue_shown:
-		return
-	_dock_dialogue_shown = true
+func _show_dialogue(text: String, duration := 8.0) -> void:
 	_ensure_dialogue_ui()
 	if _dialogue_speaker != null:
 		_dialogue_speaker.text = "NOVA"
 	if _dialogue_line != null:
-		_dialogue_line.text = DOCK_GUIDE_TEXT
+		_dialogue_line.text = text
 	if _dialogue_card != null:
 		_dialogue_card.show()
-	_dialogue_left = 8.0
+	_dialogue_left = duration
 	if player != null and player.rig != null:
 		Snd.play_at("ping", player.rig.global_position, {"gain": 0.48, "rate": 0.86})
 
 
+func _trigger_dock_dialogue() -> void:
+	if _dock_dialogue_shown:
+		return
+	_dock_dialogue_shown = true
+	_show_dialogue(DOCK_GUIDE_TEXT, 8.0)
+
+
 func _update_dialogue(ppos: Vector3, dt: float) -> void:
-	if not _dock_dialogue_shown and player != null and player.alive and state == "fight":
-		if ppos.z <= -800.0 * U:
+	if player != null and player.alive and state == "fight":
+		if not _hub1_dialogue_shown and _hubs.size() > 0 and is_instance_valid(_hubs[0]) and _hubs[0].alive:
+			if ppos.distance_to(_hubs[0].global_position) <= 185.0 * U or ppos.z <= (SpaceArena.WAVE1_Z_M + 145.0) * U:
+				_hub1_dialogue_shown = true
+				_show_dialogue(HUB1_GUIDE_TEXT, 7.0)
+		if not _dock_dialogue_shown and ppos.z <= -800.0 * U:
 			_trigger_dock_dialogue()
 	if _dialogue_card != null and _dialogue_card.visible:
 		_dialogue_left -= dt

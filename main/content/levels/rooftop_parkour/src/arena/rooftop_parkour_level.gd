@@ -405,7 +405,9 @@ func choose_phase_point(enemy) -> int:
 	for i in anchors.size():
 		if i != int(enemy.anchor_index):
 			choices.append(i)
-	return -1 if choices.is_empty() else choices[_rng.randi_range(0, choices.size() - 1)]
+	if choices.is_empty():
+		return -1
+	return enemy.pick_behind_anchor(choices) if enemy.has_method("pick_behind_anchor") else choices[_rng.randi_range(0, choices.size() - 1)]
 
 
 func on_enemy_died(_e) -> void:
