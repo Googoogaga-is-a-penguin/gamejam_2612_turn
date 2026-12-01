@@ -17,20 +17,20 @@ const U := 1.0 / 0.547
 const IDENTITY := Transform3D.IDENTITY
 const FAR_SHADER := preload("res://rooftop_parkour/src/city/gfx/city_far.gdshader")
 const NEON := [
-	Color(0.26, 0.58, 1.00), Color(1.00, 0.24, 0.68), Color(0.64, 0.34, 1.00),
-	Color(0.50, 0.72, 1.00),
+	Color(0.50, 0.20, 1.00), Color(0.16, 0.48, 1.00), Color(0.36, 0.26, 1.00),
+	Color(0.58, 0.72, 1.00),
 ]
 
 static func make_material(upper := false) -> ShaderMaterial:
 	var m := ShaderMaterial.new()
 	m.shader = FAR_SHADER
 	m.set_shader_parameter("upper_mode", 1.0 if upper else 0.0)
-	m.set_shader_parameter("haze_color", Color(0.024, 0.044, 0.105) if upper else Color(0.010, 0.013, 0.020))
-	m.set_shader_parameter("haze_top", Color(0.065, 0.115, 0.245) if upper else Color(0.020, 0.024, 0.040))
+	m.set_shader_parameter("haze_color", Color(0.008, 0.009, 0.024) if upper else Color(0.005, 0.006, 0.010))
+	m.set_shader_parameter("haze_top", Color(0.020, 0.016, 0.052) if upper else Color(0.010, 0.011, 0.018))
 	m.set_shader_parameter("haze_start", 850.0)
 	m.set_shader_parameter("haze_end", 4800.0)
-	m.set_shader_parameter("lit_ratio", 0.40 if upper else 0.14)
-	m.set_shader_parameter("emissive_boost", 1.25 if upper else 0.40)
+	m.set_shader_parameter("lit_ratio", 0.29 if upper else 0.18)
+	m.set_shader_parameter("emissive_boost", 1.15 if upper else 0.85)
 	return m
 
 

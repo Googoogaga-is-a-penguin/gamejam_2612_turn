@@ -179,7 +179,7 @@ void facade_surface(vec2 uv, int st, float seed, vec3 tint,
 	}
 	float is_up = step(0.5, upper_mode);
 	float lower_lit = clamp(lit_ratio - 0.07 + (h11(seed * 7.7) - 0.5) * 0.06, 0.08, 0.22);
-	float upper_lit = clamp(lit_ratio + 0.14 + (h11(seed * 7.7) - 0.5) * 0.08, 0.24, 0.44);
+	float upper_lit = clamp(lit_ratio + 0.04 + (h11(seed * 7.7) - 0.5) * 0.08, 0.22, 0.34);
 	float lit_ratio2 = mix(lower_lit, upper_lit, is_up);
 
 	vec2 cell = uv / bay;
@@ -228,14 +228,14 @@ void facade_surface(vec2 uv, int st, float seed, vec3 tint,
 	inten *= floor_dim;
 	float curtain = smoothstep(0.35, 0.95, h12(id * 3.7 + seed * 19.0));
 	inten *= mix(1.0, 0.42, curtain);
-	// Office interiors: Tokyo Night cobalt / sapphire / violet / pink / ice-white (no broad green).
-	vec3 warm = mix(vec3(0.96, 0.54, 0.46), vec3(0.82, 0.88, 1.00), is_up);
-	vec3 cool = mix(vec3(0.30, 0.58, 1.00), vec3(0.24, 0.56, 1.00), is_up);
-	vec3 teal = mix(vec3(0.58, 0.36, 1.00), vec3(0.66, 0.36, 1.00), is_up);
-	vec3 wcol = mix(warm, cool, step(0.45, h12(oid * 1.37 + seed * 71.0)));
-	wcol = mix(wcol, teal, step(0.76, h12(oid * 0.77 + seed * 17.0)));
-	wcol = mix(wcol, vec3(1.00, 0.28, 0.70), step(0.88, h12(oid * 0.53 + seed * 43.0)));
-	wcol = mix(wcol, vec3(0.84, 0.90, 1.00), 0.12);
+	// Office interiors: Building B tungsten/cool-white in Lower City; royal violet & electric blue in Uptown.
+	vec3 warm = mix(vec3(1.00, 0.68, 0.42), vec3(0.48, 0.22, 1.00), is_up);
+	vec3 cool = mix(vec3(0.58, 0.76, 1.00), vec3(0.16, 0.48, 1.00), is_up);
+	vec3 teal = mix(vec3(0.58, 0.76, 1.00), vec3(0.36, 0.30, 1.00), is_up);
+	vec3 wcol = mix(cool, warm, step(mix(0.35, 0.50, is_up), h12(oid * 1.37 + seed * 71.0)));
+	wcol = mix(wcol, teal, step(0.76, h12(oid * 0.77 + seed * 17.0)) * is_up);
+	wcol = mix(wcol, vec3(0.62, 0.44, 1.00), step(0.86, h12(oid * 0.53 + seed * 43.0)) * is_up);
+	wcol = mix(wcol, vec3(0.88, 0.92, 1.00), mix(0.06, 0.12, is_up));
 	float blind = mix(0.42, 1.0, step(0.62, h12(id * 2.11 + seed * 3.0)));
 	// blinds: horizontal bright bands inside the opening
 	float blind_band = smoothstep(0.30, 0.52, fract(f.y * 13.0 + r * 4.0));
@@ -268,12 +268,13 @@ void facade_surface(vec2 uv, int st, float seed, vec3 tint,
 	streak *= 0.55 + 0.45 * smoothstep(0.0, 0.5, fract(uv.y * 0.37 + seed));
 	float runoff = smoothstep(0.0, 0.20, abs(f.x - 0.5)) * smoothstep(0.0, 0.9, f.y) * step(0.55, h12(id + seed * 4.0));
 	wall = wall * (1.0 - 0.16 * streak - 0.10 * runoff);
-	vec3 lower_obsidian = wall * vec3(0.24, 0.26, 0.30) * 0.72 + vec3(0.016, 0.019, 0.025);
-	wall = mix(lower_obsidian, wall, is_up);
-	wall = mix(wall, mix(vec3(0.014, 0.017, 0.024), vec3(0.10, 0.12, 0.14), is_up), win * 0.92);
-	// frames / sills catch moonlight
-	vec3 frame_col = mix(vec3(0.075, 0.085, 0.100), vec3(0.52, 0.56, 0.60), is_up) * tint;
-	vec3 sill_col = mix(vec3(0.085, 0.092, 0.105), vec3(0.56, 0.55, 0.52), is_up) * tint;
+	vec3 lower_obsidian = wall * vec3(0.08, 0.09, 0.11) + vec3(0.005, 0.006, 0.009);
+	vec3 upper_obsidian = wall * vec3(0.14, 0.16, 0.22) * 0.72 + vec3(0.008, 0.010, 0.016);
+	wall = mix(lower_obsidian, upper_obsidian, is_up);
+	wall = mix(wall, mix(vec3(0.005, 0.006, 0.009), vec3(0.008, 0.010, 0.018), is_up), win * 0.94);
+	// frames / sills match Building B black steel in Lower City and dark obsidian in Uptown
+	vec3 frame_col = mix(vec3(0.018, 0.020, 0.025), vec3(0.055, 0.062, 0.076), is_up) * tint;
+	vec3 sill_col = mix(vec3(0.022, 0.025, 0.030), vec3(0.062, 0.068, 0.082), is_up) * tint;
 	wall = mix(wall, frame_col, ring * 0.65 + border * 0.65);
 	wall = mix(wall, sill_col, sill_band * 0.72);
 	wall = mix(wall, frame_col * 0.72, floor_line * 0.55);
@@ -307,44 +308,66 @@ void facade_surface(vec2 uv, int st, float seed, vec3 tint,
 	float halo = exp(-max(max(d.x, d.y), 0.0) / max(px * 7.0, 0.020));
 	halo *= (1.0 - win) * step(0.0, max(d.x, d.y)) * detail;
 
-	// glass: dark obsidian slate in Lower City vs dark midnight indigo-sapphire mirror glass in Uptown.
-	float flow_tower = step(0.55, h11(seed * 19.3)) * is_up;
-	vec3 upper_glass = mix(vec3(0.010, 0.024, 0.088), vec3(0.008, 0.014, 0.044), flow_tower) + wcol * ((0.06 + 0.18 * lit) * (1.0 - flow_tower * 0.85));
+	// glass: dark obsidian slate in BOTH Lower City and Uptown (light comes from dense neon strips & dots).
+	float flow_tower = step(0.50, h11(seed * 19.3)) * is_up;
+	vec3 upper_glass = vec3(0.006, 0.008, 0.016) + wcol * ((0.03 + 0.09 * lit) * (1.0 - flow_tower * 0.85));
 	vec3 glass_col = mix(vec3(0.008, 0.012, 0.020) + wcol * (0.015 + 0.06 * lit), upper_glass, is_up);
-	glass_col = mix(glass_col, mix(vec3(0.05, 0.07, 0.11), vec3(0.18, 0.42, 0.94), is_up), refl_sheen * mix(0.18, 0.82, is_up));
-	vec3 upper_wall = mix(wall, mix(vec3(0.014, 0.032, 0.105), vec3(0.010, 0.018, 0.052), flow_tower) * tint, is_up * 0.84);
+	glass_col = mix(glass_col, vec3(0.04, 0.05, 0.10), refl_sheen * 0.16);
+	vec3 upper_wall = mix(wall, vec3(0.008, 0.010, 0.018) * tint, is_up * 0.85);
 	alb = mix(upper_wall, glass_col, win * 0.94);
 	emis = wcol * pane_warm * lit * inten * win * blind * interior * lower_dim
 		* emissive_boost * (1.0 - mull * 0.50) * (1.0 - transom * 0.26);
 	emis *= 1.0 - sil * 0.62;
 	emis += wcol * lit * inten * win * halo * 0.52 * emissive_boost;
 	emis += wcol * lit * 0.20 * halo * emissive_boost;
-	emis *= mix(0.45, 1.0, is_up);
+	emis *= mix(1.15, 0.92, is_up);
 	alb = mix(alb, alb * 0.55, sil * 0.55);
-	if (flow_tower > 0.5) {
-		// Dedicated flowing-neon glass towers: dark mirror facade without bright window grids,
-		// crowned by ultra-bright animated Tokyo Night neon conduits (brighter than office towers).
-		emis *= 0.04;
-		alb = mix(alb, vec3(0.010, 0.016, 0.048), 0.72);
-		float v_dist = abs(fract(uv.x / 12.0 + seed * 0.31) - 0.5);
-		float h_dist = abs(fract(uv.y / 22.0 + seed * 0.17) - 0.5);
-		float v_strip = 1.0 - smoothstep(0.0, 0.032, v_dist);
-		float h_strip = 1.0 - smoothstep(0.0, 0.030, h_dist);
+	float is_vert_face = 1.0 - smoothstep(0.25, 0.55, abs(v_wn.y));
+	if (is_up > 0.5 && is_vert_face > 0.2) {
+		vec3 base_rc = h11(seed * 23.0) < 0.50 ? vec3(0.50, 0.20, 1.00)
+			: (h11(seed * 41.0) < 0.88 ? vec3(0.16, 0.46, 1.00) : vec3(0.62, 0.44, 1.00));
+		vec3 sec_rc = mix(vec3(0.16, 0.46, 1.00), vec3(0.50, 0.20, 1.00), step(0.5, h11(seed * 61.0)));
+		vec3 core_col = mix(base_rc, vec3(0.84, 0.88, 1.00), 0.36);
+		float lod_uv = 1.0 - smoothstep(0.15, 0.65, px);
+		// Dense dot-matrix LED grid on black facade panels
+		vec2 dcell = uv / vec2(1.18, 1.18);
+		vec2 did = floor(dcell);
+		vec2 df = fract(dcell) - 0.5;
+		float dmask = (1.0 - smoothstep(0.14, 0.28, length(df))) * step(0.64, h12(did + seed * 17.3));
+		float dzone = step(0.46, h12(floor(uv / vec2(9.5, 11.4)) + seed * 31.1));
+		float dtwink = 0.65 + 0.35 * sin(TIME * 3.1 + h12(did) * 19.0);
+		vec3 dcol = mix(base_rc, sec_rc, step(0.68, h12(floor(uv / vec2(9.5, 11.4)) + seed * 7.3)));
+		// Dense linear neon rails (vertical & horizontal strips)
+		float v_sp = mix(6.2, 10.2, h11(seed * 11.3));
+		float h_sp = mix(10.5, 16.5, h11(seed * 29.7));
+		float v_dist = abs(fract(uv.x / v_sp + seed * 0.31) - 0.5);
+		float h_dist = abs(fract(uv.y / h_sp + seed * 0.17) - 0.5);
+		float v_strip = 1.0 - smoothstep(0.0, max(0.024, pxm * 0.045), v_dist);
+		float h_strip = 1.0 - smoothstep(0.0, max(0.022, pxm * 0.045), h_dist);
 		float v_core = 1.0 - smoothstep(0.0, 0.010, v_dist);
 		float h_core = 1.0 - smoothstep(0.0, 0.010, h_dist);
-		float pulse_v = 0.50 + 0.50 * pow(0.5 + 0.5 * sin(uv.y * 0.16 - TIME * 3.4 + seed * 13.0), 3.0);
-		float comet = exp(-pow(fract(uv.y / 54.0 - TIME * 0.38 + seed * 0.7) - 0.5, 2.0) * 60.0);
-		float pulse_h = 0.48 + 0.52 * pow(0.5 + 0.5 * sin(uv.x * 0.22 + TIME * 2.6 + seed * 7.0), 3.0);
-		vec3 base_rc = mix(neon_a, neon_b, step(0.52, h11(seed * 23.0)));
-		base_rc = mix(base_rc, neon_c, step(0.76, h11(seed * 41.0)));
-		vec3 core_col = mix(base_rc, vec3(0.95, 0.92, 1.00), 0.48);
-		vec3 v_lum = mix(base_rc, core_col, v_core) * v_strip * (pulse_v + comet * 1.45) * 1.35;
-		vec3 h_lum = mix(mix(neon_c, neon_b, 0.5), core_col, h_core) * h_strip * pulse_h * 1.15;
-		emis += (v_lum + h_lum) * 3.6 * emissive_boost;
-	} else if (is_up > 0.5) {
-		// Calmer office-window towers stay behind flowing-neon towers in luminance.
-		emis *= 0.78;
-		emis += vec3(0.020, 0.055, 0.16) * (1.0 - win * 0.45) * 0.18;
+		if (flow_tower > 0.5) {
+			emis *= 0.05;
+			alb = vec3(0.007, 0.009, 0.016);
+			float pulse_v = 0.52 + 0.48 * pow(0.5 + 0.5 * sin(uv.y * 0.16 - TIME * 3.4 + seed * 13.0), 3.0);
+			float comet = exp(-pow(fract(uv.y / 48.0 - TIME * 0.38 + seed * 0.7) - 0.5, 2.0) * 60.0);
+			float pulse_h = 0.50 + 0.50 * pow(0.5 + 0.5 * sin(uv.x * 0.22 + TIME * 2.6 + seed * 7.0), 3.0);
+			float f_keep_v = step(0.22, h11(floor(uv.x / v_sp) + seed * 5.0));
+			float f_keep_h = step(0.34, h11(floor(uv.y / h_sp) + seed * 9.0));
+			vec3 v_lum = mix(base_rc, core_col, v_core) * v_strip * f_keep_v * (pulse_v + comet * 1.45) * 1.55;
+			vec3 h_lum = mix(sec_rc, core_col, h_core) * h_strip * f_keep_h * pulse_h * 1.30;
+			vec3 dot_lum = dcol * dmask * dzone * dtwink * 2.40 * mix(0.40, 1.0, lod_uv);
+			emis += (v_lum + h_lum + dot_lum) * 2.15 * emissive_boost;
+		} else {
+			emis *= 0.55;
+			alb = vec3(0.008, 0.010, 0.018);
+			float rib_keep_v = step(0.54, h11(floor(uv.x / v_sp) + seed * 5.0));
+			float rib_keep_h = step(0.62, h11(floor(uv.y / h_sp) + seed * 9.0));
+			vec3 rail_lum = (mix(base_rc, core_col, v_core) * v_strip * rib_keep_v * 1.45
+				+ mix(sec_rc, core_col, h_core) * h_strip * rib_keep_h * 1.15) * 1.45;
+			vec3 dot_lum = dcol * dmask * dzone * dtwink * 2.25 * mix(0.35, 1.0, lod_uv);
+			emis += (rail_lum + dot_lum) * 1.35 * emissive_boost;
+		}
 	}
 
 	// normal / height field: recessed glass, raised frame + sill + floor slab
@@ -576,33 +599,39 @@ void fragment() {
 		alb *= 1.02;
 	}
 
-	// Global weather: mirror-glossy Tokyo Night glass in Uptown vs boss-like obsidian wall in Lower City.
+	// Pure black architectural body matching Building B in Lower City; jet-black + dense blue-violet neon in Uptown.
 	float grazing = clamp(1.0 - abs(dot(normalize(VIEW_MATRIX * vec4(wn, 0.0)).xyz, vec3(0.0, 0.0, 1.0))), 0.0, 1.0);
 	float is_up = step(0.5, upper_mode);
 	float is_arch = step(2.5, float(mid)) * step(float(mid), 5.5);
-	if (is_up < 0.5 && is_arch > 0.5) {
-		alb = alb * 0.28 + vec3(0.012, 0.014, 0.018);
-		rough = clamp(mix(rough, 0.48, 0.55), 0.32, 0.72);
-		metal = mix(metal, 0.35, 0.50);
+	if (is_arch > 0.5) {
+		alb = mix(vec3(0.006, 0.007, 0.010), alb * 0.22 + vec3(0.008, 0.010, 0.014), is_up);
+		rough = clamp(mix(rough, 0.46, 0.55), 0.28, 0.72);
+		metal = mix(metal, 0.38, 0.50);
+	}
+	if (mid == 6) {
+		emis *= mix(0.04, 1.0, is_up);
+	}
+	if (mid == 7) {
+		emis *= mix(0.06, 1.0, is_up);
 	}
 	float is_facade = step(float(mid), 2.5);
 	float glass_drive = clamp(is_up * 0.85 + glass_m * 0.5 * is_up, 0.0, 1.0) * is_facade;
-	spec = mix(spec + grazing * wetness * 0.10, 0.95, glass_drive);
-	rough = clamp(mix(rough - wetness * 0.10 * (1.0 - glass_m), 0.055, glass_drive), 0.035, 0.98);
-	metal = mix(mix(metal, 0.35, (1.0 - is_up) * is_facade), mix(metal, 0.78, glass_drive), is_up * is_facade);
-	CLEARCOAT = mix(0.06, 0.92, glass_drive);
-	CLEARCOAT_ROUGHNESS = 0.04;
-	if (mid <= 2) {
+	spec = mix(spec + grazing * wetness * 0.10, 0.90, glass_drive);
+	rough = clamp(mix(rough - wetness * 0.10 * (1.0 - glass_m), 0.075, glass_drive), 0.035, 0.98);
+	metal = mix(mix(metal, 0.35, (1.0 - is_up) * is_facade), mix(metal, 0.65, glass_drive), is_up * is_facade);
+	CLEARCOAT = mix(0.06, 0.85, glass_drive);
+	CLEARCOAT_ROUGHNESS = 0.05;
+	if (mid <= 2 && is_up > 0.5) {
 		emis += fake_glass_reflection(wn, v_world, CAMERA_POSITION_WORLD, v_uv, vec2(2.6, 3.8), seed)
-			* mix(0.03, 0.72, is_up) * (1.0 - min(length(emis) * 0.22, 0.65));
+			* 0.05 * (1.0 - min(length(emis) * 0.22, 0.65));
 	}
 
-	// Fake city bounce.  Keep Lower City dark obsidian like the boss arena walls while keeping seams legible.
+	// Lower City walls stay pure black (matching Building B); Uptown gets minimal seam lift only.
 	if (mid != 6) {
 		float up_amt = max(wn.y, 0.0);
-		float fill = mix(mix(0.020, 0.048, up_amt), mix(0.15, 0.32, up_amt), is_up);
+		float fill = mix(0.0, mix(0.015, 0.035, up_amt), is_up);
 		if (mid == 8) { fill *= 0.28; }
-		if (mid == 2) { fill *= mix(0.35, 0.92, is_up); }
+		if (mid == 2) { fill *= 0.40; }
 		emis += alb * fill;
 	}
 	ALBEDO = max(alb, vec3(0.0));

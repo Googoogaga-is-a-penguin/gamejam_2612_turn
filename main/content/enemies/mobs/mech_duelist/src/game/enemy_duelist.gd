@@ -50,6 +50,14 @@ var _zg_opening_done := false
 var _zg_opening_t := 0.0
 var _zg_dash_dir := Vector3.FORWARD
 var space_thruster: Node3D = null
+var _blink_state := "idle"
+var _blink_t := 0.0
+var _blink_cd := 0.55
+var _blink_start := Vector3.ZERO
+var _blink_dir := Vector3.FORWARD
+var _blink_saved_ground_move: Callable
+var _blink_saved_ground_sampler: Callable
+var _blink_hover_vel := Vector3.ZERO
 
 
 func setup_duelist(p_player: PlayerUnit, cover: Array, bounds := AABB(), spawn := Vector3.INF, health := 3.0) -> void:
@@ -109,6 +117,19 @@ func _on_respawn() -> void:
 	zero_g_vel = Vector3.ZERO
 	_zg_opening_done = false
 	_zg_opening_t = 0.0
+	_blink_state = "idle"
+	_blink_t = 0.0
+	_blink_cd = 0.55
+	_blink_start = Vector3.ZERO
+	_blink_dir = Vector3.FORWARD
+	_blink_hover_vel = Vector3.ZERO
+	set_meta(&"deck_blink_active", false)
+	if _blink_saved_ground_move.is_valid():
+		rig.attack_ground_move = _blink_saved_ground_move
+		_blink_saved_ground_move = Callable()
+	if _blink_saved_ground_sampler.is_valid():
+		rig.ground_sampler = _blink_saved_ground_sampler
+		_blink_saved_ground_sampler = Callable()
 	_player_floor = player.rig.global_position
 	rig.cancel_strike()
 	_normal_strike = 0
@@ -196,6 +217,17 @@ func step(dt: float, ctx: Dictionary) -> void:
 	if zero_g_mode:
 		_step_zero_g(dt)
 		return
+	if has_meta(&"deck"):
+		var frame_delta := Vector3.ZERO
+		if _blink_state == "slash" and get_meta(&"deck_blink_active", false):
+			frame_delta = _blink_hover_vel * dt
+		else:
+			var my_car: Variant = get_meta(&"deck", null)
+			if my_car != null and is_instance_valid(my_car) and "step_delta" in my_car:
+				frame_delta = my_car.step_delta
+		sequence.shift_world_frame(frame_delta)
+		if _step_deck_cross_car(dt):
+			return
 	if not _settle_on_ground(dt):
 		return
 	if player.rig.jump_state != "AIR":
@@ -598,3 +630,188 @@ func _step_zero_g(dt: float) -> void:
 	sequence.advance_guard(dt, _focus())
 	if space_thruster != null and is_instance_valid(space_thruster):
 		space_thruster.update_thrust(accel, dt)
+
+
+func _face_world_xz(to_target: Vector3, rate := INF) -> void:
+	var flat := to_target.slide(Vector3.UP)
+	if flat.length_squared() < 1e-5:
+		return
+	var yaw := atan2(-flat.x, -flat.z)
+	var target_basis := Basis(Vector3.UP, yaw).scaled(Vector3.ONE * MODEL_SCALE)
+	if is_finite(rate):
+		rig.global_basis = rig.global_basis.orthonormalized().slerp(target_basis.orthonormalized(), clampf(rate, 0.0, 1.0)).scaled(Vector3.ONE * MODEL_SCALE)
+	else:
+		rig.global_basis = target_basis
+
+
+func _rebind_to_car(car: Node3D) -> void:
+	if car == null or not is_instance_valid(car) or rig == null:
+		return
+	var world_pos: Vector3 = rig.global_position
+	var world_basis: Basis = rig.global_basis
+	if get_parent() != car:
+		reparent(car, true)
+	var inv: Transform3D = car.global_transform.affine_inverse()
+	var local_p: Vector3 = inv * world_pos
+	var half: Vector2 = car.get("deck_half") if (car.get("deck_half") is Vector2) else Vector2(1.9, 1.1) / Units.M_PER_UNIT
+	var raw_margin := float(get_meta(&"deck_margin", 1.1 / Units.M_PER_UNIT))
+	var mx := minf(raw_margin, half.x * 0.45)
+	var mz := minf(raw_margin, half.y * 0.45)
+	local_p.x = clampf(local_p.x, -half.x + mx, half.x - mx)
+	local_p.z = clampf(local_p.z, -half.y + mz, half.y - mz)
+	local_p.y = 0.0
+	position = local_p
+	rig.position = Vector3.ZERO
+	rig.global_basis = world_basis
+	set_meta(&"deck", car)
+	set_meta(&"deck_half", half)
+	set_meta(&"deck_margin", minf(mx, mz))
+	set_meta(&"deck_blink_active", false)
+	var floor_cb := func(at: Vector3, _ceiling: float = INF) -> float:
+		if not is_instance_valid(car):
+			return at.y
+		var l: Vector3 = car.global_transform.affine_inverse() * at
+		return (car.global_transform * Vector3(l.x, 0.0, l.z)).y
+	var move_cb := func(_from: Vector3, to: Vector3) -> Vector3:
+		if not is_instance_valid(car):
+			return to
+		var l: Vector3 = car.global_transform.affine_inverse() * to
+		l.x = clampf(l.x, -half.x + mx, half.x - mx)
+		l.z = clampf(l.z, -half.y + mz, half.y - mz)
+		l.y = 0.0
+		return car.global_transform * l
+	rig.ground_sampler = floor_cb
+	rig.attack_ground_move = move_cb
+	sequence.patrol.ground_move = move_cb
+	_blink_saved_ground_move = Callable()
+	_blink_saved_ground_sampler = Callable()
+	var wpos: Vector3 = car.global_transform * local_p
+	sequence.center = wpos
+	_pace_center = wpos
+
+
+func _step_deck_cross_car(dt: float) -> bool:
+	var my_car: Node3D = get_meta(&"deck", null)
+	if my_car == null or not is_instance_valid(my_car):
+		return false
+	var p_car: Node3D = player.get("riding_car") if "riding_car" in player else null
+	var same_car := (p_car != null and is_instance_valid(p_car) and p_car == my_car)
+	var p_pos: Vector3 = player.rig.global_position
+	var fighting: bool = level != null and level.state == "fight"
+
+	if _blink_state == "idle":
+		if same_car:
+			set_meta(&"deck_blink_active", false)
+			return false
+		# Keep footing on deck while player is on another car or airborne; stop edge pacing.
+		rig.global_position.y = my_car.global_transform.origin.y
+		_face_world_xz(p_pos - rig.global_position, 1.0 - exp(-9.0 * dt))
+		sequence.show()
+		sequence.advance_guard(dt, _focus())
+		_blink_cd = maxf(0.0, _blink_cd - dt)
+		var dist: float = (p_pos - (rig.global_position as Vector3)).length()
+		if fighting and dist <= 105.0 and _blink_cd <= 0.0:
+			_blink_state = "charge"
+			_blink_t = 0.0
+			rig.cancel_strike()
+			Fx.impact_ring(rig.global_position + Vector3.UP * 1.4, 2.2, 1.3)
+			sequence.play_sound("step", rig.global_position, {"gain": 0.9, "rate": 0.85})
+			Snd.play_at("ping", center(), {"gain": 0.85, "rate": 0.85})
+		return true
+
+	const CHARGE_DUR := 0.72
+	const DASH_DUR := 0.16
+	if _blink_state == "charge":
+		if same_car:
+			_blink_state = "idle"
+			rig.set_charge_state(-1.0)
+			return false
+		_blink_t += dt
+		rig.global_position.y = my_car.global_transform.origin.y
+		_face_world_xz(p_pos - rig.global_position, 1.0 - exp(-12.0 * dt))
+		var u := clampf(_blink_t / CHARGE_DUR, 0.0, 1.0)
+		var focus := _focus()
+		var saved_basis: Basis = rig.global_basis
+		Brace.apply(rig, smoothstep(0.0, 0.55, u), false, focus, u)
+		rig.global_basis = saved_basis
+		rig.set_charge_state(lerpf(0.9, 2.0, u), 0.0, 1.0)
+		sequence.advance_guard(dt, focus)
+		if _blink_t >= CHARGE_DUR:
+			_blink_state = "dash"
+			_blink_t = 0.0
+			set_meta(&"deck_blink_active", true)
+			_blink_saved_ground_move = rig.attack_ground_move
+			_blink_saved_ground_sampler = rig.ground_sampler
+			rig.attack_ground_move = Callable()
+			rig.ground_sampler = Callable()
+			_blink_start = rig.global_position
+			var dir_xz: Vector3 = ((rig.global_position as Vector3) - p_pos).slide(Vector3.UP)
+			if dir_xz.length_squared() < 0.04:
+				dir_xz = (-player.rig.global_basis.z).slide(Vector3.UP)
+			if dir_xz.length_squared() < 0.04:
+				dir_xz = Vector3.FORWARD
+			_blink_dir = dir_xz.normalized()
+			Fx.spark(center(), -_blink_dir, 1.6)
+			Snd.play_at("swing_heavy", center(), {"gain": 0.95, "rate": 1.15})
+		return true
+
+	if _blink_state == "dash":
+		_blink_t += dt
+		if "step_delta" in my_car:
+			_blink_start += my_car.step_delta
+		var u := clampf(_blink_t / DASH_DUR, 0.0, 1.0)
+		var ease_u := 1.0 - pow(1.0 - u, 3.0)
+		var goal := p_pos + _blink_dir * 3.1
+		var prev_p: Vector3 = rig.global_position
+		var cur_p := _blink_start.lerp(goal, ease_u)
+		rig.global_position = cur_p
+		_face_world_xz(p_pos - cur_p)
+		if prev_p.distance_squared_to(cur_p) > 0.01:
+			Fx.beam(prev_p + Vector3.UP * 1.6, cur_p + Vector3.UP * 1.6, 0.14, Color(0.55, 0.85, 1.0), 0.12)
+		if u >= 1.0:
+			rig.global_position = goal
+			_face_world_xz(p_pos - goal)
+			_player_floor = p_pos
+			rig.set_charge_state(-1.0)
+			swung_serial += 1
+			if p_car != null and is_instance_valid(p_car):
+				_rebind_to_car(p_car)
+				phase = Phase.MELEE
+				sequence.begin_cross_car_slash(_focus())
+				_blink_state = "idle"
+				_blink_cd = 1.45
+			else:
+				_blink_hover_vel = player.frame_velocity if "frame_velocity" in player else Vector3.ZERO
+				phase = Phase.MELEE
+				sequence.begin_cross_car_slash(_focus())
+				_blink_state = "slash"
+				_blink_t = 0.0
+		return true
+
+	if _blink_state == "slash":
+		_blink_t += dt
+		rig.global_position += _blink_hover_vel * dt
+		rig.global_position.y = lerpf(rig.global_position.y, p_pos.y, clampf(dt * 8.0, 0.0, 1.0))
+		_player_floor = p_pos
+		_step_normal(dt)
+		sequence.advance_guard(dt, _focus())
+		if p_car != null and is_instance_valid(p_car):
+			_rebind_to_car(p_car)
+			_blink_state = "idle"
+			_blink_cd = 1.45
+		elif sequence.normal_pose.is_empty() or _blink_t >= 1.15:
+			if _blink_saved_ground_move.is_valid():
+				rig.attack_ground_move = _blink_saved_ground_move
+				_blink_saved_ground_move = Callable()
+			if _blink_saved_ground_sampler.is_valid():
+				rig.ground_sampler = _blink_saved_ground_sampler
+				_blink_saved_ground_sampler = Callable()
+			set_meta(&"deck_blink_active", false)
+			if has_meta(&"spawn_local"):
+				position = get_meta(&"spawn_local")
+			rig.position = Vector3.ZERO
+			_blink_state = "idle"
+			_blink_cd = 1.45
+		return true
+
+	return false

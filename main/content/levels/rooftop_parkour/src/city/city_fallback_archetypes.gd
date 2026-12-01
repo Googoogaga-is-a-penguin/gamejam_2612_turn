@@ -13,11 +13,11 @@ const Kit = preload("res://rooftop_parkour/src/city/city_kit.gd")
 const Geo = preload("res://rooftop_parkour/src/city/city_geo.gd")
 const IDENTITY := Transform3D.IDENTITY
 const NEON_COLORS := [
-	Color(0.26, 0.58, 1.00),   # tokyo sapphire blue
-	Color(0.64, 0.34, 1.00),   # electric violet
-	Color(1.00, 0.24, 0.68),   # neon pink
-	Color(0.76, 0.86, 1.00),   # ice periwinkle
-	Color(0.36, 0.48, 0.98),   # deep cobalt
+	Color(0.16, 0.48, 1.00),   # electric sapphire blue
+	Color(0.50, 0.20, 1.00),   # royal violet
+	Color(0.36, 0.26, 1.00),   # indigo violet
+	Color(0.58, 0.74, 1.00),   # ice periwinkle
+	Color(0.24, 0.42, 0.98),   # deep cobalt
 ]
 
 

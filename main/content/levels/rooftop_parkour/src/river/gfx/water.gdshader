@@ -6,7 +6,7 @@
 // fragment's screen UV (standard planar mapping) and distorted by the wave normal.
 // A procedural skyline term underneath keeps the surface from ever going black.
 shader_type spatial;
-render_mode diffuse_burley, specular_schlick_ggx, cull_back, blend_mix, depth_draw_never;
+render_mode diffuse_burley, specular_schlick_ggx, cull_back, depth_draw_opaque;
 
 uniform sampler2D reflection_tex : source_color, hint_default_black, filter_linear, repeat_disable;
 uniform sampler2D shore_tex : filter_linear, repeat_disable;
@@ -184,7 +184,6 @@ void fragment() {
 	float ndv = clamp(dot(NORMAL, VIEW), 0.0, 1.0);
 	float fres = clamp(0.18 + 0.82 * pow(1.0 - ndv, 3.5), 0.18, 1.0);
 	float crest_glint = smoothstep(0.03, 0.11, h) * 0.10 * rain_amount * shore_fade;
-	float alpha = 0.99;
 
 	vec3 deep = vec3(0.003, 0.008, 0.020);
 	vec3 shallow = vec3(0.007, 0.016, 0.038);
@@ -194,7 +193,6 @@ void fragment() {
 	alb += vec3(0.010, 0.004, 0.018) * smoothstep(0.55, 1.0, h * 3.0 + 0.5) * shore_fade;
 
 	ALBEDO = alb;
-	ALPHA = alpha;
 	METALLIC = 0.05;
 	ROUGHNESS = mix(0.045, 0.16, shallowness) + 0.02 * rain_amount;
 	SPECULAR = 0.65;
@@ -213,16 +211,12 @@ void fragment() {
 	EMISSION += vec3(0.003, 0.006, 0.011) * (1.0 - shore_fade * 0.5);
 
 	if (debug_mode > 4.5) {
-		ALPHA = 1.0;
 		ALBEDO = vec3(0.0, 1.0, 0.0);
 		EMISSION = vec3(0.0, 0.4, 0.0);
-		ALPHA = 1.0;
 	} else if (debug_mode > 3.5) {
-		ALPHA = 1.0;
 		ALBEDO = vec3(1.0, 0.0, 1.0);
 		EMISSION = vec3(0.5, 0.0, 0.5);
 	} else if (debug_mode > 0.5 && debug_mode < 1.5) {
-		ALPHA = 1.0;
 		EMISSION = refl;
 		ALBEDO = vec3(0.0);
 	} else if (debug_mode > 1.5 && debug_mode < 2.5) {

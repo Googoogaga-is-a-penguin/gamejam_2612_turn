@@ -18,7 +18,7 @@ var zero_g_mode := false
 func _on_respawn() -> void:
 	_destination = -1
 	_phase_t = 0.0
-	_phase_cd = 0.65
+	_phase_cd = 1.0e9 if has_meta(&"deck") else 0.65
 	_attack_cd = 1.1
 	_shot_pending = false
 	_rebase_pending = false
@@ -115,8 +115,9 @@ func step(dt: float, ctx: Dictionary) -> void:
 		var at: Vector3 = player.rig.global_position
 		rig.encounter_target = at + Vector3.UP * 1.8
 		var direction: Vector3 = (at - ground_position()).slide(Vector3.UP)
-		if direction.length_squared() > 0.01:
-			rig.rotation.y = rotate_toward(rig.rotation.y, atan2(direction.x, direction.z), dt * 5.5)
+		var local_dir: Vector3 = (global_transform.basis.inverse() * (at - ground_position())).slide(Vector3.UP)
+		if local_dir.length_squared() > 0.01:
+			rig.rotation.y = rotate_toward(rig.rotation.y, atan2(local_dir.x, local_dir.z), dt * 7.5)
 		if rig.current_anim != "attack":
 			var next := -1
 			if _phase_cd <= 0.0 and level.phase_visible(self):
@@ -127,18 +128,34 @@ func step(dt: float, ctx: Dictionary) -> void:
 				rig.disperse_to(arena["anchors"][next])
 				_phase_t = rig.anim_duration() * 0.86
 				Snd.play_at("ping", center(), {"gain": 0.45})
-			elif _attack_cd <= 0.0 and ((at - ground_position()).length() < 78.0 if zero_g_mode else direction.length() < 24.0) and level.melee_clear(center(), at + Vector3.UP * 1.8):
-				rig.play_anim("attack")
-				_attack_cd = 2.0
-				_shot_pending = true
+			else:
+				var max_range := 78.0 if zero_g_mode else (72.0 if has_meta(&"deck") else 24.0)
+				var gap_dist := (at - ground_position()).length() if zero_g_mode else direction.length()
+				if _attack_cd <= 0.0 and gap_dist < max_range and level.melee_clear(center(), at + Vector3.UP * 1.8):
+					rig.play_anim("attack")
+					_attack_cd = 2.0
+					_shot_pending = true
 		elif _shot_pending and rig.anim_time() >= float(rig._attack_moments()[2]):
 			_shot_pending = false
 			var muzzle: Transform3D = rig._compute_muzzle(float(rig._attack_moments()[2]))
 			var origin: Vector3 = muzzle.origin
 			var aim := at + Vector3.UP * 1.8
+			var car_vel := Vector3.ZERO
+			if has_meta(&"deck"):
+				var deck_car = get_meta(&"deck")
+				if deck_car != null and is_instance_valid(deck_car) and "world_velocity" in deck_car:
+					car_vel = deck_car.world_velocity
+			var pvel: Vector3 = player.measured_velocity if player.get("measured_velocity") is Vector3 else Vector3.ZERO
+			var rel_vel := pvel - car_vel
+			var shuriken_speed := P.getf("archer.arrow_speed") * 0.7
+			var tof := clampf(origin.distance_to(aim) / maxf(shuriken_speed, 1.0), 0.0, 1.8)
+			var lead_aim := aim + rel_vel * tof
 			if level.melee_clear(origin, aim):
-				projectiles.spawn_shard(origin, (aim - origin).normalized(),
-					P.getf("archer.arrow_speed") * 0.7, P.getf("archer.arrow_damage"), self)
+				var shot: Dictionary = projectiles.spawn_shard(origin, (lead_aim - origin).normalized(),
+					shuriken_speed, P.getf("archer.arrow_damage"), self)
+				if car_vel.length_squared() > 0.01:
+					shot["vel"] = (shot["vel"] as Vector3) + car_vel
+					shot["speed0"] = (shot["vel"] as Vector3).length()
 				Snd.play_at("swing_light", origin, {"gain": 0.44})
 	rig._process(dt)
 

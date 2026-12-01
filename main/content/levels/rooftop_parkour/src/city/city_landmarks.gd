@@ -19,15 +19,15 @@ const QUAY_Z := 3001.0
 const XS := [-640.0, -320.0, 0.0, 320.0, 640.0]
 const V_SCALE := 1.4
 
-const C_STONE := Color(0.14, 0.18, 0.28)
-const C_STONE_WARM := Color(0.18, 0.24, 0.36)
-const C_STEEL := Color(0.12, 0.16, 0.25)
-const C_GLASS := Color(0.26, 0.52, 0.84)
-const NEON_WARM := Color(1.00, 0.38, 0.68)
-const NEON_COOL := Color(0.26, 0.58, 1.00)
-const NEON_PINK := Color(1.00, 0.22, 0.66)
-const NEON_VIOLET := Color(0.62, 0.34, 1.00)
-const NEON_TEAL := Color(0.42, 0.52, 1.00)
+const C_STONE := Color(0.032, 0.036, 0.048)
+const C_STONE_WARM := Color(0.038, 0.042, 0.056)
+const C_STEEL := Color(0.028, 0.032, 0.044)
+const C_GLASS := Color(0.024, 0.034, 0.056)
+const NEON_WARM := Color(0.50, 0.20, 1.00)
+const NEON_COOL := Color(0.16, 0.48, 1.00)
+const NEON_PINK := Color(0.56, 0.26, 1.00)
+const NEON_VIOLET := Color(0.46, 0.22, 1.00)
+const NEON_TEAL := Color(0.34, 0.48, 1.00)
 
 
 static func build(material: Material) -> Node3D:

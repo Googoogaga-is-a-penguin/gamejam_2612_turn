@@ -54,6 +54,8 @@ var _charge_player: AudioStreamPlayer3D
 var _locked_turret := Transform3D.IDENTITY
 var _locked_position := Vector3.ZERO
 var _locked_wheel_yaw := 0.0
+var _locked_local_pos := Vector3.ZERO
+var _locked_turret_local := Transform3D.IDENTITY
 var _knockdown: Knockdown
 var _fatal_contact: Dictionary = {}
 var _spawn_yaw := 0.0
@@ -308,13 +310,13 @@ func _back_away(facing: float, dt: float) -> void:
 	if _steer_delay <= 0.0:
 		_steer_delay = RETREAT_REPLAN
 		_escape_yaw = facing
-		var straight := Vector3(sin(facing), 0.0, cos(facing)) * RETREAT_LOOKAHEAD
+		var straight: Vector3 = (rig.global_basis * Vector3(sin(facing), 0.0, cos(facing))) * RETREAT_LOOKAHEAD
 		if _clear_roll(straight) < 0.98 or absf(angle_difference(yaw, facing)) > deg_to_rad(50.0):
 			var best := -INF
 			for angle: float in EVASION_ANGLES:
 				var turn := deg_to_rad(angle * _strafe)
 				var heading := facing + turn
-				var rear := Vector3(sin(heading), 0.0, cos(heading)) * RETREAT_LOOKAHEAD
+				var rear: Vector3 = (rig.global_basis * Vector3(sin(heading), 0.0, cos(heading))) * RETREAT_LOOKAHEAD
 				var clearance := _clear_roll(rear)
 				if not _ground_roll.is_valid():
 					clearance = minf(clearance, _clear_roll(rear * 0.5))
@@ -344,10 +346,19 @@ func _brake(dt: float) -> void:
 		_begin_beam()
 
 
+func _deck_velocity() -> Vector3:
+	if has_meta(&"deck"):
+		var car = get_meta(&"deck")
+		if car != null and is_instance_valid(car) and "world_velocity" in car:
+			return car.world_velocity
+	return Vector3.ZERO
+
+
 func _target_yaw(offset: Vector3) -> float:
-	if Vector2(offset.x, offset.z).length_squared() < 0.0001:
+	var loff: Vector3 = rig.global_basis.inverse() * offset if rig != null else offset
+	if Vector2(loff.x, loff.z).length_squared() < 0.0001:
 		return rig.wheel_frame.rotation.y
-	return atan2(-offset.x, -offset.z)
+	return atan2(-loff.x, -loff.z)
 
 
 func _drive(facing: float, steer: float, desired_speed: float, dt: float, evading := false) -> void:
@@ -368,7 +379,9 @@ func _drive(facing: float, steer: float, desired_speed: float, dt: float, evadin
 	if is_zero_approx(_wheel_speed):
 		_fit_ground_pose(from, yaw)
 		return
-	var forward := -Vector3(sin(yaw), 0.0, cos(yaw))
+	var local_fwd := -Vector3(sin(yaw), 0.0, cos(yaw))
+	var forward: Vector3 = (rig.global_basis * local_fwd).slide(Vector3.UP)
+	forward = forward.normalized() if forward.length_squared() > 1e-4 else local_fwd
 	var travel := forward * _wheel_speed * dt
 	var goal: Vector3 = _ground_roll.call(from, from + travel) if _ground_roll.is_valid() \
 		else from + travel * _clear_roll(travel)
@@ -422,15 +435,16 @@ func _aim_at(point: Vector3, weight: float) -> void:
 
 
 func _gun_angles(point: Vector3) -> Vector2:
-	var offset: Vector3 = point - rig.global_position
-	var yaw := _target_yaw(offset)
-	var horizontal := offset.slide(Vector3.UP).length()
+	var lp: Vector3 = rig.to_local(point)
+	var yaw: float = atan2(-lp.x, -lp.z) if Vector2(lp.x, lp.z).length_squared() >= 0.0001 else float(rig.turret.rotation.y)
+	var horizontal := Vector2(lp.x, lp.z).length()
 	var muzzle_y: float = rig.shot_origin.position.y
 	var pitch := 0.0
-	# Account for the muzzle below the pivot and the lift of the aiming ring.
+	# Account for the muzzle below the pivot and the lift of the aiming ring in rig-local space.
 	for _sample in 3:
-		offset.y = point.y - rig.global_position.y - rig.gun_height(pitch)
-		pitch = atan2(offset.y, horizontal) - asin(clampf(muzzle_y / maxf(0.08, offset.length()), -1.0, 1.0))
+		var dy: float = lp.y - float(rig.gun_height(pitch))
+		var dlen := maxf(0.08, Vector2(horizontal, dy).length())
+		pitch = atan2(dy, horizontal) - asin(clampf(muzzle_y / dlen, -1.0, 1.0))
 	return Vector2(pitch, yaw)
 
 
@@ -438,10 +452,11 @@ func _has_shot(point: Vector3) -> bool:
 	var aim := _gun_angles(point)
 	if absf(aim.x) > MAX_GUN_PITCH:
 		return false
-	var axes := Basis.from_euler(Vector3(aim.x, aim.y, 0.0))
-	var muzzle: Vector3 = rig.global_position + Vector3.UP * rig.gun_height(aim.x) + axes * rig.shot_origin.position
+	var local_axes := Basis.from_euler(Vector3(aim.x, aim.y, 0.0))
+	var muzzle: Vector3 = rig.to_global(Vector3.UP * rig.gun_height(aim.x) + local_axes * rig.shot_origin.position)
+	var world_fwd: Vector3 = (rig.global_basis * (-local_axes.z)).normalized()
 	var offset := point - muzzle
-	return offset.dot(-axes.z) > 0.10 and Beam.trace_obstruction(muzzle, -axes.z, arena) >= offset.length()
+	return offset.dot(world_fwd) > 0.10 and Beam.trace_obstruction(muzzle, world_fwd, arena) >= offset.length()
 
 
 func _charge_light(dt: float) -> void:
@@ -468,6 +483,10 @@ func _charge_light(dt: float) -> void:
 		var direction: Vector3 = -rig.turret.global_basis.z.normalized()
 		var shot: Dictionary = projectiles.spawn_arrow(origin, direction, speed, P.getf("archer.arrow_damage"),
 			"enemy", Color("b27dff"), true)
+		var car_vel := _deck_velocity()
+		if car_vel.length_squared() > 0.01:
+			shot["vel"] = (shot["vel"] as Vector3) + car_vel
+			shot["speed0"] = (shot["vel"] as Vector3).length()
 		shot["source"] = self
 		_light_count += 1
 		Fx.sentry_bolt_flash(origin, direction)
@@ -486,6 +505,8 @@ func _begin_beam() -> void:
 	_locked_turret = rig.turret.global_transform
 	_locked_position = rig.global_position
 	_locked_wheel_yaw = rig.wheel_frame.rotation.y
+	_locked_local_pos = rig.position
+	_locked_turret_local = rig.turret.transform
 	var start := fire_origin()
 	var direction: Vector3 = -rig.turret.global_basis.z.normalized()
 	beam = Beam.new()
@@ -569,6 +590,22 @@ func _fire_beam() -> void:
 
 
 func _hold_beam_pose() -> void:
+	if has_meta(&"deck"):
+		rig.position = _locked_local_pos
+		rig.set_deployment(1.0)
+		rig.turret.transform = _locked_turret_local
+		rig.wheel_frame.rotation.y = _locked_wheel_yaw
+		if beam != null and is_instance_valid(beam):
+			var cur_start: Vector3 = fire_origin()
+			var cur_dir: Vector3 = -rig.turret.global_basis.z.normalized()
+			var beam_len: float = (beam.start as Vector3).distance_to(beam.end as Vector3)
+			beam.start = cur_start
+			beam.direction = cur_dir
+			beam.end = cur_start + cur_dir * beam_len
+			beam.global_position = cur_start
+			var up := Vector3.FORWARD if absf(cur_dir.y) > 0.999 else Vector3.UP
+			beam.look_at(cur_start + cur_dir, up)
+		return
 	rig.global_position = _locked_position
 	rig.set_deployment(1.0)
 	rig.turret.global_transform = _locked_turret
@@ -766,20 +803,22 @@ func _predict_player_intercept(origin: Vector3, bullet_speed: float) -> Vector3:
 		return t0
 	var pvel: Vector3 = player.zero_g_velocity if bool(player.get("zero_g_mode")) else (
 		player.measured_velocity if player.get("measured_velocity") is Vector3 else player.rig.move_command)
-	if pvel.length_squared() < 1e-5:
+	var car_vel := _deck_velocity()
+	var rel_vel := pvel - car_vel
+	if rel_vel.length_squared() < 1e-5:
 		return t0
 	var muzzle := origin
 	var t := clampf(muzzle.distance_to(t0) / bullet_speed, 0.0, 4.0)
 	var predicted := t0
 	for _iter in 8:
-		predicted = t0 + pvel * t
+		predicted = t0 + rel_vel * t
 		var aim := _gun_angles(predicted)
 		var pitch := clampf(aim.x, -MAX_GUN_PITCH, MAX_GUN_PITCH)
-		var axes := Basis.from_euler(Vector3(pitch, aim.y, 0.0))
-		muzzle = rig.global_position + Vector3.UP * rig.gun_height(pitch) + axes * rig.shot_origin.position
+		var local_axes := Basis.from_euler(Vector3(pitch, aim.y, 0.0))
+		muzzle = rig.to_global(Vector3.UP * rig.gun_height(pitch) + local_axes * rig.shot_origin.position)
 		var t_next := clampf(muzzle.distance_to(predicted) / bullet_speed, 0.0, 4.0)
 		if absf(t_next - t) < 0.0005:
 			t = t_next
 			break
 		t = t_next
-	return t0 + pvel * t
+	return t0 + rel_vel * t

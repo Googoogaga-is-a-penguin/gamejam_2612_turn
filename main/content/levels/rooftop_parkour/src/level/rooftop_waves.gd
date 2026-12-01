@@ -809,6 +809,8 @@ func clamp_enemy(e) -> bool:
 		return false
 	if not e.has_meta(&"deck"):
 		return false
+	if bool(e.get_meta(&"deck_blink_active", false)):
+		return false
 	var car = e.get_meta(&"deck")
 	if car == null or not is_instance_valid(car):
 		return false
@@ -1150,6 +1152,7 @@ func after_respawn() -> void:
 			for e in arr:
 				if e == null or not is_instance_valid(e):
 					continue
+				_restore_home_deck(e)
 				if e.has_method("respawn"):
 					e.respawn()
 				if e.has_meta(&"spawn_local"):
@@ -1172,6 +1175,7 @@ func after_respawn() -> void:
 				continue
 			if not e.has_meta(&"deck"):
 				continue
+			_restore_home_deck(e)
 			var car = e.get_meta(&"deck")
 			if car == null or not is_instance_valid(car):
 				continue
@@ -1182,6 +1186,32 @@ func after_respawn() -> void:
 				rig.position = Vector3.ZERO
 				e.spawn_rig_xf = rig.transform
 			e.spawn_xf = e.global_transform
+
+
+func _restore_home_deck(e) -> void:
+	if e == null or not is_instance_valid(e):
+		return
+	e.set_meta(&"deck_blink_active", false)
+	if not e.has_meta(&"home_deck"):
+		return
+	var home_car = e.get_meta(&"home_deck")
+	if home_car == null or not is_instance_valid(home_car):
+		return
+	if e.get_parent() != home_car:
+		if e.get_parent() != null:
+			e.get_parent().remove_child(e)
+		home_car.add_child(e)
+	var half: Vector2 = e.get_meta(&"home_deck_half", Vector2(3.5, 8.0) * U)
+	var margin := float(e.get_meta(&"home_deck_margin", 1.1 * U))
+	e.set_meta(&"deck", home_car)
+	e.set_meta(&"deck_half", half)
+	e.set_meta(&"deck_margin", margin)
+	if String(e.get("kind")) == "duelist" and e.get("rig") != null:
+		var floor := _deck_floor(home_car)
+		var move := _deck_move(home_car, half, margin)
+		e.rig.ground_sampler = floor
+		e.rig.attack_ground_move = move
+		e.sequence.patrol.ground_move = move
 
 
 # ================================================================== B parking spawns
@@ -1380,6 +1410,9 @@ func _spawn_duelist_deck(car, half: Vector2, local_m: Vector3, yaw: float, healt
 	e.set_meta(&"deck", car)
 	e.set_meta(&"deck_half", half)
 	e.set_meta(&"deck_margin", 1.1 * U)
+	e.set_meta(&"home_deck", car)
+	e.set_meta(&"home_deck_half", half)
+	e.set_meta(&"home_deck_margin", 1.1 * U)
 	var floor := _deck_floor(car)
 	var move := _deck_move(car, half, 1.1 * U)
 	e.rig.ground_sampler = floor

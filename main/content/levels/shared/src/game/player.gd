@@ -1039,7 +1039,8 @@ func _pre_carry_on_car(car: Node3D) -> void:
 		frame_velocity = frame_velocity.rotated(Vector3.UP, yd)
 	rig.position.x += sd.x
 	rig.position.z += sd.z
-	rig.position.y += curr_xf.origin.y - prev_xf.origin.y
+	if String(rig.jump_state) != "TAKEOFF" or rig.position.y < curr_xf.origin.y:
+		rig.position.y = curr_xf.origin.y
 	rig.ground_height = curr_xf.origin.y
 	_last_carried_car = car
 	_last_carried_xf = curr_xf
@@ -1050,13 +1051,14 @@ func _apply_galilean_frame(dt: float, carried_pre: bool, ph: float, best_plat: D
 	var now_grounded: bool = String(rig.jump_state) != "AIR"
 	if now_grounded and best_car != null:
 		if not carried_pre:
-			if frame_velocity.length_squared() > 0.0001:
-				rig.position.x += frame_velocity.x * dt
-				rig.position.z += frame_velocity.z * dt
-			else:
-				var sd: Vector3 = best_plat.get("step_delta", Vector3.ZERO)
+			var sd: Vector3 = best_plat.get("step_delta", Vector3.ZERO)
+			if sd.length_squared() > 0.000001:
 				rig.position.x += sd.x
 				rig.position.z += sd.z
+			elif frame_velocity.length_squared() > 0.0001:
+				var safe_dt := minf(dt, 0.05)
+				rig.position.x += frame_velocity.x * safe_dt
+				rig.position.z += frame_velocity.z * safe_dt
 		var cvel: Vector3 = best_plat.get("vel", Vector3.ZERO)
 		cvel.y = 0.0
 		if best_car == prev_riding:

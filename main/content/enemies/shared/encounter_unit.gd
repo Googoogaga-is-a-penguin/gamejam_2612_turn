@@ -135,6 +135,12 @@ var _measured_vel := Vector3.ZERO
 func current_velocity() -> Vector3:
 	if get("zero_g_mode") and get("zero_g_vel") is Vector3:
 		return get("zero_g_vel")
+	if has_meta(&"deck"):
+		var car = get_meta(&"deck")
+		if car != null and is_instance_valid(car) and "world_velocity" in car:
+			var wv: Vector3 = car.world_velocity
+			if wv.length_squared() >= 1e-4:
+				return wv
 	return _measured_vel
 
 

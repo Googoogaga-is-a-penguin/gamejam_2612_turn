@@ -691,6 +691,46 @@ func _resume_patrol(dt: float, focus: Vector3) -> void:
 	patrol.advance(model, dt, focus, _cover, _bounds)
 
 
+func shift_world_frame(delta: Vector3) -> void:
+	if delta.length_squared() < 1e-10:
+		return
+	center += delta
+	if _patrol_focus.is_finite():
+		_patrol_focus += delta
+	for dict: Dictionary in [normal_pose, dash, return_pose, _sprint_entry, _sprint_flash, rebound_pose]:
+		_shift_pose_dict(dict, delta)
+	var run_dict: Variant = normal_pose.get("run")
+	if run_dict is Dictionary:
+		_shift_pose_dict(run_dict as Dictionary, delta)
+
+
+func _shift_pose_dict(dict: Dictionary, delta: Vector3) -> void:
+	if dict.is_empty():
+		return
+	var root_v: Variant = dict.get("root")
+	if root_v is Transform3D:
+		var xf: Transform3D = root_v
+		xf.origin += delta
+		dict["root"] = xf
+	for key: String in ["origin", "end", "focus", "watch"]:
+		var val: Variant = dict.get(key)
+		if val is Vector3 and (val as Vector3).is_finite():
+			dict[key] = (val as Vector3) + delta
+
+
+func begin_cross_car_slash(focus: Vector3) -> void:
+	dash.clear()
+	return_pose.clear()
+	rebound_pose.clear()
+	_sprint_entry.clear()
+	_sprint_flash.clear()
+	sprint_windup = -1.0
+	time = END
+	normal_move = DoubleCut
+	normal_windup_extension = 0.08
+	_start_normal(DoubleCut.begin(model, focus, _cover, _bounds), 0.0, 0.0, focus)
+
+
 func _approach(sample: float, focus: Vector3) -> void:
 	var pacing := sample < Pace.DURATION
 	Pace.apply(model, sample if pacing else _brace_from, center, 3.80, focus, _pace_reverse)

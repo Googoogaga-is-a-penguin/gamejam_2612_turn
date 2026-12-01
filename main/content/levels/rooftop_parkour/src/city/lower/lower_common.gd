@@ -11,20 +11,19 @@ const Geom = preload("lower_geom.gd")
 const Props = preload("lower_props.gd")
 
 const C := {
-	"facade_a": "1c2026",
-	"facade_b": "16191f",
-	"facade_glass": "181d25",
-	"concrete": "22262d",
-	"metal": "1e2228",
-	"roof": "14171c",
-	"neon": "4b78c8",
-	"billboard_frame": "12151a",
-	"ground_wet": "0e1116",
+	"facade_a": "101217",
+	"facade_b": "0d0f13",
+	"facade_glass": "0c0e12",
+	"concrete": "14171d",
+	"metal": "12141a",
+	"roof": "0e1014",
+	"neon": "101218",
+	"billboard_frame": "0b0d11",
+	"ground_wet": "0a0c10",
 }
 
-# Restrained Tokyo Night accents over dark obsidian lower-city concrete.
-const NEON := ["3b6db8", "5b439e", "943868", "345c8e", "6a4d8f", "2e5284",
-	"7e365c", "44588a"]
+# Pure dark obsidian Building-B aesthetic: exterior dark, warm/cool windows shine out.
+const NEON := ["12151c", "101319", "14171e", "0e1016"]
 
 static func hex(s: String) -> Color:
 	return Color(s).srgb_to_linear()
@@ -41,29 +40,29 @@ static func facade_palette(rng: RandomNumberGenerator, style: int) -> Dictionary
 	var b: Color
 	match style:
 		0:
-			a = pick(rng, ["242830", "1c2028", "2b2f38", "181c22"])
-			b = pick(rng, ["1b1e24", "15181e", "20242c", "13161b"])
+			a = pick(rng, ["12151b", "0e1015", "14171e", "0c0e12"])
+			b = pick(rng, ["0e1015", "0b0d11", "11141a", "0a0c10"])
 		1:
-			a = pick(rng, ["22262e", "1a1e26", "282c36", "171a21"])
-			b = pick(rng, ["181c24", "13171d", "1f232c", "111419"])
+			a = pick(rng, ["11141a", "0d1015", "13161d", "0c0e13"])
+			b = pick(rng, ["0e1016", "0b0d12", "101319", "090b0f"])
 		2:
-			a = pick(rng, ["252931", "1d2128", "2a2e36", "191c22"])
-			b = pick(rng, ["1a1d24", "14171d", "21252d"])
+			a = pick(rng, ["12151a", "0e1116", "14171c", "0c0e12"])
+			b = pick(rng, ["0e1014", "0b0d11", "111318"])
 		3:
-			a = pick(rng, ["21252d", "191d24", "272b34", "161920"])
-			b = pick(rng, ["1c1f26", "14171c", "22262f"])
+			a = pick(rng, ["101318", "0d1014", "13161c", "0b0d12"])
+			b = pick(rng, ["0e1015", "0b0d11", "111419"])
 		4:
-			a = pick(rng, ["1e222a", "262a33", "181c22", "2b2f39"])
-			b = pick(rng, ["161921", "12151b", "1e222b"])
+			a = pick(rng, ["0f1217", "13161c", "0c0e13", "14171d"])
+			b = pick(rng, ["0d0f14", "0a0c10", "101318"])
 		_:
-			a = pick(rng, ["22262e", "1b1f26", "282c34", "171a20"])
-			b = pick(rng, ["181c22", "13161c", "1f232b"])
+			a = pick(rng, ["101318", "0d1014", "13161b", "0c0e12"])
+			b = pick(rng, ["0d1014", "0a0c10", "101318"])
 	var neon := pick(rng, NEON)
-	var dim := rng.randf_range(0.42, 0.78)
+	var dim := rng.randf_range(0.25, 0.45)
 	neon = Color(neon.r * dim, neon.g * dim, neon.b * dim, 1.0)
-	return {"a": jitter(rng, a, 0.045), "b": jitter(rng, b, 0.05),
-		"trim": jitter(rng, hex("323742"), 0.04),
-		"dark": jitter(rng, hex("12151a"), 0.05),
+	return {"a": jitter(rng, a, 0.04), "b": jitter(rng, b, 0.04),
+		"trim": jitter(rng, hex("181b22"), 0.04),
+		"dark": jitter(rng, hex("0a0c10"), 0.04),
 		"neon": neon}
 
 

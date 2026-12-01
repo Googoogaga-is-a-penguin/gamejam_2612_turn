@@ -983,7 +983,9 @@ func _run_city_audit() -> void:
 		var ucar = flow.car_at_s(1200.0, "loop")
 		if ucar != null and is_instance_valid(ucar):
 			set_phase("upper_waves", false)
-			_mount_player_on_car(ucar, true)
+			state = "fight"
+			_mount_player_on_car(ucar, false)
+			player.invuln = 30.0
 			await _autotest_wait(0.3)
 			var ecar = traffic.spawn_escort_police("police")
 			var escort_clips := 0
@@ -1014,9 +1016,11 @@ func _run_city_audit() -> void:
 		var tcar_turn = flow.car_at_s(1380.0, "feeder")
 		if tcar_turn != null and is_instance_valid(tcar_turn):
 			set_phase("river_wave", false)
+			state = "fight"
 			if traffic != null and traffic.get("paused") != null:
 				traffic.set("paused", false)
-			_mount_player_on_car(tcar_turn, true)
+			_mount_player_on_car(tcar_turn, false)
+			player.invuln = 30.0
 			var start_fwd := Vector3(-tcar_turn.curr_transform.basis.z.x, 0.0, -tcar_turn.curr_transform.basis.z.z).normalized()
 			var start_yaw := atan2(-start_fwd.x, -start_fwd.z)
 			var max_drift := 0.0
@@ -1040,6 +1044,28 @@ func _run_city_audit() -> void:
 			print("[city-audit] turning curve carry drift=%.2fm yaw_delta=%.1fdeg stayed=%s %s" % [
 				max_drift, yaw_deg, str(stayed), "OK" if turn_ok else "FAIL"])
 	ok = ok and turn_ok
+
+	# 5) Target car ascent climb angle <= 20 deg.
+	var pitch_ok := false
+	if traffic != null and traffic.has_method("spawn_target_car") and traffic.has_method("begin_target_ascent"):
+		var tcar = traffic.spawn_target_car(true)
+		if tcar != null and is_instance_valid(tcar):
+			traffic.begin_target_ascent()
+			var max_pitch_deg := 0.0
+			var apath = traffic.get("_target_ascent")
+			if apath != null and apath.has_method("sample_at"):
+				var tlen := float(apath.total_length)
+				for i in 41:
+					var sm: Dictionary = apath.sample_at(tlen * float(i) / 40.0)
+					var clamped_b: Basis = traffic._clamped_pitch_basis(sm["tangent"])
+					var fwd_b: Vector3 = -clamped_b.z
+					var flat_len := Vector2(fwd_b.x, fwd_b.z).length()
+					var pdeg := absf(rad_to_deg(atan2(fwd_b.y, maxf(flat_len, 1e-4))))
+					max_pitch_deg = maxf(max_pitch_deg, pdeg)
+				pitch_ok = max_pitch_deg <= 20.0
+			print("[city-audit] ascent max_pitch=%.2fdeg (<=20deg) %s" % [
+				max_pitch_deg, "OK" if pitch_ok else "FAIL"])
+	ok = ok and pitch_ok
 
 	print("[city-audit] RESULT %s" % ("PASS" if ok else "FAIL"))
 	get_tree().quit(0 if ok else 1)

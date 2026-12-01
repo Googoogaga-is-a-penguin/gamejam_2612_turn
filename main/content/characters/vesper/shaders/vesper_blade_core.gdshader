@@ -93,5 +93,4 @@ void fragment() {
 
 	float lum = (0.68 + 0.55 * plasma + spine * 0.65 + veins * 0.60 + edge_cut * 0.45 + surge * 0.58 + emitter_root * 0.45) * breathe * scan;
 	ALBEDO = col * energy * lum;
-	ALPHA = 1.0;
 }

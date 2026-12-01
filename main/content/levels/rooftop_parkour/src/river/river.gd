@@ -226,7 +226,7 @@ func _build_materials() -> void:
 
 	_mat_water = ShaderMaterial.new()
 	_mat_water.shader = WATER_SHADER
-	_mat_water.render_priority = 2
+	_mat_water.render_priority = 0
 	_mat_water.set_shader_parameter("wave_scale", wave_scale)
 	_mat_water.set_shader_parameter("rain_amount", rain_amount)
 	_mat_water.set_shader_parameter("flow_speed", flow_speed)
@@ -237,17 +237,17 @@ func _build_materials() -> void:
 
 	_mat_foam = ShaderMaterial.new()
 	_mat_foam.shader = FOAM_SHADER
-	_mat_foam.render_priority = 4
+	_mat_foam.render_priority = -4
 	_mat_foam.set_shader_parameter("metres_per_unit", 0.547)
 	_mat_foam.set_shader_parameter("foam_energy", 0.62)
 
 	_mat_wake = ShaderMaterial.new()
 	_mat_wake.shader = WAKE_SHADER
-	_mat_wake.render_priority = 4
+	_mat_wake.render_priority = -3
 
 	_mat_glow = ShaderMaterial.new()
 	_mat_glow.shader = GLOW_SHADER
-	_mat_glow.render_priority = 3
+	_mat_glow.render_priority = -2
 
 	_mat_mirror = ShaderMaterial.new()
 	_mat_mirror.shader = MIRROR_SHADER

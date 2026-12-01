@@ -178,24 +178,24 @@ static func build() -> Dictionary:
 	})
 
 	m["facade_office"] = _facade({
-		"frame_color": Color(0.032, 0.037, 0.045), "spandrel_color": Color(0.046, 0.052, 0.062),
-		"glass_color": Color(0.010, 0.016, 0.025), "warm_color": Color(1.0, 0.72, 0.50),
-		"cool_color": Color(0.58, 0.74, 1.0), "teal_color": Color(0.24, 0.86, 0.88),
-		"floor_h": 3.5, "bay_w": 2.9, "lit_ratio": 0.22, "window_glow": 1.45,
-		"wetness": 0.80, "seed": 2.0, "relief": 1.0,
+		"frame_color": Color(0.018, 0.020, 0.025), "spandrel_color": Color(0.024, 0.027, 0.033),
+		"glass_color": Color(0.006, 0.008, 0.012), "warm_color": Color(1.0, 0.68, 0.42),
+		"cool_color": Color(0.58, 0.76, 1.0), "teal_color": Color(0.58, 0.76, 1.0),
+		"floor_h": 3.5, "bay_w": 2.9, "lit_ratio": 0.20, "window_glow": 1.65,
+		"wetness": 0.85, "seed": 2.0, "relief": 1.0,
 	})
 	m["facade_res"] = _facade({
-		"frame_color": Color(0.036, 0.040, 0.048), "spandrel_color": Color(0.052, 0.056, 0.066),
-		"glass_color": Color(0.012, 0.016, 0.024), "warm_color": Color(1.0, 0.70, 0.46),
-		"cool_color": Color(0.62, 0.76, 0.98), "teal_color": Color(0.30, 0.78, 0.78),
-		"floor_h": 3.1, "bay_w": 2.55, "lit_ratio": 0.22, "window_glow": 1.25,
-		"wetness": 0.78, "seed": 6.0, "relief": 1.0,
+		"frame_color": Color(0.018, 0.020, 0.025), "spandrel_color": Color(0.024, 0.027, 0.033),
+		"glass_color": Color(0.006, 0.008, 0.012), "warm_color": Color(1.0, 0.68, 0.42),
+		"cool_color": Color(0.58, 0.76, 1.0), "teal_color": Color(0.58, 0.76, 1.0),
+		"floor_h": 3.1, "bay_w": 2.55, "lit_ratio": 0.20, "window_glow": 1.65,
+		"wetness": 0.85, "seed": 6.0, "relief": 1.0,
 	})
 	m["facade_dark"] = _facade({
-		"frame_color": Color(0.028, 0.032, 0.039), "spandrel_color": Color(0.042, 0.048, 0.058),
-		"glass_color": Color(0.009, 0.014, 0.022), "warm_color": Color(1.0, 0.68, 0.42),
-		"cool_color": Color(0.54, 0.72, 1.0), "teal_color": Color(0.18, 0.74, 0.86),
-		"floor_h": 4.1, "bay_w": 2.2, "lit_ratio": 0.20, "window_glow": 1.50,
+		"frame_color": Color(0.018, 0.020, 0.025), "spandrel_color": Color(0.024, 0.027, 0.033),
+		"glass_color": Color(0.006, 0.008, 0.012), "warm_color": Color(1.0, 0.68, 0.42),
+		"cool_color": Color(0.58, 0.76, 1.0), "teal_color": Color(0.58, 0.76, 1.0),
+		"floor_h": 4.1, "bay_w": 2.2, "lit_ratio": 0.20, "window_glow": 1.65,
 		"wetness": 0.9, "seed": 8.0, "relief": 1.0,
 	})
 
