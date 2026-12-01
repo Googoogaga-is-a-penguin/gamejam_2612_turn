@@ -23,7 +23,10 @@ static func player_swing(player: PlayerUnit, enemies: Array, cam: GameCam, wall_
 			continue
 		if e.last_hit_serial == serial:
 			continue
-		if rig.global_position.distance_squared_to(e.center()) > 9.0 * 9.0:
+		# 早退半径要带上敌人自身尺寸：折相机体半径就有 2.5 m，
+		# 固定 9 u（4.9 m）会把「已经贴到它脚边」的挥刀全部筛掉。
+		var gate := 9.0 + (float(e.mark_radius()) if e.has_method("mark_radius") else 0.0)
+		if rig.global_position.distance_squared_to(e.center()) > gate * gate:
 			continue
 		var res: Dictionary = Hit.sweep_blade_parts(rig.weapon_prev_xf, rig.weapon_xf, rig.blade_proxy,
 			e.hit_parts())
@@ -52,7 +55,10 @@ static func player_swing(player: PlayerUnit, enemies: Array, cam: GameCam, wall_
 		var travel: Vector3 = res.get("travel", Vector3.ZERO)
 		var entry := {}
 		if e.has_method("hurt_by_blade"):
-			if dmg >= e.hp:
+			# 折相的 HP 在 controller 上，桥接节点只有只读 hp 属性；
+			# 这里再兜一层：取不到hp也不要中断挥刀结算（否则整刀白打）。
+			var ehp: Variant = e.get("hp")
+			if ehp != null and dmg >= float(ehp):
 				var lvl_ref: Variant = e.get("level")
 				var use_death_field := lvl_ref is Node and (lvl_ref as Node).get_meta(&"death_field", null) != null
 				if not use_death_field:
@@ -80,6 +86,10 @@ static func player_swing(player: PlayerUnit, enemies: Array, cam: GameCam, wall_
 static func enemy_swing(enemy, player: PlayerUnit, terrain_clear := Callable()) -> Dictionary:
 	if enemy == null or not enemy.alive or not player.alive:
 		return {"hit": false}
+	# 折相（Nova-04）的命中是「控制器排队的攻击 + 附件多圆柱结算」，
+	# 走自己的 resolve_fold_attack；没有这个分支时它永远打不到人。
+	if enemy.has_method("resolve_fold_attack"):
+		return enemy.resolve_fold_attack(player)
 	if enemy.has_method("resolve_attack"):
 		return enemy.resolve_attack(player)
 	var rig = enemy.rig
