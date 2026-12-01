@@ -218,15 +218,29 @@ func step(dt: float, ctx: Dictionary) -> void:
 		_step_zero_g(dt)
 		return
 	if has_meta(&"deck"):
-		var frame_delta := Vector3.ZERO
+		var frame_xf := Transform3D.IDENTITY
+		var yd := 0.0
 		if _blink_state == "slash" and get_meta(&"deck_blink_active", false):
-			frame_delta = _blink_hover_vel * dt
+			frame_xf = Transform3D(Basis.IDENTITY, _blink_hover_vel * dt)
 		else:
 			var my_car: Variant = get_meta(&"deck", null)
-			if my_car != null and is_instance_valid(my_car) and "step_delta" in my_car:
-				frame_delta = my_car.step_delta
-		sequence.shift_world_frame(frame_delta)
-		if _step_deck_cross_car(dt):
+			if my_car != null and is_instance_valid(my_car):
+				if "curr_transform" in my_car and "prev_transform" in my_car:
+					var curr_xf: Transform3D = my_car.curr_transform
+					var prev_xf: Transform3D = my_car.prev_transform
+					if not prev_xf.is_equal_approx(curr_xf):
+						frame_xf = curr_xf * prev_xf.affine_inverse()
+				elif "step_delta" in my_car:
+					frame_xf = Transform3D(Basis.IDENTITY, my_car.step_delta)
+				if "yaw_delta" in my_car:
+					yd = float(my_car.yaw_delta)
+		sequence.shift_world_frame_xf(frame_xf, yd)
+		if phase != Phase.MELEE:
+			phase = Phase.MELEE
+			sequence.time = Sequence.END
+			if not sequence.patrol.active and sequence.normal_pose.is_empty():
+				sequence.patrol.begin(rig, 0.08)
+		if _step_deck_cross_car(dt, frame_xf):
 			return
 	if not _settle_on_ground(dt):
 		return
@@ -250,6 +264,8 @@ func step(dt: float, ctx: Dictionary) -> void:
 		Phase.MELEE:
 			_set_melee_route()
 			_step_normal(dt)
+			if has_meta(&"deck") and rig != null:
+				rig.global_position.y = rig.floor_height(rig.global_position, rig.global_position.y + 4.0)
 			_used_ground_motion = rig.has_attack_lane(rig.global_position) or (sequence.patrol.ground_move.is_valid() \
 				and sequence.normal_pose.is_empty() and not sequence.sprint_flashing \
 				and sequence.sprint_windup < 0.0 and sequence.rebound_pose.is_empty())
@@ -260,6 +276,12 @@ func step(dt: float, ctx: Dictionary) -> void:
 
 func _settle_on_ground(dt: float) -> bool:
 	if rig == null:
+		return true
+	if has_meta(&"deck") and not bool(get_meta(&"deck_blink_active", false)):
+		rig.global_position.y = rig.floor_height(rig.global_position, rig.global_position.y + 4.0)
+		_fall_speed = 0.0
+		_fall_horiz = Vector3.ZERO
+		_airborne = false
 		return true
 	var at: Vector3 = rig.global_position
 	var floor_y: float = rig.floor_height(at, at.y + 0.55)
@@ -688,9 +710,10 @@ func _rebind_to_car(car: Node3D) -> void:
 	var wpos: Vector3 = car.global_transform * local_p
 	sequence.center = wpos
 	_pace_center = wpos
+	sequence.patrol.reset()
 
 
-func _step_deck_cross_car(dt: float) -> bool:
+func _step_deck_cross_car(dt: float, frame_xf := Transform3D.IDENTITY) -> bool:
 	var my_car: Node3D = get_meta(&"deck", null)
 	if my_car == null or not is_instance_valid(my_car):
 		return false
@@ -702,9 +725,12 @@ func _step_deck_cross_car(dt: float) -> bool:
 	if _blink_state == "idle":
 		if same_car:
 			set_meta(&"deck_blink_active", false)
+			if not sequence.patrol.active and sequence.normal_pose.is_empty():
+				sequence.patrol.begin(rig, 0.06)
 			return false
 		# Keep footing on deck while player is on another car or airborne; stop edge pacing.
-		rig.global_position.y = my_car.global_transform.origin.y
+		sequence.patrol.reset()
+		rig.global_position.y = rig.floor_height(rig.global_position, rig.global_position.y + 4.0)
 		_face_world_xz(p_pos - rig.global_position, 1.0 - exp(-9.0 * dt))
 		sequence.show()
 		sequence.advance_guard(dt, _focus())
@@ -725,20 +751,24 @@ func _step_deck_cross_car(dt: float) -> bool:
 		if same_car:
 			_blink_state = "idle"
 			rig.set_charge_state(-1.0)
+			if rig.body != null:
+				rig.body.position.y = float(rig.HIP_HEIGHT)
 			return false
 		_blink_t += dt
-		rig.global_position.y = my_car.global_transform.origin.y
+		rig.global_position.y = rig.floor_height(rig.global_position, rig.global_position.y + 4.0)
 		_face_world_xz(p_pos - rig.global_position, 1.0 - exp(-12.0 * dt))
 		var u := clampf(_blink_t / CHARGE_DUR, 0.0, 1.0)
 		var focus := _focus()
-		var saved_basis: Basis = rig.global_basis
-		Brace.apply(rig, smoothstep(0.0, 0.55, u), false, focus, u)
-		rig.global_basis = saved_basis
+		if rig.body != null:
+			var hip_h: float = float(rig.HIP_HEIGHT)
+			rig.body.position.y = lerpf(hip_h, hip_h - 0.30, smoothstep(0.0, 0.60, u))
 		rig.set_charge_state(lerpf(0.9, 2.0, u), 0.0, 1.0)
 		sequence.advance_guard(dt, focus)
 		if _blink_t >= CHARGE_DUR:
 			_blink_state = "dash"
 			_blink_t = 0.0
+			if rig.body != null:
+				rig.body.position.y = float(rig.HIP_HEIGHT)
 			set_meta(&"deck_blink_active", true)
 			_blink_saved_ground_move = rig.attack_ground_move
 			_blink_saved_ground_sampler = rig.ground_sampler
@@ -757,8 +787,8 @@ func _step_deck_cross_car(dt: float) -> bool:
 
 	if _blink_state == "dash":
 		_blink_t += dt
-		if "step_delta" in my_car:
-			_blink_start += my_car.step_delta
+		if not frame_xf.is_equal_approx(Transform3D.IDENTITY):
+			_blink_start = frame_xf * _blink_start
 		var u := clampf(_blink_t / DASH_DUR, 0.0, 1.0)
 		var ease_u := 1.0 - pow(1.0 - u, 3.0)
 		var goal := p_pos + _blink_dir * 3.1

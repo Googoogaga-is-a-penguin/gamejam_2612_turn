@@ -99,6 +99,21 @@ func reset() -> void:
 	_arms.clear()
 
 
+func shift_world_frame(xf: Transform3D, yaw_delta := 0.0) -> void:
+	if not active:
+		return
+	_root_from = xf * _root_from
+	_root_to = xf * _root_to
+	_foot_to = xf * _foot_to
+	if route_goal.is_finite():
+		route_goal = xf * route_goal
+	for i in _feet.size():
+		_feet[i] = xf * _feet[i]
+	if absf(yaw_delta) > 1e-6:
+		_yaw_from += yaw_delta
+		_yaw_to += yaw_delta
+
+
 func begin(model, wait: float, next_foot := 0, wrist_deviation := 10.0) -> void:
 	reset()
 	active = true
@@ -398,6 +413,8 @@ func _pose(model, focus: Vector3) -> void:
 	var stride := clampf(_step_age / duration, 0.0, 1.0)
 	var travel := smoothstep(0.0, 1.0, stride)
 	model.global_position = _root_from.lerp(_root_to, _root_progress(stride, duration))
+	if ground_move.is_valid():
+		model.global_position.y = model.floor_height(model.global_position, model.global_position.y + 4.0)
 	var turn := _yaw_to - _yaw_from
 	var body_turn := travel
 	if motion == Step.TURN:

@@ -1103,6 +1103,7 @@ func _apply_galilean_frame(dt: float, carried_pre: bool, ph: float, best_plat: D
 
 
 func _resolve_car_sides(arena: Dictionary) -> void:
+	const PLAYER_HEIGHT := 3.2
 	var y: float = rig.position.y
 	for p in arena.get("platforms", []):
 		if not p.has("car") or p["car"] == null:
@@ -1111,23 +1112,28 @@ func _resolve_car_sides(arena: Dictionary) -> void:
 			continue
 		var top: float = float(p["h"])
 		var depth: float = float(p.get("hull_depth", 2.8))
-		if y >= top - 1.25 or y < top - depth:
+		if y >= top - 0.35 or y + PLAYER_HEIGHT <= top - depth:
 			continue
 		var c: Vector3 = p["c"]
 		var inv_xf: Transform3D = p.get("inv_xf", Transform3D.IDENTITY)
 		var lhx: float = float(p.get("local_hx", p["hx"])) + 0.55
 		var lhz: float = float(p.get("local_hz", p["hz"])) + 0.55
+		var push_normal := Vector3.ZERO
 		if p.has("inv_xf"):
 			var lp: Vector3 = inv_xf * Vector3(rig.position.x, c.y, rig.position.z)
 			if absf(lp.x) >= lhx or absf(lp.z) >= lhz:
 				continue
 			var pen_x: float = lhx - absf(lp.x)
 			var pen_z: float = lhz - absf(lp.z)
-			if pen_x < pen_z:
-				lp.x = lhx * (1.0 if lp.x >= 0.0 else -1.0)
-			else:
-				lp.z = lhz * (1.0 if lp.z >= 0.0 else -1.0)
 			var xf: Transform3D = p.get("xf", inv_xf.affine_inverse())
+			if pen_x < pen_z:
+				var sx := 1.0 if lp.x >= 0.0 else -1.0
+				lp.x = lhx * sx
+				push_normal = (xf.basis.x * sx).normalized()
+			else:
+				var sz := 1.0 if lp.z >= 0.0 else -1.0
+				lp.z = lhz * sz
+				push_normal = (xf.basis.z * sz).normalized()
 			var wp: Vector3 = xf * Vector3(lp.x, 0.0, lp.z)
 			rig.position.x = wp.x
 			rig.position.z = wp.z
@@ -1137,9 +1143,20 @@ func _resolve_car_sides(arena: Dictionary) -> void:
 			if absf(dx) >= lhx or absf(dz) >= lhz:
 				continue
 			if (lhx - absf(dx)) < (lhz - absf(dz)):
-				rig.position.x = c.x + lhx * (1.0 if dx >= 0.0 else -1.0)
+				var sx2 := 1.0 if dx >= 0.0 else -1.0
+				rig.position.x = c.x + lhx * sx2
+				push_normal = Vector3(sx2, 0.0, 0.0)
 			else:
-				rig.position.z = c.z + lhz * (1.0 if dz >= 0.0 else -1.0)
+				var sz2 := 1.0 if dz >= 0.0 else -1.0
+				rig.position.z = c.z + lhz * sz2
+				push_normal = Vector3(0.0, 0.0, sz2)
+		if push_normal.length_squared() > 0.5:
+			var cvel: Vector3 = p.get("vel", Vector3.ZERO)
+			cvel.y = 0.0
+			var rel_v: Vector3 = (rig._vel_h + frame_velocity) - cvel
+			var vn: float = rel_v.dot(push_normal)
+			if vn < 0.0:
+				rig._vel_h -= push_normal * vn
 
 
 func _clamp_to_arena(arena: Dictionary) -> void:

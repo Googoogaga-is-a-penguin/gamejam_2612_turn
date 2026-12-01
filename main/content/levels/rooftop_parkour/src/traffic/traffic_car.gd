@@ -23,6 +23,9 @@ const MARKER_PALETTE := [
 var vehicle_kind := "truck"
 var deck_size_m := Vector2(8.6, 15.0)
 var deck_half_m := Vector2(4.3, 7.5)
+var hull_size_m := Vector2(8.6, 15.0)
+var hull_half_m := Vector2(4.3, 7.5)
+var hull_half := Vector2.ZERO      # world units (full width x length)
 var deck_height_m := 4.6
 var deck_half := Vector2.ZERO      # world units
 var deck_height := 0.0             # world units
@@ -119,6 +122,9 @@ func configure(kind: String, scene: PackedScene) -> void:
 	deck_half_m = deck_size_m * 0.5
 	deck_half = deck_half_m * U
 	deck_height = deck_height_m * U
+	hull_size_m *= combat_scale
+	hull_half_m = hull_size_m * 0.5
+	hull_half = hull_half_m * U
 
 	_build_marker()
 	_build_beacon()
@@ -146,6 +152,7 @@ func length_m_default(l: float, w: float, h: float, ds: Vector2, spd: float) -> 
 	# Named helper keeps the match arms short; values are metres.
 	deck_height_m = h
 	deck_size_m = ds
+	hull_size_m = Vector2(maxf(w, ds.x), maxf(l, ds.y))
 	cruise_speed_mps = spd
 
 
@@ -163,6 +170,9 @@ func _read_vehicle_fields() -> void:
 			if absf(ds.x - l) < absf(ds.x - w) and absf(ds.y - w) < absf(ds.y - l):
 				ds = Vector2(ds.y, ds.x)
 		deck_size_m = ds
+	var hull_w := float(w) if (w is float and float(w) > 0.2) else hull_size_m.x
+	var hull_l := float(l) if (l is float and float(l) > 0.2) else hull_size_m.y
+	hull_size_m = Vector2(maxf(hull_w, deck_size_m.x), maxf(hull_l, deck_size_m.y))
 	var h = vehicle.get("height_m")
 	if h is float and h > 0.2:
 		deck_height_m = h
@@ -238,18 +248,20 @@ func deck_transform() -> Transform3D:
 
 func contains_point(p_world: Vector3, margin_m := 0.7) -> bool:
 	var l := (global_transform.affine_inverse() * p_world) / U
-	if absf(l.x) > deck_half_m.x + margin_m:
+	var h := hull_half_m if hull_half_m.x > 0.1 else deck_half_m
+	if absf(l.x) > h.x + margin_m:
 		return false
-	if absf(l.z) > deck_half_m.y + margin_m:
+	if absf(l.z) > h.y + margin_m:
 		return false
 	return l.y >= -2.4 and l.y <= 2.2
 
 
 func near_point(p_world: Vector3, above_m: float, lateral_m: float) -> bool:
 	var l := (global_transform.affine_inverse() * p_world) / U
-	if absf(l.x) > deck_half_m.x + lateral_m:
+	var h := hull_half_m if hull_half_m.x > 0.1 else deck_half_m
+	if absf(l.x) > h.x + lateral_m:
 		return false
-	if absf(l.z) > deck_half_m.y + lateral_m:
+	if absf(l.z) > h.y + lateral_m:
 		return false
 	return l.y >= -3.0 and l.y <= above_m
 

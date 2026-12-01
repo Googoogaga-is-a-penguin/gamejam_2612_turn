@@ -692,30 +692,33 @@ func _resume_patrol(dt: float, focus: Vector3) -> void:
 
 
 func shift_world_frame(delta: Vector3) -> void:
-	if delta.length_squared() < 1e-10:
+	shift_world_frame_xf(Transform3D(Basis.IDENTITY, delta), 0.0)
+
+
+func shift_world_frame_xf(xf: Transform3D, yaw_delta := 0.0) -> void:
+	if xf.is_equal_approx(Transform3D.IDENTITY):
 		return
-	center += delta
+	center = xf * center
 	if _patrol_focus.is_finite():
-		_patrol_focus += delta
+		_patrol_focus = xf * _patrol_focus
+	patrol.shift_world_frame(xf, yaw_delta)
 	for dict: Dictionary in [normal_pose, dash, return_pose, _sprint_entry, _sprint_flash, rebound_pose]:
-		_shift_pose_dict(dict, delta)
+		_shift_pose_dict_xf(dict, xf)
 	var run_dict: Variant = normal_pose.get("run")
 	if run_dict is Dictionary:
-		_shift_pose_dict(run_dict as Dictionary, delta)
+		_shift_pose_dict_xf(run_dict as Dictionary, xf)
 
 
-func _shift_pose_dict(dict: Dictionary, delta: Vector3) -> void:
+func _shift_pose_dict_xf(dict: Dictionary, xf: Transform3D) -> void:
 	if dict.is_empty():
 		return
 	var root_v: Variant = dict.get("root")
 	if root_v is Transform3D:
-		var xf: Transform3D = root_v
-		xf.origin += delta
-		dict["root"] = xf
+		dict["root"] = xf * (root_v as Transform3D)
 	for key: String in ["origin", "end", "focus", "watch"]:
 		var val: Variant = dict.get(key)
 		if val is Vector3 and (val as Vector3).is_finite():
-			dict[key] = (val as Vector3) + delta
+			dict[key] = xf * (val as Vector3)
 
 
 func begin_cross_car_slash(focus: Vector3) -> void:

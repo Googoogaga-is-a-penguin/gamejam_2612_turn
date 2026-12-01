@@ -83,6 +83,10 @@ var _pool: Dictionary = {"arc": [], "wheel": [], "duelist": []}
 var _prewarm_auto_done := false
 var _pool_cleanup_bound := false
 
+const UPPER_CAR_PLANS := ["upper_a", "upper_b"]
+const UPPER_CAR_INTERVAL_S := 40.0
+var _upper_pending_plans: Array = []
+var _upper_next_timer := 0.0
 var _static_platforms: Array = []
 var _building_boxes: Array = []
 var _building_box_pos := Vector3(1e12, 0.0, 0.0)
@@ -567,7 +571,10 @@ func spawn_upper_waves() -> Array:
 		print("[waves][debug] spawn_upper_waves gated z=%.1fm (<3000)" % _upper_z_m())
 		return []
 	var group: Array = []
-	for plan in ["upper_a", "upper_b"]:
+	var plans_now: Array = UPPER_CAR_PLANS.duplicate() if _is_autotest() else [UPPER_CAR_PLANS[0]]
+	_upper_pending_plans = [] if _is_autotest() else UPPER_CAR_PLANS.slice(1)
+	_upper_next_timer = UPPER_CAR_INTERVAL_S if not _upper_pending_plans.is_empty() else 0.0
+	for plan in plans_now:
 		var car = _claim_car(plan)
 		if car == null:
 			continue
@@ -576,6 +583,8 @@ func spawn_upper_waves() -> Array:
 	if group.is_empty():
 		return []
 	_register("upper", group)
+	if not _upper_pending_plans.is_empty():
+		print("[waves] upper car 1/%d arrived; next in %.0fs" % [UPPER_CAR_PLANS.size(), _upper_next_timer])
 	return group
 
 
@@ -665,8 +674,10 @@ func wave_alive(wave_name := "") -> int:
 func current_wave_clear() -> bool:
 	if _current == "" or not _groups.has(_current):
 		return false
-	# 分片还没建完的 parking 波不算清场。
+	# 分片还没建完的 parking 波 / 仍有增援警车在途的 upper 波不算清场。
 	if _current == "parking" and _parking_cursor < _parking_specs.size():
+		return false
+	if _current == "upper" and not _upper_pending_plans.is_empty():
 		return false
 	return wave_alive(_current) == 0
 
@@ -677,6 +688,8 @@ func current_wave_name() -> String:
 
 func poll_cleared_wave() -> String:
 	if _current == "" or bool(_cleared.get(_current, false)):
+		return ""
+	if _current == "upper" and not _upper_pending_plans.is_empty():
 		return ""
 	if wave_alive(_current) > 0:
 		return ""
@@ -700,6 +713,8 @@ func get_all_wave_enemies() -> Array:
 
 func kill_all() -> void:
 	print("[waves][debug] kill_all begin current=%s groups=%s" % [_current, str(_groups.keys())])
+	_upper_pending_plans.clear()
+	_upper_next_timer = 0.0
 	_killing_all = true
 	for name in _groups.keys():
 		var arr = _groups[name]
@@ -840,11 +855,32 @@ func carry(dt: float) -> void:
 	_pump_prewarm(dt)
 	_tick_level_state()
 	_tick_phase()
+	_tick_upper_reinforcements(dt)
 	_tick_upper_gate()
 	_sync_ride_platforms()
 	_carry_player(dt)
 	_carry_deck_enemies()
 	_maybe_spawn_final()
+
+
+func _tick_upper_reinforcements(dt: float) -> void:
+	if _upper_pending_plans.is_empty() or _level == null:
+		return
+	if String(_level.get("phase")) != "upper_waves":
+		return
+	_upper_next_timer -= dt
+	if _upper_next_timer > 0.0:
+		return
+	var plan := String(_upper_pending_plans.pop_front())
+	_upper_next_timer = UPPER_CAR_INTERVAL_S if not _upper_pending_plans.is_empty() else 0.0
+	var car = _claim_car(plan)
+	if car == null:
+		return
+	var group: Array = _groups.get("upper", [])
+	for e in _layout_upper(car):
+		_add(group, e)
+	_groups["upper"] = group
+	print("[waves] upper reinforcement '%s' arrived (%d remaining)" % [plan, _upper_pending_plans.size()])
 
 
 func _maybe_auto_prewarm() -> void:
@@ -890,6 +926,8 @@ func _tick_phase() -> void:
 
 func _tick_upper_gate() -> void:
 	if String(_level.get("phase")) != "upper_waves":
+		return
+	if not _upper_pending_plans.is_empty():
 		return
 	if not _groups.has("upper") or wave_alive("upper") > 0:
 		return
@@ -1132,6 +1170,8 @@ func after_respawn() -> void:
 			active_wave = "river"
 		"upper_waves":
 			active_wave = "upper"
+			if not _upper_pending_plans.is_empty():
+				_upper_next_timer = UPPER_CAR_INTERVAL_S
 		"target_appears":
 			active_wave = "final"
 	for name in _groups.keys():
@@ -1426,6 +1466,9 @@ func _spawn_duelist_deck(car, half: Vector2, local_m: Vector3, yaw: float, healt
 	var center_world: Vector3 = car.global_transform * (local_m * U)
 	e.sequence.center = center_world
 	e._pace_center = center_world
+	e.phase = e.Phase.MELEE
+	e.sequence.time = e.Sequence.END
+	e.sequence.patrol.begin(e.rig, 0.10)
 	e.spawn_xf = e.global_transform
 	e.spawn_rig_xf = e.rig.transform
 	e.set_meta(&"spawn_local", e.position)
