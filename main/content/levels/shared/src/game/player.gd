@@ -37,6 +37,7 @@ var last_cause := ""
 var hp := 100.0
 var invuln := 0.0
 var air_jumps := 0
+var air_dashes := 0
 var jump_buffer_dt := 0.0
 var coyote_left := 0.0
 var _was_in_window := false
@@ -167,6 +168,7 @@ func step(dt: float, arena: Dictionary, p_enemies: Array = []) -> void:
 	# 跳跃：输入缓冲 + 二段跳 + 落地宽容
 	if rig.jump_state == "GROUND":
 		air_jumps = 0
+		air_dashes = 0
 		coyote_left = P.getf("jump.coyote_time")
 	else:
 		coyote_left = maxf(0.0, coyote_left - dt)
@@ -185,7 +187,13 @@ func step(dt: float, arena: Dictionary, p_enemies: Array = []) -> void:
 		jump_buffer_dt = 0.0
 	if B.just("dash"):
 		# Shift = 沿当前移动输入方向冲刺（含前/后/左/右）；无输入默认朝前
-		rig.request_dash(rig.global_transform.basis.inverse() * dir)
+		# 滞空冲刺次数受限（dash.air_max，默认 1 次），落地或重开清零
+		var airborne: bool = rig.jump_state == "AIR" or rig.jump_state == "TAKEOFF"
+		if not airborne or air_dashes < P.geti("dash.air_max"):
+			var dash_before: float = rig.dash_time
+			rig.request_dash(rig.global_transform.basis.inverse() * dir)
+			if airborne and rig.dash_time > dash_before:
+				air_dashes += 1
 	if B.just("parry"):
 		_begin_parry()
 	if B.just("attack_light"):
@@ -1100,6 +1108,7 @@ func reset(pos: Transform3D) -> void:
 	hp = P.getf("rules.player_hp")
 	invuln = 0.0
 	air_jumps = 0
+	air_dashes = 0
 	jump_buffer_dt = 0.0
 	hurt_serial = -1
 	hurt_serials = {}
