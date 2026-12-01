@@ -104,11 +104,14 @@ static func build(parent: Node3D) -> Dictionary:
 
 	var platforms: Array[Dictionary] = []
 	var cover: Array = []
+	var walls: Array = []
+	var solid_boxes: Array[AABB] = []
 
 	_build_building_1(root, platforms, cover)
 	_build_building_2_and_parking(root, platforms, cover)
 	_build_skybridge(root, platforms)
 	var s_turn_points: Array[Vector3] = _build_building_3(root, platforms, cover)
+	_build_near_colliders(root, walls, solid_boxes)
 
 	var player_spawn := Transform3D(Basis.IDENTITY, Vector3(0.0, 80.0 * U, 10.0 * U))
 	var parking_center := Vector3(0.0, 75.0 * U, -39.0 * U)
@@ -118,6 +121,8 @@ static func build(parent: Node3D) -> Dictionary:
 		"root": root,
 		"platforms": platforms,
 		"cover": cover,
+		"walls": walls,
+		"solid_boxes": solid_boxes,
 		"player_spawn": player_spawn,
 		"parking_center": parking_center,
 		"s_turn_points": s_turn_points,
@@ -833,3 +838,69 @@ static func _add_batched_floating_hover_light(
 	batch.add_box(pos_m + Vector3(0.0, 0.66, 0.0), Vector3(0.18, 0.18, 0.18), mat_amber)
 	# Downward volumetric light cone
 	batch.add_cyl(pos_m + Vector3(0.0, -3.15, 0.0), 0.34, 2.65, 5.8, mat_cone, Vector3.ZERO, 14)
+
+
+# ============================================================================
+# Static Physics Colliders (StaticBody3D) + Analytical Walls / Solid Boxes
+# ============================================================================
+
+static func _build_near_colliders(root: Node3D, walls: Array, solid_boxes: Array[AABB]) -> void:
+	var col_root := Node3D.new()
+	col_root.name = "NearColliders"
+	root.add_child(col_root)
+
+	# 1. Walkable roof / deck slabs (StaticBody3D for raycasts, camera & blade terrain)
+	_add_static_box(col_root, "B1RoofCol", Vector3(0.0, 79.7, 0.0), Vector3(40.0, 0.6, 40.0))
+	_add_static_box(col_root, "ParkingDeckCol", Vector3(0.0, 74.65, -39.0), Vector3(14.0, 0.7, 12.0))
+	_add_static_box(col_root, "SkybridgeDeckCol", Vector3(19.5, 75.78, -66.5), Vector3(5.0, 0.44, 47.0))
+	_add_static_box(col_root, "B3RoofCol", Vector3(19.5, 76.2, -140.4), Vector3(15.0, 0.6, 80.0))
+
+	# 2. Building 1 West / East / South parapets (North takeoff edge Z = -20.0 stays open)
+	_add_solid_wall_box(col_root, walls, solid_boxes, "B1ParapetW", Vector3(-19.65, 80.55, 0.0), Vector3(0.7, 1.1, 40.0))
+	_add_solid_wall_box(col_root, walls, solid_boxes, "B1ParapetE", Vector3(19.65, 80.55, 0.0), Vector3(0.7, 1.1, 40.0))
+	_add_solid_wall_box(col_root, walls, solid_boxes, "B1ParapetS", Vector3(0.0, 80.55, 19.65), Vector3(38.6, 1.1, 0.7))
+
+	# 3. Building 2 Main Tower + Locked Glass Door at Z = -45.0 m (blocks entry into interior lobby)
+	_add_solid_wall_box(col_root, walls, solid_boxes, "B2TowerAndLockedDoor", Vector3(-1.0, 30.0, -65.0), Vector3(22.0, 180.0, 40.0))
+
+	# 4. Parking Deck guardrails (West & South corners; South center landing & East jump-off stay open)
+	_add_solid_wall_box(col_root, walls, solid_boxes, "ParkingRailW", Vector3(-6.85, 75.45, -39.0), Vector3(0.3, 0.9, 11.4))
+	_add_solid_wall_box(col_root, walls, solid_boxes, "ParkingRailSW", Vector3(-5.85, 75.45, -33.15), Vector3(2.1, 0.9, 0.3))
+	_add_solid_wall_box(col_root, walls, solid_boxes, "ParkingRailSE", Vector3(5.85, 75.45, -33.15), Vector3(2.1, 0.9, 0.3))
+
+	# 5. Skybridge glass railings (West entry Z in [-52, -43] stays open)
+	_add_solid_wall_box(col_root, walls, solid_boxes, "SkybridgeRailE", Vector3(21.92, 76.65, -66.5), Vector3(0.25, 1.3, 47.0))
+	_add_solid_wall_box(col_root, walls, solid_boxes, "SkybridgeRailW", Vector3(17.08, 76.65, -71.0), Vector3(0.25, 1.3, 38.0))
+
+
+static func _add_static_box(parent: Node3D, node_name: String, center_m: Vector3, size_m: Vector3) -> void:
+	var body := StaticBody3D.new()
+	body.name = node_name
+	body.position = center_m * U
+	var cs := CollisionShape3D.new()
+	var sh := BoxShape3D.new()
+	sh.size = size_m * U
+	cs.shape = sh
+	body.add_child(cs)
+	parent.add_child(body)
+
+
+static func _add_solid_wall_box(parent: Node3D, walls: Array, solid_boxes: Array[AABB],
+		node_name: String, center_m: Vector3, size_m: Vector3) -> void:
+	_add_static_box(parent, node_name, center_m, size_m)
+	var center_u := center_m * U
+	var size_u := size_m * U
+	var box := AABB(center_u - size_u * 0.5, size_u)
+	solid_boxes.append(box)
+	var a := Vector2(box.position.x, box.position.z)
+	var b := Vector2(box.end.x, box.end.z)
+	for edge in [[a, Vector2(b.x, a.y)], [Vector2(b.x, a.y), b], [b, Vector2(a.x, b.y)], [Vector2(a.x, b.y), a]]:
+		var d: Vector2 = edge[1] - edge[0]
+		if d.length_squared() > 1e-6:
+			walls.append({
+				"a": edge[0],
+				"b": edge[1],
+				"h": box.end.y,
+				"base_y": box.position.y,
+				"n": Vector2(-d.y, d.x).normalized(),
+			})

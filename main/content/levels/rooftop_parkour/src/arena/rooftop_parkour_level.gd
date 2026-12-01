@@ -61,6 +61,16 @@ func start_level() -> void:
 	_lod_tick = 0
 	_rng.seed = 20261203
 
+	# 确保高空楼顶出生时 rig.position.y 与 ground_height 严格对齐楼顶顶面
+	var spawn_pos: Vector3 = arena["player_spawn"].origin
+	player.rig.ground_height = spawn_pos.y
+	player.rig.position = spawn_pos
+	player.rig.vertical_velocity = 0.0
+	player.rig.jump_state = "GROUND"
+	player._last_platform = spawn_pos.y
+	player._platform_grace = 0.16
+	player._prev_rig_pos = spawn_pos
+
 	if cam != null:
 		cam.yaw = 0.0
 		cam.pitch = -0.14
@@ -413,37 +423,99 @@ func _find_supporting_car(pos: Vector3, vel_y: float):
 	var best_car = null
 	var best_h := -INF
 	for car in traffic.get_all_rideable_cars():
-		var top_y: float = car.pos_u.y + car.deck_y_u
 		var plat: Dictionary = arena["platforms"][car.plat_idx]
 		var hx: float = float(plat["hx"]) + 0.6
 		var hz: float = float(plat["hz"]) + 0.6
-		if absf(pos.x - car.pos_u.x) <= hx and absf(pos.z - car.pos_u.z) <= hz:
-			if vel_y <= 0.0 and pos.y >= top_y - 0.35 and pos.y <= top_y + 0.35 and top_y > best_h:
-				best_h = top_y
-				best_car = car
+		# 优先用本帧移动前的 prev_pos_u 判定（确保蓝灯警车急速爬升/切入高空回路时不脱脚）
+		var prev_top: float = car.prev_pos_u.y + car.deck_y_u
+		var on_prev := absf(pos.x - car.prev_pos_u.x) <= hx and absf(pos.z - car.prev_pos_u.z) <= hz \
+			and pos.y >= prev_top - 0.45 and pos.y <= prev_top + 0.45
+		var cur_top: float = car.pos_u.y + car.deck_y_u
+		var on_cur := absf(pos.x - car.pos_u.x) <= hx and absf(pos.z - car.pos_u.z) <= hz \
+			and pos.y >= cur_top - 0.45 and pos.y <= cur_top + 0.45
+		if vel_y <= 0.0 and (on_prev or on_cur) and cur_top > best_h:
+			best_h = cur_top
+			best_car = car
 	return best_car
 
 
+static func _push_out_solid_boxes(pos: Vector3, radius: float, height: float, boxes: Array) -> Vector3:
+	var p := pos
+	for box: AABB in boxes:
+		if p.y >= box.end.y - 0.15 or p.y + height <= box.position.y + 0.05:
+			continue
+		var cx := clampf(p.x, box.position.x, box.end.x)
+		var cz := clampf(p.z, box.position.z, box.end.z)
+		var dx := p.x - cx
+		var dz := p.z - cz
+		var d2 := dx * dx + dz * dz
+		if d2 >= radius * radius:
+			continue
+		if d2 > 1e-6:
+			var d := sqrt(d2)
+			var push := (radius - d) / d
+			p.x += dx * push
+			p.z += dz * push
+		else:
+			# 中心已落入 AABB 内：沿最短轴推出
+			var pen_l := p.x - box.position.x
+			var pen_r := box.end.x - p.x
+			var pen_f := p.z - box.position.z
+			var pen_b := box.end.z - p.z
+			var m := minf(minf(pen_l, pen_r), minf(pen_f, pen_b))
+			if m == pen_l:
+				p.x = box.position.x - radius
+			elif m == pen_r:
+				p.x = box.end.x + radius
+			elif m == pen_f:
+				p.z = box.position.z - radius
+			else:
+				p.z = box.end.z + radius
+	return p
+
+
 func constrain_player(previous: Vector3) -> void:
-	if player == null or not player.alive or player.rig == null or traffic == null:
+	if player == null or not player.alive or player.rig == null:
 		return
 	var rig = player.rig
-	# 高速下落防穿模：上帧在车顶上方、本帧穿过车顶时强制截停着陆
+	var before: Vector3 = rig.position
+	var p: Vector3 = before
+
+	# 1. 解析圆形掩体（空调外机、楼梯间、太阳能板、天桥/停车坪障碍）
+	var cov: Array = arena.get("cover", [])
+	if not cov.is_empty():
+		p = Hit.resolve_circles(p, 1.1, cov, p.y)
+
+	# 2. 解析实体挡墙/锁着的玻璃门/女儿墙/护栏 AABB
+	var sboxes: Array = arena.get("solid_boxes", [])
+	if not sboxes.is_empty():
+		p = _push_out_solid_boxes(p, 1.1, 3.8, sboxes)
+
+	# 3. 高速下落防穿模：对全部静态楼顶 + 移动悬浮车做垂直扫掠着陆截停
 	if rig.vertical_velocity <= 0.0:
-		for car in traffic.get_all_rideable_cars():
-			var top_y: float = car.pos_u.y + car.deck_y_u
-			var plat: Dictionary = arena["platforms"][car.plat_idx]
-			var hx: float = float(plat["hx"]) + 0.6
-			var hz: float = float(plat["hz"]) + 0.6
-			if absf(rig.position.x - car.pos_u.x) <= hx and absf(rig.position.z - car.pos_u.z) <= hz:
-				if previous.y >= top_y - 0.15 and rig.position.y < top_y:
-					rig.position.y = top_y
-					rig.ground_height = top_y
-					rig.vertical_velocity = 0.0
-					if rig.jump_state == "AIR":
-						rig.jump_state = "LANDING"
-						rig.jump_t = 0.0
-					break
+		var best_y := -INF
+		for plat in arena.get("platforms", []):
+			var c: Vector3 = plat["c"]
+			var top_y: float = float(plat["h"])
+			var margin := 0.0 if bool(plat.get("strict", false)) else 0.6
+			var hx: float = float(plat["hx"]) + margin
+			var hz: float = float(plat["hz"]) + margin
+			if absf(p.x - c.x) <= hx and absf(p.z - c.z) <= hz:
+				if previous.y >= top_y - 0.15 and p.y < top_y and top_y > best_y:
+					best_y = top_y
+		if best_y > -INF * 0.5:
+			p.y = best_y
+			rig.ground_height = best_y
+			rig.vertical_velocity = 0.0
+			if rig.jump_state == "AIR":
+				rig.jump_state = "LANDING"
+				rig.jump_t = 0.0
+
+	if not p.is_equal_approx(before):
+		var corr := p - before
+		rig.position = p
+		rig.weapon_xf.origin += corr
+		player._swing_cur_xf.origin += corr
 
 
 # ============================================================================

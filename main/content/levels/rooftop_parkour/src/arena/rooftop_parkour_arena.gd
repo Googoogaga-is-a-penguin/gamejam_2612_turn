@@ -47,8 +47,23 @@ static func build(origin := Vector3.ZERO) -> Dictionary:
 		platforms.append(p)
 
 	var cover: Array = near.get("cover", [])
+	var walls: Array = near.get("walls", [])
+	var solid_boxes: Array[AABB] = []
+	for sb in near.get("solid_boxes", []):
+		solid_boxes.append(sb)
 	var third_edge: Vector3 = near.get("third_edge_pos", Vector3(19.5 * U, 76.5 * U, -180.4 * U))
 	var goal_center: Vector3 = uptown.get("goal_center", Vector3(0.0, 260.0 * U, -3500.0 * U))
+	# 260m 中心最高楼四周防风护栏（南侧 X in [-10m, +10m] 保持敞开供蓝灯警车停靠）
+	for rail_spec in [
+		[Vector3(0.0, 260.6, -3529.4), Vector3(55.0, 1.2, 0.5)],
+		[Vector3(-29.4, 260.6, -3500.0), Vector3(0.5, 1.2, 55.0)],
+		[Vector3(29.4, 260.6, -3500.0), Vector3(0.5, 1.2, 55.0)],
+		[Vector3(-18.6, 260.6, -3470.6), Vector3(17.2, 1.2, 0.5)],
+		[Vector3(18.6, 260.6, -3470.6), Vector3(17.2, 1.2, 0.5)],
+	]:
+		var rc_u: Vector3 = rail_spec[0] * U
+		var rs_u: Vector3 = rail_spec[1] * U
+		solid_boxes.append(AABB(rc_u - rs_u * 0.5, rs_u))
 
 	return {
 		"node": root,
@@ -60,7 +75,8 @@ static func build(origin := Vector3.ZERO) -> Dictionary:
 		"abyss_floor_y": -80.0 * U,
 		"fall_kill_y": -45.0 * U,
 		"bounds": AABB(),
-		"walls": [],
+		"walls": walls,
+		"solid_boxes": solid_boxes,
 		"cover": cover,
 		"platforms": platforms,
 		"camera_open": true,

@@ -1115,7 +1115,7 @@ func reset(pos: Transform3D) -> void:
 	zero_g_velocity = Vector3.ZERO
 	last_cause = ""
 	_end_intercept()
-	rig.ground_height = 0.0
+	rig.ground_height = pos.origin.y
 	rig.reset_demo(pos.origin, pos.basis.get_euler().y)
 	rig.facing_override = true
 	rig.heading = pos.basis.get_euler().y
