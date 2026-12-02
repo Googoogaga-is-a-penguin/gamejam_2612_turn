@@ -240,6 +240,10 @@ func play_at(kind: String, pos: Vector3, opts := {}) -> int:
 	var v := _alloc(kind, opts)
 	if v == null:
 		return 0
+	# play_at 的 pos 之前完全没用上：_alloc 只认 opts.pos，缺省是原点，
+	# 于是脚步/挥刀/命中全被钉在场景中心，走到边缘就听不见。
+	v.pos = pos
+	v.prev_pos = pos
 	v.buf = _wave(kind, _pick_variant())
 	v.n = v.buf.size()
 	return v.id
