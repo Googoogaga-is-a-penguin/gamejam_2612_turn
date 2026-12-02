@@ -620,7 +620,7 @@ func _ensure_dialogue_ui() -> void:
 	_dialogue_card.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
 	_fit_dialogue_card()
 	get_viewport().size_changed.connect(_fit_dialogue_card)
-	_dialogue_card.add_theme_stylebox_override("panel", Style.surface(Color("171326eb"), Color("856995"), Style.FOCUS))
+	_dialogue_card.add_theme_stylebox_override("panel", Style.comm_surface(false))
 	column.add_child(_dialogue_card)
 
 	var box := VBoxContainer.new()

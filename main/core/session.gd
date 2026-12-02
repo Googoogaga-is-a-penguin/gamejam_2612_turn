@@ -649,9 +649,9 @@ func _switch(index: int) -> void:
 	var packed := await _load_scene(scene_path)
 	var _tp1 := Time.get_ticks_usec()
 	if is_instance_valid(_loading):
-		_loading.set_stage("正在载入烘焙音频与系统", 0.50)
+		_loading.set_stage("正在载入烘焙音频与系统", 0.46)
 		await get_tree().process_frame
-	var next_services := load(services_path) as Script if not services_path.is_empty() else null
+	var next_services: Script = await _load_resource_threaded(services_path, "Script", "正在载入烘焙音频与系统", 0.46, 0.54) as Script if not services_path.is_empty() else null
 	if packed == null or (index >= 0 and next_services == null):
 		_end_loading()
 		if is_instance_valid(old):
@@ -664,7 +664,13 @@ func _switch(index: int) -> void:
 	_close_pause()
 	tree.current_scene = null
 	if is_instance_valid(old):
-		old.free()
+		if old is CanvasItem:
+			(old as CanvasItem).hide()
+		elif old is Node3D:
+			(old as Node3D).hide()
+		old.queue_free()
+		if is_instance_valid(_loading):
+			await get_tree().process_frame
 	_drop_nav_view()
 	if _services != null:
 		_services.call("stop")
@@ -684,18 +690,25 @@ func _switch(index: int) -> void:
 			_arguments.append("--no-mouse-capture")
 		_services.call("start", tree.root)
 		_apply_level_options()
+		if is_instance_valid(_loading):
+			await get_tree().process_frame
 	var _tp2 := Time.get_ticks_usec()
 	if is_instance_valid(_loading):
-		_loading.set_stage("正在装配场景与角色", 0.65)
+		_loading.set_stage("正在装配场景与角色", 0.58)
 		await get_tree().process_frame
-	var current := packed.instantiate()
+	var current: Node = await _instantiate_threaded(packed)
 	var _tp3 := Time.get_ticks_usec()
 	_update_save_status(progress.visit(index) if index >= 0 else progress.flush())
 	var current_mode := current.process_mode
+	var use_async_init := is_instance_valid(_loading) and current.has_method("run_async_init")
+	if use_async_init:
+		current.set_meta(&"defer_start_level", true)
 	if is_instance_valid(_loading):
 		current.process_mode = Node.PROCESS_MODE_DISABLED
 	tree.root.add_child(current)
 	tree.current_scene = current
+	if use_async_init:
+		await current.call("run_async_init", _loading)
 	var _tp4 := Time.get_ticks_usec()
 	_apply_render_options()
 	if index < 0:
@@ -775,7 +788,7 @@ func _warmup_shaders_sliced(scene: Node) -> void:
 	cam.add_child(holder)
 	var quad := QuadMesh.new()
 	quad.size = Vector2(0.02, 0.02)
-	const SLICE := 2
+	const SLICE := 1
 	var idx := 0
 	while idx < total:
 		for c in holder.get_children():
@@ -793,7 +806,11 @@ func _warmup_shaders_sliced(scene: Node) -> void:
 		idx = end
 		if is_instance_valid(_loading):
 			_loading.set_stage("正在编译着色器 %d/%d" % [idx, total], 0.80 + 0.18 * (float(idx) / float(total)))
+		var ft0 := Time.get_ticks_usec()
 		await RenderingServer.frame_post_draw
+		# 若单帧着色器编译耗时较长，额外让出一帧给加载动画顺滑刷新
+		if (Time.get_ticks_usec() - ft0) > 28000 and is_instance_valid(_loading):
+			await get_tree().process_frame
 	if is_instance_valid(holder):
 		holder.queue_free()
 	await RenderingServer.frame_post_draw
@@ -814,6 +831,36 @@ func _load_scene(path: String) -> PackedScene:
 	if status != ResourceLoader.THREAD_LOAD_LOADED:
 		return null
 	return ResourceLoader.load_threaded_get(path) as PackedScene
+
+
+func _load_resource_threaded(path: String, type_hint: String, stage_text: String, p_from: float, p_to: float) -> Resource:
+	if not is_instance_valid(_loading):
+		return load(path)
+	if ResourceLoader.load_threaded_request(path, type_hint) != OK:
+		return load(path)
+	var progress := []
+	var status := ResourceLoader.load_threaded_get_status(path, progress)
+	while status == ResourceLoader.THREAD_LOAD_IN_PROGRESS:
+		var p_val := float(progress[0]) if not progress.is_empty() else 0.0
+		_loading.set_stage(stage_text, lerpf(p_from, p_to, p_val))
+		await get_tree().process_frame
+		status = ResourceLoader.load_threaded_get_status(path, progress)
+	if status != ResourceLoader.THREAD_LOAD_LOADED:
+		return load(path)
+	return ResourceLoader.load_threaded_get(path)
+
+
+func _instantiate_threaded(packed: PackedScene) -> Node:
+	if not is_instance_valid(_loading):
+		return packed.instantiate()
+	var holder := [null]
+	var task_id := WorkerThreadPool.add_task(func() -> void:
+		holder[0] = packed.instantiate()
+	)
+	while not WorkerThreadPool.is_task_completed(task_id):
+		await get_tree().process_frame
+	WorkerThreadPool.wait_for_task_completion(task_id)
+	return holder[0] as Node
 
 
 func _end_loading() -> void:

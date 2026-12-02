@@ -38,6 +38,33 @@ var _mouse_capture_enabled := DisplayServer.get_name() != "headless" and "--no-m
 
 
 func _ready() -> void:
+	if has_meta(&"defer_start_level"):
+		return
+	_init_phase_rig()
+	_init_phase_systems()
+	level.start_level()
+	_init_phase_finalize()
+
+
+func run_async_init(loading: Node = null) -> void:
+	if is_instance_valid(loading):
+		loading.call("set_stage", "正在装配义体与视角", 0.62)
+		await get_tree().process_frame
+	_init_phase_rig()
+	if is_instance_valid(loading):
+		loading.call("set_stage", "正在初始化战斗与界面系统", 0.66)
+		await get_tree().process_frame
+	_init_phase_systems()
+	if is_instance_valid(loading):
+		await get_tree().process_frame
+	if level != null and level.has_method("start_level_async"):
+		await level.call("start_level_async", loading)
+	elif level != null:
+		level.start_level()
+	_init_phase_finalize()
+
+
+func _init_phase_rig() -> void:
 	proj = Projectiles.new()
 	proj.name = "Projectiles"
 	add_child(proj)
@@ -59,6 +86,8 @@ func _ready() -> void:
 		P.set_value("cam.height", camera_height)
 	cam.set_first_person(start_in_first_person)
 
+
+func _init_phase_systems() -> void:
 	level = LevelUnit.new() if level_implementation == null else level_implementation.new()
 	level.name = "Level"
 	add_child(level)
@@ -92,7 +121,8 @@ func _ready() -> void:
 	add_child(replay)
 	replay.setup(player, level, proj)
 
-	level.start_level()
+
+func _init_phase_finalize() -> void:
 	get_window().focus_exited.connect(_release_mouse)
 	if _mouse_capture_enabled:
 		hud.set_hint("")
