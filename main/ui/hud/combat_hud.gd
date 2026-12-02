@@ -160,13 +160,13 @@ func flash_death(cause: String) -> void:
 	card.add_theme_stylebox_override("panel", Style.surface(Color(0.045, 0.068, 0.125, 0.34), Color(Style.DANGER, 0.56), Style.DANGER))
 	center.add_child(card)
 	var column := VBoxContainer.new()
-	column.custom_minimum_size.x = 340
+	column.custom_minimum_size.x = 480
 	column.add_theme_constant_override("separation", 13)
 	card.add_child(column)
-	column.add_child(Style.label("行动中断", 44, Style.DANGER))
+	column.add_child(Style.label("行动中断", 58, Style.DANGER))
 	if cause in ["你死了", "你被击中", ""]:
 		cause = "阵亡"
-	column.add_child(Style.label("在又一条时间线上, Sivi " + cause, 17, Style.MUTED))
+	column.add_child(Style.label("在又一条时间线上, Sivi " + cause, 23, Style.MUTED))
 	var retry := Style.button("重试", _restart)
 	retry.add_theme_stylebox_override("normal", Style.active_surface())
 	column.add_child(retry)
@@ -247,16 +247,16 @@ func _draw_hud() -> void:
 		return
 	if _level_left > 0.0:
 		var fade := clampf(_level_left / 0.52, 0.0, 1.0)
-		var origin := Vector2(38, 53)
-		var label_width := _font.get_string_size(_level_name, HORIZONTAL_ALIGNMENT_LEFT, -1, 24).x
-		var rect := Rect2(origin + Vector2(-18, -25), Vector2(label_width + 38, 36))
+		var origin := Vector2(52, 72)
+		var label_width := _font.get_string_size(_level_name, HORIZONTAL_ALIGNMENT_LEFT, -1, 34).x
+		var rect := Rect2(origin + Vector2(-24, -36), Vector2(label_width + 52, 50))
 		_draw_chamfer_plate(rect, Color(Style.INK, 0.24 * fade), Color(Style.FOCUS, 0.34 * fade))
 		_canvas.draw_rect(Rect2(rect.position.x, rect.position.y, 2.5, rect.size.y), Color(Style.FOCUS, 0.78 * fade))
-		_text(_level_name, origin, 24, Color(Style.TEXT, 0.88 * fade))
+		_text(_level_name, origin, 34, Color(Style.TEXT, 0.88 * fade))
 	elif _total > 0 and _boss_max <= 0.0 and _alive > 0:
-		var count_rect := Rect2(26, 25, 86, 30)
+		var count_rect := Rect2(36, 34, 126, 42)
 		_draw_chamfer_plate(count_rect, Color(Style.INK, 0.22), Color(Style.FOCUS, 0.28))
-		_text("剩余 %d" % _alive, Vector2(38, 45), 15, Color(Style.MUTED, 0.86))
+		_text("剩余 %d" % _alive, Vector2(52, 62), 22, Color(Style.MUTED, 0.86))
 	if _boss_max > 0.0 and _boss != "":
 		_draw_boss(size)
 	if _first_person:
@@ -277,8 +277,8 @@ func _draw_hud() -> void:
 		_draw_edge(size, direction)
 	if _toast_left > 0.0:
 		# 下移战斗反馈提示（被格挡 / 弹反 / 虚化免伤），避免与准星能量弧重叠
-		var y := size.y * 0.5 + 128.0
-		_chip(_toast, Vector2(size.x * 0.5, y), 17, Color(_toast_color, minf(_toast_left * 4.5, 0.86)))
+		var y := size.y * 0.5 + 178.0
+		_chip(_toast, Vector2(size.x * 0.5, y), 26, Color(_toast_color, minf(_toast_left * 4.5, 0.86)))
 	var prompt := _hint
 	if prompt.is_empty() and _tutorial_left > 0.0:
 		prompt = _tutorial
@@ -286,31 +286,31 @@ func _draw_hud() -> void:
 		var next_action := "返回关卡选择" if _level_idx == Catalog.level_count() - 1 else "下一关"
 		prompt = "%s  ·  %s" % [_room_key, next_action]
 	if not prompt.is_empty():
-		_chip(prompt, Vector2(size.x * 0.5, size.y - 42.0), 15, Color(Style.TEXT, 0.86))
+		_chip(prompt, Vector2(size.x * 0.5, size.y - 54.0), 23, Color(Style.TEXT, 0.86))
 	if not _state.is_empty():
 		_text(_state, Vector2(32, size.y - 24), 13, Color(Style.MUTED, 0.72))
 
 
 func _draw_boss(size: Vector2) -> void:
-	var width := minf(size.x * 0.48, 560.0)
+	var width := minf(size.x * 0.48, 780.0)
 	var center := size.x * 0.5
 	var edge := center - width * 0.5
-	var panel_rect := Rect2(edge - 16.0, 16.0, width + 32.0, 88.0 if not _phase.is_empty() else 60.0)
+	var panel_rect := Rect2(edge - 24.0, 22.0, width + 48.0, 122.0 if not _phase.is_empty() else 84.0)
 	_draw_chamfer_plate(panel_rect, Color(Style.INK, 0.22), Color(Style.ACCENT_ALT, 0.28))
-	_text(_boss, Vector2(edge, 42.0), 19, Color(Style.TEXT, 0.88))
-	_meter(Rect2(edge, 54.0, width, 6.0), _boss_hp / _boss_max, Color(Style.DANGER, 0.82))
+	_text(_boss, Vector2(edge, 58.0), 28, Color(Style.TEXT, 0.88))
+	_meter(Rect2(edge, 74.0, width, 9.0), _boss_hp / _boss_max, Color(Style.DANGER, 0.82))
 	if not _phase.is_empty():
 		var tint := Style.PHASE if _phase_active else Style.BATTLE_CUE
-		_meter(Rect2(edge, 68.0, width, 3.0), _phase_fill, Color(tint, 0.82))
-		_text(_phase, Vector2(edge, 90.0), 13, Color(tint, 0.84))
+		_meter(Rect2(edge, 94.0, width, 5.0), _phase_fill, Color(tint, 0.82))
+		_text(_phase, Vector2(edge, 126.0), 19, Color(tint, 0.84))
 
 
 func _meter_arc(center: Vector2, side: float, fill: float, color: Color) -> void:
 	const SEGS := 16
 	const SEG_SPAN := 0.150
 	const SEG_GAP := 0.055
-	const RADIUS := 84.0
-	const WIDTH := 4.8
+	const RADIUS := 112.0
+	const WIDTH := 6.4
 	var dir := 1.0 if side < 0.1 else -1.0
 	var start := side - dir * PI * 0.5
 	var lit := clampf(fill, 0.0, 1.0) * float(SEGS)

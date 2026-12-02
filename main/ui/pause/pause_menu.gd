@@ -12,7 +12,7 @@ const Style = preload("res://ui/turn_style.gd")
 const TEXT := Style.TEXT
 const MUTED := Style.MUTED
 const FOCUS := Style.FOCUS
-const PANEL_WIDTH := 520
+const PANEL_WIDTH := 720
 const BIND_LABELS := {
 	"attack_light": "轻击 / 方向斩",
 	"parry": "格挡 / 弹反",
@@ -149,9 +149,9 @@ func _show_page() -> void:
 	pad.add_child(_sheet)
 
 	var title: String = ["已暂停", "设置", "操作说明", "离开本关" if _confirm_exit else "重新开始本关"][_page]
-	_sheet.add_child(_label(title, 36))
+	_sheet.add_child(_label(title, 48))
 	if not level_title.is_empty():
-		_sheet.add_child(_label(level_title, 16, MUTED))
+		_sheet.add_child(_label(level_title, 22, MUTED))
 
 	_scroll = ScrollContainer.new()
 	_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
@@ -173,22 +173,22 @@ func _show_page() -> void:
 		Page.CONFIRM:
 			_confirm()
 
-	_status = _label("", 14, FOCUS)
+	_status = _label("", 19, FOCUS)
 	_status.visible = false
 	_sheet.add_child(_status)
 	if _page in [Page.SETTINGS, Page.HELP]:
 		var back_button := _navigation_row(_sheet, "返回主菜单" if home_settings else "返回暂停菜单", back)
 		if _focus == null:
 			_focus = back_button
-	_sheet.add_child(_label("Esc    " + ("返回战斗" if _page == Page.PAUSE else "返回"), 13, MUTED))
+	_sheet.add_child(_label("Esc    " + ("返回战斗" if _page == Page.PAUSE else "返回"), 18, MUTED))
 	_focus.grab_focus()
 
 
 func _pause_actions() -> void:
 	_focus = _add_action(_body, "继续游戏", resume_requested.emit)
-	_focus.custom_minimum_size.y = 54
+	_focus.custom_minimum_size.y = 70
 	_focus.add_theme_stylebox_override("normal", Style.active_surface())
-	_focus.add_theme_font_size_override("font_size", 21)
+	_focus.add_theme_font_size_override("font_size", 28)
 	_add_action(_body, "重新开始本关", _request_transition.bind(false))
 	var utilities := HBoxContainer.new()
 	utilities.add_theme_constant_override("separation", 10)
@@ -277,10 +277,10 @@ func _slider(title: String, key: String, low: float, high: float, step_size: flo
 	_body.add_child(section)
 	var header := HBoxContainer.new()
 	section.add_child(header)
-	var name_label := _label(title, 17)
+	var name_label := _label(title, 22)
 	name_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	header.add_child(name_label)
-	var value := _label("", 15, FOCUS)
+	var value := _label("", 20, FOCUS)
 	value.autowrap_mode = TextServer.AUTOWRAP_OFF
 	header.add_child(value)
 	var label_value := func(v: float) -> void:
@@ -289,7 +289,7 @@ func _slider(title: String, key: String, low: float, high: float, step_size: flo
 		else:
 			value.text = "%.1f×" % (v / 0.0022)
 	var slider := HSlider.new()
-	slider.custom_minimum_size.y = 32
+	slider.custom_minimum_size.y = 44
 	slider.min_value = low
 	slider.max_value = high
 	slider.step = step_size
@@ -307,7 +307,7 @@ func _toggle(title: String, enabled: bool, key: String) -> CheckButton:
 	var toggle := CheckButton.new()
 	toggle.text = title
 	toggle.button_pressed = enabled
-	toggle.custom_minimum_size.y = 40
+	toggle.custom_minimum_size.y = 54
 	toggle.toggled.connect(func(value: bool) -> void:
 		options[key] = value
 		setting_changed.emit(key, value)
@@ -317,19 +317,19 @@ func _toggle(title: String, enabled: bool, key: String) -> CheckButton:
 
 
 func _binding_rows() -> void:
-	_body.add_child(_label("按键绑定", 19))
+	_body.add_child(_label("按键绑定", 24))
 	for action: Dictionary in binds.actions():
 		var id: String = action["id"]
 		if id in ADVANCED_ACTIONS and not _advanced_controls:
 			continue
 		var row := HBoxContainer.new()
 		_body.add_child(row)
-		var label := _label(BIND_LABELS.get(id, action["label"]), 16)
+		var label := _label(BIND_LABELS.get(id, action["label"]), 21)
 		label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 		row.add_child(label)
 		var key := _add_action(row, binds.event_text(id), _start_binding.bind(id))
-		key.custom_minimum_size.x = 122
+		key.custom_minimum_size.x = 160
 		key.alignment = HORIZONTAL_ALIGNMENT_CENTER
 		_bind_buttons[id] = key
 	var extra := _add_action(_body, "收起调试按键" if _advanced_controls else "显示调试按键", _toggle_advanced)
@@ -447,7 +447,7 @@ func _label(text: String, size: int, color := TEXT) -> Label:
 
 func _add_action(parent: Container, title: String, callback: Callable) -> Button:
 	var button := Style.button(title, callback)
-	button.custom_minimum_size.y = 42
+	button.custom_minimum_size.y = 56
 	parent.add_child(button)
 	return button
 

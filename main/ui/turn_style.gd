@@ -80,8 +80,8 @@ class MetalLightOverlay extends ColorRect:
 	func _draw() -> void:
 		if not _show_corners or size.x < 60.0 or size.y < 60.0:
 			return
-		var pad := 16.0
-		var arm := 18.0
+		var pad := 22.0
+		var arm := 28.0
 		var col := Color(FOCUS.r, FOCUS.g, FOCUS.b, 0.36)
 		var col2 := Color(ACCENT_ALT.r, ACCENT_ALT.g, ACCENT_ALT.b, 0.34)
 		# Top-left
@@ -107,7 +107,7 @@ static func add_metal_light(parent: Control, show_grid := false, strength := 0.2
 static func theme() -> Theme:
 	var skin := Theme.new()
 	skin.default_font = load("res://runtime/fonts/act/ui_font.tres") as Font
-	skin.default_font_size = 18
+	skin.default_font_size = 22
 	var normal := surface()
 	var hover := surface(Color(0.075, 0.125, 0.215, 0.40), Color(FOCUS, 0.72), FOCUS)
 	var pressed := surface(Color(0.055, 0.095, 0.175, 0.50), Color(ACCENT_ALT, 0.80), ACCENT_ALT)
@@ -183,7 +183,7 @@ static func button(title: String, action := Callable()) -> Button:
 	var result := Button.new()
 	result.text = title
 	result.alignment = HORIZONTAL_ALIGNMENT_LEFT
-	result.custom_minimum_size.y = 46
+	result.custom_minimum_size.y = 56
 	if action.is_valid():
 		result.pressed.connect(action)
 	return result
@@ -194,7 +194,7 @@ static func minimize_button(action: Callable) -> Button:
 	result.name = "MinimizeWindow"
 	result.tooltip_text = "最小化到任务栏"
 	result.accessibility_name = "最小化窗口"
-	result.custom_minimum_size.x = 128
+	result.custom_minimum_size.x = 160
 	result.add_theme_color_override("font_color", MUTED)
 	return result
 

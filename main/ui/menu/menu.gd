@@ -12,11 +12,13 @@ var _back: Button
 var _picture: TextureRect
 var _title: Label
 var _index_label: Label
+var _timeline_pill: PanelContainer
 var _timeline_label: Label
-var _cleared_badge: Label
+var _cleared_badge: PanelContainer
 var _description: Label
 var _enter: Button
-var _rows: Array[Button] = []
+var _sector_cards: Array[_SectorCard] = []
+var _level_scroll: ScrollContainer
 var _selected := 0
 
 # Home single-slot shard command deck state
@@ -29,6 +31,132 @@ var _cmd_ticks: Array[ColorRect] = []
 var _shard_fx: _ShardEffect
 var _cmd_transitioning := false
 var _wheel_cooldown := 0.0
+
+
+class _RainLayer extends Control:
+	var _drops: Array[Dictionary] = []
+	var _inited := false
+
+	func _init() -> void:
+		mouse_filter = Control.MOUSE_FILTER_IGNORE
+		set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+
+	func _ensure_drops() -> void:
+		if _inited or size.x < 10.0 or size.y < 10.0:
+			return
+		_inited = true
+		var rng := RandomNumberGenerator.new()
+		rng.randomize()
+		for i in 90:
+			_drops.append({
+				"x": rng.randf() * size.x,
+				"y": rng.randf() * size.y,
+				"len": rng.randf_range(22.0, 52.0),
+				"spd": rng.randf_range(520.0, 1080.0),
+				"alpha": rng.randf_range(0.12, 0.34),
+				"alt": i % 3 == 0,
+			})
+
+	func _process(delta: float) -> void:
+		_ensure_drops()
+		if not _inited:
+			return
+		var dt := minf(delta, 0.05)
+		var rng := RandomNumberGenerator.new()
+		for d in _drops:
+			d["y"] += float(d["spd"]) * dt
+			d["x"] -= float(d["spd"]) * 0.11 * dt
+			if float(d["y"]) > size.y + float(d["len"]):
+				d["y"] = -float(d["len"]) - rng.randf_range(0.0, 40.0)
+				d["x"] = rng.randf() * (size.x + 160.0)
+		queue_redraw()
+
+	func _draw() -> void:
+		for d in _drops:
+			var x := float(d["x"])
+			var y := float(d["y"])
+			var l := float(d["len"])
+			var base_col := Style.ACCENT_ALT if bool(d["alt"]) else Style.FOCUS
+			draw_line(Vector2(x, y), Vector2(x - l * 0.11, y + l), Color(base_col, float(d["alpha"])), 1.3, true)
+
+
+class _SectorCard extends Control:
+	signal selected(idx: int)
+	signal activated(idx: int)
+
+	var index := 0
+	var level_name := ""
+	var cleared := false
+	var active := false
+	var _hovered := false
+	var _lift := 0.0
+
+	func _init(p_index: int, p_name: String, p_cleared: bool) -> void:
+		index = p_index
+		level_name = p_name
+		cleared = p_cleared
+		custom_minimum_size = Vector2(226, 118)
+		focus_mode = Control.FOCUS_ALL
+		mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+		mouse_entered.connect(func() -> void: _hovered = true; queue_redraw())
+		mouse_exited.connect(func() -> void: _hovered = false; queue_redraw())
+		focus_entered.connect(func() -> void: selected.emit(index))
+
+	func set_active(val: bool) -> void:
+		active = val
+		queue_redraw()
+
+	func _gui_input(event: InputEvent) -> void:
+		if event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT:
+			grab_focus()
+			if active:
+				activated.emit(index)
+			else:
+				selected.emit(index)
+			accept_event()
+
+	func _process(delta: float) -> void:
+		var target := -8.0 if active else (-3.0 if _hovered else 0.0)
+		if absf(_lift - target) > 0.1:
+			_lift = lerpf(_lift, target, minf(1.0, delta * 14.0))
+			queue_redraw()
+
+	func _draw() -> void:
+		var r := Rect2(Vector2(0.0, 10.0 + _lift), Vector2(size.x, size.y - 12.0))
+		var slant := 14.0
+		var a := r.position + Vector2(slant, 0.0)
+		var b := Vector2(r.end.x, r.position.y)
+		var c := r.end - Vector2(slant, 0.0)
+		var d := Vector2(r.position.x, r.end.y)
+		var poly := PackedVector2Array([a, b, c, d])
+		var fill_top := Color(0.08, 0.145, 0.25, 0.44) if active else (Color(0.06, 0.10, 0.18, 0.34) if _hovered else Color(0.045, 0.075, 0.135, 0.24))
+		var fill_bot := Color(0.14, 0.11, 0.24, 0.42) if active else Color(0.055, 0.068, 0.125, 0.24)
+		draw_polygon(poly, PackedColorArray([fill_top, fill_top, fill_bot, fill_bot]))
+
+		var rim_a := Color(Style.FOCUS, 0.90 if active else (0.58 if _hovered else 0.28))
+		var rim_b := Color(Style.ACCENT_ALT, 0.85 if active else (0.48 if _hovered else 0.22))
+		draw_polyline_colors(PackedVector2Array([a, b, c, d, a]), PackedColorArray([rim_a, rim_a, rim_b, rim_b, rim_a]), 1.4 if active else 1.0, true)
+
+		var font := get_theme_default_font()
+		var idx_text := "%02d" % (index + 1)
+		draw_string(font, r.position + Vector2(20.0, 30.0), idx_text, HORIZONTAL_ALIGNMENT_LEFT, -1, 17, Color(Style.FOCUS, 0.95 if active else 0.72))
+		if cleared:
+			var dot_pos := Vector2(r.end.x - 20.0, r.position.y + 24.0)
+			draw_circle(dot_pos, 6.0, Color(Style.FOCUS, 0.24))
+			draw_circle(dot_pos, 3.6, Style.FOCUS)
+
+		var name_col := Style.TEXT if active else Color(Style.TEXT, 0.80)
+		draw_string(font, r.position + Vector2(18.0, r.size.y - 26.0), level_name, HORIZONTAL_ALIGNMENT_LEFT, r.size.x - 36.0, 21, name_col)
+
+		# Bottom glowing progress accent bar
+		var bar_y := r.end.y - 8.0
+		var bar_l := Vector2(r.position.x + 12.0, bar_y)
+		var bar_r := Vector2(r.end.x - 20.0, bar_y)
+		if active:
+			draw_line(bar_l, bar_r, Color(Style.FOCUS, 0.25), 6.0, true)
+			draw_polyline_colors(PackedVector2Array([bar_l, bar_r]), PackedColorArray([Style.FOCUS, Style.ACCENT_ALT]), 2.5, true)
+		else:
+			draw_line(bar_l, bar_r, Color(0.85, 0.92, 1.0, 0.14), 2.0, true)
 
 
 class _ShardEffect extends Control:
@@ -53,30 +181,28 @@ class _ShardEffect extends Control:
 		var rng := RandomNumberGenerator.new()
 		rng.randomize()
 		var center := target_rect.get_center()
-		# Outgoing shards dispersing
-		for i in 36:
+		for i in 44:
 			var px := target_rect.position.x + rng.randf() * target_rect.size.x
 			var py := target_rect.position.y + rng.randf() * target_rect.size.y
 			var ang := atan2(py - center.y, px - center.x) + rng.randf_range(-0.45, 0.45)
-			var spd := rng.randf_range(150.0, 320.0)
+			var spd := rng.randf_range(210.0, 440.0)
 			var col := Style.FOCUS if i % 3 == 0 else (Style.ACCENT_ALT if i % 3 == 1 else Color("#dceeff"))
 			_shards.append({
 				"phase": 0,
 				"pos": Vector2(px, py),
-				"vel": Vector2(cos(ang) * spd, sin(ang) * spd - float(direction) * rng.randf_range(110.0, 190.0)),
+				"vel": Vector2(cos(ang) * spd, sin(ang) * spd - float(direction) * rng.randf_range(140.0, 260.0)),
 				"rot": rng.randf() * TAU,
 				"vrot": rng.randf_range(-10.0, 10.0),
-				"size": rng.randf_range(5.0, 11.0),
+				"size": rng.randf_range(7.0, 16.0),
 				"col": col,
 				"life": 1.0,
 				"decay": rng.randf_range(2.2, 3.4),
 			})
-		# Incoming shards assembling
-		for i in 40:
+		for i in 48:
 			var tx := target_rect.position.x + rng.randf() * target_rect.size.x
 			var ty := target_rect.position.y + rng.randf() * target_rect.size.y
-			var sx := tx + rng.randf_range(-150.0, 150.0)
-			var sy := ty + float(direction) * rng.randf_range(65.0, 145.0) + rng.randf_range(-32.0, 32.0)
+			var sx := tx + rng.randf_range(-210.0, 210.0)
+			var sy := ty + float(direction) * rng.randf_range(90.0, 195.0) + rng.randf_range(-42.0, 42.0)
 			var col := Style.FOCUS if i % 2 == 0 else Style.ACCENT_ALT
 			_shards.append({
 				"phase": 1,
@@ -84,7 +210,7 @@ class _ShardEffect extends Control:
 				"target": Vector2(tx, ty),
 				"t": -rng.randf_range(0.06, 0.22),
 				"rot": rng.randf_range(-3.2, 3.2),
-				"size": rng.randf_range(4.5, 10.0),
+				"size": rng.randf_range(6.5, 14.0),
 				"col": col,
 			})
 		queue_redraw()
@@ -157,8 +283,8 @@ class _ShardEffect extends Control:
 		if _scan_t >= 0.0 and _box.size.x > 4.0:
 			var sx := lerpf(_box.position.x, _box.end.x, _scan_t)
 			var glow := 1.0 - absf(_scan_t * 2.0 - 1.0)
-			draw_rect(Rect2(sx - 18.0, _box.position.y, 36.0, _box.size.y), Color(Style.FOCUS, 0.22 * glow))
-			draw_line(Vector2(sx, _box.position.y), Vector2(sx, _box.end.y), Color(Style.TEXT, 0.65 * glow), 2.0, true)
+			draw_rect(Rect2(sx - 24.0, _box.position.y, 48.0, _box.size.y), Color(Style.FOCUS, 0.24 * glow))
+			draw_line(Vector2(sx, _box.position.y), Vector2(sx, _box.end.y), Color(Style.TEXT, 0.70 * glow), 2.5, true)
 
 
 func _ready() -> void:
@@ -244,6 +370,14 @@ func _ready() -> void:
 
 func _process(delta: float) -> void:
 	_wheel_cooldown = maxf(0.0, _wheel_cooldown - delta)
+	if is_instance_valid(_picture) and size.x > 10.0 and size.y > 10.0:
+		var mp := get_viewport().get_mouse_position()
+		var ox := ((mp.x / size.x) - 0.5) * -18.0
+		var oy := ((mp.y / size.y) - 0.5) * -12.0
+		_picture.offset_left = lerpf(_picture.offset_left, -24.0 + ox, minf(1.0, delta * 8.0))
+		_picture.offset_top = lerpf(_picture.offset_top, -18.0 + oy, minf(1.0, delta * 8.0))
+		_picture.offset_right = _picture.offset_left + 48.0
+		_picture.offset_bottom = _picture.offset_top + 36.0
 
 
 func _signal_startup_ready() -> void:
@@ -294,6 +428,17 @@ func _unhandled_input(event: InputEvent) -> void:
 			get_viewport().set_input_as_handled()
 			_step_level(1)
 			return
+		if event is InputEventMouseButton and event.pressed and _wheel_cooldown <= 0.0:
+			if event.button_index == MOUSE_BUTTON_WHEEL_UP:
+				_wheel_cooldown = 0.14
+				get_viewport().set_input_as_handled()
+				_step_level(-1)
+				return
+			elif event.button_index == MOUSE_BUTTON_WHEEL_DOWN:
+				_wheel_cooldown = 0.14
+				get_viewport().set_input_as_handled()
+				_step_level(1)
+				return
 		if event.is_action_pressed("ui_accept") and _enter != null and not _back.has_focus():
 			get_viewport().set_input_as_handled()
 			_enter_level()
@@ -310,7 +455,8 @@ func _show_page() -> void:
 	_back = null
 	_status = null
 	_picture = null
-	_rows.clear()
+	_level_scroll = null
+	_sector_cards.clear()
 	_cmd_ticks.clear()
 	_cmd_transitioning = false
 	if TurnSession.menu_page == TurnSession.MenuPage.HOME:
@@ -321,7 +467,8 @@ func _show_page() -> void:
 
 func _show_home() -> void:
 	_add_backdrop(true)
-	Style.add_metal_light(_page, false, 0.20, true)
+	_page.add_child(_RainLayer.new())
+	Style.add_metal_light(_page, false, 0.22, true)
 
 	_commands.clear()
 	var progress := TurnSession.progress
@@ -338,7 +485,7 @@ func _show_home() -> void:
 	_commands.append({"label": "退出游戏", "sub": "", "action": get_tree().quit})
 	_cmd_index = clampi(_cmd_index, 0, _commands.size() - 1)
 
-	var column := _inset(48, 36, 48, 42)
+	var column := _inset(64, 52, 64, 62)
 
 	var top_space := Control.new()
 	top_space.size_flags_vertical = Control.SIZE_EXPAND_FILL
@@ -346,7 +493,6 @@ func _show_home() -> void:
 	top_space.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	column.add_child(top_space)
 
-	# Centered TURN Wordmark
 	var title_center := CenterContainer.new()
 	title_center.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	title_center.add_child(Wordmark.new())
@@ -358,37 +504,37 @@ func _show_home() -> void:
 	mid_space.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	column.add_child(mid_space)
 
-	# Bottom single-slot shard command deck
+	# Bottom single-slot shard command deck (1080p scale)
 	var deck_center := CenterContainer.new()
 	deck_center.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	column.add_child(deck_center)
 
 	var deck_row := HBoxContainer.new()
 	deck_row.alignment = BoxContainer.ALIGNMENT_CENTER
-	deck_row.add_theme_constant_override("separation", 16)
+	deck_row.add_theme_constant_override("separation", 22)
 	deck_center.add_child(deck_row)
 
 	var nav_col := VBoxContainer.new()
 	nav_col.alignment = BoxContainer.ALIGNMENT_CENTER
-	nav_col.add_theme_constant_override("separation", 6)
+	nav_col.add_theme_constant_override("separation", 8)
 	deck_row.add_child(nav_col)
 
 	var up_btn := Style.button("▲", _step_home_command.bind(-1))
 	up_btn.alignment = HORIZONTAL_ALIGNMENT_CENTER
-	up_btn.custom_minimum_size = Vector2(38, 30)
-	up_btn.add_theme_font_size_override("font_size", 12)
+	up_btn.custom_minimum_size = Vector2(54, 44)
+	up_btn.add_theme_font_size_override("font_size", 18)
 	up_btn.add_theme_color_override("font_color", Style.FOCUS)
 	nav_col.add_child(up_btn)
 
 	var down_btn := Style.button("▼", _step_home_command.bind(1))
 	down_btn.alignment = HORIZONTAL_ALIGNMENT_CENTER
-	down_btn.custom_minimum_size = Vector2(38, 30)
-	down_btn.add_theme_font_size_override("font_size", 12)
+	down_btn.custom_minimum_size = Vector2(54, 44)
+	down_btn.add_theme_font_size_override("font_size", 18)
 	down_btn.add_theme_color_override("font_color", Style.FOCUS)
 	nav_col.add_child(down_btn)
 
 	_cmd_button = Style.button("", _execute_home_command)
-	_cmd_button.custom_minimum_size = Vector2(360, 74)
+	_cmd_button.custom_minimum_size = Vector2(520, 106)
 	_cmd_button.add_theme_stylebox_override("normal", Style.primary_surface())
 	deck_row.add_child(_cmd_button)
 
@@ -396,25 +542,25 @@ func _show_home() -> void:
 	btn_content.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	btn_content.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	btn_content.alignment = BoxContainer.ALIGNMENT_CENTER
-	btn_content.add_theme_constant_override("separation", 2)
+	btn_content.add_theme_constant_override("separation", 4)
 	_cmd_button.add_child(btn_content)
 
-	_cmd_title_label = Style.label("", 24, Style.TEXT)
+	_cmd_title_label = Style.label("", 36, Style.TEXT)
 	_cmd_title_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	btn_content.add_child(_cmd_title_label)
 
-	_cmd_sub_label = Style.label("", 13, Style.FOCUS)
+	_cmd_sub_label = Style.label("", 19, Style.FOCUS)
 	_cmd_sub_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	btn_content.add_child(_cmd_sub_label)
 
 	var tick_col := VBoxContainer.new()
 	tick_col.alignment = BoxContainer.ALIGNMENT_CENTER
-	tick_col.add_theme_constant_override("separation", 6)
+	tick_col.add_theme_constant_override("separation", 8)
 	deck_row.add_child(tick_col)
 	for i in _commands.size():
 		var tick := ColorRect.new()
-		tick.custom_minimum_size = Vector2(3, 12)
-		tick.color = Color(0.82, 0.90, 1.0, 0.24)
+		tick.custom_minimum_size = Vector2(5, 16)
+		tick.color = Color(0.82, 0.90, 1.0, 0.26)
 		tick.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		tick_col.add_child(tick)
 		_cmd_ticks.append(tick)
@@ -437,8 +583,8 @@ func _refresh_home_command() -> void:
 	_cmd_sub_label.visible = not sub.is_empty()
 	for i in _cmd_ticks.size():
 		var active := i == _cmd_index
-		_cmd_ticks[i].custom_minimum_size = Vector2(3, 22 if active else 11)
-		_cmd_ticks[i].color = Style.FOCUS if active else Color(0.82, 0.90, 1.0, 0.24)
+		_cmd_ticks[i].custom_minimum_size = Vector2(5, 34 if active else 16)
+		_cmd_ticks[i].color = Style.FOCUS if active else Color(0.82, 0.90, 1.0, 0.26)
 
 
 func _step_home_command(direction: int) -> void:
@@ -467,7 +613,6 @@ func _execute_home_command() -> void:
 
 
 func _show_catalog() -> void:
-	# Full-viewport live level screenshot backdrop
 	_picture = _make_picture(COVER)
 	_page.add_child(_picture)
 
@@ -478,62 +623,73 @@ func _show_catalog() -> void:
 	_page.add_child(left_scrim)
 
 	var bottom_scrim := Style.shade(
-		PackedColorArray([Color(0.024, 0.039, 0.086, 0.36), Color(0.024, 0.039, 0.086, 0.0), Color(0.024, 0.039, 0.086, 0.86)]),
+		PackedColorArray([Color(0.024, 0.039, 0.086, 0.36), Color(0.024, 0.039, 0.086, 0.0), Color(0.024, 0.039, 0.086, 0.88)]),
 		PackedFloat32Array([0.0, 0.34, 1.0]), Vector2.DOWN)
 	bottom_scrim.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	_page.add_child(bottom_scrim)
 
 	Style.add_metal_light(_page, false, 0.18, true)
 
-	var column := _inset(44, 34, 44, 32)
+	var column := _inset(60, 48, 60, 44)
 
-	# Top floating HUD bar: left timeline + title + hint; right cleared badge + back
+	# Top floating HUD bar matching HTML preview
 	var top_bar := HBoxContainer.new()
-	top_bar.add_theme_constant_override("separation", 18)
+	top_bar.add_theme_constant_override("separation", 24)
 	column.add_child(top_bar)
 
 	var left_info := VBoxContainer.new()
 	left_info.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	left_info.add_theme_constant_override("separation", 10)
+	left_info.add_theme_constant_override("separation", 14)
 	top_bar.add_child(left_info)
 
-	_timeline_label = Style.label("", 13, Style.FOCUS)
-	left_info.add_child(_timeline_label)
+	# Styled timeline pill
+	_timeline_pill = PanelContainer.new()
+	_timeline_pill.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_timeline_pill.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
+	_timeline_pill.add_theme_stylebox_override("panel", Style.surface(Color(0.047, 0.078, 0.145, 0.26), Color(Style.FOCUS, 0.42), Style.FOCUS))
+	left_info.add_child(_timeline_pill)
+	_timeline_label = Style.label("", 17, Style.FOCUS)
+	_timeline_pill.add_child(_timeline_label)
 
 	var title_row := HBoxContainer.new()
-	title_row.add_theme_constant_override("separation", 14)
+	title_row.add_theme_constant_override("separation", 20)
 	left_info.add_child(title_row)
 
-	_index_label = Style.label("01", 46, Style.FOCUS)
+	_index_label = Style.label("01", 68, Style.FOCUS)
 	title_row.add_child(_index_label)
 
-	_title = Style.label("", 46, Style.TEXT)
+	_title = Style.label("", 68, Style.TEXT)
 	title_row.add_child(_title)
 
+	# Frosted hint box with left lavender accent stripe
 	var hint_panel := PanelContainer.new()
 	hint_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	hint_panel.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
-	hint_panel.custom_minimum_size.x = 460
-	hint_panel.add_theme_stylebox_override("panel", Style.surface(Color(0.04, 0.065, 0.12, 0.24), Color(Style.ACCENT_ALT, 0.34)))
+	hint_panel.custom_minimum_size.x = 720
+	hint_panel.add_theme_stylebox_override("panel", Style.surface(Color(0.04, 0.065, 0.125, 0.24), Color(Style.ACCENT_ALT, 0.36), Style.ACCENT_ALT))
 	left_info.add_child(hint_panel)
 
-	_description = Style.label("", 16, Color(0.90, 0.94, 1.0, 0.90))
+	_description = Style.label("", 22, Color(0.92, 0.96, 1.0, 0.92))
 	_description.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	hint_panel.add_child(_description)
 
 	var top_actions := HBoxContainer.new()
 	top_actions.alignment = BoxContainer.ALIGNMENT_END
 	top_actions.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
-	top_actions.add_theme_constant_override("separation", 10)
+	top_actions.add_theme_constant_override("separation", 14)
 	top_bar.add_child(top_actions)
 
-	_cleared_badge = Style.label("已通关", 14, Style.FOCUS)
+	_cleared_badge = PanelContainer.new()
+	_cleared_badge.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_cleared_badge.add_theme_stylebox_override("panel", Style.surface(Color(0.07, 0.15, 0.25, 0.28), Color(Style.FOCUS, 0.55)))
+	_cleared_badge.add_child(Style.label("已通关", 18, Style.FOCUS))
 	_cleared_badge.visible = false
 	top_actions.add_child(_cleared_badge)
 
 	top_actions.add_child(Style.minimize_button(TurnSession.minimize_window))
 	_back = Style.button("返回主菜单", _go.bind(TurnSession.MenuPage.HOME))
-	_back.custom_minimum_size.x = 148
+	_back.alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_back.custom_minimum_size = Vector2(188, 56)
 	top_actions.add_child(_back)
 
 	var middle_spacer := Control.new()
@@ -543,22 +699,24 @@ func _show_catalog() -> void:
 
 	# Bottom cinematic sector dock
 	var dock := VBoxContainer.new()
-	dock.add_theme_constant_override("separation", 12)
+	dock.add_theme_constant_override("separation", 16)
 	column.add_child(dock)
 
 	var controls_row := HBoxContainer.new()
-	controls_row.add_theme_constant_override("separation", 10)
+	controls_row.add_theme_constant_override("separation", 12)
 	dock.add_child(controls_row)
 
 	var prev_btn := Style.button("◀", _step_level.bind(-1))
 	prev_btn.alignment = HORIZONTAL_ALIGNMENT_CENTER
-	prev_btn.custom_minimum_size = Vector2(44, 42)
+	prev_btn.custom_minimum_size = Vector2(60, 56)
+	prev_btn.add_theme_font_size_override("font_size", 20)
 	prev_btn.add_theme_color_override("font_color", Style.FOCUS)
 	controls_row.add_child(prev_btn)
 
 	var next_btn := Style.button("▶", _step_level.bind(1))
 	next_btn.alignment = HORIZONTAL_ALIGNMENT_CENTER
-	next_btn.custom_minimum_size = Vector2(44, 42)
+	next_btn.custom_minimum_size = Vector2(60, 56)
+	next_btn.add_theme_font_size_override("font_size", 20)
 	next_btn.add_theme_color_override("font_color", Style.FOCUS)
 	controls_row.add_child(next_btn)
 
@@ -567,54 +725,42 @@ func _show_catalog() -> void:
 	ctrl_spacer.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	controls_row.add_child(ctrl_spacer)
 
-	_enter = Style.button("进入扇区", _enter_level)
+	_enter = Style.button("进入关卡", _enter_level)
 	_enter.alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_enter.custom_minimum_size = Vector2(188, 48)
-	_enter.add_theme_font_size_override("font_size", 19)
+	_enter.custom_minimum_size = Vector2(260, 68)
+	_enter.add_theme_font_size_override("font_size", 26)
 	_enter.add_theme_stylebox_override("normal", Style.active_surface())
 	controls_row.add_child(_enter)
 
-	# Horizontal sector timeline rail
-	var scroll := ScrollContainer.new()
-	scroll.custom_minimum_size.y = 94
-	scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
-	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
-	scroll.follow_focus = true
-	dock.add_child(scroll)
+	# Horizontal sector timeline rail with custom chamfered cards
+	_level_scroll = ScrollContainer.new()
+	_level_scroll.custom_minimum_size.y = 136
+	_level_scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	_level_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_SHOW_NEVER
+	_level_scroll.follow_focus = true
+	dock.add_child(_level_scroll)
 
 	var track := HBoxContainer.new()
-	track.add_theme_constant_override("separation", 10)
-	scroll.add_child(track)
+	track.add_theme_constant_override("separation", 14)
+	_level_scroll.add_child(track)
 
 	for index in Catalog.level_count():
-		var cleared := TurnSession.progress.is_cleared(index)
-		var caption := "%02d\n%s" % [index + 1, Catalog.get_entry(index)[0]]
-		if cleared:
-			caption += " ·"
-		var node_btn := Style.button(caption)
-		node_btn.custom_minimum_size = Vector2(158, 78)
-		node_btn.add_theme_font_size_override("font_size", 15)
-		node_btn.pressed.connect(func() -> void:
-			if _selected == index:
-				_enter_level()
-			else:
-				_select(index)
-				node_btn.grab_focus()
-		)
-		node_btn.focus_entered.connect(_select.bind(index))
-		track.add_child(node_btn)
-		_rows.append(node_btn)
+		var card := _SectorCard.new(index, String(Catalog.get_entry(index)[0]), TurnSession.progress.is_cleared(index))
+		card.selected.connect(_select)
+		card.activated.connect(func(_i: int) -> void: _enter_level())
+		track.add_child(card)
+		_sector_cards.append(card)
 
 	_add_status(column)
 	_select(_selected)
-	_rows[_selected].grab_focus()
+	_sector_cards[_selected].grab_focus()
 
 
 func _step_level(direction: int) -> void:
 	var next := posmod(_selected + direction, Catalog.level_count())
 	_select(next)
-	if next >= 0 and next < _rows.size():
-		_rows[next].grab_focus()
+	if next >= 0 and next < _sector_cards.size():
+		_sector_cards[next].grab_focus()
 
 
 func _select(index: int) -> void:
@@ -624,16 +770,18 @@ func _select(index: int) -> void:
 	var lvl_id := Catalog.level_id(index)
 	var orbit := lvl_id in ORBIT_IDS
 	_index_label.text = "%02d" % (index + 1)
-	_title.text = entry[0]
+	_title.text = String(entry[0])
 	_timeline_label.text = "ORBIT // 自由号轨道线" if orbit else "EARTH // 地面下城区"
-	_timeline_label.add_theme_color_override("font_color", Style.ACCENT_ALT if orbit else Style.FOCUS)
+	var pill_col := Style.ACCENT_ALT if orbit else Style.FOCUS
+	_timeline_label.add_theme_color_override("font_color", pill_col)
+	_timeline_pill.add_theme_stylebox_override("panel", Style.surface(Color(0.047, 0.078, 0.145, 0.26), Color(pill_col, 0.44), pill_col))
 	_description.text = Catalog.play_hint(index)
 	_cleared_badge.visible = TurnSession.progress.is_cleared(index)
 	_picture.texture = load("res://assets/ui/level_previews/%s.webp" % Catalog.preview_id(index))
-	for i in _rows.size():
-		var active := i == index
-		_rows[i].add_theme_stylebox_override("normal", Style.active_surface() if active else Style.surface())
-		_rows[i].modulate.a = 1.0 if active else 0.72
+	for i in _sector_cards.size():
+		_sector_cards[i].set_active(i == index)
+	if _level_scroll != null and index >= 0 and index < _sector_cards.size():
+		_level_scroll.ensure_control_visible.call_deferred(_sector_cards[index])
 
 
 func _enter_level() -> void:
@@ -641,8 +789,8 @@ func _enter_level() -> void:
 
 
 func _add_backdrop(home: bool) -> void:
-	var picture := _make_picture(COVER)
-	_page.add_child(picture)
+	_picture = _make_picture(COVER)
+	_page.add_child(_picture)
 	var colors := PackedColorArray([
 		Color(0.031, 0.047, 0.094, 0.44) if home else Color(0.028, 0.042, 0.086, 0.62),
 		Color(0.031, 0.047, 0.094, 0.18) if home else Color(0.028, 0.042, 0.086, 0.48),
@@ -660,6 +808,10 @@ func _make_picture(texture: Texture2D) -> TextureRect:
 	picture.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
 	picture.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	picture.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	picture.offset_left = -24.0
+	picture.offset_top = -18.0
+	picture.offset_right = 24.0
+	picture.offset_bottom = 18.0
 	return picture
 
 
@@ -672,7 +824,7 @@ func _inset(left: int, top: int, right: int, bottom: int) -> VBoxContainer:
 	inset.add_theme_constant_override("margin_bottom", bottom)
 	_page.add_child(inset)
 	var column := VBoxContainer.new()
-	column.add_theme_constant_override("separation", 16)
+	column.add_theme_constant_override("separation", 18)
 	inset.add_child(column)
 	return column
 
@@ -683,7 +835,7 @@ func _go(page: int) -> void:
 
 
 func _add_status(parent: Container) -> void:
-	_status = Style.label("", 15, Style.BLOCKED)
+	_status = Style.label("", 18, Style.BLOCKED)
 	_status.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_status.visible = TurnSession.progress_save_failed
 	if _status.visible:

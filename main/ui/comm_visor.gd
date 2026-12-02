@@ -18,7 +18,7 @@ class _WaveMeter extends Control:
 	var _t := 0.0
 
 	func _init() -> void:
-		custom_minimum_size = Vector2(36, 30)
+		custom_minimum_size = Vector2(48, 40)
 		mouse_filter = Control.MOUSE_FILTER_IGNORE
 
 	func _process(delta: float) -> void:
@@ -28,21 +28,20 @@ class _WaveMeter extends Control:
 		queue_redraw()
 
 	func _draw() -> void:
-		var bar_w := 3.0
-		var gap := 3.0
+		var bar_w := 4.0
+		var gap := 4.0
 		var count := 5
 		var total_w := count * bar_w + (count - 1) * gap
 		var x0 := (size.x - total_w) * 0.5
-		var base_y := size.y - 3.0
+		var base_y := size.y - 4.0
 		for i in count:
 			var phase := _t * 7.2 + float(i) * 1.15
 			var amp := 0.28 + 0.72 * (0.5 + 0.5 * sin(phase))
-			var h := maxf(4.0, (size.y - 6.0) * amp)
+			var h := maxf(5.0, (size.y - 8.0) * amp)
 			var col := Style.DANGER if emergency else Style.FOCUS.lerp(Style.ACCENT_ALT, float(i) / 4.0)
-			draw_rect(Rect2(x0 + float(i) * (bar_w + gap), base_y - h, bar_w, h), Color(col, 0.82))
-		# Vertical separator hairline
-		var sep_col := Color(Style.DANGER, 0.34) if emergency else Color(Style.FOCUS, 0.26)
-		draw_line(Vector2(size.x - 1.0, 2.0), Vector2(size.x - 1.0, size.y - 2.0), sep_col, 1.0, true)
+			draw_rect(Rect2(x0 + float(i) * (bar_w + gap), base_y - h, bar_w, h), Color(col, 0.85))
+		var sep_col := Color(Style.DANGER, 0.36) if emergency else Color(Style.FOCUS, 0.28)
+		draw_line(Vector2(size.x - 1.0, 2.0), Vector2(size.x - 1.0, size.y - 2.0), sep_col, 1.2, true)
 
 
 func _ready() -> void:
@@ -50,10 +49,18 @@ func _ready() -> void:
 	size_flags_horizontal = Control.SIZE_SHRINK_CENTER
 	add_theme_stylebox_override("panel", Style.comm_surface(false))
 
+	var pad := MarginContainer.new()
+	pad.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	pad.add_theme_constant_override("margin_left", 8)
+	pad.add_theme_constant_override("margin_right", 10)
+	pad.add_theme_constant_override("margin_top", 6)
+	pad.add_theme_constant_override("margin_bottom", 6)
+	add_child(pad)
+
 	var row := HBoxContainer.new()
 	row.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	row.add_theme_constant_override("separation", 12)
-	add_child(row)
+	row.add_theme_constant_override("separation", 16)
+	pad.add_child(row)
 
 	_wave = _WaveMeter.new()
 	_wave.size_flags_vertical = Control.SIZE_SHRINK_CENTER
@@ -62,13 +69,13 @@ func _ready() -> void:
 	var body := VBoxContainer.new()
 	body.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	body.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	body.add_theme_constant_override("separation", 3)
+	body.add_theme_constant_override("separation", 4)
 	row.add_child(body)
 
-	_speaker_label = Style.label("NOVA", 13, Style.FOCUS)
+	_speaker_label = Style.label("NOVA", 17, Style.FOCUS)
 	body.add_child(_speaker_label)
 
-	_line_label = Style.label("", 19, Style.TEXT)
+	_line_label = Style.label("", 25, Style.TEXT)
 	_line_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	body.add_child(_line_label)
 

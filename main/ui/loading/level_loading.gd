@@ -1,10 +1,12 @@
 extends CanvasLayer
 ## Non-blocking animated loading overlay with cursor-lit cold-metal grid,
 ## dual optical gyroscope spinner, segmented sky-blue/lavender progress bar,
-## percentage readout, stage status, and elapsed timer.
+## percentage readout, stage status, and wall-clock elapsed timer.
+## All motion uses monotonic wall-clock time (Time.get_ticks_usec) so it stays
+## decoupled from frame delta clamping during heavy background loading.
 
 const Style = preload("res://ui/turn_style.gd")
-const TRACK_WIDTH := 420.0
+const TRACK_WIDTH := 620.0
 const SEGMENTS := 24
 
 var level_title := ""
@@ -13,7 +15,8 @@ var _status_label: Label
 var _percent_label: Label
 var _spinner: _LoadingSpinner
 var _bar: _SegmentedBar
-var _clock := 0.0
+var _start_usec := 0
+var _last_usec := 0
 var _elapsed := 0.0
 var _target_progress := 0.06
 var _shown_progress := 0.04
@@ -24,7 +27,7 @@ class _LoadingSpinner extends Control:
 	var angle := 0.0
 
 	func _init() -> void:
-		custom_minimum_size = Vector2(82, 82)
+		custom_minimum_size = Vector2(118, 118)
 		mouse_filter = Control.MOUSE_FILTER_IGNORE
 
 	func _draw() -> void:
@@ -35,7 +38,6 @@ class _LoadingSpinner extends Control:
 		draw_arc(center, radius, angle + PI, angle + PI * 1.72, 24, Style.ACCENT_ALT, 2.2, true)
 		draw_arc(center, radius * 0.64, -angle * 1.45, -angle * 1.45 + PI * 0.88, 22,
 			Color(Style.TEXT, 0.72), 1.8, true)
-		# Maxwell's Eye optical core
 		var pulse := 0.85 + 0.15 * sin(angle * 2.0)
 		draw_circle(center, 8.5 * pulse, Color(Style.DANGER, 0.24))
 		draw_circle(center, 5.2 * pulse, Color(Style.DANGER, 0.88))
@@ -47,7 +49,7 @@ class _SegmentedBar extends Control:
 	var sweep := 0.0
 
 	func _init() -> void:
-		custom_minimum_size = Vector2(TRACK_WIDTH, 11)
+		custom_minimum_size = Vector2(TRACK_WIDTH, 16)
 		mouse_filter = Control.MOUSE_FILTER_IGNORE
 
 	func _draw() -> void:
@@ -72,6 +74,8 @@ class _SegmentedBar extends Control:
 func _ready() -> void:
 	layer = 90
 	process_mode = Node.PROCESS_MODE_ALWAYS
+	_start_usec = Time.get_ticks_usec()
+	_last_usec = _start_usec
 	if recall_fade:
 		var veil := ColorRect.new()
 		veil.color = Style.RECALL_DARK
@@ -87,7 +91,6 @@ func _ready() -> void:
 	background.mouse_filter = Control.MOUSE_FILTER_STOP
 	add_child(background)
 
-	# Cursor-lit cold-metal brushed steel & etched blueprint grid
 	Style.add_metal_light(background, true, 0.28, true)
 
 	var center := CenterContainer.new()
@@ -101,10 +104,10 @@ func _ready() -> void:
 	center.add_child(card)
 
 	var pad := MarginContainer.new()
-	pad.add_theme_constant_override("margin_left", 28)
-	pad.add_theme_constant_override("margin_right", 28)
-	pad.add_theme_constant_override("margin_top", 24)
-	pad.add_theme_constant_override("margin_bottom", 24)
+	pad.add_theme_constant_override("margin_left", 42)
+	pad.add_theme_constant_override("margin_right", 42)
+	pad.add_theme_constant_override("margin_top", 36)
+	pad.add_theme_constant_override("margin_bottom", 36)
 	card.add_child(pad)
 
 	var column := VBoxContainer.new()
@@ -118,7 +121,7 @@ func _ready() -> void:
 	spinner_box.add_child(_spinner)
 	column.add_child(spinner_box)
 
-	var title := Style.label(level_title, 34, Style.TEXT)
+	var title := Style.label(level_title, 48, Style.TEXT)
 	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	column.add_child(title)
 
@@ -126,11 +129,11 @@ func _ready() -> void:
 	info_row.add_theme_constant_override("separation", 12)
 	column.add_child(info_row)
 
-	_status_label = Style.label(_stage_text, 14, Style.MUTED)
+	_status_label = Style.label(_stage_text, 21, Style.MUTED)
 	_status_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	info_row.add_child(_status_label)
 
-	_percent_label = Style.label("4%", 15, Style.FOCUS)
+	_percent_label = Style.label("4%", 22, Style.FOCUS)
 	info_row.add_child(_percent_label)
 
 	_bar = _SegmentedBar.new()
@@ -151,16 +154,17 @@ func _refresh_labels() -> void:
 	_percent_label.text = "%d%%" % int(round(_shown_progress * 100.0))
 
 
-func _process(delta: float) -> void:
-	var dt := minf(delta, 0.1)
-	_elapsed += dt
-	_clock = fposmod(_clock + dt, 1.25)
-	_shown_progress = lerpf(_shown_progress, _target_progress, minf(1.0, dt * 10.0))
+func _process(_delta: float) -> void:
+	var now := Time.get_ticks_usec()
+	var real_dt := maxf(0.0, float(now - _last_usec) / 1000000.0)
+	_last_usec = now
+	_elapsed = float(now - _start_usec) / 1000000.0
+	_shown_progress = lerpf(_shown_progress, _target_progress, minf(1.0, real_dt * 8.0))
 	if _spinner != null:
-		_spinner.angle = fposmod(_spinner.angle + dt * 2.8, TAU)
+		_spinner.angle = fposmod(_elapsed * 2.8, TAU)
 		_spinner.queue_redraw()
 	if _bar != null:
 		_bar.progress = _shown_progress
-		_bar.sweep = _clock / 1.25
+		_bar.sweep = fposmod(_elapsed, 1.25) / 1.25
 		_bar.queue_redraw()
 	_refresh_labels()

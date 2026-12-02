@@ -26,8 +26,8 @@ func _ready() -> void:
 	var frame := MarginContainer.new()
 	frame.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	frame.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_WIDE)
-	frame.offset_top = -190
-	frame.offset_bottom = -52
+	frame.offset_top = -250
+	frame.offset_bottom = -70
 	frame.add_theme_constant_override("margin_left", 37)
 	frame.add_theme_constant_override("margin_right", 37)
 	frame.theme = Style.theme()
@@ -44,7 +44,7 @@ func _ready() -> void:
 	get_viewport().size_changed.connect(_fit_dialogue)
 	column.add_child(_visor)
 
-	_instruction = Style.label("", 17, Color(Style.BATTLE_CUE, 0.90))
+	_instruction = Style.label("", 23, Color(Style.BATTLE_CUE, 0.90))
 	_instruction.add_theme_color_override("font_outline_color", Color(0.03, 0.05, 0.10, 0.85))
 	_instruction.add_theme_constant_override("outline_size", 4)
 	_instruction.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
@@ -65,13 +65,13 @@ func _ready() -> void:
 	_interaction_panel.hide()
 	interaction_area.add_child(_interaction_panel)
 
-	_interaction = Style.label("", 18, Color(Style.TEXT, 0.90))
+	_interaction = Style.label("", 24, Color(Style.TEXT, 0.90))
 	_interaction_panel.add_child(_interaction)
 
 
 func _fit_dialogue() -> void:
 	if _visor != null and is_instance_valid(_visor):
-		_visor.custom_minimum_size.x = clampf(get_viewport().get_visible_rect().size.x * 0.56, 330.0, 760.0)
+		_visor.custom_minimum_size.x = clampf(get_viewport().get_visible_rect().size.x * 0.56, 480.0, 1020.0)
 
 
 func reset() -> void:
