@@ -12,6 +12,7 @@ const OPTIONS_PATH := "user://turn_options.cfg"
 enum MenuPage { HOME, LEVELS }
 
 var menu_page := MenuPage.HOME
+var intro_played := false
 var selected_level_index := 0
 var progress := LevelProgress.new()
 var progress_save_failed := false

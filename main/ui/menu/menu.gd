@@ -3,6 +3,7 @@ extends Control
 const Catalog = preload("res://core/level_catalog.gd")
 const Style = preload("res://ui/turn_style.gd")
 const Wordmark = preload("res://ui/menu/wordmark.gd")
+const IntroSplash = preload("res://ui/menu/intro_splash.gd")
 const COVER = preload("res://assets/ui/level_previews/rain_plaza.webp")
 const ORBIT_IDS := ["cargo_hold_02", "galleria", "panopticon", "galleria_height_test", "space_hull", "hangar"]
 
@@ -111,10 +112,7 @@ class _SectorCard extends Control:
 	func _gui_input(event: InputEvent) -> void:
 		if event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT:
 			grab_focus()
-			if active:
-				activated.emit(index)
-			else:
-				selected.emit(index)
+			selected.emit(index)
 			accept_event()
 
 	func _process(delta: float) -> void:
@@ -766,6 +764,14 @@ func _show_home() -> void:
 	_add_status(column)
 	_refresh_home_command()
 	_cmd_button.grab_focus()
+	if not TurnSession.intro_played and IntroSplash.can_play():
+		TurnSession.intro_played = true
+		var splash := IntroSplash.new()
+		splash.completed.connect(func() -> void:
+			if is_instance_valid(_cmd_button):
+				_cmd_button.grab_focus()
+		)
+		_page.add_child(splash)
 
 
 func _refresh_home_command() -> void:
@@ -936,7 +942,6 @@ func _show_catalog() -> void:
 	for index in Catalog.level_count():
 		var card := _SectorCard.new(index, String(Catalog.get_entry(index)[0]), TurnSession.progress.is_cleared(index))
 		card.selected.connect(func(idx: int) -> void: _select(idx, true))
-		card.activated.connect(func(_i: int) -> void: _enter_level())
 		_carousel.add_card(card)
 		_sector_cards.append(card)
 

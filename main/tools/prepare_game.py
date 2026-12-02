@@ -516,5 +516,28 @@ def build():
     print(f"Prepared {len(MODULES) - 1 + len(ROOM_LEVELS)} scene modules and {len(generated)} resources.")
 
 
+
+
+def ensure_intro_video() -> None:
+    import shutil, subprocess
+    dst = MAIN / "assets" / "ui" / "intro" / "startup_intro.ogv"
+    candidates = [
+        Path("/share/gamejam/3D_printer_printing_neon_text_8c60e813_1080p.mp4"),
+        MAIN / "assets" / "ui" / "intro" / "3D_printer_printing_neon_text_8c60e813_1080p.mp4",
+    ]
+    src = next((c for c in candidates if c.is_file()), None)
+    if src is None:
+        return
+    if dst.is_file() and dst.stat().st_mtime >= src.stat().st_mtime:
+        return
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg:
+        return
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    subprocess.run(
+        [ffmpeg, "-y", "-i", str(src), "-c:v", "libtheora", "-q:v", "8", "-c:a", "libvorbis", "-q:a", "6", str(dst)],
+        check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    )
+
 if __name__ == "__main__":
     build()
