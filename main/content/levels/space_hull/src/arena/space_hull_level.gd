@@ -231,7 +231,8 @@ func _spawn_arc(pos: Vector3) -> Node:
 	e.level = self
 	e.zero_g_mode = true
 	add_child(e)
-	e.rig.global_position = pos
+	e.global_position = pos
+	e.rig.position = Vector3.ZERO
 	e.spawn_xf = e.global_transform
 	e.spawn_rig_xf = e.rig.transform
 	# 外挂推进器固定在 Arc Sentinel 两侧
@@ -248,8 +249,9 @@ func _spawn_wheel(pos: Vector3) -> Node:
 	e.level = self
 	e.zero_g_mode = true
 	add_child(e)
+	e.global_position = pos
 	e.setup_sentry(0.0, 0.85)
-	e.rig.global_position = pos
+	e.rig.position = Vector3.ZERO
 	e.spawn_xf = e.global_transform
 	e.spawn_rig_xf = e.rig.transform
 	# 外挂推进器固定在 Wheel Sentry 轮子两侧

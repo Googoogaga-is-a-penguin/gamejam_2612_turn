@@ -42,6 +42,29 @@ static var usec_list: Array = []
 
 ## 从敌人节点取「这条刀的预测来源」：encounter 本身或它的 rig
 ## （duelist 是 combat rig，arc sentinel 是 encounter 节点）。
+static func _enemy_host_velocity(enemy) -> Vector3:
+	if enemy == null or not is_instance_valid(enemy):
+		return Vector3.ZERO
+	var bs: Variant = enemy.get("_blink_state")
+	if bs is String and String(bs) == "slash":
+		var hv = enemy.get("_blink_hover_vel")
+		if hv is Vector3:
+			return hv as Vector3
+	var car: Variant = null
+	if enemy.has_meta(&"deck"):
+		car = enemy.get_meta(&"deck")
+	elif enemy.has_meta(&"host_car"):
+		car = enemy.get_meta(&"host_car")
+	if car != null and is_instance_valid(car):
+		var wv = car.get("world_velocity")
+		if wv is Vector3:
+			return wv as Vector3
+		var v2 = car.get("vel")
+		if v2 is Vector3:
+			return v2 as Vector3
+	return Vector3.ZERO
+
+
 static func strike_source(enemy):
 	if enemy == null or not is_instance_valid(enemy):
 		return null
@@ -129,6 +152,8 @@ static func _find_inner(player, enemy, margin: float, torso_turn: float, speed: 
 	var v_p: Vector3 = Vector3.ZERO
 	if player.get("measured_velocity") is Vector3:
 		v_p = player.get("measured_velocity")
+	var v_e: Vector3 = _enemy_host_velocity(enemy)
+	v_p = v_p - v_e
 	var chest: Vector3 = rig.global_position + Vector3(0, 2.2, 0)
 
 	# ---- 沿敌刀轨迹采样 [t_now..e_end]：位姿、刀段、刀轴、运动方向、首触时刻 ----
@@ -192,8 +217,9 @@ static func _find_inner(player, enemy, margin: float, torso_turn: float, speed: 
 		var m: Vector3 = (xf * Vector3(0, espan.y * 0.66, 0)) \
 			- (xf_prev * Vector3(0, espan.y * 0.66, 0))
 		# 敌刀轴线段上离身件最近的点 → 接触点 P（解析近似，够规划用）
+		var p_shift_i: Vector3 = v_p * maxf(e - t_now, 0.0)
 		var P_raw := _nearest_on_seg(segs[i][0], segs[i][1], parts)
-		var P := P_raw - v_p * maxf(e - t_now, 0.0)
+		var P := P_raw - p_shift_i
 		if has_lock and P.distance_to(lock_p) > LOCK_POS_DEV:
 			continue
 		var n_dir := P - chest

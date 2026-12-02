@@ -136,8 +136,12 @@ func start_level() -> void:
 		_install_guard()
 		_place_at(_checkpoint_xf(), false)
 	else:
-		if not _mount_respawn_car_if_river(true):
-			_place_at(_checkpoint_xf(), true)
+		# 死亡重生：将阶段回退至当前检查点，并清除跳过挂载状态，避免目标车/波次状态错乱
+		phase = checkpoint_phase
+		_skip_ride_car = null
+		_respawn_cd = 0.0
+		if not _mount_respawn_car_if_river(false):
+			_place_at(_checkpoint_xf(), false)
 
 	_lp("checkpoints", _lp0)
 	_lp0 = Time.get_ticks_usec()
@@ -150,7 +154,7 @@ func start_level() -> void:
 	if not _skip_modules():
 		_setup_waves()
 		_prewarm_parking_wave()
-		if RIVER_PHASES.has(phase) and waves != null and is_instance_valid(waves) and waves.has_method("after_respawn"):
+		if _started_before and waves != null and is_instance_valid(waves) and waves.has_method("after_respawn"):
 			waves.after_respawn()
 	_lp("setup_waves", _lp0)
 	_lp0 = Time.get_ticks_usec()

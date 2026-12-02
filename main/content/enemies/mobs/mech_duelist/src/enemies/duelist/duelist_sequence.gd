@@ -709,6 +709,8 @@ func shift_world_frame_xf(xf: Transform3D, yaw_delta := 0.0) -> void:
 	if _patrol_focus.is_finite():
 		_patrol_focus = xf * _patrol_focus
 	patrol.shift_world_frame(xf, yaw_delta)
+	if model != null and model.has_method("shift_world_frame_xf"):
+		model.shift_world_frame_xf(xf)
 	for dict: Dictionary in [normal_pose, dash, return_pose, _sprint_entry, _sprint_flash, rebound_pose]:
 		_shift_pose_dict_xf(dict, xf)
 	var run_dict: Variant = normal_pose.get("run")
@@ -719,13 +721,26 @@ func shift_world_frame_xf(xf: Transform3D, yaw_delta := 0.0) -> void:
 func _shift_pose_dict_xf(dict: Dictionary, xf: Transform3D) -> void:
 	if dict.is_empty():
 		return
-	var root_v: Variant = dict.get("root")
-	if root_v is Transform3D:
-		dict["root"] = xf * (root_v as Transform3D)
+	for xf_key: String in ["root", "lead", "rear_finish", "right_plant", "left_plant", "right_finish"]:
+		var xf_v: Variant = dict.get(xf_key)
+		if xf_v is Transform3D:
+			dict[xf_key] = xf * (xf_v as Transform3D)
 	for key: String in ["origin", "end", "focus", "watch"]:
 		var val: Variant = dict.get(key)
 		if val is Vector3 and (val as Vector3).is_finite():
 			dict[key] = xf * (val as Vector3)
+	var feet_v: Variant = dict.get("feet")
+	if feet_v is Array:
+		var feet_arr: Array = feet_v
+		for fi in feet_arr.size():
+			if feet_arr[fi] is Transform3D:
+				feet_arr[fi] = xf * (feet_arr[fi] as Transform3D)
+	var knees_v: Variant = dict.get("knees")
+	if knees_v is Array:
+		var knees_arr: Array = knees_v
+		for ki in knees_arr.size():
+			if knees_arr[ki] is Vector3 and (knees_arr[ki] as Vector3).is_finite():
+				knees_arr[ki] = xf * (knees_arr[ki] as Vector3)
 
 
 func begin_cross_car_slash(focus: Vector3) -> void:

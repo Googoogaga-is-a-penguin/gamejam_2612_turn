@@ -223,6 +223,17 @@ func blade_span() -> Vector2:
 	return Vector2(BLADE_START, SWEEP_END if _opening_clock else BLADE_START + BLADE_LENGTH)
 
 
+func shift_world_frame_xf(xf: Transform3D) -> void:
+	if xf.is_equal_approx(Transform3D.IDENTITY):
+		return
+	for i in _prediction.size():
+		_prediction[i] = xf * (_prediction[i] as Transform3D)
+	if not weapon_prev_xf.is_equal_approx(Transform3D.IDENTITY):
+		weapon_prev_xf = xf * weapon_prev_xf
+	if not weapon_xf.is_equal_approx(Transform3D.IDENTITY):
+		weapon_xf = xf * weapon_xf
+
+
 func predict_weapon_xf(elapsed: float) -> Transform3D:
 	if _prediction.is_empty():
 		return weapon_spin.global_transform

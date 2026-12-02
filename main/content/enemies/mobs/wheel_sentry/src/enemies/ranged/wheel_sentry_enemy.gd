@@ -121,8 +121,9 @@ func _on_respawn() -> void:
 		# respawn always starts upright regardless of how it died.
 		if rig.get_parent() != self:
 			rig.reparent(self, false)
-		rig.transform = _spawn_model_pose
-		rig.global_transform = spawn_xf * _spawn_model_pose
+		var local_pose: Transform3D = spawn_rig_xf if not spawn_rig_xf.is_equal_approx(Transform3D.IDENTITY) else _spawn_model_pose
+		rig.transform = local_pose
+		rig.global_transform = spawn_xf * local_pose
 		rig.wheel_frame.rotation.y = _spawn_yaw
 		rig.wheel.rotation = Vector3.ZERO
 		rig.set_deployment(0.0)

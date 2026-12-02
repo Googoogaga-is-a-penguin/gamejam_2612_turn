@@ -252,12 +252,12 @@ func step(dt: float, arena: Dictionary, p_enemies: Array = []) -> void:
 		invuln = maxf(invuln, P.getf("dash.invuln"))
 
 	# ---------------- 推进（记录刀的扫掠）
-	_last_swing_before = rig.weapon_xf
 	var sweep_start_pos: Vector3 = rig.position
 	var carried_pre := false
 	if riding_car != null and is_instance_valid(riding_car) and String(rig.jump_state) != "AIR":
 		_pre_carry_on_car(riding_car)
 		carried_pre = true
+	_last_swing_before = rig.weapon_xf
 	var prev_y := _prev_step_y
 	if absf(rig.position.y - prev_y) > 8.0 or carried_pre:
 		prev_y = rig.position.y
@@ -1050,6 +1050,12 @@ func _pre_carry_on_car(car: Node3D) -> void:
 	if String(rig.jump_state) != "TAKEOFF" or rig.position.y < curr_xf.origin.y:
 		rig.position.y = curr_xf.origin.y
 	rig.ground_height = curr_xf.origin.y
+	# 同步将上一帧刀位姿变换到当前车体伽利略参考系，避免 30~50 u/s 车速导致扫掠格挡漏判
+	var car_frame_xf: Transform3D = curr_xf * prev_xf.affine_inverse()
+	if rig.get("weapon_xf") is Transform3D and not rig.weapon_xf.is_equal_approx(Transform3D.IDENTITY):
+		rig.weapon_xf = car_frame_xf * rig.weapon_xf
+	if rig.get("weapon_prev_xf") is Transform3D and not rig.weapon_prev_xf.is_equal_approx(Transform3D.IDENTITY):
+		rig.weapon_prev_xf = car_frame_xf * rig.weapon_prev_xf
 	_last_carried_car = car
 	_last_carried_xf = curr_xf
 
@@ -1059,14 +1065,19 @@ func _apply_galilean_frame(dt: float, carried_pre: bool, ph: float, best_plat: D
 	var now_grounded: bool = String(rig.jump_state) != "AIR"
 	if now_grounded and best_car != null:
 		if not carried_pre:
+			var shift_v := Vector3.ZERO
 			var sd: Vector3 = best_plat.get("step_delta", Vector3.ZERO)
 			if sd.length_squared() > 0.000001:
-				rig.position.x += sd.x
-				rig.position.z += sd.z
+				shift_v = Vector3(sd.x, 0.0, sd.z)
 			elif frame_velocity.length_squared() > 0.0001:
 				var safe_dt := minf(dt, 0.05)
-				rig.position.x += frame_velocity.x * safe_dt
-				rig.position.z += frame_velocity.z * safe_dt
+				shift_v = Vector3(frame_velocity.x * safe_dt, 0.0, frame_velocity.z * safe_dt)
+			if shift_v.length_squared() > 0.000001:
+				rig.position += shift_v
+				if rig.get("weapon_xf") is Transform3D and not rig.weapon_xf.is_equal_approx(Transform3D.IDENTITY):
+					rig.weapon_xf.origin += shift_v
+				if rig.get("weapon_prev_xf") is Transform3D and not rig.weapon_prev_xf.is_equal_approx(Transform3D.IDENTITY):
+					rig.weapon_prev_xf.origin += shift_v
 		var cvel: Vector3 = best_plat.get("vel", Vector3.ZERO)
 		cvel.y = 0.0
 		if best_car == prev_riding:

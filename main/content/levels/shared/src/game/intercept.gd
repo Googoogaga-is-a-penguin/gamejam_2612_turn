@@ -20,6 +20,29 @@ const ActiveParry = preload("res://core/active_parry.gd")
 const COVER := 0.62
 
 
+static func _enemy_host_velocity(enemy) -> Vector3:
+	if enemy == null or not is_instance_valid(enemy):
+		return Vector3.ZERO
+	var bs: Variant = enemy.get("_blink_state")
+	if bs is String and String(bs) == "slash":
+		var hv = enemy.get("_blink_hover_vel")
+		if hv is Vector3:
+			return hv as Vector3
+	var car: Variant = null
+	if enemy.has_meta(&"deck"):
+		car = enemy.get_meta(&"deck")
+	elif enemy.has_meta(&"host_car"):
+		car = enemy.get_meta(&"host_car")
+	if car != null and is_instance_valid(car):
+		var wv = car.get("world_velocity")
+		if wv is Vector3:
+			return wv as Vector3
+		var v2 = car.get("vel")
+		if v2 is Vector3:
+			return v2 as Vector3
+	return Vector3.ZERO
+
+
 ## 近战：这一刀什么时候会碰到我、碰到哪 → 拦截点/刀轴
 static func melee_threat(player, enemy, margin: float) -> Dictionary:
 	if player == null or enemy == null or not player.alive or not enemy.alive:
@@ -42,6 +65,9 @@ static func melee_threat(player, enemy, margin: float) -> Dictionary:
 	var v_p := Vector3.ZERO
 	if player.get("measured_velocity") is Vector3:
 		v_p = player.get("measured_velocity")
+	# 车顶战斗参考系：扣除敌方所在载具速度，得到玩家相对敌方预测系的真实相对速度
+	var v_e: Vector3 = _enemy_host_velocity(enemy)
+	v_p = v_p - v_e
 	var parts: Array = player.rig.hit_parts() if player.rig != null \
 		and player.rig.has_method("hit_parts") else []
 	# 在剩余判定窗口里往前扫：刀最早什么时候进到「身上 + margin」以内

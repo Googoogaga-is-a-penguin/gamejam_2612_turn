@@ -87,6 +87,7 @@ var P := {
 
 var _specs: Array = []
 var _home_xz := Vector2.ZERO
+var _home_y := 0.0
 var _side_toggle := 1.0
 var _frozen_pose: Dictionary = {}
 var _last_pose: Dictionary = {}
@@ -295,7 +296,7 @@ func _build_rig_and_field() -> void:
 	rig.module_gap = P["module_gap"]
 	rig.build(P["height"], P["shoulder_width"], P["limb_girth"], P["head_size"])
 	rig.apply_pose(_base_pose())
-	rig.position = Vector3(_home_xz.x, _rig_base_y(), _home_xz.y)
+	rig.position = Vector3(_home_xz.x, _home_y + _rig_base_y(), _home_xz.y)
 	field = FieldScript.new()
 	field.name = "Modules"
 	add_child(field)
@@ -612,14 +613,15 @@ func _do_disperse(target_local: Vector3, fast: bool, hold: float) -> void:
 	var dp := _disperse_params(fast)
 	_disp_dur = dp["stagger"] + dp["fly"] * 1.16 + 0.45
 	_ref_dur = dp["reform"] * 1.1 + 0.33
-	var center_local := Vector3(target_local.x, BODY_CENTER_H * rig.height_scale + _rig_base_y(), target_local.z)
+	var center_local := Vector3(target_local.x, target_local.y + BODY_CENTER_H * rig.height_scale + _rig_base_y(), target_local.z)
 	var center_world := global_transform * center_local
 	# 1. snapshot the current (old-position) module transforms, start the burst
 	field.begin_disperse(center_world, dp["spread"], dp["fly"], dp["stagger"],
 		dp["arc"], dp["spin"])
 	# 2. move the whole rig to the destination so reform targets are correct
 	_home_xz = Vector2(target_local.x, target_local.z)
-	rig.position = Vector3(_home_xz.x, _rig_base_y(), _home_xz.y)
+	_home_y = target_local.y
+	rig.position = Vector3(_home_xz.x, _home_y + _rig_base_y(), _home_xz.y)
 	field.set_disperse_params(center_world, dp["spread"], dp["fly"], dp["stagger"],
 		dp["arc"], dp["spin"])
 	_swarm_retract = 0.0
@@ -667,7 +669,7 @@ func disperse_to(target: Vector3) -> void:
 	_resume_anim = current_anim if current_anim in ["idle", "walk"] else "idle"
 	_resume_t = _t
 	_frozen_pose = _pose_for_anim(_resume_anim, _resume_t)
-	_do_disperse(Vector3(local.x, 0, local.z), false, 0.0)
+	_do_disperse(local, false, 0.0)
 	current_anim = "disperse"
 	_t = 0.0
 	field.eval_disperse(0.0)
@@ -675,8 +677,9 @@ func disperse_to(target: Vector3) -> void:
 
 func rebase_encounter() -> void:
 	var body := rig.global_position
-	global_position = Vector3(body.x, global_position.y, body.z)
+	global_position = Vector3(body.x, body.y - _rig_base_y() * scale.y, body.z)
 	_home_xz = Vector2.ZERO
+	_home_y = 0.0
 	_apply_rig_placement()
 
 

@@ -499,7 +499,8 @@ func _is_spot_clear_m(pos_m: Vector3, radius_m: float, boxes: Array) -> bool:
 	for b in boxes:
 		if not (b is Dictionary):
 			continue
-		if pos_m.y < float(b["y0"]) - 2.0 or pos_m.y > float(b["y1"]) + 2.5:
+		# 车体甲板下方还有 ~4.2m 机身厚度，需同时检查车底不刮楼顶
+		if pos_m.y < float(b["y0"]) - 2.0 or pos_m.y - 4.5 > float(b["y1"]):
 			continue
 		if absf(pos_m.x - float(b["cx"])) < float(b["hx"]) + radius_m \
 				and absf(pos_m.z - float(b["cz"])) < float(b["hz"]) + radius_m:
@@ -507,13 +508,24 @@ func _is_spot_clear_m(pos_m: Vector3, radius_m: float, boxes: Array) -> bool:
 	return true
 
 
+func _is_segment_clear_m(a_m: Vector3, b_m: Vector3, radius_m: float, boxes: Array) -> bool:
+	if boxes.is_empty():
+		return true
+	for si in range(1, 6):
+		var sp := a_m.lerp(b_m, float(si) / 6.0)
+		if not _is_spot_clear_m(sp, radius_m, boxes):
+			return false
+	return true
+
+
 func _push_clear_of_buildings_m(pos_m: Vector3, radius_m: float, boxes: Array) -> Vector3:
 	var p := pos_m
-	for _pass_i in 2:
+	for _pass_i in 4:
+		var moved := false
 		for b in boxes:
 			if not (b is Dictionary):
 				continue
-			if p.y < float(b["y0"]) - 2.0 or p.y > float(b["y1"]) + 2.5:
+			if p.y < float(b["y0"]) - 2.0 or p.y - 4.5 > float(b["y1"]):
 				continue
 			var cx: float = float(b["cx"])
 			var cz: float = float(b["cz"])
@@ -523,10 +535,26 @@ func _push_clear_of_buildings_m(pos_m: Vector3, radius_m: float, boxes: Array) -
 			var dz: float = p.z - cz
 			if absf(dx) >= hx or absf(dz) >= hz:
 				continue
-			if (hx - absf(dx)) < (hz - absf(dz)):
+			var px := hx - absf(dx)
+			var pz := hz - absf(dz)
+			if px < pz:
 				p.x = cx + hx * (1.0 if dx >= 0.0 else -1.0)
 			else:
 				p.z = cz + hz * (1.0 if dz >= 0.0 else -1.0)
+			moved = true
+		if not moved:
+			break
+	# 若夹在两栋楼之间无法在 XZ 推清，则回拉向最近街道走廊中心线（保证永不穿楼）
+	if not _is_spot_clear_m(p, radius_m * 0.9, boxes):
+		var rt_key := "loop" if p.z > 3020.0 else "lower"
+		var cor_rt: RefCounted = _routes.get(rt_key, null)
+		if cor_rt != null and cor_rt.is_ready():
+			var cor_pt: Vector3 = cor_rt.point_at(cor_rt.closest_s(p))
+			for alpha in [0.35, 0.65, 1.0]:
+				var cand := Vector3(lerpf(p.x, cor_pt.x, alpha), maxf(p.y, cor_pt.y), lerpf(p.z, cor_pt.z, alpha))
+				if _is_spot_clear_m(cand, radius_m * 0.9, boxes):
+					return cand
+			return Vector3(cor_pt.x, maxf(p.y, cor_pt.y), cor_pt.z)
 	return p
 
 
@@ -574,11 +602,13 @@ func _step_aerial_car(car: Node3D, goal_m: Vector3, goal_vel_m: Vector3, goal_fw
 	var to_goal := goal_m - pos_m
 	var dist := to_goal.length()
 	var desired_vel := Vector3.ZERO
+	var boxes := _get_city_boxes_m(pos_m, 95.0)
+	var car_half: Vector2 = car.deck_half_m if "deck_half_m" in car else Vector2(4.2, 6.7)
+	var straight_blocked: bool = (not holding_dock) and dist > 10.0 and (not _is_segment_clear_m(pos_m, goal_m, car_half.length() + 1.4, boxes))
 	var approach_side := float(car.get_meta("escort_side", 0.0))
-	if dist > 38.0:
-		# Corridor-guided long-range approach: follow open street spline in a side lane around corners at 60+ m/s
-		# so pursuing police/escorts never cut across city blocks or fly over the player's current car.
-		var cor_rt: RefCounted = _routes["loop"] if (pos_m.z > 3060.0 and goal_m.z > 3060.0) else _routes["lower"]
+	if dist > 38.0 or straight_blocked:
+		# Corridor-guided approach: follow open street spline whenever far OR direct line cuts a building corner
+		var cor_rt: RefCounted = _routes["loop"] if (pos_m.z > 3020.0 and goal_m.z > 3020.0) else _routes["lower"]
 		var my_s: float = cor_rt.closest_s(pos_m)
 		var g_s: float = cor_rt.closest_s(goal_m)
 		var rlen: float = float(cor_rt.total_length)
@@ -614,13 +644,11 @@ func _step_aerial_car(car: Node3D, goal_m: Vector3, goal_vel_m: Vector3, goal_fw
 			var push_xz := diff_xz.normalized() if diff_xz.length_squared() > 1e-4 else Vector2(-goal_fwd.z, goal_fwd.x).normalized()
 			desired_vel += Vector3(push_xz.x, 0.0, push_xz.y) * 42.0
 
-	var boxes := _get_city_boxes_m(pos_m, 95.0)
-	var car_half: Vector2 = car.deck_half_m if "deck_half_m" in car else Vector2(4.2, 6.7)
 	var probe_r := car_half.length() + 2.4
 	var probe_dir := desired_vel.normalized() if desired_vel.length_squared() > 0.25 else goal_fwd
 	var avoid := Vector3.ZERO
 	var lift := 0.0
-	for pd in [16.0, 36.0, 62.0]:
+	for pd in [6.0, 14.0, 26.0, 44.0, 62.0]:
 		var probe_d: float = float(pd)
 		var pr: Vector3 = pos_m + probe_dir * probe_d
 		for b in boxes:
@@ -656,8 +684,17 @@ func _step_aerial_car(car: Node3D, goal_m: Vector3, goal_vel_m: Vector3, goal_fw
 			desired_vel = steered.normalized() * spd
 
 	vel_m = vel_m.move_toward(desired_vel, 54.0 * dt)
+	var raw_next_m := pos_m + vel_m * dt
+	var next_m := _push_clear_of_buildings_m(raw_next_m, car_half.length() + 1.8, boxes)
+	var push_diff := next_m - raw_next_m
+	if push_diff.length_squared() > 0.01:
+		# 撞墙推离后消去指向墙体的速度分量，沿建筑外立面平滑滑动，不再持续顶进楼里
+		var n_out := Vector3(push_diff.x, 0.0, push_diff.z).normalized()
+		if n_out.length_squared() > 0.5:
+			var vn := vel_m.dot(n_out)
+			if vn < 0.0:
+				vel_m -= n_out * vn
 	car.set_meta("pilot_vel_m", vel_m)
-	var next_m := _push_clear_of_buildings_m(pos_m + vel_m * dt, car_half.length() + 1.8, boxes)
 	var fwd_goal := goal_fwd if dist < 18.0 else Vector3(vel_m.x, 0.0, vel_m.z)
 	if fwd_goal.length_squared() < 0.04:
 		fwd_goal = goal_fwd if goal_fwd.length_squared() > 0.04 else Vector3.RIGHT
@@ -1027,7 +1064,10 @@ func _update_target_high(dt: float) -> void:
 	var right := Vector3(-float(sm["tangent"].z), 0.0, float(sm["tangent"].x))
 	if right.length_squared() > 1e-6:
 		right = right.normalized()
-	_target_frame_curr = Transform3D(basis, (sm["pos"] + right * _target_lane_m + Vector3(0, bob, 0)) * U)
+	var hi_pos_m: Vector3 = sm["pos"] + right * _target_lane_m + Vector3(0, bob, 0)
+	if _target_car != null and is_instance_valid(_target_car):
+		hi_pos_m = _push_clear_of_buildings_m(hi_pos_m, _target_car.deck_half_m.length() + 2.0, _get_city_boxes_m(hi_pos_m, 80.0))
+	_target_frame_curr = Transform3D(basis, hi_pos_m * U)
 
 
 func _update_target_transition(dt: float) -> void:
@@ -1036,7 +1076,10 @@ func _update_target_transition(dt: float) -> void:
 	var e := smoothstep(0.0, 1.0, t)
 	var sm: Dictionary = _target_transition.sample_at(e * _target_transition.total_length)
 	var basis := _clamped_pitch_basis(sm["tangent"], MAX_CLIMB_PITCH_DEG, 0.035)
-	_target_frame_curr = Transform3D(basis, sm["pos"] * U)
+	var tr_pos_m: Vector3 = sm["pos"]
+	if _target_car != null and is_instance_valid(_target_car):
+		tr_pos_m = _push_clear_of_buildings_m(tr_pos_m, _target_car.deck_half_m.length() + 2.0, _get_city_boxes_m(tr_pos_m, 80.0))
+	_target_frame_curr = Transform3D(basis, tr_pos_m * U)
 	if t >= 1.0:
 		_target_state = "high"
 		_target_route_kind = "high"
@@ -1810,8 +1853,13 @@ func reset_active_wave_cars_for_respawn(anchor_car: Node3D, cp_phase: String) ->
 		if fwd.length_squared() < 1e-4:
 			fwd = Vector3.RIGHT
 		var right := Vector3(-fwd.z, 0.0, fwd.x).normalized()
-		var pos_m: Vector3 = sm["pos"] + right * (lane_sign * 14.0) + Vector3(0.0, 18.0, 0.0)
-		pos_m = _push_clear_of_buildings_m(pos_m, car.deck_half_m.length() + 2.5, _get_city_boxes_m(pos_m, 75.0))
+		# 优先在街道走廊中心线附近安全复位，避免大横向偏移直接落进楼体
+		var eboxes := _get_city_boxes_m(sm["pos"], 85.0)
+		var erad: float = float(car.deck_half_m.length()) + 2.5
+		var pos_m: Vector3 = sm["pos"] + right * (lane_sign * 8.0) + Vector3(0.0, 14.0, 0.0)
+		if not _is_spot_clear_m(pos_m, erad, eboxes):
+			pos_m = sm["pos"] + Vector3(0.0, 14.0, 0.0)
+		pos_m = _push_clear_of_buildings_m(pos_m, erad, eboxes)
 		var sp_xf := Transform3D(Basis.looking_at(fwd, Vector3.UP), pos_m * U)
 		car.set_motion(sp_xf, sp_xf, 1.0 / 60.0)
 		car.set_meta("pilot_vel_m", fwd * 36.0)
@@ -1822,15 +1870,26 @@ func reset_active_wave_cars_for_respawn(anchor_car: Node3D, cp_phase: String) ->
 		car.remove_meta("cruise_lat_m")
 		car.remove_meta("cruise_y_off_m")
 		car.remove_meta("cruise_speed_m")
-	if cp_phase == "target_appears" and _target_car != null and is_instance_valid(_target_car):
+	if cp_phase in ["target_appears", "upper_waves"] and _target_car != null and is_instance_valid(_target_car):
 		_target_state = "lane"
-		var tback_s := fposmod(as_m - 95.0, rt.total_length) if rt.closed else maxf(0.0, as_m - 95.0)
+		_target_route_kind = "loop" if apos.z > 3020.0 else "lower"
+		_target_transition = null
+		_target_transition_t = 0.0
+		_target_high_pending = false
+		_target_snap = true
+		var tback_s := fposmod(as_m - 85.0, rt.total_length) if rt.closed else maxf(0.0, as_m - 85.0)
 		var tsm: Dictionary = rt.sample_at(tback_s)
 		var tfwd := Vector3(tsm["tangent"].x, 0.0, tsm["tangent"].z).normalized()
 		if tfwd.length_squared() < 1e-4:
 			tfwd = Vector3.RIGHT
 		var tright := Vector3(-tfwd.z, 0.0, tfwd.x).normalized()
-		var tpos_m: Vector3 = _push_clear_of_buildings_m(tsm["pos"] + tright * 14.0 + Vector3(0, 16, 0), _target_car.deck_half_m.length() + 2.5, _get_city_boxes_m(tsm["pos"], 75.0))
+		var tboxes := _get_city_boxes_m(tsm["pos"], 85.0)
+		var trad: float = float(_target_car.deck_half_m.length()) + 2.5
+		var tpos_m: Vector3 = tsm["pos"] + tright * 8.0 + Vector3(0.0, 12.0, 0.0)
+		if not _is_spot_clear_m(tpos_m, trad, tboxes):
+			tpos_m = tsm["pos"] + Vector3(0.0, 12.0, 0.0)
+		tpos_m = _push_clear_of_buildings_m(tpos_m, trad, tboxes)
+		_target_s = tback_s
 		_target_frame_curr = Transform3D(Basis.looking_at(tfwd, Vector3.UP), tpos_m * U)
 		_target_frame_prev = _target_frame_curr
 		_target_car.set_motion(_target_frame_curr, _target_frame_curr, 1.0 / 60.0)
@@ -1847,16 +1906,28 @@ func reset_active_wave_cars_for_respawn(anchor_car: Node3D, cp_phase: String) ->
 			if wcar == null or not is_instance_valid(wcar):
 				continue
 			var wside := -1.0 if wi == 0 else (1.0 if wi == 1 else 0.0)
-			var wback_s := fposmod(as_m - (115.0 + float(wi) * 18.0), rt.total_length) if rt.closed else maxf(0.0, as_m - (115.0 + float(wi) * 18.0))
+			var wback_s := fposmod(as_m - (110.0 + float(wi) * 18.0), rt.total_length) if rt.closed else maxf(0.0, as_m - (110.0 + float(wi) * 18.0))
 			var wsm: Dictionary = rt.sample_at(wback_s)
 			var wfwd := Vector3(wsm["tangent"].x, 0.0, wsm["tangent"].z).normalized()
 			if wfwd.length_squared() < 1e-4:
 				wfwd = Vector3.RIGHT
 			var wright := Vector3(-wfwd.z, 0.0, wfwd.x).normalized()
-			var wpos_m := _push_clear_of_buildings_m(wsm["pos"] + wright * (wside * 16.0) + Vector3(0.0, 16.0, 0.0), wcar.deck_half_m.length() + 2.5, _get_city_boxes_m(wsm["pos"], 75.0))
+			var wboxes := _get_city_boxes_m(wsm["pos"], 85.0)
+			var wrad: float = float(wcar.deck_half_m.length()) + 2.5
+			var wpos_m: Vector3 = wsm["pos"] + wright * (wside * 8.0) + Vector3(0.0, 14.0, 0.0)
+			if not _is_spot_clear_m(wpos_m, wrad, wboxes):
+				wpos_m = wsm["pos"] + Vector3(0.0, 14.0, 0.0)
+			wpos_m = _push_clear_of_buildings_m(wpos_m, wrad, wboxes)
 			var wxf := Transform3D(Basis.looking_at(wfwd, Vector3.UP), wpos_m * U)
 			wcar.set_motion(wxf, wxf, 1.0 / 60.0)
 			wcar.set_meta("pilot_vel_m", wfwd * 34.0)
+			wcar.set_meta("docked", false)
+			wcar.set_meta("ever_docked", false)
+			wcar.remove_meta("dock_anchor")
+			wcar.remove_meta("dock_rel_m")
+			wcar.remove_meta("cruise_lat_m")
+			wcar.remove_meta("cruise_y_off_m")
+			wcar.remove_meta("cruise_speed_m")
 	print("[traffic] reset %d escorts behind respawn car %s (phase=%s)" % [
 		_escorts.size(), anchor_car.name, cp_phase])
 

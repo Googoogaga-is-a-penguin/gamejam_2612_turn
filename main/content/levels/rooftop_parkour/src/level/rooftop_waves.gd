@@ -1354,13 +1354,12 @@ func _layout_2duelists(car) -> Array:
 	var half := _car_half(car)
 	var hm := _car_half_m(car)
 	var kind := String(car.get("vehicle_kind"))
-	print("[waves][debug] _layout_2duelists begin car=%s kind=%s half=%s half_m=%s" % [
+	print("[waves][debug] _layout_2duelists(1-duelist) begin car=%s kind=%s half=%s half_m=%s" % [
 		str(car.name) if car is Node else str(car), kind, str(half), str(hm)])
 	var group: Array = []
-	var z := hm.y * (0.48 if kind == "truck" else 0.42)
-	_add(group, _spawn_duelist_deck(car, half, Vector3(0.0, 0.0, -z), 0.0))
-	_add(group, _spawn_duelist_deck(car, half, Vector3(0.0, 0.0, z), 0.0))
-	print("[waves][debug] _layout_2duelists done n=%d" % group.size())
+	# 目标车最终波次仅保留 1 名刀客，居中站在车顶甲板
+	_add(group, _spawn_duelist_deck(car, half, Vector3.ZERO, 0.0))
+	print("[waves][debug] _layout_2duelists(1-duelist) done n=%d" % group.size())
 	return group
 
 

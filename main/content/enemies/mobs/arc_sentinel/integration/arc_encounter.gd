@@ -261,6 +261,13 @@ func step(dt: float, ctx: Dictionary) -> void:
 			rig.play_anim("idle")
 	rig.set_track_speed(pace / SCALE, pace / SCALE)
 	_blade_prev = _blade_now
+	if has_meta(&"deck") or has_meta(&"host_car"):
+		var deck_car: Variant = get_meta(&"deck") if has_meta(&"deck") else get_meta(&"host_car")
+		if deck_car != null and is_instance_valid(deck_car) and "curr_transform" in deck_car and "prev_transform" in deck_car:
+			var cxf: Transform3D = deck_car.curr_transform
+			var pxf: Transform3D = deck_car.prev_transform
+			if not pxf.is_equal_approx(cxf):
+				_blade_prev = (cxf * pxf.affine_inverse()) * _blade_prev
 	if grounded:
 		_fit_ground_pose()
 	rig._process(dt)
