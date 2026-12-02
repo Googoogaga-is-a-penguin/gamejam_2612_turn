@@ -646,7 +646,21 @@ func _step_aerial_car(car: Node3D, goal_m: Vector3, goal_vel_m: Vector3, goal_fw
 	var car_half: Vector2 = car.deck_half_m if "deck_half_m" in car else Vector2(4.2, 6.7)
 	var straight_blocked: bool = (not holding_dock) and dist > 10.0 and (not _is_segment_clear_m(pos_m, goal_m, car_half.length() + 1.4, boxes))
 	var approach_side := float(car.get_meta("escort_side", 0.0))
-	if dist > 38.0 or straight_blocked:
+	if holding_dock:
+		# Holding relative dock or cruising with stream: strictly match stream velocity (never high-speed pursuit)
+		var hold_spd := goal_vel_m.length()
+		if dist > 14.0:
+			# Corridor lookahead target (e.g. _cruise_smoothly_along_corridor): steer smoothly at stream speed
+			desired_vel = (to_goal.normalized() if dist > 0.1 else goal_fwd) * hold_spd
+		else:
+			var align := to_goal.normalized() * clampf(dist * 1.8, 0.0, 8.0) if dist > 0.25 else Vector3.ZERO
+			desired_vel = goal_vel_m + align
+			var cap_spd := hold_spd + 6.0
+			if desired_vel.length() > cap_spd:
+				desired_vel = desired_vel.normalized() * cap_spd
+		if vel_m.length() > hold_spd + 6.0:
+			vel_m = vel_m.normalized() * (hold_spd + 6.0)
+	elif dist > 38.0 or straight_blocked:
 		# Corridor-guided approach: follow open street spline whenever far OR direct line cuts a building corner
 		var cor_rt: RefCounted = _routes["loop"] if (pos_m.z > 3020.0 and goal_m.z > 3020.0) else _routes["lower"]
 		var my_s: float = cor_rt.closest_s(pos_m)
@@ -666,11 +680,11 @@ func _step_aerial_car(car: Node3D, goal_m: Vector3, goal_vel_m: Vector3, goal_fw
 		var wp_right := Vector3(-wp_tan.z, 0.0, wp_tan.x).normalized()
 		var wp_m: Vector3 = wp_sm["pos"] + wp_right * (approach_side * 16.0) + Vector3(0.0, clampf((dist - 25.0) * 0.14, 0.0, 9.0), 0.0)
 		var wp_dir := (wp_m - pos_m).normalized() if wp_m.distance_to(pos_m) > 0.5 else goal_fwd
-		desired_vel = wp_dir * maxf(goal_vel_m.length() + 30.0, 64.0)
+		desired_vel = wp_dir * maxf(goal_vel_m.length() + 48.0, 82.0)
 	else:
-		var pursuit := to_goal.normalized() * clampf(dist * 2.4, 0.0, 30.0) if dist > 0.25 else Vector3.ZERO
+		var pursuit := to_goal.normalized() * clampf(dist * 2.8, 0.0, 42.0) if dist > 0.25 else Vector3.ZERO
 		desired_vel = goal_vel_m + pursuit
-		var max_spd := 64.0 if dist > 16.0 else maxf(goal_vel_m.length() + 20.0, 48.0)
+		var max_spd := 80.0 if dist > 16.0 else maxf(goal_vel_m.length() + 26.0, 54.0)
 		if desired_vel.length() > max_spd:
 			desired_vel = desired_vel.normalized() * max_spd
 
@@ -723,7 +737,7 @@ func _step_aerial_car(car: Node3D, goal_m: Vector3, goal_vel_m: Vector3, goal_fw
 		if steered.length_squared() > 0.01:
 			desired_vel = steered.normalized() * spd
 
-	vel_m = vel_m.move_toward(desired_vel, 54.0 * dt)
+	vel_m = vel_m.move_toward(desired_vel, (88.0 if dist > 20.0 else 58.0) * dt)
 	var raw_next_m := pos_m + vel_m * dt
 	var next_m := _push_clear_of_buildings_m(raw_next_m, car_half.length() + 1.8, boxes)
 	var push_diff := next_m - raw_next_m
@@ -824,26 +838,38 @@ func _hold_docked_relative(car: Node3D, dt: float) -> bool:
 	return true
 
 
+func _is_player_airborne() -> bool:
+	var player = _ctx.get("player")
+	if player == null or not is_instance_valid(player):
+		return false
+	var rig = player.get("rig")
+	if rig != null and is_instance_valid(rig):
+		var js := String(rig.get("jump_state"))
+		if js == "AIR" or js == "TAKEOFF":
+			return true
+	return _player_car == null or not is_instance_valid(_player_car)
+
+
 func _update_escorts(dt: float) -> void:
 	if _escorts.is_empty():
 		return
-	var anchor := _get_anchor_car()
 	var pcar: Node3D = _player_car
-	var player_grounded := (pcar != null and is_instance_valid(pcar))
+	var player_airborne := _is_player_airborne()
+	var player_grounded := (not player_airborne) and (pcar != null and is_instance_valid(pcar))
 	for i in _escorts.size():
 		var car = _escorts[i]
 		if car == null or not is_instance_valid(car) or not car.visible:
 			continue
-		var ever_docked: bool = bool(car.get_meta("ever_docked", false))
 		var player_on_other: bool = player_grounded and pcar != car
-		# Rule: Police car A ONLY repositions when player stands on a DIFFERENT car (B != A),
-		# or during its initial arrival flight before ever docking. Otherwise keep A stationary relative to stream!
-		if not player_on_other and (pcar == car or ever_docked):
+		# Rule: Whenever the player is airborne, ALL police cars stay relatively stationary
+		# with the traffic stream. Only when the player has landed on a different car (pcar != car)
+		# does this police car perform pathfinding movement.
+		if player_airborne or not player_on_other:
 			if _hold_docked_relative(car, dt):
 				continue
 			_cruise_smoothly_along_corridor(car, dt)
 			continue
-		var target_anchor: Node3D = pcar if player_on_other else anchor
+		var target_anchor: Node3D = pcar
 		if target_anchor == null or not is_instance_valid(target_anchor):
 			_cruise_smoothly_along_corridor(car, dt)
 			continue
@@ -982,10 +1008,16 @@ func _update_target_group(dt: float) -> void:
 
 	# Place or aerially steer the target and its final-wave satellites.
 	if _target_state == "lane":
+		var air := _is_player_airborne()
 		# Target car either docks dynamically beside player's car or cruises loop once boarded.
 		for i in range(_target_wave.size()):
 			var wcar: Node3D = _target_wave[i]
 			if not is_instance_valid(wcar):
+				continue
+			if air or _player_car == wcar:
+				if _hold_docked_relative(wcar, dt):
+					continue
+				_cruise_smoothly_along_corridor(wcar, dt)
 				continue
 			var pref_s := -1.0 if i == 0 else (1.0 if i == 1 else 0.0)
 			var wgoal_m := _pick_clear_dock_m(_target_car, pref_s, 14.0 if i == 2 else 0.0, wcar.deck_half_m, [_target_car])
@@ -1011,10 +1043,10 @@ func _update_target_group(dt: float) -> void:
 
 func _update_target_lane(dt: float) -> void:
 	var pcar: Node3D = _player_car
-	var player_grounded := (pcar != null and is_instance_valid(pcar))
-	var ever_docked: bool = bool(_target_car.get_meta("ever_docked", false))
+	var player_airborne := _is_player_airborne()
+	var player_grounded := (not player_airborne) and (pcar != null and is_instance_valid(pcar))
 	var player_on_other: bool = player_grounded and pcar != _target_car
-	if not player_on_other and (pcar == _target_car or ever_docked):
+	if player_airborne or not player_on_other:
 		if not _hold_docked_relative(_target_car, dt):
 			_cruise_smoothly_along_corridor(_target_car, dt)
 		_target_frame_curr = _target_car.curr_transform
@@ -1216,7 +1248,7 @@ func _update_phase_safety(dt: float) -> void:
 		return
 	var level = _ctx.get("level")
 	if level != null and level.has_method("current_phase") and level.has_method("set_phase"):
-		if String(level.current_phase()) == "roof_c":
+		if String(level.current_phase()) in ["parking", "roof_c"]:
 			level.set_phase("river_wave")
 
 
@@ -1297,19 +1329,24 @@ func spawn_escort_police(kind := "police") -> Node3D:
 		var apos := axf.origin / U
 		var rt: RefCounted = _routes["loop"] if apos.z > 3020.0 else _routes["lower"]
 		var as_m: float = rt.closest_s(apos)
-		var back_s: float = fposmod(as_m - 115.0, rt.total_length) if rt.closed else maxf(0.0, as_m - 115.0)
+		var spawn_back := 55.0
+		var back_s: float = fposmod(as_m - spawn_back, rt.total_length) if rt.closed else maxf(0.0, as_m - spawn_back)
 		var sm: Dictionary = rt.sample_at(back_s)
 		fwd = Vector3(sm["tangent"].x, 0.0, sm["tangent"].z).normalized()
 		if fwd.length_squared() < 1e-4:
 			fwd = Vector3.RIGHT
 		var right := Vector3(-fwd.z, 0.0, fwd.x).normalized()
-		pos_m = sm["pos"] + right * (lane_sign * 14.0) + Vector3(0.0, 20.0, 0.0)
+		# Near the riverfront (z < 2100), prefer the open river side (+right) so the escort
+		# never spawns behind downtown buildings and catches up promptly during river crossing.
+		var side_eff := 1.0 if apos.z < 2100.0 else lane_sign
+		car.set_meta("escort_side", side_eff)
+		pos_m = sm["pos"] + right * (side_eff * 12.0) + Vector3(0.0, 8.0, 0.0)
 		if placement == "ahead":
-			pos_m = apos + fwd * 85.0 + Vector3(0.0, 18.0, 0.0)
+			pos_m = apos + fwd * 65.0 + Vector3(0.0, 10.0, 0.0)
 		pos_m = _push_clear_of_buildings_m(pos_m, car.deck_half_m.length() + 2.5, _get_city_boxes_m(pos_m, 75.0))
 	var spawn_xf := Transform3D(Basis.looking_at(fwd, Vector3.UP), pos_m * U)
 	car.set_motion(spawn_xf, spawn_xf, 1.0 / 60.0)
-	car.set_meta("pilot_vel_m", fwd * 36.0)
+	car.set_meta("pilot_vel_m", fwd * 76.0)
 	car.set_meta("docked", false)
 	car.set_meta("ever_docked", false)
 	car.remove_meta("dock_anchor")

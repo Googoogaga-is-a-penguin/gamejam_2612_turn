@@ -40,7 +40,7 @@ const DEFAULTS := {
 	"env_energy": 1.0, "env_exposure": 1.08,
 	"idle_len": 15.0, "max_accel": 110.0, "bend_radius": 1.40,
 	"length_rate": 9.0, "attack3_height": 1.0, "attack3_len": 20.0,
-	"overshoot": 2.2, "stand_height": 6.00, "support_min": 3.0,
+	"overshoot": 2.2, "stand_height": 9.80, "support_min": 3.0,
 }
 
 var P: Dictionary = DEFAULTS.duplicate()
@@ -63,8 +63,8 @@ var phase := 1
 var target_chest := Vector3(0.0, 1.15, 14.0)
 var target_ground := Vector3(0.0, 0.0, 14.0)
 var target_node: Node3D
-var body_center := Vector3(0.0, 6.00, 0.0)
-var body_h := 6.00
+var body_center := Vector3(0.0, 9.80, 0.0)
+var body_h := 9.80
 var body_yaw := 0.0
 var idle_keepout_r := 2.0
 var _step_turn_cd := 0.0
@@ -85,7 +85,7 @@ var steps := 0
 
 var _fallen := false
 var _rest_h := 1.60
-var _stand_h := 6.00
+var _stand_h := 9.80
 var _trails: Array = []
 var _tip_hist: Array = []
 var _impact_pool: Array = []
@@ -506,7 +506,7 @@ func _update_body(dt: float) -> void:
 	for tn in tents:
 		if tn.alive and tn.role == "support":
 			sup += 1
-	_stand_h = float(P["stand_height"])
+	_stand_h = float(P["stand_height"]) if phase == 1 else minf(float(P["stand_height"]), 6.00)
 	var target_h := _rest_h
 	if not _fallen:
 		target_h = _rest_h + (_stand_h - _rest_h) * clampf(float(sup) / 3.0, 0.0, 1.0)

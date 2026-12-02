@@ -17,6 +17,8 @@ const Style = preload("res://ui/turn_style.gd")
 const U := 1.0 / 0.547
 
 var _hubs: Array = []
+var _destroyed_hubs: Array[bool] = [false, false, false]
+var _checkpoint_hub_idx := -1
 var _wave_units: Array = [[], [], []]
 var _wave_activated: Array[bool] = [false, false, false]
 var _space_anchors: Array[Vector3] = []
@@ -71,29 +73,61 @@ func start_level() -> void:
 		_kill_beam.visible = false
 	for i in 3:
 		_wave_activated[i] = false
-	# 复位 3 段防空激光状态
-	for z: Dictionary in arena.get("aa_zones", []):
-		_set_aa_zone_active(z, true)
+	# 恢复能量枢纽与防空激光状态：已摧毁的能量枢纽与熄灭的防空激光炮重生时不再恢复
+	var zones: Array = arena.get("aa_zones", [])
+	for i in _hubs.size():
+		var was_destroyed: bool = i < _destroyed_hubs.size() and _destroyed_hubs[i]
+		if was_destroyed:
+			if is_instance_valid(_hubs[i]) and _hubs[i].has_method("force_destroyed_state"):
+				_hubs[i].force_destroyed_state()
+			if i < zones.size():
+				_set_aa_zone_active(zones[i], false)
+		else:
+			if i < zones.size():
+				_set_aa_zone_active(zones[i], true)
 	# 强制第一人称并清零震屏，避免开场 CG 期间视角错位或手持剑抖动
 	P.set_value("cam.mode", "first")
 	if cam != null:
 		cam.set_first_person(true)
 	if Fx != null:
 		Fx.shake_amount = 0.0
-	# 启动玩家零重力 6-DOF 模式：起点严格位于实验室气闸前长廊道内部，沿 -Z 穿过气闸飞入外太空
-	var initial_vel := Vector3(0.0, 2.5, -24.0)
-	player.set_zero_g(true, initial_vel, Basis.IDENTITY)
-	var start_pos: Vector3 = arena.get("airlock_start", player.rig.global_position)
-	player.rig.global_transform = Transform3D(Basis.from_scale(player.rig.scale), start_pos)
-	player.rig.weapon_xf = player.rig.weapon_spin.global_transform
-	player.rig.weapon_prev_xf = player.rig.weapon_xf
-	cam.snap(arena)
-	# 零重力与 Z/X Roll 教学提示
 	var hud = get_parent().get("hud")
-	if hud != null:
-		hud.show_banner("零重力外层空间",
-			"鼠标转向 · Z/X 滚转(Roll) · WASD+Shift 推进 · 空格 向上推进 · 摧毁桁架能量枢纽关闭防空激光", 5.5)
-		hud.set_hint("Z / X 控制滚转(Roll) · WASD+Shift 推进器冲刺 · 空格 向上推进 · 左键攻击枢纽与敌机")
+	if _checkpoint_hub_idx >= 0 and _checkpoint_hub_idx < _hubs.size() and is_instance_valid(_hubs[_checkpoint_hub_idx]):
+		# 从最近摧毁的能量枢纽存档点重生：跳过开场气闸弹出 CG，直接进入战斗
+		_eject_active = false
+		_hub1_dialogue_shown = true
+		var hub_pos: Vector3 = _hubs[_checkpoint_hub_idx].global_position
+		var cp_pos := Vector3(0.0, hub_pos.y, hub_pos.z)
+		var res_cp: Dictionary = SpaceArena.resolve_hull_collision(cp_pos, 3.5 * U, arena.get("hull_boxes", []))
+		if bool(res_cp["hit"]):
+			cp_pos = res_cp["pos"]
+		player.set_zero_g(true, Vector3.ZERO, Basis.IDENTITY)
+		player.rig.global_transform = Transform3D(Basis.from_scale(player.rig.scale), cp_pos)
+		player.rig.weapon_xf = player.rig.weapon_spin.global_transform
+		player.rig.weapon_prev_xf = player.rig.weapon_xf
+		if cam != null:
+			cam.zero_g_basis = Basis.IDENTITY
+			cam.snap(arena)
+		state = "fight"
+		state_t = 0.0
+		_tutorial_timer = 0.0
+		if hud != null:
+			hud.show_banner("存档点重生 · 能量枢纽 #%d" % (_checkpoint_hub_idx + 1),
+				"已摧毁的能量枢纽与离线防空阵列保持关闭，继续向船尾推进", 3.0)
+	else:
+		# 启动玩家零重力 6-DOF 模式：起点严格位于实验室气闸前长廊道内部，沿 -Z 穿过气闸飞入外太空
+		var initial_vel := Vector3(0.0, 2.5, -24.0)
+		player.set_zero_g(true, initial_vel, Basis.IDENTITY)
+		var start_pos: Vector3 = arena.get("airlock_start", player.rig.global_position)
+		player.rig.global_transform = Transform3D(Basis.from_scale(player.rig.scale), start_pos)
+		player.rig.weapon_xf = player.rig.weapon_spin.global_transform
+		player.rig.weapon_prev_xf = player.rig.weapon_xf
+		cam.snap(arena)
+		# 零重力与 Z/X Roll 教学提示
+		if hud != null:
+			hud.show_banner("零重力外层空间",
+				"鼠标转向 · Z/X 滚转(Roll) · WASD+Shift 推进 · 空格 向上推进 · 摧毁桁架能量枢纽关闭防空激光", 5.5)
+			hud.set_hint("Z / X 控制滚转(Roll) · WASD+Shift 推进器冲刺 · 空格 向上推进 · 左键攻击枢纽与敌机")
 
 
 ## 开场衔接演出：从第三关同款实验室长廊道起点被失压气流抛射穿过舷外气闸，平稳飞入自由号外层空间
@@ -269,7 +303,7 @@ func _spawn_duelist(pos: Vector3) -> Node:
 	e.level = self
 	e.zero_g_mode = true
 	add_child(e)
-	e.setup_duelist(player, [], AABB(), pos, 3.0)
+	e.setup_duelist(player, [], AABB(), pos, 1.0)
 	e.spawn_xf = e.global_transform
 	e.spawn_rig_xf = e.rig.transform
 	# 外挂推进器固定在刀客背上，且比其他怪大一号
@@ -362,13 +396,16 @@ func choose_phase_point(enemy) -> int:
 
 
 func _on_hub_destroyed(hub_idx: int) -> void:
+	if hub_idx >= 0 and hub_idx < _destroyed_hubs.size():
+		_destroyed_hubs[hub_idx] = true
+		_checkpoint_hub_idx = hub_idx
 	var zones: Array = arena.get("aa_zones", [])
 	if hub_idx >= 0 and hub_idx < zones.size():
 		_set_aa_zone_active(zones[hub_idx], false)
 	var hud = get_parent().get("hud")
 	if hud != null:
-		hud.show_banner("防空阵列 #%d 已离线" % (hub_idx + 1),
-			"能量枢纽已摧毁，可安全穿越该段防空空域", 3.0)
+		hud.show_banner("防空阵列 #%d 已离线 · 存档点已更新" % (hub_idx + 1),
+			"能量枢纽已摧毁，重生时将保留此进度", 3.0)
 	if hub_idx == 2:
 		_trigger_dock_dialogue()
 

@@ -266,6 +266,8 @@ func step(dt: float, ctx: Dictionary) -> void:
 			_step_normal(dt)
 			if has_meta(&"deck") and rig != null:
 				rig.global_position.y = rig.floor_height(rig.global_position, rig.global_position.y + 4.0)
+				if rig.body != null and rig.body.position.y < 0.55:
+					rig.body.position.y = 0.55
 			_used_ground_motion = rig.has_attack_lane(rig.global_position) or (sequence.patrol.ground_move.is_valid() \
 				and sequence.normal_pose.is_empty() and not sequence.sprint_flashing \
 				and sequence.sprint_windup < 0.0 and sequence.rebound_pose.is_empty())

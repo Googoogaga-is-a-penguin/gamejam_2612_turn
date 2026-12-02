@@ -297,6 +297,26 @@ func _destroy() -> void:
 		_on_destroyed.call(hub_index)
 
 
+func force_destroyed_state() -> void:
+	alive = false
+	hp = 0.0
+	for pil in _pillars:
+		if is_instance_valid(pil):
+			pil.visible = false
+	for s in _shards:
+		if is_instance_valid(s["node"]):
+			s["node"].queue_free()
+	_shards.clear()
+	if _core_mat != null:
+		_core_mat.emission_energy_multiplier = 0.0
+		_core_mat.albedo_color = Color(0.10, 0.11, 0.13)
+	if _light != null:
+		_light.light_energy = 0.0
+	for bm in _bar_mats:
+		bm.emission_energy_multiplier = 0.0
+		bm.albedo_color = Color(0.12, 0.12, 0.14)
+
+
 func respawn() -> void:
 	alive = true
 	hp = max_hp

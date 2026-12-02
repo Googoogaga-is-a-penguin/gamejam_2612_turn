@@ -317,7 +317,7 @@ func _spawn_car_duelist(car, local_off: Vector3) -> Node:
 	e.level = self
 	add_child(e)
 	var pos := _car_local_to_world(car, local_off)
-	e.setup_duelist(player, [], AABB(), pos, 3.0)
+	e.setup_duelist(player, [], AABB(), pos, 1.0)
 	e.spawn_xf = e.global_transform
 	e.spawn_rig_xf = e.rig.transform
 	e.set_meta(&"host_car", car)

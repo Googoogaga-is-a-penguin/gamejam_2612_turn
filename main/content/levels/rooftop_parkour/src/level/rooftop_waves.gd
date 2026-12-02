@@ -392,7 +392,7 @@ func _build_pool_mob(kind: String) -> void:
 			e = DuelistMob.new()
 			_level.add_child(e)
 			e.set("level", _level)
-			e.setup_duelist(p, [], AABB(), Vector3.INF, 3.0)
+			e.setup_duelist(p, [], AABB(), Vector3.INF, 1.0)
 			if e.rig != null:
 				e.rig.position = Vector3.ZERO
 	if e == null or not is_instance_valid(e):
@@ -469,7 +469,7 @@ func _build_prewarm_duelist():
 	var duelist = DuelistMob.new()
 	_level.add_child(duelist)
 	duelist.set("level", _level)
-	duelist.setup_duelist(p, [], AABB(), Vector3.INF, 3.0)
+	duelist.setup_duelist(p, [], AABB(), Vector3.INF, 1.0)
 	duelist.rig.position = Vector3.ZERO
 	duelist.global_position = base + Vector3(3.0 * U, 0.0, 2.0 * U)
 	duelist.visible = false
@@ -948,18 +948,58 @@ func _tick_upper_gate() -> void:
 	_level.call("set_phase", "target_appears", true)
 
 
+func clear_previous_waves(keep_waves: Array = []) -> void:
+	var enemies_arr := _enemies_array()
+	var archers_arr := _archers_array()
+	var cleared_any := false
+	for name in _groups.keys():
+		if keep_waves.has(name):
+			continue
+		var arr = _groups[name]
+		if arr is Array:
+			for e in arr:
+				if e == null or not is_instance_valid(e):
+					continue
+				enemies_arr.erase(e)
+				archers_arr.erase(e)
+				e.set("alive", false)
+				if e is Node3D:
+					(e as Node3D).visible = false
+				if e is Node:
+					(e as Node).process_mode = Node.PROCESS_MODE_DISABLED
+				if e.get("rig") != null and is_instance_valid(e.get("rig")):
+					var r = e.get("rig")
+					if r.has_method("cancel_strike"):
+						r.cancel_strike()
+				if e.get("beam") != null and is_instance_valid(e.get("beam")):
+					e.get("beam").visible = false
+				cleared_any = true
+		_cleared[name] = true
+		if _current == name:
+			_current = ""
+	if cleared_any and _level != null and _level.has_method("_sync_enemy_counts"):
+		_level.call("_sync_enemy_counts")
+
+
 func _on_phase_changed(phase: String) -> void:
 	match phase:
 		"parking":
 			spawn_parking_wave()
+		"roof_c":
+			clear_previous_waves([])
 		"river_wave":
+			clear_previous_waves(["river"])
 			spawn_river_wave()
 		"upper_waves":
+			clear_previous_waves(["upper"])
 			spawn_upper_waves()
 		"target_appears":
+			clear_previous_waves(["final"])
 			_ensure_target_car()
-		"ascent":
-			_begin_ascent()
+		"ascent", "finish":
+			clear_previous_waves([])
+			if phase == "ascent":
+				_begin_ascent()
 
 
 func _maybe_spawn_final() -> void:
@@ -1429,7 +1469,7 @@ func _spawn_wheel_deck(car, half: Vector2, local_m: Vector3, yaw: float):
 	return e
 
 
-func _spawn_duelist_deck(car, half: Vector2, local_m: Vector3, yaw: float, health := 3.0):
+func _spawn_duelist_deck(car, half: Vector2, local_m: Vector3, yaw: float, health := 1.0):
 	var p = _player
 	if p == null:
 		p = _level.get("player") if _level != null else null
