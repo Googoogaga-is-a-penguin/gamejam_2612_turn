@@ -121,7 +121,8 @@ func step(dt: float, ctx: Dictionary) -> void:
 		if rig.current_anim != "attack":
 			var next := -1
 			var dist_p := (at - ground_position()).length()
-			var too_far := dist_p > (110.0 if zero_g_mode else 28.0)
+			var same_zone := zero_g_mode or absf(at.y - ground_position().y) <= 18.0
+			var too_far := same_zone and dist_p > (110.0 if zero_g_mode else 38.0)
 			if _phase_cd <= 0.0 and (level.phase_visible(self) or too_far):
 				next = level.choose_phase_point(self)
 			if next >= 0:
@@ -189,7 +190,12 @@ func phase_evade() -> bool:
 	return true
 
 
-## 全关卡通用瞬移选点：优先选玩家后方 120° 锥角内，使（距玩家距离 + 距其他 Shard Phantom 距离）最大的锚点
+## 全关卡通用瞬移选点：
+##   1) 自动排除已被其他存活 Shard Phantom 占据或作为目标的锚点，杜绝多怪重叠；
+##   2) 优先在玩家视线后方 120° 锥角内、且处于合理交战距离上限内的候选点中，
+##      选取（距玩家距离 + 距最近其他 Shard Phantom 距离）最大的锚点；
+##   3) 若玩家背靠墙体/楼顶边缘导致后方 120° 无合法点，优先选交战距离内最偏向后方且远离同伴的点，
+##      避免因距离过远引发反复瞬移。
 func pick_behind_anchor(choices: Array[int]) -> int:
 	if choices.is_empty():
 		return -1
@@ -208,49 +214,78 @@ func pick_behind_anchor(choices: Array[int]) -> int:
 	fwd = fwd.normalized()
 	var back: Vector3 = -fwd
 
-	# 收集其余存活 Shard Phantom 的当前/目标位置
+	# 收集其余存活 Shard Phantom 的当前/目标位置与已占用锚点索引
 	var other_positions: Array[Vector3] = []
+	var occupied_indices: Dictionary = {}
 	if level != null and level.get("enemies") is Array:
 		for other in level.get("enemies"):
 			if other == self or other == null or not is_instance_valid(other) or not bool(other.get("alive")):
 				continue
 			if String(other.get("kind")) != "phase" and String(other.get("enemy_id")) != "shard_phantom":
 				continue
+			var oidx: int = int(other.get("anchor_index")) if other.get("anchor_index") != null else -1
 			var odest: int = int(other.get("_destination")) if other.get("_destination") != null else -1
+			if oidx >= 0:
+				occupied_indices[oidx] = true
 			if odest >= 0 and odest < anchors.size():
+				occupied_indices[odest] = true
 				other_positions.append(anchors[odest])
 			else:
 				other_positions.append(other.ground_position())
 
-	var best_behind := -1
-	var best_behind_score := -INF
-	var best_any := choices[0]
-	var best_any_score := -INF
-	var cos_half_cone := 0.5  # cos(60°) -> 玩家后方 120° 锥角
+	var max_combat_dist: float = 95.0 if zero_g_mode else 36.0
+	var cos_half_cone: float = 0.5  # cos(60°) -> 玩家后方 120° 锥角
+
+	var best_behind_in := -1
+	var best_behind_in_score := -INF
+	var best_behind_any := -1
+	var best_behind_any_score := -INF
+	var best_fallback_in := -1
+	var best_fallback_in_score := -INF
+	var best_closest := -1
+	var best_closest_dist := INF
 
 	for idx in choices:
 		if idx < 0 or idx >= anchors.size():
 			continue
+		if occupied_indices.has(idx):
+			continue
 		var pos: Vector3 = anchors[idx]
-		var to_c := pos - ppos
-		var d_player := to_c.length()
-		var dir_check := to_c if zero_g_mode else to_c.slide(Vector3.UP)
-		var align := dir_check.normalized().dot(back) if dir_check.length_squared() > 1e-5 else -1.0
+		var to_c: Vector3 = pos - ppos
+		var d_player: float = to_c.length()
+		var dir_check: Vector3 = to_c if zero_g_mode else to_c.slide(Vector3.UP)
+		var align: float = dir_check.normalized().dot(back) if dir_check.length_squared() > 1e-5 else -1.0
 
-		var d_others := 0.0
+		var d_others: float = 0.0
 		if not other_positions.is_empty():
-			var min_other := INF
+			var min_other: float = INF
 			for op in other_positions:
 				min_other = minf(min_other, pos.distance_to(op))
 			d_others = min_other
 
-		var score := d_player + d_others
-		if align >= cos_half_cone:
-			if score > best_behind_score:
-				best_behind_score = score
-				best_behind = idx
-		if score > best_any_score:
-			best_any_score = score
-			best_any = idx
+		var score: float = d_player + d_others
+		var in_range := d_player <= max_combat_dist
 
-	return best_behind if best_behind >= 0 else best_any
+		if align >= cos_half_cone:
+			if in_range and score > best_behind_in_score:
+				best_behind_in_score = score
+				best_behind_in = idx
+			if score > best_behind_any_score:
+				best_behind_any_score = score
+				best_behind_any = idx
+		if in_range:
+			var fb_score: float = align * 12.0 + d_others * 0.5 + d_player * 0.25
+			if fb_score > best_fallback_in_score:
+				best_fallback_in_score = fb_score
+				best_fallback_in = idx
+		if d_player < best_closest_dist:
+			best_closest_dist = d_player
+			best_closest = idx
+
+	if best_behind_in >= 0:
+		return best_behind_in
+	if best_fallback_in >= 0:
+		return best_fallback_in
+	if best_behind_any >= 0:
+		return best_behind_any
+	return best_closest

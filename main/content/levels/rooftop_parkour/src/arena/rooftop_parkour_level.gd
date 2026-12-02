@@ -215,10 +215,32 @@ func _spawn_s_turn_wave() -> void:
 	var turns: Array = arena.get("s_turn_points", [])
 	if turns.is_empty():
 		return
+	# 第三栋楼 S 形通道：保留 4 个转弯主锚点，并沿避开空调/太阳能板/天线掩体的安全走道补充 12 个辅助瞬移点
 	var anchors: Array = arena.get("anchors", [])
 	anchors.clear()
 	for tp in turns:
 		anchors.append(tp)
+	var b3_cover: Array = arena.get("cover", [])
+	var extra_b3_m := [
+		Vector3(19.5, 76.5, -106.0), Vector3(14.5, 76.5, -110.0), Vector3(24.2, 76.5, -110.0),
+		Vector3(19.5, 76.5, -127.5), Vector3(14.5, 76.5, -127.5), Vector3(24.2, 76.5, -127.5),
+		Vector3(19.5, 76.5, -147.0), Vector3(14.5, 76.5, -147.0), Vector3(24.2, 76.5, -147.0),
+		Vector3(19.5, 76.5, -163.5), Vector3(15.0, 76.5, -163.5), Vector3(24.0, 76.5, -176.0),
+	]
+	for pm in extra_b3_m:
+		var wp: Vector3 = pm * U
+		var clear := true
+		for c in b3_cover:
+			var cc: Vector3 = c["c"]
+			var cr: float = float(c["r"])
+			var cy0: float = float(c.get("y0", 0.0))
+			var ch: float = float(c.get("h", 4.0))
+			if wp.y >= cy0 - 1.0 and wp.y <= cy0 + ch + 1.0:
+				if Vector2(wp.x - cc.x, wp.z - cc.z).length() < cr + 1.8:
+					clear = false
+					break
+		if clear:
+			anchors.append(wp)
 	arena["anchors"] = anchors
 
 	var b3_rect := Rect2(12.8 * U, -179.5 * U, 13.4 * U, 78.0 * U)
@@ -387,24 +409,71 @@ func _clamp_enemy(enemy) -> void:
 	# 静态平台（停车坪 / S 通道）不做全局 bounds 夹紧，各自回调已限制范围
 
 
-func melee_clear(_a: Vector3, _b: Vector3) -> bool:
+func melee_clear(a: Vector3, b: Vector3) -> bool:
+	# 校验屋顶空调/太阳能板/天线塔等圆形掩体是否遮挡视线与弹道
+	var seg := Vector2(b.x - a.x, b.z - a.z)
+	var seg_len_sq := seg.length_squared()
+	if seg_len_sq < 0.0001:
+		return true
+	var min_y := minf(a.y, b.y)
+	var max_y := maxf(a.y, b.y)
+	for c in arena.get("cover", []):
+		var cy0: float = float(c.get("y0", 0.0))
+		var ch: float = float(c.get("h", 4.0))
+		if max_y < cy0 or min_y > cy0 + ch:
+			continue
+		var cc: Vector3 = c["c"]
+		var r: float = float(c["r"]) * 0.85
+		var ac := Vector2(cc.x - a.x, cc.z - a.z)
+		var t := clampf(ac.dot(seg) / seg_len_sq, 0.0, 1.0)
+		var closest := Vector2(a.x, a.z) + seg * t
+		if closest.distance_squared_to(Vector2(cc.x, cc.z)) < r * r:
+			return false
 	return true
 
 
 func phase_visible(enemy) -> bool:
 	if cam == null or cam.camera == null:
 		return false
-	return cam.camera.is_position_in_frustum(enemy.center())
+	var cpos: Vector3 = enemy.center()
+	if not cam.camera.is_position_in_frustum(cpos):
+		return false
+	return melee_clear(cam.camera.global_position, cpos)
 
 
 func choose_phase_point(enemy) -> int:
 	var anchors: Array = arena.get("anchors", [])
-	if anchors.is_empty():
+	if anchors.is_empty() or player == null or player.rig == null:
 		return -1
-	var choices: Array[int] = []
+	var ppos: Vector3 = player.rig.global_position
+	# 玩家离开第三栋楼屋顶（如已跳上悬浮车过江）后，楼顶 Shard Phantom 不再无意义瞬移
+	if absf(ppos.y - 76.5 * U) > 16.0 * U or ppos.z < -195.0 * U:
+		return -1
+	var clear_choices: Array[int] = []
+	var any_choices: Array[int] = []
 	for i in anchors.size():
-		if i != int(enemy.anchor_index):
-			choices.append(i)
+		if i == int(enemy.anchor_index):
+			continue
+		var at: Vector3 = anchors[i]
+		var dist := at.distance_to(ppos)
+		if dist < 4.0 or dist > 42.0:
+			continue
+		var occupied := false
+		for other in enemies:
+			if other == enemy or not is_instance_valid(other) or not bool(other.get("alive")):
+				continue
+			if other.get("anchor_index") == i or other.get("_destination") == i:
+				occupied = true
+				break
+			if other.ground_position().distance_to(at) < 2.8:
+				occupied = true
+				break
+		if occupied:
+			continue
+		any_choices.append(i)
+		if melee_clear(at + Vector3.UP * 2.2, ppos + Vector3.UP * 1.8):
+			clear_choices.append(i)
+	var choices: Array[int] = clear_choices if not clear_choices.is_empty() else any_choices
 	if choices.is_empty():
 		return -1
 	return enemy.pick_behind_anchor(choices) if enemy.has_method("pick_behind_anchor") else choices[_rng.randi_range(0, choices.size() - 1)]

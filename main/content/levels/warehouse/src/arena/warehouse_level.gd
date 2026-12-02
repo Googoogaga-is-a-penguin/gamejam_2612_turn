@@ -198,7 +198,14 @@ func choose_phase_point(enemy) -> int:
 		var at: Vector3 = arena["anchors"][i]
 		if i == enemy.anchor_index or at.distance_to(target) < 4.2 or at.distance_to(target) > 48.0:
 			continue
-		if nav.can_stand(at, BODY_RADIUS) and melee_clear(enemy.center(), at + Vector3.UP * 2.4):
+		var occupied := false
+		for other in enemies:
+			if other == enemy or not is_instance_valid(other) or not bool(other.get("alive")):
+				continue
+			if other.get("anchor_index") == i or other.get("_destination") == i or other.ground_position().distance_to(at) < 2.6:
+				occupied = true
+				break
+		if not occupied and nav.can_stand(at, BODY_RADIUS) and melee_clear(enemy.center(), at + Vector3.UP * 2.4):
 			choices.append(i)
 	if choices.is_empty():
 		return -1
