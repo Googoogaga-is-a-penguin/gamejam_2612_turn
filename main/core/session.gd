@@ -295,13 +295,16 @@ func advance_level() -> void:
 		if id == "panopticon":
 			if progress.panopticon_story == "airlock":
 				_update_save_status(progress.set_panopticon_story(""))
-				open_level(Catalog.index_for_id("hangar"))
+				open_level(Catalog.index_for_id("space_hull"))
 				return
 			_update_save_status(progress.set_panopticon_story("flashback"))
-		elif id == "shadow_chamber" and progress.panopticon_story == "flashback":
+		elif id == "antenna_plaza" and progress.panopticon_story == "flashback":
 			_update_save_status(progress.set_panopticon_story("airlock"))
 			open_level(Catalog.index_for_id("panopticon"))
 			return
+	if id == "antenna_plaza":
+		return_to_menu()
+		return
 	if _active == Catalog.level_count() - 1:
 		return_to_menu()
 	else:
@@ -605,6 +608,10 @@ func _compact(value: int) -> String:
 
 
 func _switch(index: int) -> void:
+	var from_id := Catalog.level_id(_active) if _active >= 0 else ""
+	var to_id := Catalog.level_id(index) if index >= 0 else ""
+	var earth_seam: bool = {"warehouse": "city_street", "city_street": "roof_entry",
+		"roof_entry": "rooftop_parkour", "rooftop_parkour": "antenna_plaza"}.get(from_id) == to_id
 	var scene_path := MENU
 	var services_path := ""
 	var tree := get_tree()
@@ -632,6 +639,8 @@ func _switch(index: int) -> void:
 				and _active == Catalog.index_for_id("panopticon")
 				and progress.panopticon_story == "flashback"
 				and previous_level != null and previous_level.get("state") == "finished")
+			if earth_seam and previous_level != null:
+				_loading.recall_fade = previous_level.get("state") == "finished"
 			add_child(_loading)
 			_loading.set_stage("正在载入关卡场景", 0.08)
 			await RenderingServer.frame_post_draw
@@ -711,6 +720,8 @@ func _switch(index: int) -> void:
 		var _tp5 := Time.get_ticks_usec()
 		print("[load_prof] #%02d load_scn=%.0fms svc=%.0fms inst=%.0fms add_child=%.0fms warmup=%.0fms" % [
 			index, (_tp1-_tp0)/1000.0, (_tp2-_tp1)/1000.0, (_tp3-_tp2)/1000.0, (_tp4-_tp3)/1000.0, (_tp5-_tp4)/1000.0])
+	if earth_seam and recapture and current.has_method("_capture_mouse"):
+		current.call("_capture_mouse")
 	_changing = false
 
 

@@ -175,6 +175,12 @@ func _shake_offset(amount: float) -> Vector3:
 func _avoid(want: Vector3, focus: Vector3, arena: Dictionary) -> Vector3:
 	if arena.is_empty():
 		return want
+	var collision: Variant = arena.get("camera_geometry")
+	if collision != null:
+		var surface: Dictionary = collision.raycast(focus, want, 0.21)
+		if not surface.is_empty():
+			var point: Vector3 = surface.point
+			return point.move_toward(focus, 0.15)
 	var walls: Array = arena.get("walls", [])
 	var cover: Array = arena.get("cover", [])
 	var dir := want - focus

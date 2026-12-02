@@ -1546,6 +1546,9 @@ func _arrive_finish() -> void:
 		return
 	_skip_ride_car = null
 	set_phase("finish", false)
+	if not _autotest_running:
+		state = "clear"
+		state_t = 0.0
 	if checkpoints.has("finish"):
 		_place_at(checkpoints["finish"]["xf"], true)
 	print("[rooftop] target arrived -> finish")

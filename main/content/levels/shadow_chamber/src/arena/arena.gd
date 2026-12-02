@@ -37,6 +37,7 @@ extends RefCounted
 
 const Art := preload("res://src/arena/arena_art.gd")
 const EnvKit := preload("res://src/arena/arena_env.gd")
+const Antenna := preload("res://src/arena/antenna_arena.gd")
 
 const ALLEY := "alley"
 const PLAZA := "plaza"
@@ -61,6 +62,8 @@ static func build(kind: String, origin := Vector3.ZERO) -> Dictionary:
 	# 三关都是湿夜里；湿润度用同一值，避免共享材质在关卡间“串味”
 	Mats.sun(1.0, 0.88)
 	match kind:
+		"antenna":
+			return Antenna.build()
 		PLAZA:
 			return _plaza(origin)
 		CHAMBER:

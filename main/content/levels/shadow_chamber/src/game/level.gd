@@ -9,8 +9,10 @@ class_name LevelUnit
 const LevelGeometry = preload("res://core/level_geometry.gd")
 const ArenaKit = preload("res://src/arena/arena.gd")
 const Fold = preload("res://src/game/enemy_phase_boss.gd")
+const AntennaStory := preload("res://src/arena/antenna_story.gd")
 const WallShadow = preload("res://src/fx/wall_shadow.gd")
 const StaticBatch = preload("res://core/static_batch.gd")
+const Cooked = preload("res://core/cooked_assets.gd")
 const NavField = preload("res://core/nav_field.gd")
 const LevelDeath = preload("res://core/death_field.gd")
 const FOLD_EYE_RISE := 0.33 # Matches the duelist arena's eye-height offset in world units.
@@ -43,6 +45,8 @@ var markers: Array = []
 var total_enemies := 0
 var on_level_changed: Callable = Callable()
 var phase_demo := false
+var antenna_variant := false
+var _antenna_story: Node
 
 
 func setup(p_player: PlayerUnit, p_proj: Projectiles, p_cam: GameCam) -> void:
@@ -57,16 +61,20 @@ func start_level(idx: int) -> void:
 	if not reuse:
 		_clear_arena()
 		_clear_enemies()
-		arena = ArenaKit.build(String(LEVELS[index]["kind"]), Vector3.ZERO)
+		arena = ArenaKit.build("antenna" if antenna_variant else String(LEVELS[index]["kind"]), Vector3.ZERO)
 		nav = NavField.build(arena, ArenaKit.nav_spec(arena))
 		geometry = LevelGeometry.build(arena)
 		arena_node = arena["node"]
 		add_child(arena_node)
-		StaticBatch.apply(arena_node)
+		if not arena_node.has_meta(&"turn_already_batched"):
+			var protected := {}
+			if antenna_variant:
+				Cooked.collect_referenced_nodes(arena, arena_node, protected)
+			StaticBatch.apply(arena_node, false, protected)
 		if shadow != null and is_instance_valid(shadow):
 			shadow.queue_free()
 		shadow = null
-		if phase_demo:
+		if phase_demo and not antenna_variant:
 			arena["hint"] = "注视会让 Nova-04 充能 · 在它实体化时进攻"
 			var spawn: Transform3D = arena["player_spawn"]
 			var boss_spawn: Transform3D = arena["spawns"][0]
@@ -88,9 +96,20 @@ func start_level(idx: int) -> void:
 		_spawn_enemies()
 	LevelDeath.install(self)
 	total_enemies = enemies.size()
-	state = "intro"
+	state = "antenna_arrival" if antenna_variant else "intro"
 	state_t = 0.0
-	if phase_demo:
+	if antenna_variant:
+		player.rig.follow_platform_height = false
+		arena["camera_geometry"] = geometry
+		if _antenna_story == null:
+			_antenna_story = AntennaStory.new()
+			add_child(_antenna_story)
+			_antenna_story.setup(self)
+		P.set_value("cam.mode", "first")
+		cam.set_first_person(true)
+		cam.snap(arena)
+		_antenna_story.reset()
+	elif phase_demo:
 		enemies[0].controller.begin_intro()
 	Snd.set_arena(arena)
 	if on_level_changed.is_valid():
@@ -102,7 +121,7 @@ func start_level(idx: int) -> void:
 func _can_reuse() -> bool:
 	if arena_node == null or not is_instance_valid(arena_node):
 		return false
-	if String(arena.get("kind", "")) != String(LEVELS[index]["kind"]):
+	if String(arena.get("kind", "")) != ("antenna" if antenna_variant else String(LEVELS[index]["kind"])):
 		return false
 	if enemies.size() != 1 or not is_instance_valid(enemies[0]):
 		return false
@@ -217,6 +236,8 @@ func duelist_floor(at: Vector3, ceiling: float) -> float:
 
 
 func step(dt: float, ctx: Dictionary) -> void:
+	if _antenna_story != null:
+		_antenna_story.step(dt)
 	state_t += dt
 	# 敌人
 	for e in enemies:
@@ -250,7 +271,9 @@ func step(dt: float, ctx: Dictionary) -> void:
 			pass
 		"clear":
 			if state_t > P.getf("rules.banner_time"):
-				if index + 1 < LEVELS.size():
+				if antenna_variant:
+					state = "antenna_upload"
+				elif index + 1 < LEVELS.size():
 					start_level(index + 1)
 				else:
 					state = "finished"
@@ -285,7 +308,22 @@ func on_player_died() -> void:
 
 
 func player_can_act() -> bool:
-	return state == "fight" or state == "intro"
+	return state in ["fight", "intro", "antenna_arrival"]
+
+
+func can_advance() -> bool:
+	return not antenna_variant or state == "finished"
+
+
+func step_antenna_cinematic(dt: float) -> bool:
+	return _antenna_story != null and _antenna_story.cinematic(dt)
+
+
+func constrain_antenna_player(previous: Vector3) -> void:
+	ArenaKit.Antenna.Set.resolve_feet(player.rig, previous, arena.solids)
+	if ArenaKit.Antenna.Set.has_left_deck(player.rig.global_position, arena.bounds):
+		player.invuln = 0.0
+		player.hurt(9999.0, Vector3.UP, "坠出塔顶平台")
 
 
 ## 屏幕外/屏幕内的敌人标记（HUD 用）

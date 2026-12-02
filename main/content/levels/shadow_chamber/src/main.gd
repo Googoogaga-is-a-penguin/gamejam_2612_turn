@@ -57,6 +57,7 @@ func _ready() -> void:
 	cam.set_first_person(P.gets("cam.mode") == "first")
 
 	level = LevelUnit.new()
+	level.antenna_variant = "--earth-antenna" in OS.get_cmdline_user_args()
 	level.name = "Level"
 	level.phase_demo = phase_demo
 	add_child(level)
@@ -196,6 +197,11 @@ func _process(delta: float) -> void:
 	if _menus_open() or (_waiting_for_mouse and not _no_mouse_capture):
 		return
 
+	if level.step_antenna_cinematic(minf(delta, 0.05)):
+		if level.state == "finished":
+			TurnSession.advance_level()
+		return
+
 	Snd.sync_params()
 	if B.just("audio_test"):
 		Snd.test_surround()
@@ -238,13 +244,20 @@ func _process(delta: float) -> void:
 	if player.alive:
 		var from: Vector3 = player.rig.global_position
 		player.step(dt, level.arena, level.enemies)
+		if level.antenna_variant:
+			level.constrain_antenna_player(from)
 		if fold != null:
 			fold.block_player_motion(player, from)
+			if level.antenna_variant:
+				level.constrain_antenna_player(from)
 	elif fold != null:
 		player.step_impact(dt, level.arena)
 	level.step(dt, ctx)
 	if fold != null and player.alive:
-		fold.block_player_motion(player, player.rig.global_position)
+		var before_fold_push: Vector3 = player.rig.global_position
+		fold.block_player_motion(player, before_fold_push)
+		if level.antenna_variant:
+			level.constrain_antenna_player(before_fold_push)
 	if player.alive:
 		player.blade_terrain.advance_player(player.rig, dt, player.swing_serial, Snd, Fx, level.get("geometry"))
 	var p_events := Combat.player_swing(player, level.enemies, cam, level.arena.get("walls", []), replay, dt)

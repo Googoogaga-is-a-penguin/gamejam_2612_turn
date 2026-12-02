@@ -21,7 +21,7 @@ MODULES = {
     "shadow_chamber": ("main/content/levels/shadow_chamber", "Fold"),
     "room_shared": ("main/content/levels/shared", "Room"),
 }
-ROOM_LEVELS = ("warehouse", "panopticon", "ward", "hangar", "space_hull", "rooftop_parkour")
+ROOM_LEVELS = ("warehouse", "panopticon", "ward", "hangar", "space_hull", "rooftop_parkour", "city_street", "roof_entry")
 ROOM_AUTOLOADS = {
     "P": "src/core/params.gd",
     "B": "src/core/binds.gd",
@@ -128,6 +128,8 @@ def relocate_resources(text, episode, relative, destinations):
             destination = destinations.get(original.removeprefix("content/levels/"))
         if destination is not None:
             return "res://runtime/" + destination.as_posix()
+        if original == "content/levels/city_street/src/arena/street_set.gd":
+            return "res://runtime/" + content_path("city_street", Path("src/arena/street_set.gd")).as_posix()
         if original.startswith(("core/", "ui/", "assets/")) and (MAIN / original).is_file():
             # Shared project files resolve at the root after checking the module's own assets.
             return "res://" + original
@@ -318,6 +320,25 @@ def inject_cooked_hooks(text, episode, relative):
             '\t\t\treturn _cooked\n',
         ),
     }
+    for module, owner, script in [
+        ("city_street", "room_shared", "city_street/src/arena/street_arena.gd"),
+        ("roof_entry", "room_shared", "roof_entry/src/arena/roof_arena.gd"),
+        ("antenna_plaza", "shadow_chamber", "src/arena/antenna_arena.gd"),
+    ]:
+        signature = "static func build() -> Dictionary:" if module == "antenna_plaza" else (
+            "static func build(_origin := Vector3.ZERO) -> Dictionary:"
+        )
+        line_end = chr(10)
+        indent = chr(9)
+        arena_hooks[owner, script] = (
+            signature + line_end,
+            line_end.join((
+                indent + f'var _cooked := TurnCookedAssets.load_arena("{module}")',
+                indent + 'if not _cooked.is_empty():',
+                indent * 2 + 'return _cooked',
+                '',
+            )),
+        )
     hook = arena_hooks.get((episode, rel))
     if hook is not None:
         needle, inject = hook

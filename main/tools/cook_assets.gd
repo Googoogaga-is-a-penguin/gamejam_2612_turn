@@ -5,7 +5,7 @@ extends SceneTree
 ##   1. Synthesized audio waveform banks for all 6 episode modules
 ##   2. Player character (Vesper) 3D rig + BladeProxy + combat caches
 ##   3. Enemy 3D rigs (arc_sentinel, wheel_sentry, phase_boss, mech_duelist)
-##   4. All 11 level arenas (with offline mesh fixing + StaticBatch)
+##   4. Level arenas (with offline mesh fixing + StaticBatch)
 ##
 ## Run via: python3 main/tools/cook_all.py  (or ./cook.sh)
 ## Direct:  godot --headless --path main --script res://tools/cook_assets.gd -- --no-cooked
@@ -52,6 +52,9 @@ const ARENA_SPECS := [
 	{"id": "hangar", "script": "res://runtime/levels/hangar/arena/hangar_arena.gd", "args": [Vector3.ZERO], "batch": true},
 	{"id": "neon_alley", "script": "res://runtime/levels/act/arena/arena.gd", "args": ["alley", Vector3.ZERO], "batch": true},
 	{"id": "rain_plaza", "script": "res://runtime/levels/act/arena/arena.gd", "args": ["plaza", Vector3.ZERO], "batch": true},
+	{"id": "city_street", "script": "res://runtime/levels/city_street/arena/street_arena.gd", "args": [], "batch": true},
+	{"id": "roof_entry", "script": "res://runtime/levels/roof_entry/arena/roof_arena.gd", "args": [], "batch": true},
+	{"id": "antenna_plaza", "script": "res://runtime/levels/shadow_chamber/arena/antenna_arena.gd", "args": [], "batch": true},
 	{"id": "shadow_chamber", "script": "res://runtime/levels/shadow_chamber/arena/arena.gd", "args": ["chamber", Vector3.ZERO], "batch": true},
 ]
 

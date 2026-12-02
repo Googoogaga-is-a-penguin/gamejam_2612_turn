@@ -118,7 +118,7 @@ func hurt_by_blade(amount: float, normal: Vector3, knock: float,
 
 
 func hurt(amount: float, _normal := Vector3.UP, _knock := 0.0) -> float:
-	if not alive:
+	if not alive or (_arena.get("kind") == "antenna" and level.state == "antenna_arrival"):
 		return 0.0
 	var visible_now := is_fold_visible(level.cam.camera)
 	var damage := controller.take_damage(amount, visible_now, level.player.rig.global_position)
@@ -199,6 +199,9 @@ func resolve_fold_attack(player: PlayerUnit) -> Dictionary:
 
 
 func _trace_arena(start: Vector3, end: Vector3) -> Dictionary:
+	if _arena.get("kind") == "antenna" and level.geometry != null:
+		var hit: Dictionary = level.geometry.raycast(start, end)
+		return {"position": hit.point} if not hit.is_empty() else {}
 	var a := Vector2(start.x, start.z)
 	var b := Vector2(end.x, end.z)
 	var delta := b - a

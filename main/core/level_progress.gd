@@ -20,6 +20,10 @@ func load_progress() -> void:
 		panopticon_story = story
 	if panopticon_story == "flashback":
 		var chapter := str(save.get_value(SECTION, "flashback_resume", "warehouse"))
+		if chapter in ["neon_alley", "rain_plaza"]:
+			chapter = "city_street"
+		elif chapter == "shadow_chamber":
+			chapter = "antenna_plaza"
 		_flashback_resume_id = chapter if _is_flashback_level(Catalog.index_for_id(chapter)) else "warehouse"
 	var cleared: Variant = save.get_value(SECTION, "cleared", PackedStringArray())
 	if cleared is PackedStringArray:
@@ -98,7 +102,11 @@ func flush() -> Error:
 
 
 func _is_flashback_level(index: int) -> bool:
-	return index >= Catalog.index_for_id("warehouse") and index <= Catalog.index_for_id("shadow_chamber")
+	if index < 0 or index >= Catalog.level_count():
+		return false
+	return Catalog.level_id(index) in [
+		"warehouse", "city_street", "roof_entry", "rooftop_parkour", "antenna_plaza",
+	]
 
 
 func _next_unfinished_id(after: int) -> String:
