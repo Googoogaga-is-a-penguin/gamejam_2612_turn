@@ -75,7 +75,7 @@ func _add_background() -> void:
 	texture.offset_right = PANEL_WIDTH + 190
 	_root.add_child(texture)
 
-	Style.add_metal_light(_root, false, 0.22, true)
+	Style.add_metal_light(_root, false, 0.38, true)
 
 
 func back() -> void:

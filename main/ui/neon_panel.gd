@@ -24,7 +24,7 @@ func _draw(item: RID, bounds: Rect2) -> void:
 		# Subtle top cold-glass inner highlight hairline
 		var top_glint := PackedVector2Array([a + Vector2(2.0, 1.0), b + Vector2(-2.0, 1.0)])
 		RenderingServer.canvas_item_add_polyline(item, top_glint,
-			PackedColorArray([Color(0.88, 0.95, 1.0, 0.14), Color(0.88, 0.95, 1.0, 0.04)]), 1.0, true)
+			PackedColorArray([Color(0.90, 0.97, 1.0, 0.28), Color(0.90, 0.97, 1.0, 0.08)]), 1.0, true)
 	if rim.a > 0.0:
 		var rim_alt := Color(secondary_color.r, secondary_color.g, secondary_color.b, rim.a * 0.82)
 		RenderingServer.canvas_item_add_polyline(item, PackedVector2Array([a, b, c, d, a]),
@@ -33,6 +33,6 @@ func _draw(item: RID, bounds: Rect2) -> void:
 		var edge := PackedVector2Array([d + Vector2(4.0, -1.0), c + Vector2(-6.0, -1.0)])
 		var edge_end := Color(secondary_color.r, secondary_color.g, secondary_color.b, signal_color.a * 0.75)
 		RenderingServer.canvas_item_add_polyline(item, edge,
-			PackedColorArray([Color(signal_color, 0.20), Color(edge_end, 0.14)]), 5.0, true)
+			PackedColorArray([Color(signal_color, 0.36), Color(edge_end, 0.28)]), 9.0, true)
 		RenderingServer.canvas_item_add_polyline(item, edge,
-			PackedColorArray([signal_color, edge_end]), 1.6, true)
+			PackedColorArray([signal_color, edge_end]), 2.4, true)

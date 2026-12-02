@@ -15,39 +15,49 @@ const PHASE := Color("#c5a3ff")
 
 const METAL_LIGHT_SHADER_CODE := """
 shader_type canvas_item;
+render_mode blend_add;
 
 uniform vec2 mouse_pos = vec2(640.0, 360.0);
 uniform vec2 view_size = vec2(1280.0, 720.0);
 uniform vec3 accent_primary : source_color = vec3(0.447, 0.800, 1.0);
 uniform vec3 accent_secondary : source_color = vec3(0.773, 0.639, 1.0);
-uniform float light_strength : hint_range(0.0, 1.0) = 0.26;
+uniform float light_strength : hint_range(0.0, 1.0) = 0.42;
 uniform float grid_strength : hint_range(0.0, 1.0) = 0.0;
 uniform float grain_strength : hint_range(0.0, 1.0) = 0.045;
 
 void fragment() {
 	vec2 px = UV * view_size;
-	float dist = length(px - mouse_pos);
-	float halo = exp(-dist * dist / (340.0 * 340.0));
-	float core = exp(-dist * dist / (145.0 * 145.0));
+	vec2 delta = px - mouse_pos;
+	float dist = length(delta);
+	float halo = exp(-dist * dist / (480.0 * 480.0));
+	float core = exp(-dist * dist / (185.0 * 185.0));
+	float glint = exp(-dist * dist / (72.0 * 72.0));
 
-	// Brushed diagonal cold-metal anisotropic micro-grain
+	// Anisotropic brushed cold-metal reflection + directional metallic streak
 	float diag = px.x * 0.32 + px.y * 0.94;
-	float brush = sin(diag * 1.45) * 0.5 + 0.5;
-	float scan = sin(px.y * 2.094) * 0.5 + 0.5;
+	float brush = sin(diag * 1.25) * 0.5 + 0.5;
+	float fine = sin(diag * 3.7) * 0.5 + 0.5;
+	float sheen = pow(brush, 2.4) * 0.7 + fine * 0.3;
+	// Subtle diagonal specular flare band passing through mouse position
+	float band_d = abs(delta.x * 0.28 - delta.y * 0.96);
+	float streak = exp(-band_d * band_d / (34.0 * 34.0)) * exp(-dist * dist / (320.0 * 320.0));
 
-	vec3 light_col = mix(accent_secondary, accent_primary, clamp(0.35 + core * 0.65, 0.0, 1.0));
-	float alpha = halo * light_strength * (0.55 + brush * 0.45);
-	alpha += grain_strength * brush * (0.25 + halo * 0.75);
-	alpha += 0.012 * scan;
+	vec3 light_col = mix(accent_secondary, accent_primary, clamp(0.28 + halo * 0.72, 0.0, 1.0));
+	light_col = mix(light_col, vec3(0.94, 0.98, 1.0), clamp(glint * 0.65 + streak * 0.35, 0.0, 1.0));
+	float intensity = halo * light_strength * (0.58 + sheen * 0.62);
+	intensity += core * light_strength * 0.65;
+	intensity += glint * light_strength * 0.52;
+	intensity += streak * light_strength * 0.38;
+	intensity += grain_strength * brush * (0.12 + halo * 0.85);
 
 	if (grid_strength > 0.001) {
-		vec2 cell = abs(fract(px / 52.0 - 0.5) - 0.5) * 52.0;
-		float line = 1.0 - smoothstep(0.0, 1.25, min(cell.x, cell.y));
-		float grid_mask = 0.08 + halo * 0.92;
-		alpha += line * grid_strength * grid_mask;
+		vec2 cell = abs(fract(px / 56.0 - 0.5) - 0.5) * 56.0;
+		float line = 1.0 - smoothstep(0.0, 1.5, min(cell.x, cell.y));
+		float grid_mask = 0.08 + halo * 0.92 + core * 0.45;
+		intensity += line * grid_strength * grid_mask;
 	}
 
-	COLOR = vec4(light_col, clamp(alpha, 0.0, 0.65));
+	COLOR = vec4(light_col * clamp(intensity, 0.0, 0.85), 1.0);
 }
 """
 
@@ -56,7 +66,7 @@ class MetalLightOverlay extends ColorRect:
 	var _mat: ShaderMaterial
 	var _show_corners := true
 
-	func _init(show_grid := false, strength := 0.22, show_corners := true) -> void:
+	func _init(show_grid := false, strength := 0.38, show_corners := true) -> void:
 		mouse_filter = Control.MOUSE_FILTER_IGNORE
 		set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 		_show_corners = show_corners
@@ -65,7 +75,7 @@ class MetalLightOverlay extends ColorRect:
 		_mat = ShaderMaterial.new()
 		_mat.shader = shader
 		_mat.set_shader_parameter("light_strength", strength)
-		_mat.set_shader_parameter("grid_strength", 0.14 if show_grid else 0.0)
+		_mat.set_shader_parameter("grid_strength", 0.24 if show_grid else 0.0)
 		material = _mat
 
 	func _process(_delta: float) -> void:
@@ -82,8 +92,8 @@ class MetalLightOverlay extends ColorRect:
 			return
 		var pad := 22.0
 		var arm := 28.0
-		var col := Color(FOCUS.r, FOCUS.g, FOCUS.b, 0.36)
-		var col2 := Color(ACCENT_ALT.r, ACCENT_ALT.g, ACCENT_ALT.b, 0.34)
+		var col := Color(FOCUS.r, FOCUS.g, FOCUS.b, 0.62)
+		var col2 := Color(ACCENT_ALT.r, ACCENT_ALT.g, ACCENT_ALT.b, 0.58)
 		# Top-left
 		draw_line(Vector2(pad, pad), Vector2(pad + arm, pad), col, 1.5, true)
 		draw_line(Vector2(pad, pad), Vector2(pad, pad + arm), col, 1.5, true)
@@ -98,7 +108,7 @@ class MetalLightOverlay extends ColorRect:
 		draw_line(Vector2(size.x - pad, size.y - pad), Vector2(size.x - pad, size.y - pad - arm), col, 1.5, true)
 
 
-static func add_metal_light(parent: Control, show_grid := false, strength := 0.22, show_corners := true) -> MetalLightOverlay:
+static func add_metal_light(parent: Control, show_grid := false, strength := 0.38, show_corners := true) -> MetalLightOverlay:
 	var overlay := MetalLightOverlay.new(show_grid, strength, show_corners)
 	parent.add_child(overlay)
 	return overlay

@@ -18,7 +18,9 @@ var _cleared_badge: PanelContainer
 var _description: Label
 var _enter: Button
 var _sector_cards: Array[_SectorCard] = []
-var _level_scroll: ScrollContainer
+var _carousel: _CarouselRail
+var _bg_shards: _BackdropShardTransition
+var _current_tex: Texture2D
 var _selected := 0
 
 # Home single-slot shard command deck state
@@ -158,6 +160,197 @@ class _SectorCard extends Control:
 		else:
 			draw_line(bar_l, bar_r, Color(0.85, 0.92, 1.0, 0.14), 2.0, true)
 
+
+
+class _BackdropShardTransition extends Control:
+	var _old_tex: Texture2D
+	var _new_tex: Texture2D
+	var _shards: Array[Dictionary] = []
+	var _active := false
+	var _elapsed := 0.0
+	var _duration := 0.56
+	var _on_done: Callable
+
+	func _init() -> void:
+		mouse_filter = Control.MOUSE_FILTER_IGNORE
+		set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+		clip_contents = true
+
+	func play(old_tex: Texture2D, new_tex: Texture2D, direction: int, on_done: Callable) -> void:
+		_old_tex = old_tex
+		_new_tex = new_tex
+		_on_done = on_done
+		_elapsed = 0.0
+		_active = true
+		_shards.clear()
+		if size.x < 10.0 or size.y < 10.0:
+			_finish()
+			return
+		var rng := RandomNumberGenerator.new()
+		rng.randomize()
+		var cols := 8
+		var rows := 5
+		var cw := size.x / float(cols)
+		var ch := size.y / float(rows)
+		var dir_f := float(direction if direction != 0 else 1)
+		for gy in rows:
+			for gx in cols:
+				var x0 := float(gx) * cw
+				var y0 := float(gy) * ch
+				var x1 := x0 + cw
+				var y1 := y0 + ch
+				var u0 := float(gx) / float(cols)
+				var v0 := float(gy) / float(rows)
+				var u1 := float(gx + 1) / float(cols)
+				var v1 := float(gy + 1) / float(rows)
+				# Split each cell into 2 diagonal triangles
+				var tris := [
+					[PackedVector2Array([Vector2(x0, y0), Vector2(x1, y0), Vector2(x1, y1)]),
+					 PackedVector2Array([Vector2(u0, v0), Vector2(u1, v0), Vector2(u1, v1)])],
+					[PackedVector2Array([Vector2(x0, y0), Vector2(x1, y1), Vector2(x0, y1)]),
+					 PackedVector2Array([Vector2(u0, v0), Vector2(u1, v1), Vector2(u0, v1)])],
+				]
+				for tri in tris:
+					var pts: PackedVector2Array = tri[0]
+					var uvs: PackedVector2Array = tri[1]
+					var center := (pts[0] + pts[1] + pts[2]) / 3.0
+					var delay := rng.randf_range(0.0, 0.14)
+					var out_vel := Vector2(
+						-dir_f * rng.randf_range(120.0, 320.0) + rng.randf_range(-90.0, 90.0),
+						rng.randf_range(-160.0, 140.0)
+					)
+					var in_offset := Vector2(
+						dir_f * rng.randf_range(140.0, 340.0) + rng.randf_range(-80.0, 80.0),
+						rng.randf_range(-130.0, 130.0)
+					)
+					_shards.append({
+						"pts": pts,
+						"uvs": uvs,
+						"center": center,
+						"delay": delay,
+						"out_vel": out_vel,
+						"out_rot": rng.randf_range(-1.4, 1.4),
+						"in_offset": in_offset,
+						"in_rot": rng.randf_range(-1.2, 1.2),
+						"edge_col": Style.FOCUS if (gx + gy) % 2 == 0 else Style.ACCENT_ALT,
+					})
+		queue_redraw()
+
+	func _finish() -> void:
+		_active = false
+		_shards.clear()
+		if _on_done.is_valid():
+			_on_done.call()
+		queue_redraw()
+
+	func _process(delta: float) -> void:
+		if not _active:
+			return
+		_elapsed += minf(delta, 0.05)
+		if _elapsed >= _duration:
+			_finish()
+			return
+		queue_redraw()
+
+	func _transform_tri(pts: PackedVector2Array, center: Vector2, offset: Vector2, rot: float, sc: float) -> PackedVector2Array:
+		var c := cos(rot)
+		var sn := sin(rot)
+		var out := PackedVector2Array()
+		out.resize(3)
+		for i in 3:
+			var d := (pts[i] - center) * sc
+			out[i] = center + offset + Vector2(d.x * c - d.y * sn, d.x * sn + d.y * c)
+		return out
+
+	func _draw() -> void:
+		if not _active:
+			return
+		# Dark veil behind fracturing shards so shatter gaps glow cleanly
+		draw_rect(Rect2(Vector2.ZERO, size), Color(0.025, 0.040, 0.085, 0.88))
+		for s in _shards:
+			var t := clampf((_elapsed - float(s["delay"])) / (_duration - 0.14), 0.0, 1.0)
+			var pts: PackedVector2Array = s["pts"]
+			var uvs: PackedVector2Array = s["uvs"]
+			var center: Vector2 = s["center"]
+			var edge_col: Color = s["edge_col"]
+			# Outgoing old image shards shatter and dissolve (0.0 -> 0.58)
+			if _old_tex != null and t < 0.62:
+				var ot := clampf(t / 0.62, 0.0, 1.0)
+				var ease_out := ot * ot
+				var t_pts := _transform_tri(pts, center, s["out_vel"] * ease_out, float(s["out_rot"]) * ease_out, 1.0 - ease_out * 0.25)
+				var alpha := 1.0 - ot
+				draw_polygon(t_pts, PackedColorArray([Color(1, 1, 1, alpha), Color(1, 1, 1, alpha), Color(1, 1, 1, alpha)]), uvs, _old_tex)
+				draw_polyline(PackedVector2Array([t_pts[0], t_pts[1], t_pts[2], t_pts[0]]), Color(edge_col, alpha * 0.65), 1.4, true)
+			# Incoming new image shards fly in and assemble (0.18 -> 1.0)
+			if _new_tex != null and t > 0.16:
+				var it := clampf((t - 0.16) / 0.84, 0.0, 1.0)
+				var ease_in := 1.0 - pow(1.0 - it, 3.0)
+				var inv := 1.0 - ease_in
+				var t_pts := _transform_tri(pts, center, s["in_offset"] * inv, float(s["in_rot"]) * inv, 0.78 + ease_in * 0.22)
+				var alpha := clampf(it * 1.4, 0.0, 1.0)
+				draw_polygon(t_pts, PackedColorArray([Color(1, 1, 1, alpha), Color(1, 1, 1, alpha), Color(1, 1, 1, alpha)]), uvs, _new_tex)
+				if inv > 0.03:
+					draw_polyline(PackedVector2Array([t_pts[0], t_pts[1], t_pts[2], t_pts[0]]), Color(edge_col, inv * 0.85), 1.6, true)
+		# Luminous horizontal optical scan sweep near completion
+		if _elapsed > _duration * 0.55:
+			var st := clampf((_elapsed - _duration * 0.55) / (_duration * 0.45), 0.0, 1.0)
+			var sx := lerpf(0.0, size.x, st)
+			var glow := 1.0 - absf(st * 2.0 - 1.0)
+			draw_rect(Rect2(sx - 44.0, 0.0, 88.0, size.y), Color(Style.FOCUS, 0.14 * glow))
+			draw_line(Vector2(sx, 0.0), Vector2(sx, size.y), Color(Style.TEXT, 0.48 * glow), 2.0, true)
+
+
+class _CarouselRail extends Control:
+	var cards: Array[_SectorCard] = []
+	var target_index := 0
+	var scroll_pos := 0.0
+	const CARD_W := 232.0
+	const CARD_H := 120.0
+	const SPACING := 252.0
+
+	func _init() -> void:
+		custom_minimum_size.y = 148.0
+		clip_contents = true
+		mouse_filter = Control.MOUSE_FILTER_PASS
+
+	func add_card(card: _SectorCard) -> void:
+		cards.append(card)
+		add_child(card)
+		card.size = Vector2(CARD_W, CARD_H)
+
+	func set_target(idx: int, instant := false) -> void:
+		target_index = clampi(idx, 0, maxi(cards.size() - 1, 0))
+		if instant:
+			scroll_pos = float(target_index)
+		_layout_cards()
+
+	func _process(delta: float) -> void:
+		if cards.is_empty():
+			return
+		var diff := float(target_index) - scroll_pos
+		if absf(diff) > 0.001:
+			scroll_pos += diff * (1.0 - exp(-minf(delta, 0.05) * 10.5))
+		else:
+			scroll_pos = float(target_index)
+		_layout_cards()
+
+	func _layout_cards() -> void:
+		if size.x < 10.0:
+			return
+		var cx := size.x * 0.5
+		var cy := size.y * 0.5 + 4.0
+		for i in cards.size():
+			var card := cards[i]
+			var offset := float(i) - scroll_pos
+			var dist := absf(offset)
+			var sc := clampf(1.05 - dist * 0.065, 0.80, 1.05)
+			var alpha := clampf(1.0 - dist * 0.27, 0.0, 1.0)
+			card.visible = alpha > 0.03
+			card.pivot_offset = Vector2(CARD_W * 0.5, CARD_H * 0.5)
+			card.scale = Vector2(sc, sc)
+			card.position = Vector2(cx + offset * SPACING - CARD_W * 0.5, cy - CARD_H * 0.5)
+			card.modulate.a = alpha
+			card.z_index = 20 - int(round(dist * 3.0))
 
 class _ShardEffect extends Control:
 	var _shards: Array[Dictionary] = []
@@ -455,7 +648,9 @@ func _show_page() -> void:
 	_back = null
 	_status = null
 	_picture = null
-	_level_scroll = null
+	_carousel = null
+	_bg_shards = null
+	_current_tex = null
 	_sector_cards.clear()
 	_cmd_ticks.clear()
 	_cmd_transitioning = false
@@ -468,7 +663,7 @@ func _show_page() -> void:
 func _show_home() -> void:
 	_add_backdrop(true)
 	_page.add_child(_RainLayer.new())
-	Style.add_metal_light(_page, false, 0.22, true)
+	Style.add_metal_light(_page, false, 0.38, true)
 
 	_commands.clear()
 	var progress := TurnSession.progress
@@ -615,6 +810,8 @@ func _execute_home_command() -> void:
 func _show_catalog() -> void:
 	_picture = _make_picture(COVER)
 	_page.add_child(_picture)
+	_bg_shards = _BackdropShardTransition.new()
+	_page.add_child(_bg_shards)
 
 	var left_scrim := Style.shade(
 		PackedColorArray([Color(0.024, 0.039, 0.086, 0.72), Color(0.024, 0.039, 0.086, 0.24), Color(0.024, 0.039, 0.086, 0.44)]),
@@ -628,7 +825,7 @@ func _show_catalog() -> void:
 	bottom_scrim.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	_page.add_child(bottom_scrim)
 
-	Style.add_metal_light(_page, false, 0.18, true)
+	Style.add_metal_light(_page, false, 0.34, true)
 
 	var column := _inset(60, 48, 60, 44)
 
@@ -732,38 +929,32 @@ func _show_catalog() -> void:
 	_enter.add_theme_stylebox_override("normal", Style.active_surface())
 	controls_row.add_child(_enter)
 
-	# Horizontal sector timeline rail with custom chamfered cards
-	_level_scroll = ScrollContainer.new()
-	_level_scroll.custom_minimum_size.y = 136
-	_level_scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
-	_level_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_SHOW_NEVER
-	_level_scroll.follow_focus = true
-	dock.add_child(_level_scroll)
-
-	var track := HBoxContainer.new()
-	track.add_theme_constant_override("separation", 14)
-	_level_scroll.add_child(track)
+	# Centered sliding carousel rail (active card always centered, sides smoothly faded)
+	_carousel = _CarouselRail.new()
+	dock.add_child(_carousel)
 
 	for index in Catalog.level_count():
 		var card := _SectorCard.new(index, String(Catalog.get_entry(index)[0]), TurnSession.progress.is_cleared(index))
-		card.selected.connect(_select)
+		card.selected.connect(func(idx: int) -> void: _select(idx, true))
 		card.activated.connect(func(_i: int) -> void: _enter_level())
-		track.add_child(card)
+		_carousel.add_card(card)
 		_sector_cards.append(card)
 
 	_add_status(column)
-	_select(_selected)
+	_select(_selected, false)
+	_carousel.set_target(_selected, true)
 	_sector_cards[_selected].grab_focus()
 
 
 func _step_level(direction: int) -> void:
 	var next := posmod(_selected + direction, Catalog.level_count())
-	_select(next)
+	_select(next, true, direction)
 	if next >= 0 and next < _sector_cards.size():
 		_sector_cards[next].grab_focus()
 
 
-func _select(index: int) -> void:
+func _select(index: int, animate := true, direction := 0) -> void:
+	var prev_index := _selected
 	var entry := Catalog.get_entry(index)
 	_selected = index
 	TurnSession.selected_level_index = index
@@ -774,14 +965,25 @@ func _select(index: int) -> void:
 	_timeline_label.text = "ORBIT // 自由号轨道线" if orbit else "EARTH // 地面下城区"
 	var pill_col := Style.ACCENT_ALT if orbit else Style.FOCUS
 	_timeline_label.add_theme_color_override("font_color", pill_col)
-	_timeline_pill.add_theme_stylebox_override("panel", Style.surface(Color(0.047, 0.078, 0.145, 0.26), Color(pill_col, 0.44), pill_col))
+	_timeline_pill.add_theme_stylebox_override("panel", Style.surface(Color(0.047, 0.078, 0.145, 0.26), Color(pill_col, 0.56), pill_col))
 	_description.text = Catalog.play_hint(index)
 	_cleared_badge.visible = TurnSession.progress.is_cleared(index)
-	_picture.texture = load("res://assets/ui/level_previews/%s.webp" % Catalog.preview_id(index))
+	var next_tex := load("res://assets/ui/level_previews/%s.webp" % Catalog.preview_id(index)) as Texture2D
+	if animate and _bg_shards != null and _current_tex != null and prev_index != index:
+		var dir := direction if direction != 0 else (1 if index > prev_index else -1)
+		var old_tex := _current_tex
+		_current_tex = next_tex
+		_bg_shards.play(old_tex, next_tex, dir, func() -> void:
+			if is_instance_valid(_picture):
+				_picture.texture = _current_tex
+		)
+	else:
+		_current_tex = next_tex
+		_picture.texture = next_tex
 	for i in _sector_cards.size():
 		_sector_cards[i].set_active(i == index)
-	if _level_scroll != null and index >= 0 and index < _sector_cards.size():
-		_level_scroll.ensure_control_visible.call_deferred(_sector_cards[index])
+	if _carousel != null:
+		_carousel.set_target(index, not animate)
 
 
 func _enter_level() -> void:

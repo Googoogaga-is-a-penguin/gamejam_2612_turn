@@ -91,7 +91,7 @@ func _ready() -> void:
 	background.mouse_filter = Control.MOUSE_FILTER_STOP
 	add_child(background)
 
-	Style.add_metal_light(background, true, 0.28, true)
+	Style.add_metal_light(background, true, 0.44, true)
 
 	var center := CenterContainer.new()
 	center.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
