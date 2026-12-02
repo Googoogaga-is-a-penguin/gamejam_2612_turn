@@ -128,9 +128,9 @@ func _build_shell() -> void:
 		_corp_plaque(Vector3(plaque_x, 3.25, -19.5), Vector2(4.8, 2.1), yaw, "艾瑟尔环球 · 中庭管理处")
 	# Entrance south wall (facing into the atrium, yaw = PI): four monumental portrait frames (2 left, 2 right)
 	var portraits := [
-		[-32.2, "第一任总执政官 · 待绘影像", "ARCHIVE // PORTRAIT-01", ""],
+		[-32.2, "第一任总执政官", "ARCHIVE // PORTRAIT-01", "res://assets/portraits/first_consul.jpg"],
 		[-19.2, "首席架构师", "ARCHIVE // PORTRAIT-02", "res://assets/portraits/chief_architect.jpg"],
-		[19.2, "最高执政官 · 待绘影像", "ARCHIVE // PORTRAIT-03", ""],
+		[19.2, "最高执政官", "ARCHIVE // PORTRAIT-03", "res://assets/portraits/supreme_consul.png"],
 		[32.2, "核心系统总工 · 待绘影像", "ARCHIVE // PORTRAIT-04", ""],
 	]
 	for p in portraits:
