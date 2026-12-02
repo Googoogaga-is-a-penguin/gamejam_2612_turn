@@ -63,7 +63,7 @@ func _ready() -> void:
 
 func _add_background() -> void:
 	var scrim := ColorRect.new()
-	scrim.color = Color(0.025, 0.040, 0.085, 0.42)
+	scrim.color = Color(0.020, 0.032, 0.068, 0.62)
 	scrim.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	scrim.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	_root.add_child(scrim)
@@ -134,7 +134,7 @@ func _show_page() -> void:
 	_panel_card.offset_right = PANEL_WIDTH
 	_panel_card.offset_top = 34
 	_panel_card.offset_bottom = -34
-	_panel_card.add_theme_stylebox_override("panel", Style.surface(Color(0.045, 0.072, 0.130, 0.28), Color(Style.FOCUS, 0.34), Style.ACCENT_ALT))
+	_panel_card.add_theme_stylebox_override("panel", Style.surface(Color(0.038, 0.060, 0.112, 0.44), Color(Style.FOCUS, 0.34), Style.ACCENT_ALT))
 	_root.add_child(_panel_card)
 
 	var pad := MarginContainer.new()

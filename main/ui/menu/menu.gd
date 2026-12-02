@@ -330,7 +330,7 @@ func _show_home() -> void:
 		_commands.append({"label": "关卡选择", "sub": "全部关卡已通关", "action": _go.bind(TurnSession.MenuPage.LEVELS)})
 	else:
 		var caption := "继续游戏" if checkpoint >= 0 else "开始游戏"
-		var sub := Catalog.get_entry(checkpoint)[0] if checkpoint >= 0 else ""
+		var sub: String = String(Catalog.get_entry(checkpoint)[0]) if checkpoint >= 0 else ""
 		_commands.append({"label": caption, "sub": sub, "action": TurnSession.open_level.bind(maxi(checkpoint, 0))})
 		_commands.append({"label": "关卡选择", "sub": "", "action": _go.bind(TurnSession.MenuPage.LEVELS)})
 	_commands.append({"label": "设置", "sub": "", "action": TurnSession.open_home_settings})
