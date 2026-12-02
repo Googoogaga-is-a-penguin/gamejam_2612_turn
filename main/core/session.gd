@@ -664,6 +664,7 @@ func _switch(index: int) -> void:
 	_close_pause()
 	tree.current_scene = null
 	if is_instance_valid(old):
+		old.process_mode = Node.PROCESS_MODE_DISABLED
 		if old is CanvasItem:
 			(old as CanvasItem).hide()
 		elif old is Node3D:

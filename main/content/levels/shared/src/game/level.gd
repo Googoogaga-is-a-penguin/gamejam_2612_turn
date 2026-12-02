@@ -14,6 +14,10 @@ const LevelDeath = preload("res://core/death_field.gd")
 
 var index: int
 var _arena_builder: Script
+var _preloaded_ready := false
+var _preloaded_arena: Dictionary = {}
+var _preloaded_nav: NavField
+var _preloaded_geometry: LevelGeometry
 var arena: Dictionary = {}
 var arena_node: Node3D
 ## 导航元信息（core/nav_field.gd）：区域+线+障碍棱柱，纯数据/解析。
@@ -50,9 +54,18 @@ func start_level() -> void:
 	else:
 		_clear_arena()
 		_clear_enemies()
-		arena = _arena_builder.build(Vector3.ZERO)
-		nav = NavField.build(arena, _nav_spec_for(arena))
-		geometry = LevelGeometry.build(arena)
+		if _preloaded_ready:
+			arena = _preloaded_arena
+			nav = _preloaded_nav
+			geometry = _preloaded_geometry
+			_preloaded_ready = false
+			_preloaded_arena = {}
+			_preloaded_nav = null
+			_preloaded_geometry = null
+		else:
+			arena = _arena_builder.build(Vector3.ZERO)
+			nav = NavField.build(arena, _nav_spec_for(arena))
+			geometry = LevelGeometry.build(arena)
 		arena_node = arena["node"]
 		add_child(arena_node)
 		if not arena_node.has_meta(&"turn_already_batched"):
@@ -77,61 +90,30 @@ func start_level() -> void:
 		on_level_changed.call(index, String(arena.get("name_cn", "")), String(arena.get("hint", "")))
 
 
-func start_level_async(loading: Node = null) -> void:
+func prepare_arena_async(loading: Node = null) -> void:
 	if arena_node != null and is_instance_valid(arena_node):
-		start_level()
 		return
-	_clear_arena()
-	_clear_enemies()
+	if _arena_builder == null:
+		return
 	if is_instance_valid(loading):
-		loading.call("set_stage", "正在后台构建场景、导航与碰撞", 0.68)
+		loading.call("set_stage", "正在后台构建场景、导航与碰撞", 0.69)
 		await get_tree().process_frame
 	var builder := _arena_builder
-	var bg_out := [{}, null, null, null]
+	var bg_out := [{}, null, null]
 	var task_id := WorkerThreadPool.add_task(func() -> void:
 		var built: Dictionary = builder.build(Vector3.ZERO)
 		var spec := _nav_spec_for(built)
-		var built_nav = NavField.build(built, spec)
-		var built_geo = LevelGeometry.build(built)
 		bg_out[0] = built
-		bg_out[1] = built_nav
-		bg_out[2] = built_geo
-		bg_out[3] = built["node"]
+		bg_out[1] = NavField.build(built, spec)
+		bg_out[2] = LevelGeometry.build(built)
 	)
 	while not WorkerThreadPool.is_task_completed(task_id):
 		await get_tree().process_frame
 	WorkerThreadPool.wait_for_task_completion(task_id)
-	arena = bg_out[0]
-	nav = bg_out[1]
-	geometry = bg_out[2]
-	arena_node = bg_out[3]
-	if is_instance_valid(loading):
-		loading.call("set_stage", "正在挂载与合批场景", 0.75)
-		await get_tree().process_frame
-	add_child(arena_node)
-	if not arena_node.has_meta(&"turn_already_batched"):
-		var protected := {}
-		Cooked.collect_referenced_nodes(arena, arena_node, protected)
-		StaticBatch.apply(arena_node, false, protected)
-	if is_instance_valid(loading):
-		loading.call("set_stage", "正在部署敌方单位", 0.77)
-		await get_tree().process_frame
-	_spawn_enemies()
-	if shadow != null and is_instance_valid(shadow):
-		shadow.queue_free()
-	shadow = null
-	player.reset(arena["player_spawn"])
-	player.rig.arena_bounds = Vector2.ZERO
-	if cam != null:
-		cam.snap(arena)
-	LevelDeath.install(self)
-	total_enemies = enemies.size()
-	state = "intro"
-	state_t = 0.0
-	Snd.set_arena(arena)
-	if on_level_changed.is_valid():
-		on_level_changed.call(index, String(arena.get("name_cn", "")), String(arena.get("hint", "")))
-
+	_preloaded_arena = bg_out[0]
+	_preloaded_nav = bg_out[1]
+	_preloaded_geometry = bg_out[2]
+	_preloaded_ready = true
 
 func _clear_arena() -> void:
 	if arena_node != null and is_instance_valid(arena_node):

@@ -38,28 +38,23 @@ var _mouse_capture_enabled := DisplayServer.get_name() != "headless" and "--no-m
 
 
 func _ready() -> void:
-	if has_meta(&"defer_start_level"):
-		return
 	_init_phase_rig()
 	_init_phase_systems()
+	if has_meta(&"defer_start_level"):
+		return
 	level.start_level()
 	_init_phase_finalize()
 
 
 func run_async_init(loading: Node = null) -> void:
 	if is_instance_valid(loading):
-		loading.call("set_stage", "正在装配义体与视角", 0.62)
 		await get_tree().process_frame
-	_init_phase_rig()
-	if is_instance_valid(loading):
-		loading.call("set_stage", "正在初始化战斗与界面系统", 0.66)
-		await get_tree().process_frame
-	_init_phase_systems()
-	if is_instance_valid(loading):
-		await get_tree().process_frame
-	if level != null and level.has_method("start_level_async"):
-		await level.call("start_level_async", loading)
-	elif level != null:
+	if level != null and level.has_method("prepare_arena_async"):
+		await level.call("prepare_arena_async", loading)
+	if level != null:
+		if is_instance_valid(loading):
+			loading.call("set_stage", "正在挂载场景与敌方单位", 0.75)
+			await get_tree().process_frame
 		level.start_level()
 	_init_phase_finalize()
 
