@@ -87,6 +87,7 @@ const UPPER_CAR_PLANS := ["upper_a", "upper_b"]
 const UPPER_CAR_INTERVAL_S := 40.0
 var _upper_pending_plans: Array = []
 var _upper_next_timer := 0.0
+var _upper_batches: Dictionary = {}  # plan -> {"car": Node3D, "enemies": Array}
 var _static_platforms: Array = []
 var _building_boxes: Array = []
 var _building_box_pos := Vector3(1e12, 0.0, 0.0)
@@ -525,9 +526,16 @@ func _remove_enemy(e) -> void:
 
 
 
+func _in_river_crossing() -> bool:
+	# After rounding the east->north bend at x~560..660 onto the river span (z > 2080m)
+	return _upper_z_m() > 2080.0
+
+
 func spawn_river_wave() -> Array:
 	if _groups.has("river"):
 		return _groups["river"].duplicate()
+	if not _in_river_crossing() and not _debug_force():
+		return []
 	var car = _claim_car("river")
 	if car == null:
 		return []
@@ -584,12 +592,16 @@ func spawn_upper_waves() -> Array:
 	var plans_now: Array = UPPER_CAR_PLANS.duplicate() if _is_autotest() else [UPPER_CAR_PLANS[0]]
 	_upper_pending_plans = [] if _is_autotest() else UPPER_CAR_PLANS.slice(1)
 	_upper_next_timer = UPPER_CAR_INTERVAL_S if not _upper_pending_plans.is_empty() else 0.0
+	_upper_batches.clear()
 	for plan in plans_now:
 		var car = _claim_car(plan)
 		if car == null:
 			continue
+		var batch_enemies: Array = []
 		for e in _layout_upper(car):
 			_add(group, e)
+			_add(batch_enemies, e)
+		_upper_batches[plan] = {"car": car, "enemies": batch_enemies}
 	if group.is_empty():
 		return []
 	_register("upper", group)
@@ -865,12 +877,24 @@ func carry(dt: float) -> void:
 	_pump_prewarm(dt)
 	_tick_level_state()
 	_tick_phase()
+	_tick_river_gate()
 	_tick_upper_reinforcements(dt)
 	_tick_upper_gate()
 	_sync_ride_platforms()
 	_carry_player(dt)
 	_carry_deck_enemies()
 	_maybe_spawn_final()
+
+
+func _tick_river_gate() -> void:
+	if _level == null or String(_level.get("phase")) != "river_wave":
+		return
+	if not _groups.has("river") or wave_alive("river") > 0:
+		return
+	if not _in_upper_city():
+		return
+	print("[waves][debug] river gate open z=%.1fm -> upper_waves" % _upper_z_m())
+	_level.call("set_phase", "upper_waves", true)
 
 
 func _tick_upper_reinforcements(dt: float) -> void:
@@ -883,12 +907,48 @@ func _tick_upper_reinforcements(dt: float) -> void:
 		return
 	var plan := String(_upper_pending_plans.pop_front())
 	_upper_next_timer = UPPER_CAR_INTERVAL_S if not _upper_pending_plans.is_empty() else 0.0
-	var car = _claim_car(plan)
-	if car == null:
-		return
 	var group: Array = _groups.get("upper", [])
-	for e in _layout_upper(car):
+	# If this reinforcement batch was previously spawned and staged/hidden on respawn, re-activate it cleanly!
+	if _upper_batches.has(plan):
+		var rec: Dictionary = _upper_batches[plan]
+		var car = rec.get("car")
+		var traffic = _get_traffic()
+		if car != null and is_instance_valid(car):
+			car.visible = true
+			car.process_mode = Node.PROCESS_MODE_INHERIT
+			if traffic != null and traffic.has_method("redeploy_escort_behind_player"):
+				traffic.redeploy_escort_behind_player(car)
+		var batch_arr: Array = rec.get("enemies", [])
+		for e in batch_arr:
+			if e == null or not is_instance_valid(e):
+				continue
+			_restore_home_deck(e)
+			e.visible = true
+			e.process_mode = Node.PROCESS_MODE_INHERIT
+			if e.has_method("respawn"):
+				e.respawn()
+			if e.has_meta(&"spawn_local"):
+				e.position = e.get_meta(&"spawn_local")
+			var rig = e.get("rig")
+			if rig != null and is_instance_valid(rig):
+				rig.position = Vector3.ZERO
+				rig.visible = true
+				e.spawn_rig_xf = rig.transform
+			e.spawn_xf = e.global_transform
+			_append_enemy(e, String(e.get("kind")) == "archer")
+			if not group.has(e):
+				group.append(e)
+		_groups["upper"] = group
+		print("[waves] upper reinforcement '%s' re-deployed after respawn (%d remaining)" % [plan, _upper_pending_plans.size()])
+		return
+	var car_new = _claim_car(plan)
+	if car_new == null:
+		return
+	var batch_enemies: Array = []
+	for e in _layout_upper(car_new):
 		_add(group, e)
+		_add(batch_enemies, e)
+	_upper_batches[plan] = {"car": car_new, "enemies": batch_enemies}
 	_groups["upper"] = group
 	print("[waves] upper reinforcement '%s' arrived (%d remaining)" % [plan, _upper_pending_plans.size()])
 
@@ -1076,8 +1136,9 @@ func next_phase() -> String:
 		return ""
 	match name:
 		"river":
-			# 不在 Combat.player_swing 的遍历栈里 append 下一波；只切 phase，
-			# 由下一帧 carry 的 _tick_phase 调 spawn_upper_waves()（幂等 + 上城门控）。
+			if not _in_upper_city() and not _debug_force():
+				print("[waves][debug] river cleared at z=%.1fm; stay river_wave until z>3000" % _upper_z_m())
+				return ""
 			return "upper_waves"
 		"upper":
 			if not _in_upper_city() and not _debug_force():
@@ -1220,8 +1281,31 @@ func after_respawn() -> void:
 			active_wave = "river"
 		"upper_waves":
 			active_wave = "upper"
-			if not _upper_pending_plans.is_empty():
+			# Reset reinforcement batches (upper_b, etc.) so they arrive staggered again instead of all at once!
+			if not bool(_cleared.get("upper", false)) and not _is_autotest():
+				_upper_pending_plans = UPPER_CAR_PLANS.slice(1)
 				_upper_next_timer = UPPER_CAR_INTERVAL_S
+				var upper_grp = _groups.get("upper", [])
+				for p_idx in range(1, UPPER_CAR_PLANS.size()):
+					var rplan := String(UPPER_CAR_PLANS[p_idx])
+					if not _upper_batches.has(rplan):
+						continue
+					var rec: Dictionary = _upper_batches[rplan]
+					var rcar = rec.get("car")
+					if rcar != null and is_instance_valid(rcar):
+						rcar.visible = false
+						rcar.process_mode = Node.PROCESS_MODE_DISABLED
+					for re in rec.get("enemies", []):
+						if re == null or not is_instance_valid(re):
+							continue
+						re.set("alive", false)
+						re.visible = false
+						re.process_mode = Node.PROCESS_MODE_DISABLED
+						_remove_enemy(re)
+						if upper_grp is Array:
+							upper_grp.erase(re)
+				if upper_grp is Array:
+					_groups["upper"] = upper_grp
 		"target_appears":
 			active_wave = "final"
 	for name in _groups.keys():

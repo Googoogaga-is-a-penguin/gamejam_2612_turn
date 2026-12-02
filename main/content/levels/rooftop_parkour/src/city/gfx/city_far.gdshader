@@ -186,16 +186,16 @@ void fragment() {
 			float dots = mix(dot_x * dot_y * dot_on, 0.42 * dot_on, lod) * dot_zone * dot_glint;
 			float v_mask = step(0.46, h11(floor(across / v_sp) + seed * 5.0));
 			float h_mask = step(0.54, h11(floor(up / h_sp) + seed * 9.0));
+			float down_wave = 0.24 + 0.76 * pow(0.5 + 0.5 * sin(up * 0.18 + t * 4.0 + seed * 11.0), 2.5);
+			float down_comet = exp(-pow(fract(up / 40.0 + t * 0.50 + seed * 0.7) - 0.5, 2.0) * 26.0);
+			float pulse_h = 0.35 + 0.65 * pow(0.5 + 0.5 * sin(across * 0.18 + t * 2.8 + seed * 5.0), 2.5);
 			if (flow_tower > 0.5) {
-				float pulse_v = 0.52 + 0.48 * pow(0.5 + 0.5 * sin(up * 0.15 - t * 3.2 + seed * 11.0), 3.0);
-				float comet = exp(-pow(fract(up / 50.0 - t * 0.36 + seed * 0.7) - 0.5, 2.0) * 55.0);
-				float pulse_h = 0.50 + 0.50 * pow(0.5 + 0.5 * sin(across * 0.18 + t * 2.4 + seed * 5.0), 3.0);
 				float f_v_mask = step(0.22, h11(floor(across / v_sp) + seed * 5.0));
 				float f_h_mask = step(0.34, h11(floor(up / h_sp) + seed * 9.0));
-				emis += core_ns * (v_strip * f_v_mask * (pulse_v + comet * 1.40) * 1.45 + h_strip * f_h_mask * pulse_h * 1.15) * 2.8 * emissive_boost;
+				emis += core_ns * (v_strip * f_v_mask * (down_wave + down_comet * 1.60) * 1.45 + h_strip * f_h_mask * pulse_h * 1.15) * 2.8 * emissive_boost;
 				emis += mix(ns, ns2, 0.5) * dots * 2.4 * emissive_boost;
 			} else {
-				emis += core_ns * (v_strip * v_mask * 1.25 + h_strip * h_mask * 1.05) * 1.95 * emissive_boost;
+				emis += core_ns * (v_strip * v_mask * (down_wave + down_comet * 1.10) * 1.25 + h_strip * h_mask * pulse_h * 1.05) * 1.95 * emissive_boost;
 				emis += ns2 * dots * 1.95 * emissive_boost;
 			}
 			float crown_band = smoothstep(0.92, 0.99, fract(up / 65.0 + seed * 0.7)) * 0.85;

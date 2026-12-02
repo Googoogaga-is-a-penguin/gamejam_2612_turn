@@ -55,7 +55,7 @@ shader_type spatial;
 render_mode unshaded, blend_add, depth_draw_never, cull_disabled, shadows_disabled;
 varying vec3 c;
 void vertex() { c = INSTANCE_CUSTOM.rgb; }
-void fragment() { ALBEDO = c * 2.2; }
+void fragment() { ALBEDO = c * 3.2; }
 """
 
 var cars: Array = []
@@ -222,11 +222,11 @@ func _build_lights() -> void:
 	sh.code = LIGHT_SHADER
 	_light_mat.shader = sh
 	var bar := BoxMesh.new()
-	bar.size = Vector3(0.95, 0.14, 0.24) * U
+	bar.size = Vector3(1.0, 1.0, 1.0) * U
 	_light_mm = MultiMesh.new()
 	_light_mm.transform_format = MultiMesh.TRANSFORM_3D
 	_light_mm.use_custom_data = true
-	_light_mm.instance_count = cars.size() * 2
+	_light_mm.instance_count = cars.size() * 4
 	_light_mm.mesh = bar
 	_light_mm.custom_aabb = AABB(
 		Vector3(-900.0, 40.0, 1950.0) * U,
@@ -240,28 +240,42 @@ func _build_lights() -> void:
 	add_child(_light_mmi)
 	var i := 0
 	for car in cars:
-		var front := Color(1.0, 0.86, 0.62)
-		var rear := Color(1.0, 0.08, 0.05)
+		var front := Color(1.0, 0.90, 0.72)
+		var rear := Color(1.0, 0.10, 0.06)
+		var side := Color(1.0, 0.56, 0.14)
 		if car.vehicle_kind == "police":
-			front = Color(0.55, 0.72, 1.0)
-			rear = Color(0.95, 0.08, 0.06)
+			front = Color(0.65, 0.84, 1.0)
+			rear = Color(1.0, 0.10, 0.08)
+			side = Color(0.32, 0.72, 1.0)
 		elif car.vehicle_kind == "luxury":
-			front = Color(0.78, 0.90, 1.0)
+			front = Color(0.84, 0.94, 1.0)
+			side = Color(0.38, 0.92, 1.0)
 		elif car.vehicle_kind == "sedan":
-			front = Color(1.0, 0.74, 0.42)
-		_light_mm.set_instance_custom_data(i * 2, Color(front.r, front.g, front.b, 1.0))
-		_light_mm.set_instance_custom_data(i * 2 + 1, Color(rear.r, rear.g, rear.b, 1.0))
+			front = Color(1.0, 0.80, 0.48)
+			side = Color(0.95, 0.36, 0.65)
+		_light_mm.set_instance_custom_data(i * 4 + 0, Color(front.r, front.g, front.b, 1.0))
+		_light_mm.set_instance_custom_data(i * 4 + 1, Color(rear.r, rear.g, rear.b, 1.0))
+		_light_mm.set_instance_custom_data(i * 4 + 2, Color(side.r, side.g, side.b, 1.0))
+		_light_mm.set_instance_custom_data(i * 4 + 3, Color(side.r, side.g, side.b, 1.0))
 		_update_light(i, car)
 		i += 1
 
 
 func _update_light(index: int, car) -> void:
+	var half_x: float = car.deck_size_m.x * 0.5
 	var half_z: float = car.deck_size_m.y * 0.5
-	var front_local := Vector3(0.0, -0.22, -half_z + 0.22) * U
-	var rear_local := Vector3(0.0, -0.22, half_z - 0.22) * U
 	var xf: Transform3D = car.curr_transform
-	_light_mm.set_instance_transform(index * 2, xf * Transform3D(Basis.IDENTITY, front_local))
-	_light_mm.set_instance_transform(index * 2 + 1, xf * Transform3D(Basis.IDENTITY, rear_local))
+	var front_b := Basis.IDENTITY.scaled(Vector3(maxf(1.2, car.deck_size_m.x * 0.74), 0.24, 0.32))
+	var rear_b := Basis.IDENTITY.scaled(Vector3(maxf(1.2, car.deck_size_m.x * 0.78), 0.22, 0.28))
+	var side_b := Basis.IDENTITY.scaled(Vector3(0.18, 0.20, maxf(1.8, car.deck_size_m.y * 0.64)))
+	var front_local := Vector3(0.0, -0.34, -half_z + 0.12) * U
+	var rear_local := Vector3(0.0, -0.34, half_z - 0.12) * U
+	var left_local := Vector3(-half_x - 0.05, -0.44, 0.0) * U
+	var right_local := Vector3(half_x + 0.05, -0.44, 0.0) * U
+	_light_mm.set_instance_transform(index * 4 + 0, xf * Transform3D(front_b, front_local))
+	_light_mm.set_instance_transform(index * 4 + 1, xf * Transform3D(rear_b, rear_local))
+	_light_mm.set_instance_transform(index * 4 + 2, xf * Transform3D(side_b, left_local))
+	_light_mm.set_instance_transform(index * 4 + 3, xf * Transform3D(side_b, right_local))
 
 
 func get_feeder_path() -> RefCounted:

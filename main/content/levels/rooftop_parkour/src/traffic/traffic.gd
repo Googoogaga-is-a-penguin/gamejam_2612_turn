@@ -598,6 +598,73 @@ func _push_clear_of_buildings_m(pos_m: Vector3, radius_m: float, boxes: Array) -
 	return p
 
 
+const CORRIDOR_MAX_LAT_M := 20.0
+const CORRIDOR_LANES_M := [0.0, -10.0, 10.0, -20.0, 20.0]
+
+
+func _corridor_frame_m(pos_m: Vector3) -> Dictionary:
+	var rt: RefCounted = _routes["loop"] if pos_m.z > 3020.0 else _routes["lower"]
+	var s_m: float = rt.closest_s(pos_m)
+	var sm: Dictionary = rt.sample_at(s_m)
+	var center: Vector3 = sm["pos"]
+	var fwd := Vector3(sm["tangent"].x, 0.0, sm["tangent"].z).normalized()
+	if fwd.length_squared() < 1e-4:
+		fwd = Vector3.RIGHT
+	var right := Vector3(-fwd.z, 0.0, fwd.x).normalized()
+	var lat := (pos_m - center).dot(right)
+	return {"rt": rt, "s": s_m, "center": center, "fwd": fwd, "right": right, "lat": lat, "y_off": pos_m.y - center.y}
+
+
+func _is_clear_of_other_cars_m(cand_m: Vector3, car_half_m: Vector2, avoid_cars: Array = [], self_car: Node3D = null) -> bool:
+	var min_x := car_half_m.x + 3.2
+	var min_z := car_half_m.y + 4.8
+	for oc in avoid_cars:
+		if oc == null or not is_instance_valid(oc) or oc == self_car:
+			continue
+		var oxf: Transform3D = oc.curr_transform if "curr_transform" in oc else oc.global_transform
+		if (oxf.origin / U).distance_squared_to(cand_m) < 110.0:
+			return false
+	if _flow != null:
+		for fc in _flow.cars:
+			if fc == null or not is_instance_valid(fc) or fc == self_car:
+				continue
+			var fm: Vector3 = fc.curr_transform.origin / U
+			if absf(fm.y - cand_m.y) > 4.5:
+				continue
+			if absf(fm.x - cand_m.x) < min_x and absf(fm.z - cand_m.z) < min_z:
+				return false
+	return true
+
+
+func _find_corridor_gap_m(pos_m: Vector3, car_half_m: Vector2, avoid_cars: Array = [], self_car: Node3D = null) -> Dictionary:
+	var cf := _corridor_frame_m(pos_m)
+	var rt: RefCounted = cf["rt"]
+	var base_s: float = float(cf["s"])
+	var cur_lat: float = float(cf["lat"])
+	var boxes := _get_city_boxes_m(pos_m, 95.0)
+	var car_r := car_half_m.length() + 1.4
+	# Order lanes closest to current lateral position (clamped inside corridor), biased inward
+	var lanes_sorted := CORRIDOR_LANES_M.duplicate()
+	lanes_sorted.sort_custom(func(a: float, b: float) -> bool:
+		return absf(a - clampf(cur_lat, -CORRIDOR_MAX_LAT_M, CORRIDOR_MAX_LAT_M)) < absf(b - clampf(cur_lat, -CORRIDOR_MAX_LAT_M, CORRIDOR_MAX_LAT_M)))
+	for s_off in [0.0, 18.0, -18.0, 34.0, -34.0]:
+		var test_s: float = fposmod(base_s + s_off, rt.total_length) if rt.closed else clampf(base_s + s_off, 0.0, rt.total_length)
+		var sm: Dictionary = rt.sample_at(test_s)
+		var tfwd := Vector3(sm["tangent"].x, 0.0, sm["tangent"].z).normalized()
+		if tfwd.length_squared() < 1e-4:
+			tfwd = cf["fwd"]
+		var tright := Vector3(-tfwd.z, 0.0, tfwd.x).normalized()
+		for lane_lat in lanes_sorted:
+			var cand: Vector3 = (sm["pos"] as Vector3) + tright * float(lane_lat) + Vector3(0.0, clampf(float(cf["y_off"]), -2.0, 4.0), 0.0)
+			if not _is_spot_clear_m(cand, car_r, boxes):
+				continue
+			if not _is_clear_of_other_cars_m(cand, car_half_m, avoid_cars, self_car):
+				continue
+			return {"pos": cand, "lat": float(lane_lat), "y_off": clampf(float(cf["y_off"]), -2.0, 4.0), "found": true}
+	var fallback: Vector3 = (cf["center"] as Vector3) + Vector3(0.0, 2.0, 0.0)
+	return {"pos": fallback, "lat": 0.0, "y_off": 2.0, "found": false}
+
+
 func _pick_clear_dock_m(anchor: Node3D, pref_side: float, z_off_m: float, car_half_m: Vector2, avoid_cars: Array = []) -> Vector3:
 	var xf: Transform3D = anchor.curr_transform if "curr_transform" in anchor else anchor.global_transform
 	var pos_m: Vector3 = xf.origin / U
@@ -605,34 +672,38 @@ func _pick_clear_dock_m(anchor: Node3D, pref_side: float, z_off_m: float, car_ha
 	if fwd.length_squared() < 1e-4:
 		fwd = Vector3.RIGHT
 	var right := Vector3(-fwd.z, 0.0, fwd.x).normalized()
+	var cf := _corridor_frame_m(pos_m)
+	var cor_right: Vector3 = cf["right"]
+	var cor_center: Vector3 = cf["center"]
+	var anchor_lat: float = float(cf["lat"])
+	var inward_sign := -1.0 if anchor_lat > 2.0 else (1.0 if anchor_lat < -2.0 else pref_side)
 	var a_half: Vector2 = anchor.deck_half_m if "deck_half_m" in anchor else Vector2(4.4, 8.0)
-	var lat := a_half.x + car_half_m.x + 2.8
-	var lon := a_half.y + car_half_m.y + 5.2
+	var lat_step := a_half.x + car_half_m.x + 2.4
+	var lon := a_half.y + car_half_m.y + 4.8
+	# Prioritize FRONT and BACK of player's car (stays strictly within traffic corridor width!),
+	# then inward-shifted front/back and inward adjacent lane (never outside |lat| <= 20m).
 	var candidates := [
-		pos_m + right * (pref_side * lat) + fwd * (-z_off_m),
-		pos_m - right * (pref_side * lat) + fwd * (-z_off_m),
-		pos_m + right * (pref_side * lat) + fwd * (-z_off_m - 14.0),
-		pos_m - right * (pref_side * lat) + fwd * (-z_off_m - 14.0),
-		pos_m + right * (pref_side * lat) + fwd * 14.0,
-		pos_m + fwd * (lon - z_off_m * 0.3),
-		pos_m - fwd * (lon + z_off_m * 0.3),
+		pos_m + fwd * (lon + z_off_m),
+		pos_m - fwd * (lon + z_off_m),
+		pos_m + fwd * (lon + 10.0) + right * (inward_sign * 5.0),
+		pos_m - fwd * (lon + 10.0) + right * (inward_sign * 5.0),
+		pos_m + right * (inward_sign * lat_step) + fwd * (-z_off_m * 0.5),
+		pos_m - right * (inward_sign * lat_step) + fwd * (-z_off_m * 0.5),
 	]
-	var boxes := _get_city_boxes_m(pos_m, 75.0)
+	var boxes := _get_city_boxes_m(pos_m, 85.0)
 	var car_r := car_half_m.length() + 1.4
 	for cand in candidates:
+		var cand_lat: float = (cand - cor_center).dot(cor_right)
+		if absf(cand_lat) > CORRIDOR_MAX_LAT_M:
+			continue
 		if not _is_spot_clear_m(cand, car_r, boxes):
 			continue
-		var conflict := false
-		for oc in avoid_cars:
-			if oc == null or not is_instance_valid(oc):
-				continue
-			var oxf: Transform3D = oc.curr_transform if "curr_transform" in oc else oc.global_transform
-			if (oxf.origin / U).distance_squared_to(cand) < 100.0:
-				conflict = true
-				break
-		if not conflict:
-			return cand
-	return _push_clear_of_buildings_m(candidates[0], car_r, boxes)
+		if not _is_clear_of_other_cars_m(cand, car_half_m, avoid_cars, anchor):
+			continue
+		return cand
+	# Fallback: find an open gap inside the traffic corridor near anchor
+	var gap := _find_corridor_gap_m(pos_m, car_half_m, avoid_cars, anchor)
+	return gap["pos"]
 
 
 func _step_aerial_car(car: Node3D, goal_m: Vector3, goal_vel_m: Vector3, goal_fwd: Vector3, dt: float, holding_dock := false) -> void:
@@ -787,9 +858,9 @@ func _cruise_smoothly_along_corridor(car: Node3D, dt: float) -> void:
 	var cur_right := Vector3(-cur_tan.z, 0.0, cur_tan.x).normalized()
 	var lat_m: float
 	if car.has_meta("cruise_lat_m"):
-		lat_m = float(car.get_meta("cruise_lat_m"))
+		lat_m = clampf(float(car.get_meta("cruise_lat_m")), -CORRIDOR_MAX_LAT_M, CORRIDOR_MAX_LAT_M)
 	else:
-		lat_m = clampf((pos_m - (cur_sm["pos"] as Vector3)).dot(cur_right), -20.0, 20.0)
+		lat_m = clampf((pos_m - (cur_sm["pos"] as Vector3)).dot(cur_right), -CORRIDOR_MAX_LAT_M, CORRIDOR_MAX_LAT_M)
 		car.set_meta("cruise_lat_m", lat_m)
 	var y_off_m: float
 	if car.has_meta("cruise_y_off_m"):
@@ -807,10 +878,18 @@ func _cruise_smoothly_along_corridor(car: Node3D, dt: float) -> void:
 	var rgt := Vector3(-tang.z, 0.0, tang.x).normalized()
 	var goal_m := (sm["pos"] as Vector3) + rgt * lat_m + Vector3(0.0, y_off_m, 0.0)
 	var car_half_m: Vector2 = car.deck_half_m if "deck_half_m" in car else Vector2(4.2, 6.7)
-	var boxes := _get_city_boxes_m(goal_m, 40.0)
-	var car_r := car_half_m.length() + 1.2
-	if not _is_spot_clear_m(goal_m, car_r, boxes):
-		goal_m = _push_clear_of_buildings_m(goal_m, car_r, boxes)
+	var boxes := _get_city_boxes_m(pos_m, 85.0)
+	var car_r := car_half_m.length() + 1.4
+	# Proactive building check ahead: if cruising toward a building, switch lane into an open corridor gap!
+	var probe_a := pos_m + cur_tan * 20.0
+	var probe_b := pos_m + cur_tan * 38.0
+	if (not _is_spot_clear_m(probe_a, car_r, boxes)) or (not _is_spot_clear_m(probe_b, car_r, boxes)) or (not _is_spot_clear_m(goal_m, car_r, boxes)):
+		var gap := _find_corridor_gap_m(pos_m, car_half_m, _escorts, car)
+		lat_m = float(gap["lat"])
+		y_off_m = float(gap["y_off"])
+		car.set_meta("cruise_lat_m", lat_m)
+		car.set_meta("cruise_y_off_m", y_off_m)
+		goal_m = (sm["pos"] as Vector3) + rgt * lat_m + Vector3(0.0, y_off_m, 0.0)
 	_step_aerial_car(car, goal_m, tang * spd, tang, dt, true)
 
 
@@ -830,10 +909,16 @@ func _hold_docked_relative(car: Node3D, dt: float) -> bool:
 	var avel_m: Vector3 = (d_anchor.world_velocity / U) if "world_velocity" in d_anchor else afwd * CRUISE_LOOP
 	var hold_goal_m := apos_m + aright * d_local.x + Vector3(0.0, d_local.y, 0.0) + afwd * d_local.z
 	var car_half_m: Vector2 = car.deck_half_m if "deck_half_m" in car else Vector2(4.2, 6.7)
-	var boxes := _get_city_boxes_m(hold_goal_m, 40.0)
-	var car_r := car_half_m.length() + 1.2
-	if not _is_spot_clear_m(hold_goal_m, car_r, boxes):
-		hold_goal_m = _push_clear_of_buildings_m(hold_goal_m, car_r, boxes)
+	var cf := _corridor_frame_m(hold_goal_m)
+	var boxes := _get_city_boxes_m(hold_goal_m, 75.0)
+	var car_r := car_half_m.length() + 1.4
+	var probe_ahead := hold_goal_m + afwd * 24.0
+	if absf(float(cf["lat"])) > CORRIDOR_MAX_LAT_M or (not _is_spot_clear_m(hold_goal_m, car_r, boxes)) or (not _is_spot_clear_m(probe_ahead, car_r, boxes)):
+		# Lane-change into an open gap inside the traffic corridor so holding dock never clips a building
+		var gap := _find_corridor_gap_m(hold_goal_m, car_half_m, _escorts, car)
+		hold_goal_m = gap["pos"]
+		var new_rel := hold_goal_m - apos_m
+		car.set_meta("dock_rel_m", Vector3(new_rel.dot(aright), new_rel.y, new_rel.dot(afwd)))
 	_step_aerial_car(car, hold_goal_m, avel_m, afwd, dt, true)
 	return true
 
@@ -1923,7 +2008,7 @@ func reset_active_wave_cars_for_respawn(anchor_car: Node3D, cp_phase: String) ->
 		if car == null or not is_instance_valid(car) or not car.visible:
 			continue
 		var lane_sign := float(car.get_meta("escort_side", -1.0 if i % 2 == 0 else 1.0))
-		var back_dist := 115.0 + float(i) * 18.0
+		var back_dist := 62.0 + float(i) * 14.0
 		var back_s := fposmod(as_m - back_dist, rt.total_length) if rt.closed else maxf(0.0, as_m - back_dist)
 		var sm: Dictionary = rt.sample_at(back_s)
 		var fwd := Vector3(sm["tangent"].x, 0.0, sm["tangent"].z).normalized()
@@ -1933,13 +2018,14 @@ func reset_active_wave_cars_for_respawn(anchor_car: Node3D, cp_phase: String) ->
 		# 优先在街道走廊中心线附近安全复位，避免大横向偏移直接落进楼体
 		var eboxes := _get_city_boxes_m(sm["pos"], 85.0)
 		var erad: float = float(car.deck_half_m.length()) + 2.5
-		var pos_m: Vector3 = sm["pos"] + right * (lane_sign * 8.0) + Vector3(0.0, 14.0, 0.0)
+		var side_eff := 1.0 if apos.z < 2100.0 else lane_sign
+		var pos_m: Vector3 = sm["pos"] + right * (side_eff * 8.0) + Vector3(0.0, 8.0, 0.0)
 		if not _is_spot_clear_m(pos_m, erad, eboxes):
-			pos_m = sm["pos"] + Vector3(0.0, 14.0, 0.0)
+			pos_m = sm["pos"] + Vector3(0.0, 8.0, 0.0)
 		pos_m = _push_clear_of_buildings_m(pos_m, erad, eboxes)
 		var sp_xf := Transform3D(Basis.looking_at(fwd, Vector3.UP), pos_m * U)
 		car.set_motion(sp_xf, sp_xf, 1.0 / 60.0)
-		car.set_meta("pilot_vel_m", fwd * 36.0)
+		car.set_meta("pilot_vel_m", fwd * 76.0)
 		car.set_meta("docked", false)
 		car.set_meta("ever_docked", false)
 		car.remove_meta("dock_anchor")
@@ -2010,6 +2096,31 @@ func reset_active_wave_cars_for_respawn(anchor_car: Node3D, cp_phase: String) ->
 
 
 # ================================================================== query
+func redeploy_escort_behind_player(car: Node3D) -> void:
+	if car == null or not is_instance_valid(car):
+		return
+	var anchor := _get_anchor_car()
+	if anchor == null or not is_instance_valid(anchor):
+		return
+	var axf: Transform3D = anchor.curr_transform if "curr_transform" in anchor else anchor.global_transform
+	var apos := axf.origin / U
+	var rt: RefCounted = _routes["loop"] if apos.z > 3020.0 else _routes["lower"]
+	var as_m := float(rt.closest_s(apos))
+	var back_s := fposmod(as_m - 60.0, rt.total_length) if rt.closed else maxf(0.0, as_m - 60.0)
+	var sm: Dictionary = rt.sample_at(back_s)
+	var fwd := Vector3(sm["tangent"].x, 0.0, sm["tangent"].z).normalized()
+	if fwd.length_squared() < 1e-4:
+		fwd = Vector3.RIGHT
+	var pos_m: Vector3 = _push_clear_of_buildings_m(sm["pos"] + Vector3(0.0, 8.0, 0.0), car.deck_half_m.length() + 2.2, _get_city_boxes_m(sm["pos"], 75.0))
+	var sp_xf := Transform3D(Basis.looking_at(fwd, Vector3.UP), pos_m * U)
+	car.set_motion(sp_xf, sp_xf, 1.0 / 60.0)
+	car.set_meta("pilot_vel_m", fwd * 76.0)
+	car.set_meta("docked", false)
+	car.set_meta("ever_docked", false)
+	car.remove_meta("dock_anchor")
+	car.remove_meta("dock_rel_m")
+
+
 func get_convoy() -> Array:
 	var a := _get_anchor_car()
 	return [a] if a != null else []

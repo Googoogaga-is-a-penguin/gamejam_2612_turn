@@ -301,9 +301,9 @@ void fragment() {
 		float fseq = fract(TIME * 0.37 + vuv.x * 0.0017 + vuv.y * 0.0009);
 		flick *= 1.0 - 0.55 * step(0.992, fseq);
 		// energy travelling along the strip
-		float flow = 0.62 + 0.38 * smoothstep(0.0, 0.45, abs(fract((vuv.y - TIME * 8.0) / 22.0) - 0.5));
-		// vertical scan streaks
-		float scan = 0.86 + 0.14 * sin(vuv.y * 9.0 - TIME * 7.0);
+		float flow = 0.28 + 0.72 * smoothstep(0.0, 0.42, abs(fract((vuv.y + TIME * 11.0) / 22.0) - 0.5));
+		// vertical scan streaks flowing downward
+		float scan = 0.78 + 0.22 * sin(vuv.y * 9.0 + TIME * 8.0);
 		vec3 c = alb;
 		float lum = max(c.r, max(c.g, c.b));
 		emis = c * (0.85 + 1.55 * vglow) * pulse * flick * flow * scan * glow_scale;

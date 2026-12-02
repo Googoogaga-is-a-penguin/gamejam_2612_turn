@@ -346,16 +346,17 @@ void facade_surface(vec2 uv, int st, float seed, vec3 tint,
 		float h_strip = 1.0 - smoothstep(0.0, max(0.022, pxm * 0.045), h_dist);
 		float v_core = 1.0 - smoothstep(0.0, 0.010, v_dist);
 		float h_core = 1.0 - smoothstep(0.0, 0.010, h_dist);
+		// Continuous TIME-driven downward neon cascade on ALL Uptown towers (independent of camera/player motion)
+		float down_wave = 0.24 + 0.76 * pow(0.5 + 0.5 * sin(uv.y * 0.20 + TIME * 4.2 + seed * 13.0), 2.5);
+		float down_comet = exp(-pow(fract(uv.y / 38.0 + TIME * 0.52 + seed * 0.7) - 0.5, 2.0) * 26.0);
+		float pulse_h = 0.35 + 0.65 * pow(0.5 + 0.5 * sin(uv.x * 0.22 + TIME * 3.0 + seed * 7.0), 2.5);
 		if (flow_tower > 0.5) {
 			emis *= 0.05;
 			alb = vec3(0.007, 0.009, 0.016);
-			float pulse_v = 0.52 + 0.48 * pow(0.5 + 0.5 * sin(uv.y * 0.16 - TIME * 3.4 + seed * 13.0), 3.0);
-			float comet = exp(-pow(fract(uv.y / 48.0 - TIME * 0.38 + seed * 0.7) - 0.5, 2.0) * 60.0);
-			float pulse_h = 0.50 + 0.50 * pow(0.5 + 0.5 * sin(uv.x * 0.22 + TIME * 2.6 + seed * 7.0), 3.0);
 			float f_keep_v = step(0.22, h11(floor(uv.x / v_sp) + seed * 5.0));
 			float f_keep_h = step(0.34, h11(floor(uv.y / h_sp) + seed * 9.0));
-			vec3 v_lum = mix(base_rc, core_col, v_core) * v_strip * f_keep_v * (pulse_v + comet * 1.45) * 1.55;
-			vec3 h_lum = mix(sec_rc, core_col, h_core) * h_strip * f_keep_h * pulse_h * 1.30;
+			vec3 v_lum = mix(base_rc, core_col, v_core) * v_strip * f_keep_v * (down_wave + down_comet * 1.65) * 1.60;
+			vec3 h_lum = mix(sec_rc, core_col, h_core) * h_strip * f_keep_h * pulse_h * 1.35;
 			vec3 dot_lum = dcol * dmask * dzone * dtwink * 2.40 * mix(0.40, 1.0, lod_uv);
 			emis += (v_lum + h_lum + dot_lum) * 2.15 * emissive_boost;
 		} else {
@@ -363,8 +364,8 @@ void facade_surface(vec2 uv, int st, float seed, vec3 tint,
 			alb = vec3(0.008, 0.010, 0.018);
 			float rib_keep_v = step(0.54, h11(floor(uv.x / v_sp) + seed * 5.0));
 			float rib_keep_h = step(0.62, h11(floor(uv.y / h_sp) + seed * 9.0));
-			vec3 rail_lum = (mix(base_rc, core_col, v_core) * v_strip * rib_keep_v * 1.45
-				+ mix(sec_rc, core_col, h_core) * h_strip * rib_keep_h * 1.15) * 1.45;
+			vec3 rail_lum = (mix(base_rc, core_col, v_core) * v_strip * rib_keep_v * (down_wave + down_comet * 1.15) * 1.45
+				+ mix(sec_rc, core_col, h_core) * h_strip * rib_keep_h * pulse_h * 1.15) * 1.45;
 			vec3 dot_lum = dcol * dmask * dzone * dtwink * 2.25 * mix(0.35, 1.0, lod_uv);
 			emis += (rail_lum + dot_lum) * 1.35 * emissive_boost;
 		}
@@ -572,7 +573,7 @@ void fragment() {
 		pulse *= 1.0 - flick * 0.55;
 		// wet-tube attenuation + a hot white core inside a coloured halo
 		float wet_noise = 0.82 + 0.18 * vnoise(vec2(v_uv.x * 2.4, TIME * 0.15 + seed * 11.0));
-		float core = 1.0 - smoothstep(0.0, 0.05, abs(fract(v_uv.y * 3.0) - 0.5));
+		float core = 1.0 - smoothstep(0.0, 0.09, abs(fract(v_uv.y * 0.25 + TIME * 0.65 + seed) - 0.5));
 		vec3 hot = mix(c, vec3(1.0, 0.96, 0.90), 0.55);
 		alb = c * 0.06;
 		// Thin tubes are sub-pixel beyond ~1 km; leaving them at full power

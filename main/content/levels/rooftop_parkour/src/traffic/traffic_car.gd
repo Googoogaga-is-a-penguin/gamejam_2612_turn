@@ -128,6 +128,7 @@ func configure(kind: String, scene: PackedScene) -> void:
 
 	_build_marker()
 	_build_beacon()
+	_build_body_lights()
 	set_engine(engine_power)
 	set_lod(0)
 	prev_transform = global_transform
@@ -202,6 +203,31 @@ func _build_marker() -> void:
 	_marker_mat.set_shader_parameter("boarding", 0.0)
 	_marker.material_override = _marker_mat
 	add_child(_marker)
+
+
+func _build_body_lights() -> void:
+	var front_col := Color(0.85, 0.94, 1.0) if vehicle_kind == "police" else Color(1.0, 0.90, 0.70)
+	var rear_col := Color(1.0, 0.12, 0.08)
+	var side_col := Color(0.35, 0.78, 1.0) if vehicle_kind == "police" else Color(1.0, 0.62, 0.18)
+	var specs := [
+		{"name": "HeadlightBar", "size": Vector3(deck_size_m.x * 0.72, 0.26, 0.30) * U, "pos": Vector3(0.0, -0.38, -deck_half_m.y + 0.10) * U, "col": front_col, "e": 3.4},
+		{"name": "TaillightBar", "size": Vector3(deck_size_m.x * 0.76, 0.24, 0.26) * U, "pos": Vector3(0.0, -0.38, deck_half_m.y - 0.10) * U, "col": rear_col, "e": 3.2},
+		{"name": "SideLightL", "size": Vector3(0.18, 0.22, deck_size_m.y * 0.66) * U, "pos": Vector3(-deck_half_m.x - 0.06, -0.48, 0.0) * U, "col": side_col, "e": 2.6},
+		{"name": "SideLightR", "size": Vector3(0.18, 0.22, deck_size_m.y * 0.66) * U, "pos": Vector3(deck_half_m.x + 0.06, -0.48, 0.0) * U, "col": side_col, "e": 2.6},
+	]
+	for sp in specs:
+		var mi := MeshInstance3D.new()
+		mi.name = sp["name"]
+		var bm := BoxMesh.new()
+		bm.size = sp["size"]
+		mi.mesh = bm
+		mi.position = sp["pos"]
+		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		var mat := StandardMaterial3D.new()
+		mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		mat.albedo_color = (sp["col"] as Color) * float(sp["e"])
+		mi.material_override = mat
+		add_child(mi)
 
 
 func _build_beacon() -> void:
