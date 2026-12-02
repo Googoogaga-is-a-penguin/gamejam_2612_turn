@@ -118,6 +118,7 @@ var _routes := {}
 var _cars: Array = []
 var _convoy: Array = []
 var _escorts: Array = []
+var _police_pool: Array = []
 var _platforms: Array = []
 
 var _convoy_route = null
@@ -269,6 +270,7 @@ func build() -> void:
 	_supplements.clear()
 	_build_flow()
 	_build_ambient()
+	_build_police_pool()
 
 	_convoy_route = _routes["lower"]
 	_convoy_route_kind = "lower"
@@ -378,7 +380,45 @@ func _build_ambient() -> void:
 	_ambient.setup(defs, 7123)
 
 
+func _build_police_pool() -> void:
+	_police_pool.clear()
+	var scene := _vehicle_scene("police")
+	for i in 7:
+		var car = CarScript.new()
+		car.combat_scale = 1.35
+		car.name = "PoolPolice_%d" % i
+		add_child(car)
+		car.car_id = "pool_police_%d" % i
+		car.configure("police", null if use_placeholder_vehicles else scene)
+		car.group = "pool"
+		car.visible = false
+		car.process_mode = Node.PROCESS_MODE_DISABLED
+		car.global_position = Vector3(0.0, -500.0 * U, 0.0)
+		_police_pool.append(car)
+
+
+func _take_pooled_police(group: String, combat := 1.35) -> Node3D:
+	if not is_equal_approx(combat, 1.35):
+		return null
+	while not _police_pool.is_empty():
+		var car = _police_pool.pop_back()
+		if car != null and is_instance_valid(car):
+			car.name = "Car_police_%d" % (_target_serial + _escort_serial + _cars.size())
+			car.car_id = "%s_%d" % [group, _cars.size()]
+			car.group = group
+			car.visible = true
+			car.process_mode = Node.PROCESS_MODE_INHERIT
+			car.apply_marker_palette()
+			_cars.append(car)
+			return car
+	return null
+
+
 func _spawn_car(kind: String, group: String, combat := 1.0) -> Node3D:
+	if kind == "police":
+		var pooled := _take_pooled_police(group, combat)
+		if pooled != null:
+			return pooled
 	var near_count := 0
 	for c in _cars:
 		if is_instance_valid(c) and String(c.group) != "flow":

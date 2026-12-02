@@ -347,13 +347,14 @@ func clear_light_glows() -> void:
 
 
 func on_phase(_phase: String) -> void:
-	if _probe != null:
+	if _probe != null and _probe.visible:
 		var center = _player.global_position if _player != null else _probe_center
 		refresh_reflections(center + Vector3(0.0, 12.0, 50.0))
 
 
 func on_checkpoint(_phase: String) -> void:
-	refresh_reflections()
+	if _probe != null and _probe.visible:
+		refresh_reflections()
 
 
 # ------------------------------------------------------------------ build

@@ -29,11 +29,60 @@ const MARGIN_ABS := 0.004           # 半径安全边：4 mm 绝对值
 const CAP_END_EXTEND := 0.9         # 段端沿轴外探系数（×r，封顶段长一半）
 const LIMB_ASPECT := 2.3            # len1/radial ≥ 此值 → 单根骨节胶囊
 
+# 按骨架模板缓存局部空间胶囊（同型号敌人共享拟合结果，仅重绑 anchor 节点，耗时 <0.1ms）
+static var _template_cache: Dictionary = {}
+
+
+static func _cache_key(root: Node3D, anchors: Array, spec: Dictionary) -> String:
+	if not (spec.get("groups", []) as Array).is_empty():
+		return ""
+	var scr: Variant = root.get_script()
+	var tag: String = String((scr as Script).resource_path) if scr is Script else root.get_class()
+	var names := PackedStringArray()
+	for n in anchors:
+		if n is Node3D:
+			names.append(String((n as Node3D).name))
+	return "%s|%d|%s|%d|%d|%d|%.3f|%.4f" % [
+		tag, anchors.size(), ",".join(names),
+		int(spec.get("budget", 0)), int(spec.get("k_max", 3)), int(spec.get("b_max", 0)),
+		float(spec.get("margin_ratio", MARGIN_RATIO)), float(spec.get("margin_abs", MARGIN_ABS))
+	]
+
+
+static func _bind_template(tmpl: Dictionary, root: Node3D) -> Dictionary:
+	var parts: Array = []
+	for tp: Dictionary in tmpl["parts"]:
+		var rel: NodePath = tp["anchor_path"]
+		var anchor: Node = root if rel.is_empty() else root.get_node_or_null(rel)
+		if not (anchor is Node3D):
+			return {}
+		parts.append({
+			"a": tp["a"], "b": tp["b"], "r": tp["r"],
+			"anchor": anchor as Node3D, "label": tp["label"],
+			"part_id": tp["part_id"], "side": tp["side"],
+		})
+	var local_aabbs: Array = []
+	for ta: Dictionary in tmpl["local_aabbs"]:
+		var rel2: NodePath = ta["anchor_path"]
+		var a2: Node = root if rel2.is_empty() else root.get_node_or_null(rel2)
+		if not (a2 is Node3D):
+			return {}
+		local_aabbs.append({"anchor": a2 as Node3D, "aabb": ta["aabb"]})
+	return {
+		"parts": parts, "local_aabbs": local_aabbs, "count": parts.size(),
+		"covered": [], "skipped": [], "clusters": tmpl["clusters"], "merged": {},
+	}
+
 
 ## spec: {"root","anchors","mesh_filter","groups","margin_ratio","margin_abs","k_max"}
 static func build(spec: Dictionary) -> Dictionary:
 	var root: Node3D = spec["root"]
 	var anchors: Array = spec.get("anchors", [])
+	var ckey := _cache_key(root, anchors, spec)
+	if not ckey.is_empty() and _template_cache.has(ckey):
+		var bound := _bind_template(_template_cache[ckey] as Dictionary, root)
+		if not bound.is_empty():
+			return bound
 	var anchor_set := {}
 	for n in anchors:
 		if n is Node3D:
@@ -151,6 +200,22 @@ static func build(spec: Dictionary) -> Dictionary:
 	var cluster_sizes := {}
 	for anchor in clusters:
 		cluster_sizes[String((anchor as Node3D).name)] = clusters[anchor]["points"].size()
+	if not ckey.is_empty():
+		var t_parts: Array = []
+		for p: Dictionary in parts:
+			var anc: Node3D = p["anchor"]
+			var rel: NodePath = NodePath() if anc == root else root.get_path_to(anc)
+			t_parts.append({
+				"a": p["a"], "b": p["b"], "r": p["r"],
+				"anchor_path": rel, "label": p["label"],
+				"part_id": p["part_id"], "side": p["side"],
+			})
+		var t_aabbs: Array = []
+		for la: Dictionary in local_aabbs:
+			var anc2: Node3D = la["anchor"]
+			var rel2: NodePath = NodePath() if anc2 == root else root.get_path_to(anc2)
+			t_aabbs.append({"anchor_path": rel2, "aabb": la["aabb"]})
+		_template_cache[ckey] = {"parts": t_parts, "local_aabbs": t_aabbs, "clusters": cluster_sizes}
 	return {"parts": parts, "local_aabbs": local_aabbs, "count": parts.size(),
 		"covered": covered, "skipped": skipped, "clusters": cluster_sizes,
 		"merged": merged}

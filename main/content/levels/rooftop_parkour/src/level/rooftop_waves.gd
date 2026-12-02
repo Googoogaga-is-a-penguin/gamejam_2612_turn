@@ -260,10 +260,10 @@ func prewarm_parking() -> bool:
 	_parking_specs = _make_parking_specs()
 	_parking_cursor = 0
 	_prewarm_clock = 0.0
-	# Build ALL 10 Building B parking-deck enemies while the loading screen is still
-	# up so they are physically visible across the gap with zero pop-in.
+	# Build ALL 10 Building B parking-deck enemies + 2 template warmups (wheel/duelist)
+	# while the loading screen is still up so BodyColliders/DeathFracture templates are hot.
 	var t0 := Time.get_ticks_usec()
-	for _i in 10:
+	for _i in 12:
 		if _parking_cursor >= _parking_specs.size():
 			break
 		_build_parking_slice(_parking_specs[_parking_cursor])
@@ -362,6 +362,10 @@ func _build_parking_slice(spec: Dictionary) -> void:
 	e.process_mode = Node.PROCESS_MODE_DISABLED
 	if e.rig != null:
 		DeathFracture.prepare(e, e.rig)
+		if "_death_warmed" in e:
+			e.set("_death_warmed", true)
+	if e.has_method("hit_parts"):
+		e.hit_parts()
 	_optimize_enemy_node(e)
 	if is_parking_unit:
 		_prewarmed_parking.append(e)
@@ -398,6 +402,8 @@ func _build_pool_mob(kind: String) -> void:
 	e.process_mode = Node.PROCESS_MODE_DISABLED
 	if e.rig != null:
 		DeathFracture.prepare(e, e.rig)
+	if e.has_method("hit_parts"):
+		e.hit_parts()
 	_optimize_enemy_node(e)
 	if e.get_parent() != null:
 		e.get_parent().remove_child(e)
@@ -442,6 +448,8 @@ func _build_prewarm_wheel():
 	wheel.process_mode = Node.PROCESS_MODE_DISABLED
 	if wheel.rig != null:
 		DeathFracture.prepare(wheel, wheel.rig)
+	if wheel.has_method("hit_parts"):
+		wheel.hit_parts()
 	_optimize_enemy_node(wheel)
 	if wheel.get_parent() != null:
 		wheel.get_parent().remove_child(wheel)
@@ -468,6 +476,8 @@ func _build_prewarm_duelist():
 	duelist.process_mode = Node.PROCESS_MODE_DISABLED
 	if duelist.rig != null:
 		DeathFracture.prepare(duelist, duelist.rig)
+	if duelist.has_method("hit_parts"):
+		duelist.hit_parts()
 	_optimize_enemy_node(duelist)
 	if duelist.get_parent() != null:
 		duelist.get_parent().remove_child(duelist)
