@@ -1,18 +1,18 @@
 extends CanvasLayer
-## Non-blocking animated loading overlay with live rotating spinner,
-## smooth progress bar, percentage readout, stage status, and elapsed timer.
+## Non-blocking animated loading overlay with cursor-lit cold-metal grid,
+## dual optical gyroscope spinner, segmented sky-blue/lavender progress bar,
+## percentage readout, stage status, and elapsed timer.
 
 const Style = preload("res://ui/turn_style.gd")
-const TRACK_WIDTH := 360.0
-const PULSE_WIDTH := 88.0
+const TRACK_WIDTH := 420.0
+const SEGMENTS := 24
 
 var level_title := ""
 var recall_fade := false
-var _pulse: Control
-var _fill: ColorRect
 var _status_label: Label
 var _percent_label: Label
 var _spinner: _LoadingSpinner
+var _bar: _SegmentedBar
 var _clock := 0.0
 var _elapsed := 0.0
 var _target_progress := 0.06
@@ -22,20 +22,51 @@ var _stage_text := "正在载入关卡"
 
 class _LoadingSpinner extends Control:
 	var angle := 0.0
-	var accent := Color("#e09cff")
-	var track_col := Color(0.30, 0.21, 0.35, 0.55)
 
 	func _init() -> void:
-		custom_minimum_size = Vector2(54, 54)
+		custom_minimum_size = Vector2(82, 82)
 		mouse_filter = Control.MOUSE_FILTER_IGNORE
 
 	func _draw() -> void:
 		var center := size * 0.5
-		var radius := minf(size.x, size.y) * 0.5 - 4.0
-		draw_arc(center, radius, 0.0, TAU, 40, track_col, 3.0, true)
-		draw_arc(center, radius, angle, angle + PI * 1.15, 28, accent, 3.5, true)
-		draw_arc(center, radius * 0.64, -angle * 1.4, -angle * 1.4 + PI * 0.85, 20,
-			Color(accent.r, accent.g, accent.b, 0.55), 2.2, true)
+		var radius := minf(size.x, size.y) * 0.5 - 5.0
+		draw_arc(center, radius, 0.0, TAU, 48, Color(0.70, 0.84, 1.0, 0.16), 1.5, true)
+		draw_arc(center, radius, angle, angle + PI * 0.92, 28, Style.FOCUS, 2.6, true)
+		draw_arc(center, radius, angle + PI, angle + PI * 1.72, 24, Style.ACCENT_ALT, 2.2, true)
+		draw_arc(center, radius * 0.64, -angle * 1.45, -angle * 1.45 + PI * 0.88, 22,
+			Color(Style.TEXT, 0.72), 1.8, true)
+		# Maxwell's Eye optical core
+		var pulse := 0.85 + 0.15 * sin(angle * 2.0)
+		draw_circle(center, 8.5 * pulse, Color(Style.DANGER, 0.24))
+		draw_circle(center, 5.2 * pulse, Color(Style.DANGER, 0.88))
+		draw_circle(center, 2.0, Color(1.0, 1.0, 1.0, 0.9))
+
+
+class _SegmentedBar extends Control:
+	var progress := 0.04
+	var sweep := 0.0
+
+	func _init() -> void:
+		custom_minimum_size = Vector2(TRACK_WIDTH, 11)
+		mouse_filter = Control.MOUSE_FILTER_IGNORE
+
+	func _draw() -> void:
+		draw_rect(Rect2(Vector2.ZERO, size), Color(0.05, 0.08, 0.14, 0.36))
+		draw_rect(Rect2(Vector2.ZERO, size), Color(0.69, 0.84, 1.0, 0.26), false, 1.0)
+		var pad := 2.0
+		var gap := 3.0
+		var seg_w := (size.x - pad * 2.0 - gap * float(SEGMENTS - 1)) / float(SEGMENTS)
+		var lit := int(round(clampf(progress, 0.0, 1.0) * float(SEGMENTS)))
+		for i in SEGMENTS:
+			var x := pad + float(i) * (seg_w + gap)
+			var r := Rect2(x, pad, seg_w, size.y - pad * 2.0)
+			if i < lit:
+				var col := Style.FOCUS.lerp(Style.ACCENT_ALT, float(i) / float(SEGMENTS - 1))
+				draw_rect(r, Color(col, 0.84))
+			else:
+				draw_rect(r, Color(0.80, 0.90, 1.0, 0.07))
+		var sx := lerpf(-64.0, size.x + 64.0, sweep)
+		draw_rect(Rect2(sx - 28.0, 1.0, 56.0, size.y - 2.0), Color(1.0, 1.0, 1.0, 0.26))
 
 
 func _ready() -> void:
@@ -48,64 +79,62 @@ func _ready() -> void:
 		add_child(veil)
 		set_process(false)
 		return
+
 	var background := Style.shade(
-		PackedColorArray([Style.INK, Color("#221536"), Color("#171325")]),
-		PackedFloat32Array([0.0, 0.62, 1.0]), Vector2(1.0, 0.65))
+		PackedColorArray([Color("#0b1220"), Color("#070b14"), Color("#11192c")]),
+		PackedFloat32Array([0.0, 0.55, 1.0]), Vector2(1.0, 0.72))
 	background.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	background.mouse_filter = Control.MOUSE_FILTER_STOP
 	add_child(background)
+
+	# Cursor-lit cold-metal brushed steel & etched blueprint grid
+	Style.add_metal_light(background, true, 0.28, true)
 
 	var center := CenterContainer.new()
 	center.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	center.theme = Style.theme()
 	background.add_child(center)
 
+	var card := PanelContainer.new()
+	card.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	card.add_theme_stylebox_override("panel", Style.surface(Color(0.047, 0.075, 0.133, 0.24), Color(Style.FOCUS, 0.34), Style.ACCENT_ALT))
+	center.add_child(card)
+
+	var pad := MarginContainer.new()
+	pad.add_theme_constant_override("margin_left", 28)
+	pad.add_theme_constant_override("margin_right", 28)
+	pad.add_theme_constant_override("margin_top", 24)
+	pad.add_theme_constant_override("margin_bottom", 24)
+	card.add_child(pad)
+
 	var column := VBoxContainer.new()
 	column.alignment = BoxContainer.ALIGNMENT_CENTER
 	column.add_theme_constant_override("separation", 14)
-	center.add_child(column)
+	pad.add_child(column)
 
 	var spinner_box := CenterContainer.new()
 	spinner_box.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_spinner = _LoadingSpinner.new()
-	_spinner.accent = Style.FOCUS
 	spinner_box.add_child(_spinner)
 	column.add_child(spinner_box)
 
-	var title := Style.label(level_title, 38)
+	var title := Style.label(level_title, 34, Style.TEXT)
 	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	column.add_child(title)
 
 	var info_row := HBoxContainer.new()
-	info_row.alignment = BoxContainer.ALIGNMENT_CENTER
 	info_row.add_theme_constant_override("separation", 12)
 	column.add_child(info_row)
 
-	_status_label = Style.label(_stage_text, 16, Style.MUTED)
+	_status_label = Style.label(_stage_text, 14, Style.MUTED)
+	_status_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	info_row.add_child(_status_label)
 
-	_percent_label = Style.label("4%", 16, Style.FOCUS)
+	_percent_label = Style.label("4%", 15, Style.FOCUS)
 	info_row.add_child(_percent_label)
 
-	var track := ColorRect.new()
-	track.color = Color("#4b3658")
-	track.clip_contents = true
-	track.custom_minimum_size = Vector2(TRACK_WIDTH, 5)
-	track.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	column.add_child(track)
-
-	_fill = ColorRect.new()
-	_fill.color = Style.FOCUS
-	_fill.size = Vector2(TRACK_WIDTH * _shown_progress, 5)
-	_fill.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	track.add_child(_fill)
-
-	_pulse = Style.shade(
-		PackedColorArray([Color(1.0, 1.0, 1.0, 0.0), Color(1.0, 1.0, 1.0, 0.72), Color(1.0, 1.0, 1.0, 0.0)]),
-		PackedFloat32Array([0.0, 0.55, 1.0]))
-	_pulse.size = Vector2(PULSE_WIDTH, 5)
-	_pulse.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	track.add_child(_pulse)
+	_bar = _SegmentedBar.new()
+	column.add_child(_bar)
 
 
 func set_stage(stage_text: String, progress: float) -> void:
@@ -125,15 +154,13 @@ func _refresh_labels() -> void:
 func _process(delta: float) -> void:
 	var dt := minf(delta, 0.1)
 	_elapsed += dt
-	_clock = fposmod(_clock + dt, 1.15)
+	_clock = fposmod(_clock + dt, 1.25)
 	_shown_progress = lerpf(_shown_progress, _target_progress, minf(1.0, dt * 10.0))
 	if _spinner != null:
-		_spinner.angle = fposmod(_spinner.angle + dt * 3.4, TAU)
+		_spinner.angle = fposmod(_spinner.angle + dt * 2.8, TAU)
 		_spinner.queue_redraw()
-	if _fill != null:
-		var track_w := _fill.get_parent_control().size.x
-		_fill.size.x = track_w * _shown_progress
-	if _pulse != null:
-		var track_w := _pulse.get_parent_control().size.x
-		_pulse.position.x = lerpf(-PULSE_WIDTH, track_w, _clock / 1.15)
+	if _bar != null:
+		_bar.progress = _shown_progress
+		_bar.sweep = _clock / 1.25
+		_bar.queue_redraw()
 	_refresh_labels()

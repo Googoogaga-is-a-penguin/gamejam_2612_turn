@@ -12,7 +12,7 @@ const Style = preload("res://ui/turn_style.gd")
 const TEXT := Style.TEXT
 const MUTED := Style.MUTED
 const FOCUS := Style.FOCUS
-const PANEL_WIDTH := 494
+const PANEL_WIDTH := 520
 const BIND_LABELS := {
 	"attack_light": "轻击 / 方向斩",
 	"parry": "格挡 / 弹反",
@@ -38,6 +38,7 @@ var _advanced_controls := false
 var _capturing := ""
 var _bind_buttons: Dictionary = {}
 var _root: Control
+var _panel_card: PanelContainer
 var _sheet: VBoxContainer
 var _body: VBoxContainer
 var _status: Label
@@ -62,17 +63,19 @@ func _ready() -> void:
 
 func _add_background() -> void:
 	var scrim := ColorRect.new()
-	scrim.color = Color("#120c264f")
+	scrim.color = Color(0.025, 0.040, 0.085, 0.42)
 	scrim.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	scrim.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	_root.add_child(scrim)
 
 	var texture := Style.shade(
-		PackedColorArray([Color("#160f24fa"), Color("#191325f2"), Color("#26163700")]),
-		PackedFloat32Array([0.0, 0.61, 1.0]))
+		PackedColorArray([Color(0.032, 0.052, 0.102, 0.72), Color(0.032, 0.052, 0.102, 0.44), Color(0.032, 0.052, 0.102, 0.0)]),
+		PackedFloat32Array([0.0, 0.62, 1.0]))
 	texture.set_anchors_and_offsets_preset(Control.PRESET_LEFT_WIDE)
-	texture.offset_right = PANEL_WIDTH + 168
+	texture.offset_right = PANEL_WIDTH + 190
 	_root.add_child(texture)
+
+	Style.add_metal_light(_root, false, 0.22, true)
 
 
 func back() -> void:
@@ -117,26 +120,38 @@ func _show(page: Page) -> void:
 
 
 func _show_page() -> void:
-	if is_instance_valid(_sheet):
-		_root.remove_child(_sheet)
-		_sheet.queue_free()
+	if is_instance_valid(_panel_card):
+		_root.remove_child(_panel_card)
+		_panel_card.queue_free()
 	_capturing = ""
 	_bind_buttons.clear()
 	_fullscreen = null
 	_focus = null
+
+	_panel_card = PanelContainer.new()
+	_panel_card.set_anchors_and_offsets_preset(Control.PRESET_LEFT_WIDE)
+	_panel_card.offset_left = 36
+	_panel_card.offset_right = PANEL_WIDTH
+	_panel_card.offset_top = 34
+	_panel_card.offset_bottom = -34
+	_panel_card.add_theme_stylebox_override("panel", Style.surface(Color(0.045, 0.072, 0.130, 0.28), Color(Style.FOCUS, 0.34), Style.ACCENT_ALT))
+	_root.add_child(_panel_card)
+
+	var pad := MarginContainer.new()
+	pad.add_theme_constant_override("margin_left", 16)
+	pad.add_theme_constant_override("margin_right", 16)
+	pad.add_theme_constant_override("margin_top", 14)
+	pad.add_theme_constant_override("margin_bottom", 12)
+	_panel_card.add_child(pad)
+
 	_sheet = VBoxContainer.new()
-	_sheet.set_anchors_and_offsets_preset(Control.PRESET_LEFT_WIDE)
-	_sheet.offset_left = 48
-	_sheet.offset_right = PANEL_WIDTH
-	_sheet.offset_top = 48
-	_sheet.offset_bottom = -34
 	_sheet.add_theme_constant_override("separation", 12)
-	_root.add_child(_sheet)
+	pad.add_child(_sheet)
 
 	var title: String = ["已暂停", "设置", "操作说明", "离开本关" if _confirm_exit else "重新开始本关"][_page]
-	_sheet.add_child(_label(title, 42))
+	_sheet.add_child(_label(title, 36))
 	if not level_title.is_empty():
-		_sheet.add_child(_label(level_title, 18, MUTED))
+		_sheet.add_child(_label(level_title, 16, MUTED))
 
 	_scroll = ScrollContainer.new()
 	_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
@@ -158,37 +173,37 @@ func _show_page() -> void:
 		Page.CONFIRM:
 			_confirm()
 
-	_status = _label("", 15, FOCUS)
+	_status = _label("", 14, FOCUS)
 	_status.visible = false
 	_sheet.add_child(_status)
 	if _page in [Page.SETTINGS, Page.HELP]:
 		var back_button := _navigation_row(_sheet, "返回主菜单" if home_settings else "返回暂停菜单", back)
 		if _focus == null:
 			_focus = back_button
-	_sheet.add_child(_label("Esc    " + ("返回战斗" if _page == Page.PAUSE else "返回"), 14, MUTED))
+	_sheet.add_child(_label("Esc    " + ("返回战斗" if _page == Page.PAUSE else "返回"), 13, MUTED))
 	_focus.grab_focus()
 
 
 func _pause_actions() -> void:
 	_focus = _add_action(_body, "继续游戏", resume_requested.emit)
-	_focus.custom_minimum_size.y = 58
-	_focus.add_theme_stylebox_override("normal", Style.primary_surface())
-	_focus.add_theme_font_size_override("font_size", 22)
+	_focus.custom_minimum_size.y = 54
+	_focus.add_theme_stylebox_override("normal", Style.active_surface())
+	_focus.add_theme_font_size_override("font_size", 21)
 	_add_action(_body, "重新开始本关", _request_transition.bind(false))
 	var utilities := HBoxContainer.new()
-	utilities.add_theme_constant_override("separation", 11)
+	utilities.add_theme_constant_override("separation", 10)
 	_body.add_child(utilities)
 	_add_action(utilities, "设置", _open_settings).size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_add_action(utilities, "操作说明", _show.bind(Page.HELP)).size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	var gap := Control.new()
-	gap.custom_minimum_size.y = 9
+	gap.custom_minimum_size.y = 8
 	_body.add_child(gap)
 	_navigation_row(_body, "返回关卡选择", request_exit)
 
 
 func _navigation_row(parent: Container, title: String, callback: Callable) -> Button:
 	var row := HBoxContainer.new()
-	row.add_theme_constant_override("separation", 11)
+	row.add_theme_constant_override("separation", 10)
 	parent.add_child(row)
 	var back_button := _add_action(row, title, callback)
 	back_button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -207,7 +222,7 @@ func _request_transition(exiting: bool) -> void:
 
 
 func _confirm() -> void:
-	_body.add_child(_label("本次战斗进度将清空。", 18, MUTED))
+	_body.add_child(_label("本次战斗进度将清空。", 17, MUTED))
 	_add_action(_body, "返回关卡选择" if _confirm_exit else "重新开始", _accept_transition)
 	_focus = _add_action(_body, "取消", back)
 
@@ -262,10 +277,10 @@ func _slider(title: String, key: String, low: float, high: float, step_size: flo
 	_body.add_child(section)
 	var header := HBoxContainer.new()
 	section.add_child(header)
-	var name_label := _label(title, 18)
+	var name_label := _label(title, 17)
 	name_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	header.add_child(name_label)
-	var value := _label("", 16, FOCUS)
+	var value := _label("", 15, FOCUS)
 	value.autowrap_mode = TextServer.AUTOWRAP_OFF
 	header.add_child(value)
 	var label_value := func(v: float) -> void:
@@ -274,7 +289,7 @@ func _slider(title: String, key: String, low: float, high: float, step_size: flo
 		else:
 			value.text = "%.1f×" % (v / 0.0022)
 	var slider := HSlider.new()
-	slider.custom_minimum_size.y = 34
+	slider.custom_minimum_size.y = 32
 	slider.min_value = low
 	slider.max_value = high
 	slider.step = step_size
@@ -302,7 +317,7 @@ func _toggle(title: String, enabled: bool, key: String) -> CheckButton:
 
 
 func _binding_rows() -> void:
-	_body.add_child(_label("按键绑定", 20))
+	_body.add_child(_label("按键绑定", 19))
 	for action: Dictionary in binds.actions():
 		var id: String = action["id"]
 		if id in ADVANCED_ACTIONS and not _advanced_controls:
@@ -314,7 +329,7 @@ func _binding_rows() -> void:
 		label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 		row.add_child(label)
 		var key := _add_action(row, binds.event_text(id), _start_binding.bind(id))
-		key.custom_minimum_size.x = 125
+		key.custom_minimum_size.x = 122
 		key.alignment = HORIZONTAL_ALIGNMENT_CENTER
 		_bind_buttons[id] = key
 	var extra := _add_action(_body, "收起调试按键" if _advanced_controls else "显示调试按键", _toggle_advanced)
@@ -395,21 +410,21 @@ func _help() -> void:
 		var spacer := Control.new()
 		spacer.custom_minimum_size.y = 10
 		_body.add_child(spacer)
-		_body.add_child(_label(level_hint, 18, MUTED))
+		_body.add_child(_label(level_hint, 17, MUTED))
 
 
 func _help_row(title: String, actions: Array[String]) -> void:
 	var row := HBoxContainer.new()
 	_body.add_child(row)
-	row.custom_minimum_size.y = 38
-	var label := _label(title, 18)
+	row.custom_minimum_size.y = 36
+	var label := _label(title, 17)
 	label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	row.add_child(label)
 	var keys: PackedStringArray = []
 	for id in actions:
 		keys.append(binds.event_text(id))
-	var binding := _label("  /  ".join(keys), 16, FOCUS)
+	var binding := _label("  /  ".join(keys), 15, FOCUS)
 	binding.autowrap_mode = TextServer.AUTOWRAP_OFF
 	binding.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	row.add_child(binding)
@@ -432,7 +447,7 @@ func _label(text: String, size: int, color := TEXT) -> Label:
 
 func _add_action(parent: Container, title: String, callback: Callable) -> Button:
 	var button := Style.button(title, callback)
-	button.custom_minimum_size.y = 43
+	button.custom_minimum_size.y = 42
 	parent.add_child(button)
 	return button
 

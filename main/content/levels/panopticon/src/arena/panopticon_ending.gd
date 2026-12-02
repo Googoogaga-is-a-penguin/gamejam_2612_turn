@@ -373,7 +373,7 @@ func _create_view() -> void:
 	bars.add_child(subtitles)
 	_echo_card = PanelContainer.new()
 	_echo_card.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_echo_card.add_theme_stylebox_override("panel", Style.surface(Color("171326eb"), Color("856995"), Style.FOCUS))
+	_echo_card.add_theme_stylebox_override("panel", Style.comm_surface(false))
 	subtitles.add_child(_echo_card)
 	_fit_echo()
 	get_viewport().size_changed.connect(_fit_echo)
