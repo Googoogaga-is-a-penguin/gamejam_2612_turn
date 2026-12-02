@@ -1719,13 +1719,23 @@ func _respawn(reason: String) -> void:
 		_ctest_respawned = true
 		_ctest_respawn_y = player.rig.position.y / U
 	_respawn_cd = 1.0
+	# 坠落重生与战斗死亡重生保持一致：回退 phase、清投射物、回满血、重置当前波与警车
+	phase = checkpoint_phase
+	_apply_guard_for_phase(phase)
 	_skip_ride_car = null
-	if not _mount_respawn_car_if_river(true):
-		_place_at(_checkpoint_xf(), true)
+	if projectiles != null and projectiles.has_method("clear"):
+		projectiles.clear()
+	for e in enemies:
+		if is_instance_valid(e) and e.has_method("respawn"):
+			e.respawn()
+	if not _mount_respawn_car_if_river(false):
+		_place_at(_checkpoint_xf(), false)
 	if waves != null and is_instance_valid(waves) and waves.has_method("after_respawn"):
 		waves.after_respawn()
+	_notify_phase(phase)
+	_sync_enemy_counts()
 	player.invuln = maxf(player.invuln, 1.0)
-	print("[rooftop] respawn (%s) -> checkpoint %s" % [reason, checkpoint_phase])
+	print("[rooftop] respawn (%s) -> phase=%s checkpoint=%s" % [reason, phase, checkpoint_phase])
 	var hud = _hud()
 	if hud != null:
 		hud.show_banner("坠落", "回到检查点 · %s" % String(PHASE_LABELS.get(checkpoint_phase, checkpoint_phase)), 1.3)
