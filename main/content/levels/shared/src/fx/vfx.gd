@@ -34,6 +34,8 @@ var _flash: ColorRect
 var _flash_col := Color(1, 0.4, 0.25)
 var _flash_a := 0.0
 var _layers: Array = []     # 通用定时 3D 特效记录
+var _ring_pool: Array = []   # impact_ring 节点/材质对象池：{root, mi}
+var _clang_last_usec := 0   # 上一次 clang 的时刻（高频格挡节流用）
 
 var _mm_add: MultiMeshInstance3D
 var _mm_mix: MultiMeshInstance3D
@@ -97,13 +99,23 @@ func _tick_layers(dt: float) -> void:
 		var life: float = float(it["life"])
 		var u: float = float(it["t"]) / maxf(life, 0.0001)
 		if u >= 1.0:
-			var n = it["node"]
-			if n != null and is_instance_valid(n):
-				n.queue_free()
+			_retire_layer(it)
 			continue
 		_animate(it, u)
 		kept.append(it)
 	_layers = kept
+
+
+## 定时层到期：池化特效（impact_ring）隐藏后回池，其余直接销毁。
+func _retire_layer(it: Dictionary) -> void:
+	var n = it.get("node")
+	if n == null or not is_instance_valid(n):
+		return
+	if bool(it.get("pooled", false)) and n is Node3D and _ring_pool.size() < 24:
+		(n as Node3D).visible = false
+		_ring_pool.append({"root": n, "mi": (n as Node3D).get_child(0)})
+		return
+	n.queue_free()
 
 
 func _animate(it: Dictionary, u: float) -> void:
@@ -149,8 +161,7 @@ func _push(node: Node3D, kind: String, life: float, extra: Dictionary) -> void:
 	# 极端情况下防止特效层无限增长
 	if _layers.size() > 160:
 		var old = _layers.pop_front()
-		if old != null and is_instance_valid(old["node"]):
-			old["node"].queue_free()
+		_retire_layer(old)
 
 
 # ------------------------------------------------------------------ particle pool
@@ -347,9 +358,14 @@ func spark(pos: Vector3, dir := Vector3.UP, power := 1.0) -> void:
 
 func clang(pos: Vector3, dir := Vector3.UP) -> void:
 	# 打铁：白色高能火花 + 冲击环 + 强光
+	# 35ms 内连续格挡视为「密集弹反」：火花减量、跳过一次性的冲击环/强光，
+	# 避免一帧十几颗弹同时弹反时粒子/材质/动态灯一起爆量。
+	var now := Time.get_ticks_usec()
+	var dense := now - _clang_last_usec < 35000
+	_clang_last_usec = now
 	_emit_particle(pos, Vector3.ZERO, 0.09, 0.8,
 		Color(1.0, 0.98, 0.92, 1.5), {"grav": 0.0, "drag": 7.0, "grow": 1.8, "fade": 2.6})
-	var n := 16
+	var n := 6 if dense else 16
 	for i in n:
 		var d := _dir_spread(dir, 1.0)
 		var speed := _rng.randf_range(7.0, 19.0)
@@ -357,20 +373,40 @@ func clang(pos: Vector3, dir := Vector3.UP) -> void:
 			_rng.randf_range(0.05, 0.13),
 			Color(1.0, _rng.randf_range(0.85, 1.0), _rng.randf_range(0.55, 0.9), 1.0),
 			{"grav": 17.0, "drag": 0.9, "fade": 1.2, "stretch": 1.0})
+	if dense:
+		return
 	impact_ring(pos, 1.3, 0.5)
 	_emit_light(pos + Vector3.UP * 0.3, 7.0, 0.16, Color(1.0, 0.9, 0.7))
 
 
 func impact_ring(pos: Vector3, radius := 3.0, power := 1.0) -> void:
-	var root := Node3D.new()
-	var mi := MeshInstance3D.new()
-	mi.mesh = _disc()
-	mi.material_override = _mat(RingShader, Color(1.0, 0.62, 0.22), 1.7 * power)
-	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	root.add_child(mi)
-	add_child(root)
-	root.global_position = pos + Vector3(0, 0.03, 0)
-	_push(root, "ring", 0.46, {"r0": radius * 0.14, "r1": radius, "energy": 1.7 * power})
+	# 节点 + MeshInstance + ShaderMaterial 全部走对象池：高频格挡不再每次 New 一整套。
+	var rec: Dictionary
+	if _ring_pool.is_empty():
+		var root := Node3D.new()
+		var mi := MeshInstance3D.new()
+		mi.mesh = _disc()
+		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		root.add_child(mi)
+		add_child(root)
+		rec = {"root": root, "mi": mi}
+	else:
+		rec = _ring_pool.pop_back()
+		(rec["root"] as Node3D).visible = true
+	var root2: Node3D = rec["root"]
+	var mi2: MeshInstance3D = rec["mi"]
+	var mat: ShaderMaterial = mi2.material_override
+	if mat == null:
+		mat = ShaderMaterial.new()
+		mat.shader = RingShader
+		mi2.material_override = mat
+	mat.set_shader_parameter("color", Color(1.0, 0.62, 0.22))
+	mat.set_shader_parameter("energy", 1.7 * power)
+	mat.set_shader_parameter("progress", 0.0)
+	root2.global_position = pos + Vector3(0, 0.03, 0)
+	var r0 := radius * 0.14
+	root2.scale = Vector3(r0, r0, r0)
+	_push(root2, "ring", 0.46, {"r0": r0, "r1": radius, "energy": 1.7 * power, "pooled": true})
 	# 扬尘
 	for i in int(4 + 6 * power):
 		var a := _rng.randf() * TAU

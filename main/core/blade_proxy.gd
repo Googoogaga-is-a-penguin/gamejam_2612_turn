@@ -624,6 +624,29 @@ static func _world_verts(xf: Transform3D, piece: Dictionary) -> _WorldPiece:
 	return wp
 
 
+## piece 本地 AABB 经 xf 后的保守世界 AABB（含非均匀缩放）。用于 GJK 前的廉价剔除。
+static func _piece_world_aabb(xf: Transform3D, piece: Dictionary) -> AABB:
+	var ab: AABB = piece["aabb"]
+	var c: Vector3 = ab.position + ab.size * 0.5
+	var h: Vector3 = ab.size * 0.5
+	var b := xf.basis
+	var e := Vector3(
+		absf(b.x.x) * h.x + absf(b.y.x) * h.y + absf(b.z.x) * h.z,
+		absf(b.x.y) * h.x + absf(b.y.y) * h.y + absf(b.z.y) * h.z,
+		absf(b.x.z) * h.x + absf(b.y.z) * h.y + absf(b.z.z) * h.z)
+	var wc: Vector3 = xf * c
+	return AABB(wc - e, e * 2.0)
+
+
+## 线段 AABB（按 pad 外扩）是否与盒子相交。纯标量比较，零分配。
+static func _segment_hits_aabb(a: Vector3, b: Vector3, pad: float, box: AABB) -> bool:
+	var lo := a.min(b) - Vector3(pad, pad, pad)
+	var hi := a.max(b) + Vector3(pad, pad, pad)
+	return not (lo.x > box.end.x or hi.x < box.position.x
+		or lo.y > box.end.y or hi.y < box.position.y
+		or lo.z > box.end.z or hi.z < box.position.z)
+
+
 static func _aabb_gap(a_lo: Vector3, a_hi: Vector3, b_lo: Vector3, b_hi: Vector3) -> float:
 	var d := 0.0
 	for c in 3:
@@ -1208,8 +1231,14 @@ static func segment_vs_proxy(prev: Vector3, pos: Vector3, xf: Transform3D,
 		return {"hit": false, "depth": 0.0}
 	var best := 0.0
 	var point := Vector3.ZERO
+	var pad := radius + 0.06
 	for i in proxy._piece_indices(y_span):
-		var res := _dist_seg_piece(prev, pos, xf, proxy.pieces[i])
+		var piece: Dictionary = proxy.pieces[i]
+		# 廉价 AABB 剔除：刀身分段/护手很多时，绝大多数 piece 离线段很远，
+		# 不必为它们构造世界顶点并跑 GJK。
+		if not _segment_hits_aabb(prev, pos, pad, _piece_world_aabb(xf, piece)):
+			continue
+		var res := _dist_seg_piece(prev, pos, xf, piece)
 		var gap: float = float(res["d"]) - radius
 		var depth := -gap
 		if depth > best:
@@ -1234,6 +1263,8 @@ static func segment_vs_proxy_swept(prev_p: Vector3, cur_p: Vector3,
 	var idxs := proxy._piece_indices(y_span)
 	for i in idxs:
 		var piece: Dictionary = proxy.pieces[i]
+		if not _segment_hits_aabb(la, lb, eff_r + 0.02, piece["aabb"]):
+			continue
 		var res := _dist_seg_piece(la, lb, Transform3D.IDENTITY, piece)
 		var depth := eff_r - float(res["d"])
 		if depth > best:

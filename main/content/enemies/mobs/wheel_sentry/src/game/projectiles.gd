@@ -45,26 +45,47 @@ func _add(node: Node3D, pos: Vector3, vel: Vector3, radius: float, damage: float
 func spawn_arrow(pos: Vector3, dir: Vector3, speed: float, damage: float,
 		owner_tag := "enemy", color := Color(1.0, 0.35, 0.85), beam_bolt := false) -> Dictionary:
 	var node := MeshInstance3D.new()
+	# 材质按「类型 + 颜色」缓存共享：110 颗弹不再各自 duplicate 一份 ShaderMaterial
+	# / StandardMaterial3D（少 110 个材质 RID、少一批渲染状态切换）。
+	var cache: Dictionary = get_meta(&"_proj_materials", {})
 	if beam_bolt:
 		node.mesh = Fx.laser_mesh()
-		var glass := node.mesh.surface_get_material(0).duplicate() as ShaderMaterial
-		glass.set_shader_parameter("color", color)
-		glass.set_shader_parameter("energy", 1.15)
+		var key := "beam:%d" % color.to_rgba32()
+		var glass: ShaderMaterial = cache.get(key)
+		if glass == null:
+			glass = node.mesh.surface_get_material(0).duplicate() as ShaderMaterial
+			glass.set_shader_parameter("color", color)
+			glass.set_shader_parameter("energy", 1.15)
+			cache[key] = glass
+			set_meta(&"_proj_materials", cache)
 		node.material_override = glass
 		node.scale = Vector3(0.35, 0.35, 1.55)
 	else:
 		node.mesh = Fx.arrow_mesh()
-		var mat := StandardMaterial3D.new()
-		mat.albedo_color = color.darkened(0.3)
-		mat.emission_enabled = true
-		mat.emission = color
-		mat.emission_energy_multiplier = 2.4
+		var key2 := "arrow:%d" % color.to_rgba32()
+		var mat: StandardMaterial3D = cache.get(key2)
+		if mat == null:
+			mat = StandardMaterial3D.new()
+			mat.albedo_color = color.darkened(0.3)
+			mat.emission_enabled = true
+			mat.emission = color
+			mat.emission_energy_multiplier = 2.4
+			cache[key2] = mat
+			set_meta(&"_proj_materials", cache)
 		node.material_override = mat
 	node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	var it := _add(node, pos, dir.normalized() * speed, 0.16, damage, "arrow", owner_tag)
 	it["cause"] = "死于 MX-02 的哨卫光束"
 	it["beam_bolt"] = beam_bolt
-	it["snd"] = Snd.loop_on("arrow_whistle", node, {"gain": 0.85, "prio": 3})
+	# 循环哨音限流：数一下当前还活着的 arrow_whistle 声部，最多 6 颗（14 声部混音器）。
+	var voices = Snd.get("_voices")
+	var whistles := 0
+	if voices is Array:
+		for v in voices:
+			if v != null and bool(v.get("alive")) and String(v.get("kind")) == "arrow_whistle":
+				whistles += 1
+	if whistles < 6:
+		it["snd"] = Snd.loop_on("arrow_whistle", node, {"gain": 0.85, "prio": 3})
 	return it
 
 
@@ -113,6 +134,7 @@ func step(dt: float, ctx: Dictionary) -> Array:
 	var arena: Dictionary = ctx.get("arena", {})
 	var wall_segs: Array = arena.get("walls", [])
 	_ctx = ctx
+	var pending_counters: Array = []
 
 	for it in items:
 		if not bool(it["alive"]):
@@ -154,7 +176,7 @@ func step(dt: float, ctx: Dictionary) -> Array:
 		# 飞行物的必经之路上），所以这里只认真实刀身几何：刀真的在，才弹得回去。
 		if String(it["owner"]) == "enemy" and not bool(it["spent"]) and player != null and player.alive:
 			if Combat.blade_blocks(player.rig, prev, pos, float(it["radius"])):  # 碰到刀即格挡
-				_reflect(it, player, events)
+				_reflect(it, player, events, pending_counters)
 				continue
 
 		# ---------------- 命中玩家
@@ -192,6 +214,16 @@ func step(dt: float, ctx: Dictionary) -> Array:
 			continue
 
 	# ---------------- 飞行物互撞（弹回的箭 vs 拦截箭）
+	for req in pending_counters:
+		var archer = req["archer"]
+		var tgt_it: Dictionary = req["target"]
+		if archer == null or not is_instance_valid(archer) or not bool(archer.get("alive")):
+			continue
+		if not bool(tgt_it.get("alive", false)):
+			continue
+		var muzzle: Vector3 = req["muzzle"]
+		var arrow := spawn_interceptor(muzzle, tgt_it, P.getf("archer.counter_speed"))
+		events.append({"kind": "counter", "pos": muzzle, "it": arrow})
 	_pairwise(events)
 
 	# 清理
@@ -263,7 +295,7 @@ func _predict_intercept_dir(origin: Vector3, speed: float, target_pos: Vector3, 
 	return d.normalized() if d.length_squared() > 1e-5 else Vector3.FORWARD
 
 
-func _reflect(it: Dictionary, player: PlayerUnit, events: Array) -> void:
+func _reflect(it: Dictionary, player: PlayerUnit, events: Array, pending_counters: Array = []) -> void:
 	var v: Vector3 = it["vel"]
 	var mult := P.getf("parry.reflect_speed")
 	var refl_speed := v.length() * mult
@@ -278,17 +310,40 @@ func _reflect(it: Dictionary, player: PlayerUnit, events: Array) -> void:
 	it["owner"] = "player"
 	it["life"] = maxf(float(it["life"]), 4.0)
 	var node: Node3D = it["node"]
+	# 弹回后换「己方」材质：基础材质是共享缓存的，绝不能直接改它的 shader 参数；
+	# 这里换成另一份共享的橙色弹回材质（每关只创建一次）。
 	if is_instance_valid(node) and node is MeshInstance3D:
-		var mat: Material = (node as MeshInstance3D).material_override
-		if mat is StandardMaterial3D:
-			mat.emission = Color(1.0, 0.75, 0.2)
-			mat.albedo_color = Color(1.0, 0.6, 0.15, 1.0)
-		elif mat is ShaderMaterial and it.get("beam_bolt", false):
-			mat.set_shader_parameter("color", Color(1.0, 0.67, 0.24))
+		var mi := node as MeshInstance3D
+		var cache: Dictionary = get_meta(&"_proj_materials", {})
+		if bool(it.get("beam_bolt", false)):
+			var rm: ShaderMaterial = cache.get("refl_beam")
+			if rm == null:
+				var base: Material = mi.material_override
+				if base is ShaderMaterial:
+					rm = (base as ShaderMaterial).duplicate() as ShaderMaterial
+				else:
+					rm = mi.mesh.surface_get_material(0).duplicate() as ShaderMaterial
+				rm.set_shader_parameter("color", Color(1.0, 0.67, 0.24))
+				cache["refl_beam"] = rm
+				set_meta(&"_proj_materials", cache)
+			mi.material_override = rm
+		else:
+			var am: StandardMaterial3D = cache.get("refl_arrow")
+			if am == null:
+				am = StandardMaterial3D.new()
+				am.albedo_color = Color(1.0, 0.6, 0.15, 1.0)
+				am.emission_enabled = true
+				am.emission = Color(1.0, 0.75, 0.2)
+				am.emission_energy_multiplier = 2.6
+				cache["refl_arrow"] = am
+				set_meta(&"_proj_materials", cache)
+			mi.material_override = am
 	events.append({"kind": "parry", "pos": it["pos"], "it": it})
 	if Fx != null:
 		Fx.clang(it["pos"], -v.normalized())
-		Fx.screen_flash(0.10, Color(0.6, 0.95, 1.0))
+		# 同一帧/极短时间内连续弹反时，全屏闪白只保留第一次，避免叠加尖峰。
+		if float(Fx.get("_flash_a")) < 0.06:
+			Fx.screen_flash(0.10, Color(0.6, 0.95, 1.0))
 	# 位移怪：弹反出手瞬间若它仍在视野内 → 直接散开瞬移，弹丸消毁；
 	# 视野内它不吃远程伤害，想打中它必须等它脱离画面。
 	var shooter = it.get("shooter")
@@ -302,15 +357,18 @@ func _reflect(it: Dictionary, player: PlayerUnit, events: Array) -> void:
 	# 拦截箭自己不能被弹反，也不该再引发补射（否则就是「箭生箭」的死循环）
 	if bool(it.get("interceptor", false)) or bool(it["spent"]):
 		return
-	# 远程怪补射拦截箭：只要弹反瞬间它在你画面里
+	# 远程怪补射拦截箭：只要弹反瞬间它在你画面里。
+	# 注意：这里只登记请求，由 step() 在遍历结束后统一生成，绝不在遍历中改 items。
 	var ctx_archers: Array = _ctx.get("archers", [])
 	var cam: GameCam = _ctx.get("cam")
 	for a in ctx_archers:
 		if a != null and a.alive and a.can_counter() and cam != null \
 				and a.counter_in_view(cam.camera):
-			var muzzle: Vector3 = a.counter_origin()
-			var arrow := spawn_interceptor(muzzle, it, P.getf("archer.counter_speed"))
-			events.append({"kind": "counter", "pos": muzzle, "it": arrow})
+			if get("defer_counters") == true:
+				pending_counters.append({"archer": a, "target": it, "muzzle": a.counter_origin()})
+			else:
+				var arrow := spawn_interceptor(a.counter_origin(), it, P.getf("archer.counter_speed"))
+				events.append({"kind": "counter", "pos": a.counter_origin(), "it": arrow})
 			break
 
 

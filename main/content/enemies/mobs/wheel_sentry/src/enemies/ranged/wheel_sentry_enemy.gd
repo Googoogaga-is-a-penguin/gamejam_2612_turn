@@ -175,6 +175,12 @@ func can_counter() -> bool:
 
 
 func counter_in_view(observer: Camera3D) -> bool:
+	# 粗筛：整机包围球都不在画面里 → 逐件细查必然是 false，先省掉 25×2 次
+	# 视锥采样 + unproject（单次 counter_in_view 原本要 ~1ms）。
+	if observer == null:
+		return false
+	if not Vision.is_visible(observer, center(), mark_radius() * 2.5):
+		return false
 	for part: Dictionary in hit_parts():
 		for point: Vector3 in [part["a"], part["b"]]:
 			if Vision.is_visible(observer, point, part["r"]):

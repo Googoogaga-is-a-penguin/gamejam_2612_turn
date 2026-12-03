@@ -23,6 +23,10 @@ const COVER := 0.62
 static func _enemy_host_velocity(enemy) -> Vector3:
 	if enemy == null or not is_instance_valid(enemy):
 		return Vector3.ZERO
+	if bool(enemy.get("zero_g_mode")):
+		var zv = enemy.get("zero_g_vel")
+		if zv is Vector3:
+			return zv as Vector3
 	var bs: Variant = enemy.get("_blink_state")
 	if bs is String and String(bs) == "slash":
 		var hv = enemy.get("_blink_hover_vel")
@@ -62,12 +66,13 @@ static func melee_threat(player, enemy, margin: float) -> Dictionary:
 		return {"ok": false}
 	# Multi-cilindro del jugador: el arco de amenaza se evalúa contra cada
 	# pieza real (requirement #2), no contra una sola capsulota.
-	var v_p := Vector3.ZERO
+	var v_p_raw := Vector3.ZERO
 	if player.get("measured_velocity") is Vector3:
-		v_p = player.get("measured_velocity")
-	# 车顶战斗参考系：扣除敌方所在载具速度，得到玩家相对敌方预测系的真实相对速度
+		v_p_raw = player.get("measured_velocity")
+	# 车顶/零重力战斗参考系：扣除敌方运动速度，得到玩家相对敌方预测系的真实相对速度
 	var v_e: Vector3 = _enemy_host_velocity(enemy)
-	v_p = v_p - v_e
+	var is_zg_enemy: bool = bool(enemy.get("zero_g_mode"))
+	var v_p := v_p_raw - v_e
 	var parts: Array = player.rig.hit_parts() if player.rig != null \
 		and player.rig.has_method("hit_parts") else []
 	# 在剩余判定窗口里往前扫：刀最早什么时候进到「身上 + margin」以内
@@ -82,7 +87,8 @@ static func melee_threat(player, enemy, margin: float) -> Dictionary:
 		if Time.get_ticks_usec() > dl:
 			break
 		var e: float = lerpf(e0, t_end, float(i) / float(n))
-		var shift := v_p * maxf(e - t_now, 0.0)
+		var dt_s := maxf(e - t_now, 0.0)
+		var shift := (v_p_raw * dt_s - v_e * minf(dt_s, maxf(rig.attack_hit_from - t_now, 0.0))) if is_zg_enemy else (v_p * dt_s)
 		var near: Dictionary = nearest_on_blade(rig.predict_weapon_xf(e), rig, parts, pr_hit, shift)
 		if float(near["gap"]) <= margin:
 			lo = prev

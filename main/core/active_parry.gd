@@ -45,6 +45,10 @@ static var usec_list: Array = []
 static func _enemy_host_velocity(enemy) -> Vector3:
 	if enemy == null or not is_instance_valid(enemy):
 		return Vector3.ZERO
+	if bool(enemy.get("zero_g_mode")):
+		var zv = enemy.get("zero_g_vel")
+		if zv is Vector3:
+			return zv as Vector3
 	var bs: Variant = enemy.get("_blink_state")
 	if bs is String and String(bs) == "slash":
 		var hv = enemy.get("_blink_hover_vel")
@@ -149,11 +153,12 @@ static func _find_inner(player, enemy, margin: float, torso_turn: float, speed: 
 	if parts.is_empty():
 		return {"gate": "no_parts"}
 	var espan: Vector2 = src.blade_span() if src.has_method("blade_span") else eproxy.span
-	var v_p: Vector3 = Vector3.ZERO
+	var v_p_raw: Vector3 = Vector3.ZERO
 	if player.get("measured_velocity") is Vector3:
-		v_p = player.get("measured_velocity")
+		v_p_raw = player.get("measured_velocity")
 	var v_e: Vector3 = _enemy_host_velocity(enemy)
-	v_p = v_p - v_e
+	var is_zg_enemy: bool = bool(enemy.get("zero_g_mode"))
+	var v_p: Vector3 = v_p_raw - v_e
 	var chest: Vector3 = rig.global_position + Vector3(0, 2.2, 0)
 
 	# ---- 沿敌刀轨迹采样 [t_now..e_end]：位姿、刀段、刀轴、运动方向、首触时刻 ----
@@ -175,7 +180,8 @@ static func _find_inner(player, enemy, margin: float, torso_turn: float, speed: 
 		if i > 0:
 			step_dt = e - times[i - 1]
 		if e_contact > e_end:
-			var p_shift: Vector3 = v_p * maxf(e - t_now, 0.0)
+			var dt_s: float = maxf(e - t_now, 0.0)
+			var p_shift: Vector3 = (v_p_raw * dt_s - v_e * minf(dt_s, maxf(hit_from - t_now, 0.0))) if is_zg_enemy else (v_p * dt_s)
 			for part: Dictionary in parts:
 				var r := _seg_seg(seg[0], seg[1], (part["a"] as Vector3) + p_shift, (part["b"] as Vector3) + p_shift)
 				if float(r["d"]) - float(part["r"]) <= margin * 0.45 + 0.14:
@@ -186,7 +192,9 @@ static func _find_inner(player, enemy, margin: float, torso_turn: float, speed: 
 	var n := times.size()
 
 	# ---- 第一遍：枚举 + 廉价过滤（IK 可达 + 关节限位），收集可行候选 ----
-	var to_enemy: Vector3 = src.global_position - rig.global_position
+	var src_rig = src.get("rig")
+	var src_pos: Vector3 = (src_rig as Node3D).global_position if src_rig is Node3D else src.global_position
+	var to_enemy: Vector3 = src_pos - rig.global_position
 	var feas: Array = []
 	var c_self := 0
 	var c_joints := 0
@@ -217,7 +225,8 @@ static func _find_inner(player, enemy, margin: float, torso_turn: float, speed: 
 		var m: Vector3 = (xf * Vector3(0, espan.y * 0.66, 0)) \
 			- (xf_prev * Vector3(0, espan.y * 0.66, 0))
 		# 敌刀轴线段上离身件最近的点 → 接触点 P（解析近似，够规划用）
-		var p_shift_i: Vector3 = v_p * maxf(e - t_now, 0.0)
+		var dt_i: float = maxf(e - t_now, 0.0)
+		var p_shift_i: Vector3 = (v_p_raw * dt_i - v_e * minf(dt_i, maxf(hit_from - t_now, 0.0))) if is_zg_enemy else (v_p * dt_i)
 		var P_raw := _nearest_on_seg(segs[i][0], segs[i][1], parts)
 		var P := P_raw - p_shift_i
 		if has_lock and P.distance_to(lock_p) > LOCK_POS_DEV:
@@ -228,11 +237,11 @@ static func _find_inner(player, enemy, margin: float, torso_turn: float, speed: 
 			continue
 		# 方向性走廊：P 必须落在「敌人→我」这条走廊里，不许绕到敌人背后
 		# 也不许穿到我身后。
-		var ep_flat := Vector3(rig.global_position.x - src.global_position.x,
-			0.0, rig.global_position.z - src.global_position.z)
+		var ep_flat := Vector3(rig.global_position.x - src_pos.x,
+			0.0, rig.global_position.z - src_pos.z)
 		if ep_flat.length_squared() >= 0.25:
-			var t_param: float = Vector3(P_raw.x - src.global_position.x, 0.0,
-				P_raw.z - src.global_position.z).dot(ep_flat.normalized())
+			var t_param: float = Vector3(P_raw.x - src_pos.x, 0.0,
+				P_raw.z - src_pos.z).dot(ep_flat.normalized())
 			if t_param < -0.55 or t_param > ep_flat.length() + 1.1:
 				continue
 		var dist := P.distance_to(chest)
