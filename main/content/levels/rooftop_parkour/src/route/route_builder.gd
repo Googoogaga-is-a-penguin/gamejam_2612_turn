@@ -106,6 +106,7 @@ static func build(origin: Vector3 = Vector3.ZERO) -> Dictionary:
 	_build_bridge(kit, ctx)
 	_build_c(kit, ctx)
 	_lights(root, ctx)
+	_build_c_jump_graffiti(root, origin)
 	kit.commit()
 
 	var bounds := AABB((BOUNDS_M.position + origin) * U, BOUNDS_M.size * U)
@@ -1269,28 +1270,29 @@ static func _b_tower_detail(kit, ctx: Dictionary) -> void:
 
 static func _c_roof_detail(kit, ctx: Dictionary) -> void:
 	# Foreground equipment layers on the C roof, kept out of the central path.
-	# East-edge billboard (faces west, visible from the roof centre).
+	# East-edge billboard (faces west, visible from the roof centre) — jump-down graffiti sign.
 	_fbox(kit, "steel_dark", 17.85, 18.15, C_TOP, C_TOP + 5.2, 1971.6, 1971.9, C_METAL)
 	_fbox(kit, "steel_dark", 17.85, 18.15, C_TOP, C_TOP + 5.2, 1980.1, 1980.4, C_METAL)
-	# Axis-aligned dark screen + thick neon glyphs (guaranteed readable from -X).
-	_fbox(kit, "metal_dark", 18.30, 18.44, C_TOP + 1.7, C_TOP + 6.1, 1972.2, 1979.8, C_DARK)
-	_fbox(kit, "lamp", 18.19, 18.25, C_TOP + 1.9, C_TOP + 5.9, 1972.4, 1979.6,
-		Color(0.22, 0.42, 0.65, 0.75))
-	_fbox(kit, "lamp", 18.14, 18.18, C_TOP + 1.88, C_TOP + 1.98, 1972.3, 1979.7,
-		Color(1.0, 0.42, 0.16, 0.9))
-	_fbox(kit, "lamp", 18.14, 18.18, C_TOP + 5.82, C_TOP + 5.92, 1972.3, 1979.7,
-		Color(0.25, 0.8, 1.0, 0.85))
-	_fbox(kit, "lamp", 18.14, 18.18, C_TOP + 1.95, C_TOP + 5.85, 1972.3, 1972.42,
-		Color(0.25, 0.8, 1.0, 0.7))
-	_fbox(kit, "lamp", 18.14, 18.18, C_TOP + 1.95, C_TOP + 5.85, 1979.58, 1979.7,
-		Color(0.25, 0.8, 1.0, 0.7))
-	for i in 4:
-		var bz := 1973.8 + float(i) * 1.45
-		_fbox(kit, "lamp", 18.13, 18.17, C_TOP + 2.45, C_TOP + 5.35, bz, bz + 0.30,
-			Color(1.0, 0.42, 0.16, 0.95) if i % 2 == 0 else Color(0.3, 0.9, 1.0, 0.9))
-	_fbox(kit, "lamp", 18.13, 18.17, C_TOP + 3.6, C_TOP + 3.9, 1973.2, 1978.8,
-		Color(0.95, 0.85, 0.55, 0.8))
+	# Dark metal backing + graffiti frame border.
+	_fbox(kit, "metal_dark", 18.22, 18.44, C_TOP + 1.7, C_TOP + 6.1, 1972.2, 1979.8, C_DARK)
+	_fbox(kit, "concrete_dark", 18.17, 18.23, C_TOP + 1.85, C_TOP + 5.95, 1972.35, 1979.65, Color(0.14, 0.16, 0.20))
+	_fbox(kit, "lamp", 18.14, 18.18, C_TOP + 1.85, C_TOP + 1.96, 1972.3, 1979.7, Color(1.0, 0.72, 0.12, 0.92))
+	_fbox(kit, "lamp", 18.14, 18.18, C_TOP + 5.84, C_TOP + 5.95, 1972.3, 1979.7, Color(1.0, 0.72, 0.12, 0.92))
+	_fbox(kit, "lamp", 18.14, 18.18, C_TOP + 1.92, C_TOP + 5.88, 1972.3, 1972.42, Color(1.0, 0.52, 0.12, 0.85))
+	_fbox(kit, "lamp", 18.14, 18.18, C_TOP + 1.92, C_TOP + 5.88, 1979.58, 1979.7, Color(1.0, 0.52, 0.12, 0.85))
+	# Bold graffiti arrow pointing down-right (+Z toward river jump edge, -Y toward traffic below).
+	var arr_col := Color(1.0, 0.78, 0.10, 0.98)
+	kit.box_rot("lamp", Vector3(0.06, 0.36, 3.8), Vector3(18.13, C_TOP + 3.05, 1976.3),
+		Vector3(0.42, 0.0, 0.0), arr_col)
+	kit.box_rot("lamp", Vector3(0.06, 0.34, 1.55), Vector3(18.13, C_TOP + 2.82, 1977.85),
+		Vector3(1.12, 0.0, 0.0), arr_col)
+	kit.box_rot("lamp", Vector3(0.06, 0.34, 1.55), Vector3(18.13, C_TOP + 2.30, 1977.35),
+		Vector3(-0.28, 0.0, 0.0), arr_col)
 	_fbox(kit, "metal_dark", 18.0, 18.3, C_TOP + 1.6, C_TOP + 1.88, 1972.0, 1980.0, C_DARK)
+	# Ground chevrons on C roof guiding straight to the river jump-off edge.
+	for ci in 3:
+		var cz := 1982.2 + float(ci) * 1.95
+		_paint_chevron(kit, Vector3(0.0, C_TOP, cz), 3.2 + float(ci) * 0.3, 1.2, Color(1.0, 0.76, 0.12, 1.0), false)
 	# West-edge duct bank + supports.
 	for i in 3:
 		var dx := -17.6 + float(i) * 1.15
@@ -1882,13 +1884,41 @@ static func _blade_sign(kit, center: Vector3, size: Vector2, _facing: float, neo
 
 static func _paint_chevron(kit, center: Vector3, half_w: float, depth: float, col: Color, forward := true) -> void:
 	var mat := "paint_yellow" if col.r > 0.8 and col.g > 0.5 else "paint_white"
-	var y := center.y + 0.004
+	var y := center.y + 0.014
+	var angle := 0.65
+	var arm_len := half_w * 0.68
+	var tip_z := center.z + depth * 0.35
 	for sx: float in [-1.0, 1.0]:
-		var p := center + Vector3(sx * half_w * 0.5, 0, 0)
-		kit.box_rot(mat, Vector3(half_w * 0.62, 0.004, 0.30), Vector3(p.x, y, p.z),
-			Vector3(0.0, 0.0, sx * 0.72), col)
+		var px := center.x + sx * (arm_len * 0.5 * cos(angle))
+		var pz := tip_z - arm_len * 0.5 * sin(angle)
+		kit.box_rot(mat, Vector3(arm_len, 0.008, 0.32), Vector3(px, y, pz),
+			Vector3(0.0, sx * angle, 0.0), col)
 	if forward:
-		kit.box(mat, Vector3(0.22, 0.004, depth * 1.1), Vector3(center.x, y, center.z + depth * 0.5), Basis.IDENTITY, col)
+		kit.box(mat, Vector3(0.24, 0.008, depth * 1.1),
+			Vector3(center.x, y, tip_z - depth * 0.65), Basis.IDENTITY, col)
+
+
+static func _build_c_jump_graffiti(root: Node3D, origin: Vector3) -> void:
+	var lbl := Label3D.new()
+	lbl.name = "CJumpGraffiti"
+	lbl.text = "从这里往下跳"
+	lbl.font_size = 132
+	lbl.outline_size = 24
+	lbl.pixel_size = 0.0085 * U
+	lbl.modulate = Color(1.0, 0.84, 0.14, 1.0)
+	lbl.outline_modulate = Color(0.06, 0.04, 0.02, 0.96)
+	lbl.shaded = false
+	lbl.double_sided = true
+	lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	var font_path := "res://" + "runtime/fonts/shared/" + "DroidSansFallbackFull.ttf"
+	if ResourceLoader.exists(font_path):
+		var f := FontFile.new()
+		if f.load_dynamic_font(font_path) == OK:
+			lbl.font = f
+	lbl.position = (Vector3(18.08, C_TOP + 4.70, 1975.85) + origin) * U
+	lbl.basis = Basis(Vector3.UP, -PI * 0.5) * Basis(Vector3.FORWARD, deg_to_rad(5.0))
+	root.add_child(lbl)
 
 
 static func _dash_line(kit, a: Vector2, b: Vector2, y: float, width: float, dash: float, gap: float, col: Color) -> void:

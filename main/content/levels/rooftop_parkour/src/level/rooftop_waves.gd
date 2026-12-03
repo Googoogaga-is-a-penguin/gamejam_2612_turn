@@ -1323,10 +1323,22 @@ func after_respawn() -> void:
 					e.finish_death(1.0)
 			continue
 		if name == active_wave:
+			var restored_cars := {}
+			var traffic = _get_traffic()
 			for e in arr:
 				if e == null or not is_instance_valid(e):
 					continue
 				_restore_home_deck(e)
+				var hcar = e.get_meta(&"deck", null)
+				if hcar != null and is_instance_valid(hcar):
+					var hid: int = hcar.get_instance_id()
+					if not restored_cars.has(hid):
+						restored_cars[hid] = true
+						if bool(hcar.get_meta("retired_escort", false)) or bool(hcar.get_meta("retiring_escort", false)) or not hcar.visible:
+							hcar.visible = true
+							hcar.process_mode = Node.PROCESS_MODE_INHERIT
+							if traffic != null and traffic.has_method("redeploy_escort_behind_player"):
+								traffic.redeploy_escort_behind_player(hcar)
 				if e.has_method("respawn"):
 					e.respawn()
 				if e.has_meta(&"spawn_local"):

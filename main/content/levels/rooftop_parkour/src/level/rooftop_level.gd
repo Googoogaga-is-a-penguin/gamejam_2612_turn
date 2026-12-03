@@ -109,6 +109,7 @@ func prepare_arena_async(loading: Node = null) -> void:
 func start_level() -> void:
 	# capture/bench 的关卡级硬跳过：session 的 _warmup_shaders_sliced 看到
 	# Main 根上的 meta 就直接 return（否则 GTX1650 上 18 个冷材质可卡 60s+）。
+	var resuming := _started_before
 	if "--rooftop-skip-prewarm" in _cmd_flags():
 		var scene_root := get_parent()
 		if scene_root != null:
@@ -169,6 +170,11 @@ func start_level() -> void:
 	_lp0 = Time.get_ticks_usec()
 	_notify_phase(phase)
 	_lp("notify_phase", _lp0)
+	if resuming:
+		var hud_cp = _hud()
+		if hud_cp != null:
+			hud_cp.show_checkpoint("检查点 · %s" % String(PHASE_LABELS.get(checkpoint_phase, checkpoint_phase)),
+				"重生 · 已恢复到该检查点", 2.0)
 	var boot_phase := _flag_value("rooftop-phase")
 	if PHASES.has(boot_phase) and boot_phase != phase:
 		set_phase(boot_phase, false)
@@ -337,17 +343,10 @@ func _apply_guard_for_phase(p: String) -> void:
 
 
 ## 验证开关（真命令行参数，不经 TurnSession.level_arguments()）：
-##   --rooftop-skeleton       = --rooftop-no-route + --rooftop-no-modules
-##   --rooftop-no-route       强制用内置 A/B/C 占位
-##   --rooftop-no-modules     不加载 city/route/... 模块
+##   --rooftop-skeleton / --rooftop-no-modules  不加载 city/river/central/traffic/fx 模块
 func _cmd_flags() -> PackedStringArray:
 	var raw = OS.call("get_cmdline_user_args")
 	return raw if raw is PackedStringArray else PackedStringArray(raw)
-
-
-func _skeleton_only() -> bool:
-	var flags := _cmd_flags()
-	return "--rooftop-skeleton" in flags or "--rooftop-no-route" in flags
 
 
 func _skip_modules() -> bool:
@@ -1131,6 +1130,23 @@ func _run_respawn_test() -> void:
 	ok = ok and case3
 	print("[respawn-test] roof_c fall->(%.2f, %.2f, %.2f) checkpoint=%s %s" % [
 		fall_c.x, fall_c.y, fall_c.z, checkpoint_phase, "OK" if case3 else "FAIL"])
+	# ---- 3a) C 楼侧墙坠落必须走 constrain_player 的复位分支：复位是瞬移，
+	# previous 还在楼外，若不提前 return，MoveSolver 会解算跨墙线段并把玩家
+	# 顶到 C 侧护栏外（|x|≈20+）而不是检查点 (0, 77, 1962)。
+	var side_prev := [Vector3(21.5, 2.0, 1965.0), Vector3(-21.5, 2.0, 1965.0)]
+	var side_ok := true
+	for side_i in side_prev.size():
+		var prev_m: Vector3 = side_prev[side_i]
+		var fall_side := _force_fall_respawn_via_constrain(
+			prev_m, Vector3(prev_m.x, 0.5, prev_m.z))
+		var at_cp := fall_side.distance_to(spawn_c) < 1.5
+		var inside := absf(fall_side.x) < 19.0
+		var side_case := at_cp and inside and checkpoint_phase == "roof_c"
+		side_ok = side_ok and side_case
+		print("[respawn-test] roof_c side_fall %s prev_x=%.1f ->(%.2f, %.2f, %.2f) %s" % [
+			"E" if prev_m.x > 0.0 else "W", prev_m.x,
+			fall_side.x, fall_side.y, fall_side.z, "OK" if side_case else "FAIL"])
+	ok = ok and side_ok
 	# ---- 3b) corridor (z=1932) must NOT trigger roof_c; only Building C (z=1955) triggers roof_c ----
 	_skip_to("parking", false)
 	await _autotest_wait(0.2)
@@ -1193,6 +1209,19 @@ func _force_fall_respawn(pos_m: Vector3) -> Vector3:
 	rig.vertical_velocity = 0.0
 	rig.jump_state = "AIR"
 	_check_respawn()
+	return rig.global_position / U
+
+
+## 同上，但走主循环的真实路径 constrain_player(previous)：previous 是坠落前
+## 的位置（可能在楼体侧面楼外），当前位置已掉到街面，必须被复位到检查点。
+func _force_fall_respawn_via_constrain(prev_m: Vector3, pos_m: Vector3) -> Vector3:
+	var rig = player.rig
+	_respawn_cd = 0.0
+	rig.global_position = pos_m * U
+	rig.ground_height = 0.0
+	rig.vertical_velocity = -10.0 * U
+	rig.jump_state = "AIR"
+	constrain_player(prev_m * U)
 	return rig.global_position / U
 
 
@@ -1453,6 +1482,11 @@ func _run_autotest() -> void:
 
 
 # ================================================================== 模块
+func _skeleton_only() -> bool:
+	var flags := _cmd_flags()
+	return "--rooftop-skeleton" in flags or "--rooftop-no-route" in flags
+
+
 func _configure_route() -> void:
 	_level_root = get_script().resource_path.get_base_dir().get_base_dir()
 	if _arena_builder == null:
@@ -1467,13 +1501,16 @@ func _configure_route() -> void:
 ## 路径由关卡脚本自己的运行时位置推导，不写死 runtime。
 func _inject_route_override() -> void:
 	if _arena_builder == null or _level_root.is_empty():
+		push_error("[rooftop] _inject_route_override skipped: missing _arena_builder or _level_root")
 		return
 	var builder_path := _level_root.path_join("route/route_builder.gd")
 	if not ResourceLoader.exists(builder_path):
+		push_error("[rooftop] route_builder.gd not found: %s" % builder_path)
 		_arena_builder.call("clear_route_override")
 		return
 	var script = load(builder_path)
 	if script == null or not (script is Script):
+		push_error("[rooftop] failed to load route_builder.gd: %s" % builder_path)
 		_arena_builder.call("clear_route_override")
 		return
 	var result = script.call("build")
@@ -1482,7 +1519,7 @@ func _inject_route_override() -> void:
 		_route_override_used = true
 		print("[rooftop] route override from ", builder_path)
 	else:
-		print("[rooftop] route builder returned no usable arena: ", builder_path)
+		push_error("[rooftop] route builder returned no usable arena: %s" % builder_path)
 		_arena_builder.call("clear_route_override")
 
 
@@ -1550,6 +1587,17 @@ func _connect_traffic() -> void:
 		if not traffic.is_connected("target_arrived", cb):
 			traffic.connect("target_arrived", cb)
 			print("[rooftop] connected traffic.target_arrived")
+	if traffic.has_signal("target_spawned"):
+		var cb_sp := Callable(self, "_on_target_spawned")
+		if not traffic.is_connected("target_spawned", cb_sp):
+			traffic.connect("target_spawned", cb_sp)
+			print("[rooftop] connected traffic.target_spawned")
+
+
+func _on_target_spawned(_car = null) -> void:
+	var hud = _hud()
+	if hud != null and hud.has_method("show_banner"):
+		hud.show_banner("Aethel 出行", "您的网约车已经赶到,车体闪烁蓝灯,请即时上车,Aethel伴您出行", 6.0)
 
 
 func _on_target_arrived(car: Node3D = null) -> void:
@@ -1647,7 +1695,8 @@ func set_phase(p: String, announce := true) -> void:
 		_phase_announced = true
 		var hud = _hud()
 		if hud != null:
-			hud.show_banner("抵达 %s" % String(PHASE_LABELS.get(p, p)), "检查点已更新", 1.6)
+			hud.show_checkpoint("检查点 · %s" % String(PHASE_LABELS.get(p, p)),
+				"抵达新区域，重生点已同步", 1.8)
 	print("[rooftop] phase -> %s (checkpoint=%s)" % [phase, checkpoint_phase])
 
 
@@ -1744,9 +1793,10 @@ func respawn_at_checkpoint() -> void:
 	_respawn("手动回检查点")
 
 
-func _respawn(reason: String) -> void:
+## 返回是否真的执行了传送；冷却中 / 无玩家时返回 false。
+func _respawn(reason: String) -> bool:
 	if _respawn_cd > 0.0 or player == null or player.rig == null:
-		return
+		return false
 	if _ctest_active:
 		_ctest_respawned = true
 		_ctest_respawn_y = player.rig.position.y / U
@@ -1770,7 +1820,9 @@ func _respawn(reason: String) -> void:
 	print("[rooftop] respawn (%s) -> phase=%s checkpoint=%s" % [reason, phase, checkpoint_phase])
 	var hud = _hud()
 	if hud != null:
-		hud.show_banner("坠落", "回到检查点 · %s" % String(PHASE_LABELS.get(checkpoint_phase, checkpoint_phase)), 1.3)
+		hud.show_checkpoint("检查点 · %s" % String(PHASE_LABELS.get(checkpoint_phase, checkpoint_phase)),
+			"坠落重生 · 已恢复到该检查点", 2.0)
+	return true
 
 
 func step_cinematic(real_dt: float) -> bool:
@@ -1781,7 +1833,10 @@ func step_cinematic(real_dt: float) -> bool:
 
 func constrain_player(previous: Vector3) -> void:
 	_pin_skip_ride()
-	_check_respawn()
+	# 复位是瞬移：previous 在坠落前的楼外，target 已在检查点楼内。继续跑
+	# MoveSolver 会把 pre-fall → post-respawn 的跨墙线段判成穿墙，把玩家顶回楼外。
+	if _check_respawn():
+		return
 	# 目标车甲板阶段：位置由 _pin_skip_ride / waves.carry 接管，不跑建筑 solids。
 	if _skip_ride_car != null:
 		return
@@ -1904,26 +1959,26 @@ func step(dt: float, ctx: Dictionary) -> void:
 			_arrive_finish(traffic.get_target_car())
 
 
-func _check_respawn() -> void:
+## 返回是否触发了复位（用于跳过同帧的 MoveSolver，避免跨瞬移解算）。
+func _check_respawn() -> bool:
 	if player == null or player.rig == null or not player.alive:
-		return
+		return false
 	if state == "dead" or _respawn_cd > 0.0:
-		return
+		return false
 	var p: Vector3 = player.rig.position
 	# 坠落阈值放在真正的地板上：A 顶 80 m / C 顶 77 m 跳车的路上无论怎么
 	# 掉下去都先让玩家掉完，不再半空判死。河段水面 y=-8 m，掉进水里才复位。
 	if p.y < -2.0 * U:
-		_respawn("坠入河面")
-		return
+		return _respawn("坠入河面")
 	if p.y < 0.8 * U:
-		_respawn("坠落到街面")
-		return
+		return _respawn("坠落到街面")
 	# 只在贴近地面时才用横向护栏兜底（免得跳出去一点点就空中复位）。
 	if bool(_guard.get("enabled", false)) and p.y < 30.0 * U:
 		var half := float(_guard["half"])
 		if absf(p.x - float(_guard["cx"])) > half \
 				or p.z < float(_guard["z_min"]) or p.z > float(_guard["z_max"]):
-			_respawn("离开主路线")
+			return _respawn("离开主路线")
+	return false
 
 
 ## 车流阶段由 traffic agent 调：参数均为 world units。
