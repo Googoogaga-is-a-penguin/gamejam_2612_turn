@@ -9,6 +9,7 @@ extends Node3D
 
 const U := 1.0 / 0.547
 const PlaceholderScript := preload("res://rooftop_parkour/src/traffic/traffic_placeholder.gd")
+const VehicleFactory := preload("res://rooftop_parkour/src/vehicles/vehicle_factory.gd")
 
 var car_id := ""
 var combat_scale := 1.0
@@ -108,6 +109,13 @@ func configure(kind: String, scene: PackedScene) -> void:
 			add_child(vehicle)
 			_strip_heavy_fx(vehicle)
 			_read_vehicle_fields()
+	elif kind in ["police_car", "cargo_truck", "sedan_normal", "sedan_luxury"]:
+		vehicle = VehicleFactory.create_vehicle(kind, 0, is_target)
+		if vehicle != null:
+			vehicle.scale = Vector3.ONE * combat_scale
+			vehicle.position = Vector3(0.0, -deck_height_m * U * combat_scale, 0.0)
+			add_child(vehicle)
+			_strip_heavy_fx(vehicle)
 	else:
 		var ph = PlaceholderScript.new()
 		ph.name = "Placeholder"
@@ -141,6 +149,8 @@ func _apply_kind_defaults(kind: String) -> void:
 			length_m_default(15.0, 8.6, 4.6, Vector2(8.6, 15.0), 16.0)
 		"police":
 			length_m_default(13.0, 8.2, 3.4, Vector2(8.2, 13.0), 18.0)
+		"police_car":
+			length_m_default(7.2, 4.4, 2.2, Vector2(4.16, 6.76), 19.0)
 		"sedan":
 			length_m_default(6.2, 3.2, 1.9, Vector2(3.2, 6.2), 18.0)
 		"luxury":
@@ -206,9 +216,9 @@ func _build_marker() -> void:
 
 
 func _build_body_lights() -> void:
-	var front_col := Color(0.85, 0.94, 1.0) if vehicle_kind == "police" else Color(1.0, 0.90, 0.70)
+	var front_col := Color(0.85, 0.94, 1.0) if (vehicle_kind == "police" or vehicle_kind == "police_car") else Color(1.0, 0.90, 0.70)
 	var rear_col := Color(1.0, 0.12, 0.08)
-	var side_col := Color(0.35, 0.78, 1.0) if vehicle_kind == "police" else Color(1.0, 0.62, 0.18)
+	var side_col := Color(0.20, 0.55, 1.0) if is_target else (Color(0.35, 0.78, 1.0) if (vehicle_kind == "police" or vehicle_kind == "police_car") else Color(1.0, 0.62, 0.18))
 	var specs := [
 		{"name": "HeadlightBar", "size": Vector3(deck_size_m.x * 0.72, 0.26, 0.30) * U, "pos": Vector3(0.0, -0.38, -deck_half_m.y + 0.10) * U, "col": front_col, "e": 3.4},
 		{"name": "TaillightBar", "size": Vector3(deck_size_m.x * 0.76, 0.24, 0.26) * U, "pos": Vector3(0.0, -0.38, deck_half_m.y - 0.10) * U, "col": rear_col, "e": 3.2},

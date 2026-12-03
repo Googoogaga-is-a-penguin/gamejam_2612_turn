@@ -181,7 +181,7 @@ func _step_wave_spawns(ppos: Vector3) -> void:
 		traffic.spawn_target_blue_police(ppos)
 		var hud = get_parent().get("hud")
 		if hud != null:
-			hud.show_banner("目标蓝灯警车已切入车流", "跳上闪烁蓝灯的警车顶棚，准备突入高空回路", 3.2)
+			hud.show_banner("Aethel 出行", "您的网约车已经赶到,车体闪烁蓝灯,请即时上车,Aethel伴您出行", 6.0)
 
 	# 5. 玩家跳上蓝灯警车后触发第 3 波：最后 3 辆红灯警车
 	if _blue_spawned and not _wave_final_spawned:

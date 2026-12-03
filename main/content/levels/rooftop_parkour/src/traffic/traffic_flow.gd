@@ -12,12 +12,19 @@ extends Node3D
 const U := 1.0 / 0.547
 const TrafficPath := preload("res://rooftop_parkour/src/traffic/traffic_path.gd")
 const FlowCar := preload("res://rooftop_parkour/src/traffic/traffic_flow_car.gd")
-const PlaceholderScript := preload("res://rooftop_parkour/src/traffic/traffic_placeholder.gd")
+const VehicleFactory := preload("res://rooftop_parkour/src/vehicles/vehicle_factory.gd")
 
-const KINDS := ["truck", "sedan", "luxury", "police"]
-const KIND_PATTERN := ["truck", "sedan", "luxury", "police",
-	"truck", "sedan", "police", "luxury",
-	"truck", "luxury", "sedan", "police"]
+const VEHICLE_SCENES := {
+	"truck": "res://rooftop_parkour/src/vehicles/truck/truck.tscn",
+	"sedan": "res://rooftop_parkour/src/vehicles/sedan/sedan.tscn",
+	"luxury": "res://rooftop_parkour/src/vehicles/luxury/luxury.tscn",
+}
+const FACTORY_KINDS := ["cargo_truck", "sedan_normal", "sedan_luxury"]
+const KINDS := ["truck", "sedan", "luxury", "cargo_truck", "sedan_normal", "sedan_luxury"]
+const KIND_PATTERN := [
+	"truck", "sedan", "luxury", "cargo_truck", "sedan_normal", "sedan_luxury",
+	"cargo_truck", "sedan_normal", "truck", "sedan_luxury", "sedan", "luxury",
+]
 
 const FEEDER_POINTS := [
 	Vector3(-820, 62, 2000), Vector3(-550, 62, 2000), Vector3(-300, 62, 2000),
@@ -111,7 +118,7 @@ func build() -> void:
 		var f_list: Array = []
 		var f_step := feeder_len / float(feeder_count)
 		for i in feeder_count:
-			var kind: String = KIND_PATTERN[(serial + i) % KIND_PATTERN.size()]
+			var kind: String = KIND_PATTERN[serial % KIND_PATTERN.size()]
 			var s_m := clampf((float(i) + 0.5 + rng.randf_range(-0.10, 0.10)) * f_step, 10.0, feeder_len - 10.0)
 			var car = FlowCar.new()
 			car.auto_wrap = false
@@ -126,7 +133,7 @@ func build() -> void:
 		var l_list: Array = []
 		var l_step := loop_len / float(loop_count)
 		for i in loop_count:
-			var kind2: String = KIND_PATTERN[(serial + i) % KIND_PATTERN.size()]
+			var kind2: String = KIND_PATTERN[serial % KIND_PATTERN.size()]
 			var s_m2 := fposmod((float(i) + 0.5 + rng.randf_range(-0.10, 0.10)) * l_step, loop_len)
 			var car2 = FlowCar.new()
 			car2.auto_wrap = false
@@ -146,16 +153,83 @@ func build() -> void:
 
 func _build_meshes() -> void:
 	for kind in KINDS:
-		var ph = PlaceholderScript.new()
-		ph.vehicle_kind = kind
-		ph.set_engine(0.75)
-		var near_mesh: ArrayMesh = ph._build_near_mesh(kind)
-		_prepare_flow_material(near_mesh)
-		_meshes_near[kind] = near_mesh
-		ph.free()
-		var far_mesh: ArrayMesh = PlaceholderScript.far_mesh(kind)
-		_prepare_flow_material(far_mesh)
-		_meshes_far[kind] = far_mesh
+		if VEHICLE_SCENES.has(kind):
+			var scene_path := String(VEHICLE_SCENES[kind])
+			var mesh := _bake_scene_mesh(scene_path)
+			if mesh == null or mesh.get_surface_count() == 0:
+				push_error("[traffic_flow] failed to bake vehicle scene: %s" % scene_path)
+			_prepare_flow_material(mesh)
+			_meshes_near[kind] = mesh
+			_meshes_far[kind] = mesh
+		elif kind in FACTORY_KINDS:
+			var info: Dictionary = VehicleFactory.get_deck_info(kind)
+			var deck_y_m: float = float(info.get("deck_y_m", 2.0))
+			var to_meter := Transform3D(Basis.IDENTITY.scaled(Vector3.ONE / U), Vector3(0.0, -deck_y_m, 0.0))
+			var inst_near: Node3D = VehicleFactory.create_vehicle(kind, 1, false)
+			var mesh_near := _bake_node_mesh(inst_near, to_meter)
+			inst_near.free()
+			var inst_far: Node3D = VehicleFactory.create_vehicle(kind, 2, false)
+			var mesh_far := _bake_node_mesh(inst_far, to_meter)
+			inst_far.free()
+			_meshes_near[kind] = mesh_near
+			_meshes_far[kind] = mesh_far
+
+
+func _bake_scene_mesh(scene_path: String) -> ArrayMesh:
+	if not ResourceLoader.exists(scene_path):
+		push_error("[traffic_flow] missing vehicle scene: %s" % scene_path)
+		return ArrayMesh.new()
+	var packed := load(scene_path) as PackedScene
+	if packed == null:
+		return ArrayMesh.new()
+	var inst := packed.instantiate() as Node3D
+	if inst == null:
+		return ArrayMesh.new()
+	add_child(inst)
+	var mesh := _bake_node_mesh(inst, Transform3D.IDENTITY)
+	remove_child(inst)
+	inst.free()
+	return mesh
+
+
+func _bake_node_mesh(root: Node3D, base_xf: Transform3D) -> ArrayMesh:
+	var buckets := {}
+	var mat_order: Array = []
+	_collect_baked_surfaces(root, base_xf, buckets, mat_order)
+	var out := ArrayMesh.new()
+	for mat in mat_order:
+		var st: SurfaceTool = buckets[mat]
+		if mat != null:
+			st.set_material(mat)
+		st.commit(out)
+	return out
+
+
+func _collect_baked_surfaces(node: Node, parent_xf: Transform3D, buckets: Dictionary, mat_order: Array) -> void:
+	if node is Node3D and not (node as Node3D).visible:
+		return
+	var lname := node.name.to_lower()
+	if "rain" in lname or "beam" in lname or "cone" in lname or "smoke" in lname or "particle" in lname:
+		return
+	var cur_xf := parent_xf
+	if node is Node3D:
+		cur_xf = parent_xf * (node as Node3D).transform
+	if node is MeshInstance3D:
+		var mi := node as MeshInstance3D
+		if mi.mesh != null:
+			var sc := mi.mesh.get_surface_count()
+			for s in sc:
+				if mi.mesh.surface_get_primitive_type(s) != Mesh.PRIMITIVE_TRIANGLES:
+					continue
+				var mat: Material = mi.get_active_material(s)
+				if not buckets.has(mat):
+					var st := SurfaceTool.new()
+					st.begin(Mesh.PRIMITIVE_TRIANGLES)
+					buckets[mat] = st
+					mat_order.append(mat)
+				(buckets[mat] as SurfaceTool).append_from(mi.mesh, s, cur_xf)
+	for child in node.get_children():
+		_collect_baked_surfaces(child, cur_xf, buckets, mat_order)
 
 
 func _prepare_flow_material(mesh: ArrayMesh) -> void:
@@ -243,14 +317,14 @@ func _build_lights() -> void:
 		var front := Color(1.0, 0.90, 0.72)
 		var rear := Color(1.0, 0.10, 0.06)
 		var side := Color(1.0, 0.56, 0.14)
-		if car.vehicle_kind == "police":
+		if car.vehicle_kind in ["police", "police_car"]:
 			front = Color(0.65, 0.84, 1.0)
 			rear = Color(1.0, 0.10, 0.08)
 			side = Color(0.32, 0.72, 1.0)
-		elif car.vehicle_kind == "luxury":
+		elif car.vehicle_kind in ["luxury", "sedan_luxury"]:
 			front = Color(0.84, 0.94, 1.0)
 			side = Color(0.38, 0.92, 1.0)
-		elif car.vehicle_kind == "sedan":
+		elif car.vehicle_kind in ["sedan", "sedan_normal"]:
 			front = Color(1.0, 0.80, 0.48)
 			side = Color(0.95, 0.36, 0.65)
 		_light_mm.set_instance_custom_data(i * 4 + 0, Color(front.r, front.g, front.b, 1.0))

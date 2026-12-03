@@ -11,6 +11,10 @@ const KINDS := {
 	"police": {"size": Vector2(8.4, 13.4), "height": 3.4, "speed": 50.0},
 	"luxury": {"size": Vector2(3.2, 6.0), "height": 1.8, "speed": 56.0},
 	"sedan": {"size": Vector2(3.2, 6.2), "height": 2.2, "speed": 52.0},
+	"cargo_truck": {"size": Vector2(4.2, 11.5), "height": 3.6, "speed": 42.0},
+	"sedan_normal": {"size": Vector2(2.4, 4.8), "height": 1.5, "speed": 53.0},
+	"sedan_luxury": {"size": Vector2(2.6, 5.4), "height": 1.35, "speed": 57.0},
+	"police_car": {"size": Vector2(4.6, 7.2), "height": 2.2, "speed": 51.0},
 }
 const PAINT := [
 	Color(0.075, 0.200, 0.340), Color(0.040, 0.250, 0.235), Color(0.250, 0.075, 0.170),
