@@ -353,10 +353,13 @@ func resolve_attack(target) -> Dictionary:
 		return {"hit": false}
 	if target.rig == null or rig.global_position.distance_squared_to(target.rig.global_position) > 9.0 * 9.0:
 		return {"hit": false}
-	var push: Vector3 = (target.rig.global_position - rig.global_position).slide(Vector3.UP).normalized()
+	var raw_push: Vector3 = target.rig.global_position - rig.global_position
+	var push: Vector3 = raw_push.normalized() if zero_g_mode else raw_push.slide(Vector3.UP).normalized()
+	if push.length_squared() < 1e-4:
+		push = Vector3.FORWARD
 	# 只有格挡姿态才判剑挡剑：挥砍/收刀途中碰到刀不能再白嫖挡刀。
 	if P.getb("parry.melee_block") and (not target.has_method("is_guard_up") or target.is_guard_up()):
-		var clash_slack := 0.18
+		var clash_slack := 0.55 if zero_g_mode else 0.18
 		var guard: Dictionary = Hit.blade_vs_blade_swept(
 			target.rig.weapon_prev_xf, target.rig.weapon_xf, target.rig.blade_proxy,
 			_blade_prev, _blade_now, blade_proxy, clash_slack,
@@ -366,6 +369,8 @@ func resolve_attack(target) -> Dictionary:
 			var contact: Vector3 = guard["point"]
 			if not level.has_method("melee_clear") or level.melee_clear(center(), contact):
 				_consumed = true
+				if zero_g_mode:
+					zero_g_vel = -push * 18.0
 				target.on_block(push, P.getf("parry.block_knockback"))
 				return {"hit": false, "parried": true, "melee": true, "pos": contact, "normal": guard["normal"], "push": push}
 	var parts: Array = target.rig.hit_parts() if target.rig != null and target.rig.has_method("hit_parts") \
@@ -537,8 +542,8 @@ func _step_zero_g(dt: float) -> void:
 						sep += (away / d) * ((4.5 - d) / 4.5)
 			var pvel: Vector3 = player.zero_g_velocity if player.get("zero_g_velocity") != null else Vector3.ZERO
 			var rel_close := maxf(0.0, (zero_g_vel - pvel).dot(dir3))
-			# 按接近速度提前起手挥刀，使前摇结束、判定窗开启时恰好抵达主角身前命中
-			var windup_lead := clampf(rel_close * 0.34, 0.0, 14.0)
+			# 按接近速度提前起手挥刀，使前摇结束、判定窗开启时恰好抵达主角身前命中（限制过早远距起手）
+			var windup_lead := clampf(rel_close * 0.28, 0.0, 8.5)
 			var swing_trigger_dist := 3.6 + windup_lead
 			if dist <= swing_trigger_dist and _cooldown <= 0.0:
 				_attack += 1
@@ -551,7 +556,7 @@ func _step_zero_g(dt: float) -> void:
 				var lead_t := clampf(dist / 78.0, 0.0, 0.55)
 				var intercept := (target + pvel * lead_t) - center_at
 				var idir := intercept.normalized() if intercept.length_squared() > 0.001 else dir3
-				var max_spd := 76.0 if dist > 14.0 else 58.0
+				var max_spd := 70.0 if dist > 16.0 else 36.0
 				var desired_dir := (idir + sep * 0.65).normalized()
 				var desired_vel := desired_dir * max_spd
 				var max_acc := 155.0
@@ -560,17 +565,24 @@ func _step_zero_g(dt: float) -> void:
 				if clip != "run":
 					rig.play_anim("run")
 		else:
-			# 挥刀前摇期间精确收敛至主角身前斩击位，命中窗内随主角速度微推进，杜绝过冲或挥空
+			# 挥刀前摇期间强反推刹停至主角身前斩击位，命中窗内随主角速度贴身滞空，杜绝高速穿模过冲
 			var pvel_s: Vector3 = player.zero_g_velocity if player.get("zero_g_velocity") != null else Vector3.ZERO
 			var rem_windup := attack_hit_from - attack_elapsed
 			var want_vel := pvel_s
 			if rem_windup > 0.02:
-				var strike_spot := target + pvel_s * rem_windup - dir3 * 2.55
-				want_vel = ((strike_spot - center_at) / rem_windup).limit_length(68.0)
+				var strike_spot := target + pvel_s * rem_windup - dir3 * 2.25
+				var rel_want := ((strike_spot - center_at) / rem_windup - pvel_s).limit_length(36.0)
+				want_vel = pvel_s + rel_want
 			else:
-				want_vel = pvel_s + dir3 * clampf((dist - 2.4) * 5.0, -6.0, 10.0)
-			accel = (want_vel - zero_g_vel).limit_length(195.0)
+				want_vel = pvel_s + dir3 * clampf((dist - 2.15) * 6.0, -8.0, 8.0)
+			accel = (want_vel - zero_g_vel).limit_length(320.0)
 			zero_g_vel += accel * dt
+			# 贴近主角 2.2u 以内时强制消除继续向主角穿透的相对速度，防止穿身而过导致无法格挡
+			if dist < 2.2:
+				var rel_v := zero_g_vel - pvel_s
+				var close_v := rel_v.dot(dir3)
+				if close_v > 0.0:
+					zero_g_vel -= dir3 * close_v
 		rig.global_position += zero_g_vel * dt
 	if space_thruster != null and is_instance_valid(space_thruster):
 		space_thruster.update_thrust(accel, dt)

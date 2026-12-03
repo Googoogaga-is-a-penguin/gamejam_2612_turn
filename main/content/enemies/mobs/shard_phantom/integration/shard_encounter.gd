@@ -223,11 +223,13 @@ func choose_dynamic_phase_target() -> Dictionary:
 	var has_bounds: bool = bounds.size.length_squared() > 1.0
 	var floor_y: float = float(arena.get("floor_y", 0.0))
 	var ceil_h: float = float(arena.get("ceiling", 0.0))
+	var nav = level.get("nav")
+	var has_nav: bool = nav != null and nav.has_method("support_at") and nav.has_method("can_stand")
 	var min_dist_u: float = 10.0 * U if zero_g_mode else 5.0 * U
 
-	var radii_m: Array = [14.0, 24.0, 36.0, 48.0] if zero_g_mode else [5.8, 8.2, 10.6, 12.6]
+	var radii_m: Array = [14.0, 24.0, 36.0, 48.0] if zero_g_mode else [5.4, 7.2, 9.6, 12.0]
 	var yaw_degs: Array = [-56.0, -37.0, -18.0, 0.0, 18.0, 37.0, 56.0]
-	var elevs: Array = [-32.0, 0.0, 32.0] if zero_g_mode else [0.0, 2.4, 4.8]
+	var elevs: Array = [-32.0, 0.0, 32.0] if zero_g_mode else [0.0]
 
 	var best_pos := Vector3.ZERO
 	var best_score := -INF
@@ -248,13 +250,21 @@ func choose_dynamic_phase_target() -> Dictionary:
 					cand = ppos + dir3 * r_u
 				else:
 					var hdir: Vector3 = (back * cos(yrad) + right_vec * sin(yrad)).normalized()
-					var cy: float = maxf(floor_y, ppos.y + ev)
-					if ceil_h > 0.1:
-						cy = minf(cy, ceil_h - 4.2)
-					cand = Vector3(ppos.x + hdir.x * r_u, cy, ppos.z + hdir.z * r_u)
-					if has_bounds:
-						if cand.y > bounds.end.y - 4.2:
-							cand.y = maxf(floor_y, bounds.end.y - 4.2)
+					var cx: float = ppos.x + hdir.x * r_u
+					var cz: float = ppos.z + hdir.z * r_u
+					var cy: float = floor_y
+					if has_nav:
+						var support_y: float = nav.support_at(Vector3(cx, ppos.y + 4.0, cz), ppos.y + 4.0)
+						if support_y < -INF * 0.5:
+							continue
+						cy = support_y
+					if ceil_h > 0.1 and cy > ceil_h - 4.2:
+						continue
+					cand = Vector3(cx, cy, cz)
+					if has_bounds and cand.y > bounds.end.y - 4.2:
+						continue
+					if has_nav and not nav.can_stand(cand, 1.1):
+						continue
 
 				# 门禁 1：距离玩家严格大于 5m，且不贴近当前位置
 				var d_player: float = cand.distance_to(ppos)
@@ -307,20 +317,22 @@ func _point_is_free(pos: Vector3, bounds: AABB, has_bounds: bool) -> bool:
 
 	for s_v in arena.get("solids", []):
 		if s_v is AABB:
-			var b: AABB = (s_v as AABB).grow(1.2)
+			var sa: AABB = s_v as AABB
+			var b := AABB(sa.position - Vector3(1.2, 0.0, 1.2), sa.size + Vector3(2.4, 0.0, 2.4))
 			if b.has_point(body_lo) or b.has_point(body_mid) or b.has_point(body_hi):
 				return false
 	for sb_v in arena.get("solid_boxes", []):
 		if sb_v is AABB:
-			var b2: AABB = (sb_v as AABB).grow(1.2)
+			var sb: AABB = sb_v as AABB
+			var b2 := AABB(sb.position - Vector3(1.2, 0.0, 1.2), sb.size + Vector3(2.4, 0.0, 2.4))
 			if b2.has_point(body_lo) or b2.has_point(body_mid) or b2.has_point(body_hi):
 				return false
 	for bb in arena.get("building_boxes", []):
 		if bb is Dictionary:
 			var b3 := AABB(
-				Vector3(float(bb["cx"]) - float(bb["hx"]), float(bb["y0"]), float(bb["cz"]) - float(bb["hz"])),
-				Vector3(float(bb["hx"]) * 2.0, float(bb["y1"]) - float(bb["y0"]), float(bb["hz"]) * 2.0)
-			).grow(1.4)
+				Vector3(float(bb["cx"]) - float(bb["hx"]) - 1.4, float(bb["y0"]), float(bb["cz"]) - float(bb["hz"]) - 1.4),
+				Vector3(float(bb["hx"]) * 2.0 + 2.8, float(bb["y1"]) - float(bb["y0"]), float(bb["hz"]) * 2.0 + 2.8)
+			)
 			if b3.has_point(body_lo) or b3.has_point(body_mid) or b3.has_point(body_hi):
 				return false
 	for c in arena.get("cover", []):
@@ -345,7 +357,8 @@ func _point_is_free(pos: Vector3, bounds: AABB, has_bounds: bool) -> bool:
 				return false
 	var geom = level.get("geometry")
 	if geom != null and geom.has_method("segment_clear"):
-		if not geom.segment_clear(body_lo, body_hi, 0.90):
+		# 扫掠球半径为 0.90，起点需高于脚底 >0.90 才不会向下穿进脚下地面/屋面
+		if not geom.segment_clear(pos + Vector3.UP * 1.05, body_hi, 0.90):
 			return false
 	return true
 
