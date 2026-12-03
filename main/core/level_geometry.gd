@@ -72,6 +72,9 @@ static func build(arena: Dictionary) -> RefCounted:
 			geo.obstacles[-1]["bounds"] = box
 		else:
 			geo._add_obb(box.get_center(), Basis.IDENTITY, box.size * 0.5, "solid")
+			# Keep the authored AABB for moving-door lookup. Recomputing its size from
+			# world-space vertices can round thin panels enough to miss translate_box.
+			geo.obstacles[-1]["aabb"] = box
 	for box: AABB in arena.get("blade_boxes", []):
 		geo._add_obb(box.get_center(), Basis.IDENTITY, box.size * 0.5, "solid")
 

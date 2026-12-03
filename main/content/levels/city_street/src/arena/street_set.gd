@@ -37,6 +37,12 @@ func _init() -> void:
 		"violet": Kit.emissive(Color("af7edf"), 1.45, 0.44),
 		"dim_window": Kit.emissive(Color("765784"), 0.42, 0.30),
 		"warning": Kit.emissive(Color("ff995f"), 1.86, 0.54),
+		"graphite": Kit.std(Color("222633"), 0.59, 0.46, {"streak": 0.16}),
+		"zinc": Kit.std(Color("77685c"), 0.56, 0.55, {"streak": 0.21, "grime": 0.27}),
+		"alloy": Kit.std(Color("607780"), 0.42, 0.67, {"noise": 4.2, "grime": 0.19}),
+		"office_cool": Kit.emissive(Color("6e9aa6"), 0.58, 0.39),
+		"office_warm": Kit.emissive(Color("b98d6b"), 0.68, 0.39),
+		"office_violet": Kit.emissive(Color("927d9d"), 0.50, 0.33),
 	}
 
 
@@ -211,7 +217,7 @@ static func resolve_feet(rig: Node3D, previous: Vector3, solids: Array, sample_f
 		rig.vertical_velocity = 0.0
 	if rig.jump_state in ["GROUND", "LANDING"] and resolved.y < floor_y + 0.23:
 		resolved.y = floor_y
-	elif rig.vertical_velocity <= 0.0 and resolved.y <= floor_y + 0.02:
+	elif rig.jump_state == "AIR" and rig.vertical_velocity <= 0.0 and resolved.y <= floor_y + 0.02:
 		resolved.y = floor_y
 		rig.jump_state = "LANDING"
 		rig.jump_t = 0.0

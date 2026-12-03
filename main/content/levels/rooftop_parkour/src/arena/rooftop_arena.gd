@@ -10,6 +10,8 @@ extends RefCounted
 ## src/route/route_builder.gd 里覆盖（见 build() 顶部的覆盖接口）。
 
 const Kit := preload("res://src/arena/kit.gd")
+const StreetSet := preload("res://city_street/src/arena/street_set.gd")
+const ServiceLift := preload("res://city_street/src/arena/street_lift.gd")
 const U := 1.0 / 0.547
 const BALL := 1.2
 
@@ -156,8 +158,10 @@ static func build(origin := Vector3.ZERO) -> Dictionary:
 static func _finish_route_arena(arena: Dictionary, origin: Vector3) -> Dictionary:
 	var out := arena.duplicate(true)
 	var node: Node3D = out.get("node")
-	if node != null and origin != Vector3.ZERO:
+	if node != null:
 		node.position += origin
+		# RouteKit already batches by material and authored zone.
+		node.set_meta(&"turn_already_batched", true)
 	if not out.has("kind"):
 		out["kind"] = "rooftop_parkour"
 	if not out.has("name_cn"):
@@ -190,6 +194,8 @@ static func _finish_route_arena(arena: Dictionary, origin: Vector3) -> Dictionar
 		out["lamps"] = []
 	if not out.has("player_spawn"):
 		out["player_spawn"] = Transform3D(Basis(Vector3.UP, SPAWN_YAW), SPAWN * U)
+	if node != null:
+		_mount_service_lift(node, out)
 	if not out.has("checkpoints"):
 		out["checkpoints"] = {
 			"roof_a": {"pos": ROOF_A_CHECKPOINT * U, "yaw": SPAWN_YAW},
@@ -197,6 +203,36 @@ static func _finish_route_arena(arena: Dictionary, origin: Vector3) -> Dictionar
 			"roof_c": {"pos": ROOF_C_CHECKPOINT * U, "yaw": SPAWN_YAW},
 		}
 	return out
+
+
+static func _mount_service_lift(node: Node3D, arena: Dictionary) -> void:
+	var structure := StreetSet.new()
+	structure.root.name = "RoofServiceLift"
+	var spawn: Transform3D = arena["player_spawn"]
+	var lift := ServiceLift.build(structure, spawn.origin / U + ServiceLift.ROOF, 1.0)
+	node.add_child(structure.root)
+	var solids: Array = arena["solids"]
+	var first_index := solids.size()
+	solids.append_array(structure.solids)
+	var existing_bodies: Array = arena.get("dynamic_solid_indices", [])
+	for door: Dictionary in lift.doors:
+		existing_bodies.append(first_index + int(door.index))
+	arena["dynamic_solid_indices"] = existing_bodies
+	var nav: Dictionary = arena.get("nav_spec", {})
+	if not nav.get("explicit_surfaces", false):
+		return
+	var footprint := structure.solids[0]
+	for solid: AABB in structure.solids:
+		footprint = footprint.merge(solid)
+	var cutouts: Array = nav.get("cutouts", [])
+	nav["cutouts"] = cutouts
+	cutouts.append({
+		"rect": Rect2(Vector2(footprint.position.x, footprint.position.z), Vector2(footprint.size.x, footprint.size.z)),
+		"surface_y": spawn.origin.y,
+		"height": footprint.end.y - spawn.origin.y,
+		"region_id": "a_roof",
+		"sight": true,
+	})
 
 
 # ================================================================== 材质

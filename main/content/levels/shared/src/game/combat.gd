@@ -12,12 +12,13 @@ class_name Combat
 
 ## 玩家一次挥砍的结算。每次攻击对同一敌人只生效一次（用 swing_serial 去重）。
 static func player_swing(player: PlayerUnit, enemies: Array, cam: GameCam, wall_segs: Array,
-		replay, dt: float) -> Array:
+		replay, dt: float, observer: Camera3D = null) -> Array:
 	var events: Array = []
 	var rig = player.rig
 	if rig == null or not rig.in_hit_window():
 		return events
 	var serial: int = player.swing_serial
+	var sight := observer if observer != null else (cam.camera if cam != null else null)
 	for e in enemies:
 		if e == null or not e.alive:
 			continue
@@ -34,10 +35,10 @@ static func player_swing(player: PlayerUnit, enemies: Array, cam: GameCam, wall_
 		var point: Vector3 = res.get("point", rig.global_position)
 		var normal: Vector3 = res.get("normal", Vector3.UP)
 		# —— 视野格挡：只要它在你画面里，这一刀就 100% 被挡
-		var seen: bool = cam != null and (e.is_in_view(cam.camera) if e.has_method("is_in_view")
-			else Vision.is_visible(cam.camera, e.center(), e.mark_radius()))
-		if seen and P.getb("rules.vision_occlusion") and cam != null:
-			var ca := Vector2(cam.camera.global_position.x, cam.camera.global_position.z)
+		var seen: bool = sight != null and (e.is_in_view(sight) if e.has_method("is_in_view")
+			else Vision.is_visible(sight, e.center(), e.mark_radius()))
+		if seen and P.getb("rules.vision_occlusion"):
+			var ca := Vector2(sight.global_position.x, sight.global_position.z)
 			var ec: Vector3 = e.center()
 			if Vision.los_blocked_2d(ca, Vector2(ec.x, ec.z), wall_segs):
 				seen = false

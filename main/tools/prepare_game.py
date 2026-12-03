@@ -130,6 +130,10 @@ def relocate_resources(text, episode, relative, destinations):
             return "res://runtime/" + destination.as_posix()
         if original == "content/levels/city_street/src/arena/street_set.gd":
             return "res://runtime/" + content_path("city_street", Path("src/arena/street_set.gd")).as_posix()
+        if original.startswith("rooftop_parkour/"):
+            local = Path(original.removeprefix("rooftop_parkour/"))
+            if (MAIN / "content/levels/rooftop_parkour" / local).is_file():
+                return "res://runtime/" + content_path("rooftop_parkour", local).as_posix()
         if original.startswith(("core/", "ui/", "assets/")) and (MAIN / original).is_file():
             # Shared project files resolve at the root after checking the module's own assets.
             return "res://" + original
@@ -225,7 +229,7 @@ def campaign_hud(text, episode, binds):
                         f'hud.update_threats({hud_enemies}, proj.items, cam.camera, player)')
     if episode == "room_shared":
         marker = '\thud.update_threats(level.enemies, proj.items, cam.camera, player)\n'
-        text = text.replace(marker, marker + f'\thud.set_room_key({binds}.event_text("next_level"))\n', 1)
+        text = text.replace(marker, marker + f'\thud.set_room_key({binds}.event_text("next_level") if level.can_advance() else "")\n', 1)
     text = text.replace('hud.set_state("弹反成功！")', 'hud.flash_reflect()')
     text = text.replace('\n\t\t"counter":\n\t\t\thud.set_state("它补射了一箭拦截！")', '')
     text = text.replace('\t\t"phase_immune":\n', '\t\t"phase_immune":\n\t\t\thud.flash_immune()\n')
@@ -301,9 +305,11 @@ def inject_cooked_hooks(text, episode, relative):
             "static func build(origin := Vector3.ZERO) -> Dictionary:\n",
             '\tif origin.is_zero_approx():\n'
             '\t\tvar _cooked := TurnCookedAssets.load_arena("black_market_freight_salvage")\n'
-            '\t\tif not _cooked.is_empty():\n'
+            '\t\tif _cooked.get("compact_street_preview", false):\n'
             '\t\t\tFreight.restore_parked_rendering(_cooked)\n'
-            '\t\t\treturn _cooked\n',
+            '\t\t\treturn _cooked\n'
+            '\t\tif not _cooked.is_empty():\n'
+            '\t\t\t_cooked["node"].free()\n',
         ),
         ("room_shared", "ward/src/arena/ward_arena.gd"): (
             "static func build(origin := Vector3.ZERO) -> Dictionary:\n",
@@ -330,12 +336,18 @@ def inject_cooked_hooks(text, episode, relative):
         )
         line_end = chr(10)
         indent = chr(9)
+        accept_cooked = 'if not _cooked.is_empty():'
+        discard_old = ()
+        if module in ("city_street", "roof_entry"):
+            accept_cooked = 'if _cooked.has("response_gate"):' if module == "city_street" else 'if _cooked.has("lift"):'
+            discard_old = (indent + 'if not _cooked.is_empty():', indent * 2 + '_cooked["node"].free()')
         arena_hooks[owner, script] = (
             signature + line_end,
             line_end.join((
                 indent + f'var _cooked := TurnCookedAssets.load_arena("{module}")',
-                indent + 'if not _cooked.is_empty():',
+                indent + accept_cooked,
                 indent * 2 + 'return _cooked',
+                *discard_old,
                 '',
             )),
         )

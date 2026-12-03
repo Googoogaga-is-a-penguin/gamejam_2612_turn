@@ -84,7 +84,10 @@ func die() -> void:
 		return
 	alive = false
 	_dead_t = 1.0
-	Fx.death_burst(center())
+	if has_meta(&"death_fx_scale") and Fx.has_method("death_burst_scaled"):
+		Fx.call("death_burst_scaled", center(), float(get_meta(&"death_fx_scale")))
+	else:
+		Fx.death_burst(center())
 	Snd.play_at("death", center(), {"gain": 0.8})
 	# 新的物理死亡路径：关卡装了 DeathField 就走切割 ragdoll，
 	# 否则（独立开发场景）退回纯特效死亡。

@@ -13,6 +13,8 @@ const Merge = preload("res://rooftop_parkour/src/city/city_merge.gd")
 const Geo = preload("res://rooftop_parkour/src/city/city_geo.gd")
 const Kit = preload("res://rooftop_parkour/src/city/city_kit.gd")
 const ScreenBatch = preload("res://rooftop_parkour/src/city/screen_batch.gd")
+const FarSkyline = preload("res://rooftop_parkour/src/city/far_skyline.gd")
+const Landmarks = preload("res://rooftop_parkour/src/city/city_landmarks.gd")
 const U := 1.0 / 0.547
 const IDENTITY := Transform3D.IDENTITY
 const FAR_SHADER := preload("res://rooftop_parkour/src/city/gfx/city_far.gdshader")
@@ -34,7 +36,24 @@ static func make_material(upper := false) -> ShaderMaterial:
 	return m
 
 
-static func build(upper_material: Material, lower_material: Material = null) -> Dictionary:
+# Adjacent levels use the same city lots and world orientation as parkour.
+static func rooftop_view(origin_m: Vector3, include_central_tower: bool) -> Node3D:
+	var view := Node3D.new()
+	view.name = "ParkourCityBackdrop"
+	view.position = -origin_m * U
+	var skyline := build(make_material(true), make_material(false), include_central_tower)
+	if not include_central_tower:
+		# Above the landing pad, mirror the streamer visibility for the near bands.
+		update_visibility(skyline["upper_bands"], skyline["lower_bands"], origin_m.z)
+	view.add_child(skyline["upper_root"])
+	view.add_child(skyline["lower_root"])
+	view.add_child(FarSkyline.build())
+	view.add_child(Landmarks.build(make_material(true)))
+	return view
+
+
+static func build(upper_material: Material, lower_material: Material = null,
+		include_central_tower := true) -> Dictionary:
 	if lower_material == null:
 		lower_material = upper_material
 	var upper_root := Node3D.new()
@@ -42,7 +61,7 @@ static func build(upper_material: Material, lower_material: Material = null) -> 
 	var upper_bands: Array = []
 	var cuts := [3000.0, 3250.0, 3500.0, 3750.0, 4000.0, 4250.0, 4500.0, 4750.0, 5000.0, 5250.0, 5500.0, 5750.0, 6000.0]
 	for i in cuts.size() - 1:
-		var mi := _band_mesh(cuts[i], cuts[i + 1], "upper", upper_material, i == cuts.size() - 2)
+		var mi := _band_mesh(cuts[i], cuts[i + 1], "upper", upper_material, include_central_tower and i == cuts.size() - 2)
 		mi.name = "UpperBand%d" % i
 		upper_root.add_child(mi)
 		upper_bands.append({"node": mi, "z0": cuts[i], "z1": cuts[i + 1]})
@@ -57,6 +76,14 @@ static func build(upper_material: Material, lower_material: Material = null) -> 
 		lower_bands.append({"node": mi, "z0": lcuts[i], "z1": lcuts[i + 1]})
 	return {"upper_root": upper_root, "upper_bands": upper_bands,
 		"lower_root": lower_root, "lower_bands": lower_bands}
+
+
+static func update_visibility(upper_bands: Array, lower_bands: Array, z_m: float) -> void:
+	# Inside this distance the normal city streamer shows the detail buildings.
+	for band: Dictionary in upper_bands:
+		band["node"].visible = float(band["z0"]) >= z_m + 660.0
+	for band: Dictionary in lower_bands:
+		band["node"].visible = float(band["z1"]) <= z_m - 660.0
 
 
 static func _band_mesh(z0: float, z1: float, zone: String, material: Material,

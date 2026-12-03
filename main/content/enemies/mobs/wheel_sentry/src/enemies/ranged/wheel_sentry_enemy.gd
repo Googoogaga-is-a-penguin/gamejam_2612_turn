@@ -482,23 +482,27 @@ func _charge_light(dt: float) -> void:
 		target = _target_point()
 	if projectiles != null and _has_shot(target):
 		_aim_at(target, 1.0)
-		origin = fire_origin()
-		var direction: Vector3 = -rig.turret.global_basis.z.normalized()
-		var shot: Dictionary = projectiles.spawn_arrow(origin, direction, speed, P.getf("archer.arrow_damage"),
-			"enemy", Color("b27dff"), true)
-		var car_vel := _deck_velocity()
-		if car_vel.length_squared() > 0.01:
-			shot["vel"] = (shot["vel"] as Vector3) + car_vel
-			shot["speed0"] = (shot["vel"] as Vector3).length()
-		shot["source"] = self
-		_light_count += 1
-		Fx.sentry_bolt_flash(origin, direction)
-		Fx.shake(0.24)
-		_play_sound("laser_small", "laser", origin, {"gain": 0.40})
+		fire_light_bolt()
 	rig.set_attack_charge(0.0, false)
 	# 零重力太空关：0.14s 前摇 + 0.193s 间隔 ≈ 0.333s（1 秒 3 发）
 	_fire_cd = 0.193 if zero_g_mode else P.getf("archer.fire_interval")
 	_enter(Phase.PATROL)
+
+
+func fire_light_bolt() -> void:
+	var origin := fire_origin()
+	var direction: Vector3 = -rig.turret.global_basis.z.normalized()
+	var shot: Dictionary = projectiles.spawn_arrow(origin, direction, P.getf("archer.arrow_speed"),
+		P.getf("archer.arrow_damage"), "enemy", Color("b27dff"), true)
+	var car_vel := _deck_velocity()
+	if car_vel.length_squared() > 0.01:
+		shot["vel"] = (shot["vel"] as Vector3) + car_vel
+		shot["speed0"] = (shot["vel"] as Vector3).length()
+	shot["source"] = self
+	_light_count += 1
+	Fx.sentry_bolt_flash(origin, direction)
+	Fx.shake(0.24)
+	_play_sound("laser_small", "laser", origin, {"gain": 0.40})
 
 
 func _begin_beam() -> void:

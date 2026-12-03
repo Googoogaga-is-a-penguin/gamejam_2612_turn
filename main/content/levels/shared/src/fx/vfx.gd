@@ -382,14 +382,19 @@ func impact_ring(pos: Vector3, radius := 3.0, power := 1.0) -> void:
 
 
 func death_burst(pos: Vector3) -> void:
-	impact_ring(pos, 9.0, 1.6)
+	death_burst_scaled(pos, 1.0)
+
+
+func death_burst_scaled(pos: Vector3, extent: float) -> void:
+	impact_ring(pos, 9.0 * extent, 1.6 * extent)
 	# 向上爆发的能量柱
-	beam(pos + Vector3.UP * 0.2, pos + Vector3.UP * 6.5, 1.4, Color(1.0, 0.55, 0.2), 0.34)
+	beam(pos + Vector3.UP * 0.2 * extent, pos + Vector3.UP * 6.5 * extent,
+		1.4 * extent, Color(1.0, 0.55, 0.2), 0.34)
 	# 四散碎屑
 	for i in 34:
 		var d := Vector3(_rng.randf_range(-1, 1), _rng.randf_range(0.2, 1.5), _rng.randf_range(-1, 1)).normalized()
-		var speed := _rng.randf_range(6.0, 18.0)
-		_emit_particle(pos + d * _rng.randf_range(0.1, 0.5), d * speed,
+		var speed := _rng.randf_range(6.0, 18.0) * extent
+		_emit_particle(pos + d * _rng.randf_range(0.1, 0.5) * extent, d * speed,
 			_rng.randf_range(0.4, 1.1), _rng.randf_range(0.08, 0.2),
 			Color(1.0, _rng.randf_range(0.35, 0.7), 0.16, 1.0),
 			{"grav": 14.0, "drag": 0.7, "fade": 1.3, "stretch": 0.9})
@@ -398,9 +403,9 @@ func death_burst(pos: Vector3) -> void:
 			Vector3(_rng.randf_range(-1.5, 1.5), _rng.randf_range(1.0, 3.0), _rng.randf_range(-1.5, 1.5)),
 			_rng.randf_range(0.6, 1.2), _rng.randf_range(0.7, 1.3),
 			Color(0.21, 0.18, 0.16, 0.28), {"smoke": true, "grav": -1.8, "drag": 1.0, "grow": 1.2})
-	screen_flash(0.35, Color(1.0, 0.55, 0.25))
-	shake(1.4)
-	_emit_light(pos + Vector3.UP * 1.2, 14.0, 0.34, Color(1.0, 0.6, 0.25))
+	screen_flash(0.35 * extent, Color(1.0, 0.55, 0.25))
+	shake(1.4 * extent)
+	_emit_light(pos + Vector3.UP * 1.2 * extent, 14.0 * extent, 0.34, Color(1.0, 0.6, 0.25))
 
 
 # ------------------------------------------------------------------ slashes / beams

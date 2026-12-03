@@ -296,13 +296,7 @@ func _refresh_queue() -> void:
 func _update_backdrops() -> void:
 	if _bd_upper == null:
 		return
-	# A band is only shown when the streamed ring (1.4 km) no longer covers it.
-	for b in _bd_upper_bands:
-		var node: Node3D = b["node"]
-		node.visible = float(b["z0"]) >= _focus.z + 660.0
-	for b in _bd_lower_bands:
-		var node2: Node3D = b["node"]
-		node2.visible = float(b["z1"]) <= _focus.z - 660.0
+	Backdrop.update_visibility(_bd_upper_bands, _bd_lower_bands, _focus.z)
 
 
 func _rect_dist(cx: int, cz: int, p: Vector3) -> float:

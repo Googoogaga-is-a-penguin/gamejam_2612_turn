@@ -957,8 +957,8 @@ func _sample_platform(arena: Dictionary, prev_y: float) -> Dictionary:
 				continue
 			var inv_xf: Transform3D = p["inv_xf"]
 			var lp: Vector3 = inv_xf * Vector3(rig.position.x, c.y, rig.position.z)
-			var lhx: float = float(p.get("local_hx", p["hx"])) + margin
-			var lhz: float = float(p.get("local_hz", p["hz"])) + margin
+			var lhx: float = float(p.get("support_hx", p.get("local_hx", p["hx"]))) + margin
+			var lhz: float = float(p.get("support_hz", p.get("local_hz", p["hz"]))) + margin
 			if absf(lp.x) > lhx or absf(lp.z) > lhz:
 				continue
 		else:
@@ -997,8 +997,8 @@ func _catch_swept_car(arena: Dictionary, prev_pos: Vector3, cur_pos: Vector3) ->
 		var hit_xz := false
 		if inv_xf_v is Transform3D:
 			var inv_xf: Transform3D = inv_xf_v
-			var lhx: float = float(p.get("local_hx", p["hx"])) + SWEPT_MARGIN
-			var lhz: float = float(p.get("local_hz", p["hz"])) + SWEPT_MARGIN
+			var lhx: float = float(p.get("support_hx", p.get("local_hx", p["hx"]))) + SWEPT_MARGIN
+			var lhz: float = float(p.get("support_hz", p.get("local_hz", p["hz"]))) + SWEPT_MARGIN
 			for sp in [prev_pos, mid_pos, cur_pos]:
 				var lp: Vector3 = inv_xf * Vector3(sp.x, c.y, sp.z)
 				if absf(lp.x) <= lhx and absf(lp.z) <= lhz:

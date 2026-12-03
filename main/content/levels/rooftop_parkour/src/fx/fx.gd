@@ -359,6 +359,22 @@ func on_checkpoint(_phase: String) -> void:
 
 # ------------------------------------------------------------------ build
 
+# The adjoining rooftops use the same sky and ambient lighting as the route.
+# Retain just the render nodes for the static arena cook.
+static func mount_rooftop_environment(parent: Node3D) -> void:
+	var weather := new()
+	weather._pal_cur = MOODS["storm"].duplicate(true)
+	weather._pal_target = weather._pal_cur.duplicate(true)
+	weather._rain = float(weather._pal_cur["rain"])
+	weather._build_environment()
+	weather._build_lights()
+	weather._apply_palette_full()
+	for child in [weather._world_env, weather._key, weather._fill]:
+		weather.remove_child(child)
+		parent.add_child(child)
+	weather.free()
+
+
 func _build_environment() -> void:
 	_env = Environment.new()
 	_env.background_mode = Environment.BG_SKY

@@ -107,6 +107,8 @@ func start_level(idx: int) -> void:
 			_antenna_story.setup(self)
 		P.set_value("cam.mode", "first")
 		cam.set_first_person(true)
+		cam.camera.far = 20000.0
+		cam.yaw = player.rig.heading
 		cam.snap(arena)
 		_antenna_story.reset()
 	elif phase_demo:

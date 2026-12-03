@@ -100,6 +100,12 @@ func _lp(name: String, t0: int) -> void:
 	print("[loadprof] %s=%.0fms" % [name, (Time.get_ticks_usec() - t0) / 1000.0])
 
 
+func prepare_arena_async(loading: Node = null) -> void:
+	if not is_instance_valid(arena_node) and not _preloaded_ready:
+		_configure_route()
+	await super.prepare_arena_async(loading)
+
+
 func start_level() -> void:
 	# capture/bench 的关卡级硬跳过：session 的 _warmup_shaders_sliced 看到
 	# Main 根上的 meta 就直接 return（否则 GTX1650 上 18 个冷材质可卡 60s+）。
@@ -109,17 +115,17 @@ func start_level() -> void:
 			scene_root.set_meta(&"skip_shader_warmup", true)
 		set_meta(&"skip_shader_warmup", true)
 	var _lp0 := Time.get_ticks_usec()
-	_level_root = get_script().resource_path.get_base_dir().get_base_dir()
-	if not _skeleton_only():
-		_inject_route_override()
+	if not is_instance_valid(arena_node) and not _preloaded_ready:
+		_configure_route()
 	_lp("route_inject", _lp0)
 	_lp0 = Time.get_ticks_usec()
 	super.start_level()
 	_lp("super_start_level", _lp0)
 	_spawn_xf = arena.get("player_spawn", Transform3D(Basis(Vector3.UP, PI), Vector3(0.0, 80.0, 1792.0) * U))
-	# 主路线验收要求 A 顶出生 z=1792（28 m 助跑）。route 当前给 1780，
-	# 在 A 屋面上的出生点统一硬推到 1792。
-	if absf(_spawn_xf.origin.x) < 30.0 * U and _spawn_xf.origin.z > 1750.0 * U and _spawn_xf.origin.z < 1835.0 * U:
+	# The production route shares its actual spawn with the preceding level.
+	# The skeleton still uses the historical start when run without that route.
+	if not _route_override_used and absf(_spawn_xf.origin.x) < 30.0 * U \
+			and _spawn_xf.origin.z > 1750.0 * U and _spawn_xf.origin.z < 1835.0 * U:
 		_spawn_xf.origin.z = 1792.0 * U
 	_start_bounds = arena.get("bounds", AABB())
 
@@ -140,6 +146,9 @@ func start_level() -> void:
 		phase = checkpoint_phase
 		_skip_ride_car = null
 		_respawn_cd = 0.0
+		if phase == "finish":
+			_install_finish_checkpoint()
+			state = "dock_exit"
 		if not _mount_respawn_car_if_river(false):
 			_place_at(_checkpoint_xf(), false)
 
@@ -630,7 +639,7 @@ func _mount_player_on_car(car: Node3D, keep_hp: bool) -> void:
 
 
 func _mount_respawn_car_if_river(keep_hp: bool) -> bool:
-	if not RIVER_PHASES.has(checkpoint_phase):
+	if not RIVER_PHASES.has(checkpoint_phase) or checkpoint_phase == "finish":
 		return false
 	var traffic = _traffic_node()
 	if traffic == null or not traffic.has_method("prepare_respawn_car"):
@@ -1444,6 +1453,16 @@ func _run_autotest() -> void:
 
 
 # ================================================================== 模块
+func _configure_route() -> void:
+	_level_root = get_script().resource_path.get_base_dir().get_base_dir()
+	if _arena_builder == null:
+		return
+	if _skeleton_only():
+		_arena_builder.call("clear_route_override")
+		return
+	_inject_route_override()
+
+
 ## route agent 若交付了 route/route_builder.gd，就在 arena 构建前把结果塞进去。
 ## 路径由关卡脚本自己的运行时位置推导，不写死 runtime。
 func _inject_route_override() -> void:
@@ -1533,32 +1552,45 @@ func _connect_traffic() -> void:
 			print("[rooftop] connected traffic.target_arrived")
 
 
-func _on_target_arrived(_car = null) -> void:
-	_arrive_finish()
+func _on_target_arrived(car: Node3D = null) -> void:
+	_arrive_finish(car)
 
 
 func _install_finish_checkpoint() -> void:
 	var central = modules.get("central")
-	if central == null or not is_instance_valid(central) or not central.has_method("get_platform_center"):
+	if central == null or not is_instance_valid(central) or not central.has_method("get_arrival_transform"):
 		return
-	var c: Vector3 = central.get_platform_center()
-	checkpoints["finish"] = {"xf": Transform3D(Basis(Vector3.UP, PI), c + Vector3.UP * 0.05 * U)}
+	checkpoints["finish"] = {"xf": central.get_arrival_transform()}
 
 
-func _arrive_finish() -> void:
+func _arrive_finish(car: Node3D = null) -> void:
 	if phase == "finish":
 		return
 	_skip_ride_car = null
 	set_phase("finish", false)
-	if not _autotest_running:
-		state = "clear"
-		state_t = 0.0
-	if checkpoints.has("finish"):
-		_place_at(checkpoints["finish"]["xf"], true)
-	print("[rooftop] target arrived -> finish")
+	if _autotest_running or not is_instance_valid(car):
+		if checkpoints.has("finish"):
+			_place_at(checkpoints["finish"]["xf"], true)
+		if not _autotest_running:
+			state = "clear"
+			state_t = 0.0
+		return
+	# Leave the player on the vehicle. Crossing the marked pavement on foot completes the level.
+	state = "dock_exit"
+	state_t = 0.0
 	var hud = _hud()
 	if hud != null:
-		hud.show_banner("抵达中心塔", "本关完成", 2.5)
+		hud.show_banner("抵达中心塔", "从车头跳到蓝色引导灯之间", 4.0)
+
+
+func _at_dock_exit() -> bool:
+	if not checkpoints.has("finish") or not player.alive or player.riding_car != null:
+		return false
+	if player.rig.jump_state != "GROUND" and player.rig.jump_state != "LANDING":
+		return false
+	var finish: Transform3D = checkpoints["finish"]["xf"]
+	var delta: Vector3 = player.rig.global_position - finish.origin
+	return absf(delta.y) < 0.25 * U and Vector2(delta.x, delta.z).length() < 1.25 * U
 
 
 func _rebuild_ctx() -> void:
@@ -1755,6 +1787,14 @@ func constrain_player(previous: Vector3) -> void:
 		return
 	if player == null or player.rig == null or arena.is_empty():
 		return
+	if phase == "finish":
+		var finish: Transform3D = checkpoints.get("finish", {}).get("xf", Transform3D.IDENTITY)
+		var feet: Vector3 = player.rig.global_position
+		if player.riding_car == null and player.rig.jump_state == "GROUND" and feet.y > finish.origin.y + 0.2 * U:
+			player.rig.jump_state = "AIR"
+			player.rig.jump_t = 0.0
+			player.rig.vertical_velocity = 0.0
+		return
 	if not ROOF_PHASES.has(phase):
 		return
 	var solids: Array = arena.get("solids", [])
@@ -1839,6 +1879,10 @@ func step(dt: float, ctx: Dictionary) -> void:
 				state_t = 0.0
 		"fight":
 			pass
+		"dock_exit":
+			if _at_dock_exit():
+				state = "finished"
+				state_t = 0.0
 		"clear":
 			if state_t > P.getf("rules.banner_time"):
 				state = "finished"
@@ -1857,7 +1901,7 @@ func step(dt: float, ctx: Dictionary) -> void:
 	if phase != "finish":
 		var traffic = modules.get("traffic")
 		if traffic != null and is_instance_valid(traffic) and traffic.has_method("is_target_arrived") and bool(traffic.is_target_arrived()):
-			_arrive_finish()
+			_arrive_finish(traffic.get_target_car())
 
 
 func _check_respawn() -> void:
@@ -1894,7 +1938,7 @@ func clear_route_guard() -> void:
 # ================================================================== 刷怪接口（待 gameplay agent）
 func can_advance() -> bool:
 	## 骨架阶段只有走到终点阶段才允许按 N 跳过；敌人/车流接入后按 phase 判断。
-	return phase == "finish"
+	return phase == "finish" and state != "dock_exit"
 
 
 func _spawn_enemies() -> void:

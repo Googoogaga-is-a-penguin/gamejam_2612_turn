@@ -315,9 +315,13 @@ func _set_boost(b: float) -> void:
 
 # ------------------------------------------------------------------- disperse
 
+var _opening := Vector3.INF
+
+
 func begin_disperse(p_center: Vector3, p_spread: float, p_fly: float, p_stagger: float,
-		p_arc: float, p_spin: float, seed_v := 913771) -> void:
+		p_arc: float, p_spin: float, seed_v := 913771, opening := Vector3.INF) -> void:
 	_rng.seed = seed_v
+	_opening = opening
 	spread = p_spread
 	fly_time = p_fly
 	stagger = p_stagger
@@ -390,11 +394,7 @@ func eval_disperse(t: float) -> void:
 	var arrived := 0
 	for i in mods.size():
 		var u := clampf((t - _delay[i]) / maxf(_fly[i], 0.001), 0.0, 1.0)
-		var e := u * u * (3.0 - 2.0 * u)
-		var a: Vector3 = _start[i].origin
-		var b: Vector3 = _ctrl[i]
-		var c: Vector3 = _dest[i]
-		var p := a.lerp(b, e).lerp(b.lerp(c, e), e)
+		var p := _dispersed_position(i, u)
 		# slow orbital drift once the cloud has formed
 		var hold := maxf(t - _delay[i] - _fly[i], 0.0)
 		if hold > 0.0:
@@ -416,6 +416,17 @@ func eval_disperse(t: float) -> void:
 	_set_phase(clampf(0.18 + 0.42 * phase, 0.0, 1.0), 0.55 + 0.45 * phase)
 	state = State.FLYING if arrived >= mods.size() else State.DISPERSING
 	update_plumes(0.0)
+
+
+func _dispersed_position(i: int, u: float) -> Vector3:
+	var from: Vector3 = _start[i].origin
+	var to: Vector3 = _dest[i]
+	var e := smoothstep(0.0, 1.0, u)
+	if _opening.is_finite():
+		var gap := _opening + Vector3(0.0, (to.y - center.y) * 0.61, (to.z - center.z) * 0.16)
+		return from.lerp(gap, e / 0.63) if e < 0.63 else gap.lerp(to, (e - 0.63) / 0.37)
+	var control: Vector3 = _ctrl[i]
+	return from.lerp(control, e).lerp(control.lerp(to, e), e)
 
 
 func set_disperse_params(p_center: Vector3, p_spread: float, p_fly: float, p_stagger: float,
@@ -504,11 +515,7 @@ func _update_streak(i: int, p: Vector3, u: float) -> void:
 	if a < 0.0:
 		a = 0.0
 	var uu := clampf((a - age0) / maxf(_fly[i], 0.001), 0.0, 1.0)
-	var e := uu * uu * (3.0 - 2.0 * uu)
-	var aa: Vector3 = _start[i].origin
-	var bb: Vector3 = _ctrl[i]
-	var cc: Vector3 = _dest[i]
-	prev = aa.lerp(bb, e).lerp(bb.lerp(cc, e), e)
+	prev = _dispersed_position(i, uu)
 	var vel := (p - prev)
 	var speed := vel.length() / maxf(dt, 0.001)
 	if speed < 0.6 or u >= 0.999:

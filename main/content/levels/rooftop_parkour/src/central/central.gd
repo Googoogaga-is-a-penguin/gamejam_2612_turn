@@ -8,7 +8,7 @@ extends Node3D
 ##
 ## Public API (world units, as required by the level / traffic modules):
 ##   get_platform()          -> {c, hx, hz, h}
-##   get_landing_transform() -> Transform3D (car hover spot above the deck)
+##   get_landing_transform(clearance_u) -> Transform3D (car deck over the landing pad)
 ##   get_cloud_top()         -> float
 ##   get_cloud_bottom()      -> float
 ##   get_tower_center()      -> Vector3
@@ -25,6 +25,7 @@ const TOWER_Z := 5450.0
 const TOWER_HALF := 30.0
 const DECK_Y := 660.0
 const DECK_THICKNESS := 6.0
+const WALK_OFF_Z := 9.6
 const CLOUD_BOTTOM_M := 280.0
 const CLOUD_TOP_M := 380.0
 const CLOUD_SIZE_M := 4200.0
@@ -1155,6 +1156,9 @@ func _rail_segment(b: Builder, a: Vector3, c: Vector3, y0: float, neon: bool) ->
 
 
 func _build_landing(b: Builder) -> void:
+	for side in [-1.0, 1.0]:
+		b.box_at("neon", Vector3(side * 1.50, DECK_Y + 0.07, WALK_OFF_Z),
+			Vector3(0.10, 0.045, 2.5), _with_phase(C_CYAN, 0.0))
 	# a real chase-light ring around the 11.6 m landing circle
 	for i in 32:
 		var a := TAU * float(i) / 32.0
@@ -1503,7 +1507,7 @@ func _build_beams(parent: Node) -> void:
 	parent.add_child(mi2)
 
 
-func _build_lights() -> void:
+func _build_platform_lights() -> void:
 	# The level owns the environment, so the platform carries its own practicals.
 	_add_spot(Vector3(-20.0, DECK_Y + 5.2, 16.0), Vector3(0.0, DECK_Y + 0.2, 0.0),
 		Color(0.72, 0.86, 1.0), 55.0, 90.0, 42.0)
@@ -1516,6 +1520,10 @@ func _build_lights() -> void:
 	_add_omni(Vector3(-20.0, DECK_Y + 3.0, 20.0), Color(0.55, 0.8, 1.0), 9.0, 42.0)
 	_add_omni(Vector3(17.0, DECK_Y + 3.0, 18.0), Color(1.0, 0.62, 0.35), 8.0, 38.0)
 	_add_omni(Vector3(0.0, DECK_Y + 8.5, 0.0), Color(0.78, 0.88, 1.0), 12.0, 50.0)
+
+
+func _build_lights() -> void:
+	_build_platform_lights()
 	# architectural uplights on the shaft (reveal fins / ledges at 300 m)
 	_add_spot(Vector3(-18.0, 160.0, -36.0), Vector3(-14.0, 340.0, -30.0),
 		Color(0.65, 0.82, 1.0), 45.0, 260.0, 30.0)
@@ -1541,8 +1549,8 @@ func _add_spot(pos_m: Vector3, target_m: Vector3, color: Color, energy: float,
 	l.distance_fade_length = 35.0 * U
 	l.light_specular = 0.6
 	add_child(l)
-	l.global_position = Vector3(TOWER_X, 0, TOWER_Z) * U + pos_m * U
-	l.look_at(Vector3(TOWER_X, 0, TOWER_Z) * U + target_m * U, Vector3.UP)
+	l.position = (Vector3(TOWER_X, 0, TOWER_Z) + pos_m) * U
+	l.basis = Basis.looking_at(target_m - pos_m, Vector3.UP)
 
 
 func _add_omni(pos_m: Vector3, color: Color, energy: float, range_m: float) -> void:
@@ -1555,12 +1563,12 @@ func _add_omni(pos_m: Vector3, color: Color, energy: float, range_m: float) -> v
 	l.distance_fade_begin = 90.0 * U
 	l.distance_fade_length = 35.0 * U
 	add_child(l)
-	l.global_position = Vector3(TOWER_X, 0, TOWER_Z) * U + pos_m * U
+	l.position = (Vector3(TOWER_X, 0, TOWER_Z) + pos_m) * U
 
 
 # ================================================================== clouds
 
-func _build_clouds(parent: Node) -> void:
+func _build_clouds(parent: Node, height_offset := 0.0, with_puffs := true) -> void:
 	var layer_y := [286.0, 314.0, 342.0, 370.0]
 	for i in 4:
 		var plane := PlaneMesh.new()
@@ -1573,11 +1581,15 @@ func _build_clouds(parent: Node) -> void:
 		mi.gi_mode = GeometryInstance3D.GI_MODE_DISABLED
 		mi.extra_cull_margin = 800.0
 		mi.ignore_occlusion_culling = true
-		mi.set_surface_override_material(0, _mats["cloud_floor"] if i == 0 else _mats["cloud_%d" % i])
+		var material: ShaderMaterial = _mats["cloud_floor"] if i == 0 else _mats["cloud_%d" % i]
+		if i > 0 and not is_zero_approx(height_offset):
+			material.set_shader_parameter("u_layer_y", layer_y[i] + height_offset)
+		mi.set_surface_override_material(0, material)
 		parent.add_child(mi)
 		_cloud_layers.append(mi)
 
-	_build_cloud_puffs(parent)
+	if with_puffs:
+		_build_cloud_puffs(parent)
 
 
 func _build_cloud_puffs(parent: Node) -> void:
@@ -1761,10 +1773,77 @@ func get_platform_center() -> Vector3:
 	return Vector3(TOWER_X, DECK_Y, TOWER_Z) * U
 
 
-func get_landing_transform() -> Transform3D:
-	# Car hovers 1.4 m above the deck, nose pointing +Z (arrival direction).
-	return Transform3D(Basis(Vector3.UP, PI),
-		Vector3(TOWER_X, DECK_Y + 1.4, TOWER_Z) * U)
+static func deck_center_m() -> Vector3:
+	return Vector3(TOWER_X, DECK_Y, TOWER_Z)
+
+
+static func deck_arrival() -> Transform3D:
+	return Transform3D(Basis(Vector3.UP, PI), Vector3(0.0, 0.05, WALK_OFF_Z) * U)
+
+
+func get_arrival_transform() -> Transform3D:
+	var arrival := deck_arrival()
+	arrival.origin += get_platform_center()
+	return arrival
+
+
+# The antenna encounter uses the same landing pad and cloud deck at a local
+# ground height of zero, as required by its player movement and boss arena.
+static func build_landing_view() -> Node3D:
+	var source := new()
+	source._build_materials()
+	var view := Node3D.new()
+	view.name = "CentralTowerLanding"
+	var metres := Node3D.new()
+	metres.scale = Vector3.ONE * U
+	metres.position.y = -DECK_Y * U
+	view.add_child(metres)
+	source._build_platform_near(metres)
+	source._build_clouds(metres, -DECK_Y, false)
+	source._build_beams(metres)
+	source._build_platform_lights()
+	for light in source.get_children():
+		source.remove_child(light)
+		light.position -= deck_center_m() * U
+		view.add_child(light)
+	source.free()
+	return view
+
+
+static func deck_solids() -> Array[AABB]:
+	var boxes: Array[AABB] = []
+	var parts := [
+		[Vector3(0, -3, 0), Vector3(60, 6, 60)],
+		[Vector3(0, 3.0, 25.0), Vector3(16.2, 6.6, 6.2)],
+		[Vector3(-20.0, 2.4, 20.0), Vector3(10.0, 4.8, 8.0)],
+		[Vector3(0, 0.60, 29.25), Vector3(58.5, 1.20, 0.12)],
+		[Vector3(-22, 0.50, 22), Vector3(2.4, 1.0, 2.4)],
+	]
+	for side: float in [-1.0, 1.0]:
+		parts.append([Vector3(side * 29.25, 0.60, 0), Vector3(0.12, 1.20, 58.5)])
+		parts.append([Vector3(side * 18.775, 0.60, -29.25), Vector3(20.95, 1.20, 0.12)])
+		parts.append([Vector3(17.0, 1.60, 19.5 + side * 3.0), Vector3(7.0, 3.2, 4.6)])
+		parts.append([Vector3(22.0, 0.65, -16.75 + side * 2.25), Vector3(1.0, 1.3, 1.0)])
+		parts.append([Vector3(side * 10.5, 0.9, 20.0), Vector3(1.4, 1.8, 0.8)])
+		for depth: float in [-26.0, 26.0]:
+			parts.append([Vector3(side * 26.0, 2.5, depth), Vector3(0.48, 5.0, 0.48)])
+	for i in 3:
+		parts.append([Vector3(-8.0 + float(i) * 3.4, 1.35, 26.2), Vector3(2.4, 2.6, 1.4)])
+	for i in 6:
+		var angle := TAU * float(i) / 6.0 + PI / 6.0
+		var pod := Vector3(cos(angle) * 15.5, 0.3, sin(angle) * 15.5)
+		parts.append([pod, Vector3(1.6, 0.55, 1.6)])
+	for i in 4:
+		var p := Vector3(-24.0 + float(i % 2) * 3.2, 0.8, -16.0 - float(i / 2) * 2.6)
+		parts.append([p, Vector3(2.6, 1.5, 1.9)])
+	for part: Array in parts:
+		var size: Vector3 = part[1] * U
+		boxes.append(AABB(part[0] * U - size * 0.5, size))
+	return boxes
+
+
+func get_landing_transform(clearance_u: float) -> Transform3D:
+	return Transform3D(Basis(Vector3.UP, PI), get_platform_center() + Vector3.UP * clearance_u)
 
 
 func get_cloud_top() -> float:

@@ -1,13 +1,13 @@
 extends "res://src/game/level.gd"
 
 const Market := preload("res://warehouse/src/arena/warehouse_arena.gd")
+const StreetAccess := preload("res://city_street/src/arena/street_access.gd")
 const Freight := preload("res://warehouse/src/arena/warehouse_freight.gd")
 const Sentinel := preload("res://src/game/arc_encounter.gd")
 const Phantom := preload("res://src/game/shard_encounter.gd")
 const MoveSolver := preload("res://core/move_solver.gd")
 const Fixtures := preload("res://warehouse/src/arena/warehouse_fixtures.gd")
 const Wall := preload("res://warehouse/src/arena/warehouse_wall.gd")
-const Style := preload("res://ui/turn_style.gd")
 const Opening := preload("res://warehouse/src/arena/warehouse_intro.gd")
 const BODY_RADIUS := 1.10
 const BODY_HEIGHT := 3.80
@@ -24,14 +24,25 @@ var _ride_solid := -1
 var _gate_open := 0.0
 var _rng := RandomNumberGenerator.new()
 var _spilled: Node3D
-var _debug_badge: Label
-var _debug_previous := false
 var _floor_chop: Variant = null
 var _interaction_requested := false
+var _exit_cast: Array[Node3D] = []
+var _exit_start := Vector3.ZERO
+var _exit_end := Vector3.ZERO
+var _exit_walk_time := 0.0
+var _exit_time := 0.0
+var _exit_view_start := Vector2.ZERO
+var _exit_camera_start := Transform3D.IDENTITY
+var _exit_fov_start := 0.0
+var _exit_was_first := true
 
 
 func start_level() -> void:
 	super.start_level()
+	for actor in _exit_cast:
+		actor.queue_free()
+	_exit_cast.clear()
+	get_parent().get("hud").show()
 	arena["camera_geometry"] = geometry
 	player.rig.follow_platform_height = false
 	projectiles.clear_all()
@@ -60,6 +71,9 @@ func start_level() -> void:
 
 
 func step_cinematic(dt: float) -> bool:
+	if state == "egress_reveal":
+		_step_exit_reveal(dt)
+		return true
 	if state != "intro":
 		return false
 	_update_traffic(dt)
@@ -218,10 +232,70 @@ func on_enemy_died(_enemy) -> void:
 		state_t = 0.0
 		for lamp: MeshInstance3D in arena["gate_lamps"]:
 			lamp.show()
+		_stage_street_sentinels()
 
 
 func can_advance() -> bool:
 	return state == "finished"
+
+
+func street_arrival_position() -> Vector3:
+	return player.rig.global_position - arena.street_origin
+
+
+func _stage_street_sentinels() -> void:
+	for at: Vector3 in StreetAccess.FIRST_WAVE:
+		var actor := Sentinel.new()
+		actor.position = arena.street_origin + at * Market.U
+		add_child(actor)
+		actor.rig.rotation.y = StreetAccess.opening_sentinel_yaw(at)
+		actor.rig.play_anim("idle")
+		actor.rig._process(0.0)
+		_exit_cast.append(actor)
+
+
+func _begin_exit_reveal() -> void:
+	state = "egress_reveal"
+	state_t = 0.0
+	_exit_time = 0.0
+	_exit_start = player.rig.global_position
+	_exit_end = arena.street_origin + StreetAccess.REVEAL_POSITION * Market.U
+	_exit_walk_time = maxf((_exit_end.x - _exit_start.x) / (3.9 * Market.U), 0.4)
+	_exit_view_start = Vector2(cam.yaw, cam.pitch)
+	_exit_camera_start = cam.camera.global_transform
+	_exit_fov_start = cam.camera.fov
+	_exit_was_first = cam.first_person
+	P.set_value("cam.mode", "first")
+	cam.set_first_person(true)
+	projectiles.clear_all()
+	get_parent().get("hud").hide()
+
+
+func _step_exit_reveal(dt: float) -> void:
+	_exit_time += dt
+	var progress := clampf(_exit_time / _exit_walk_time, 0.0, 1.0)
+	var travel := 1.0 - pow(1.0 - progress, 1.34)
+	var at := _exit_start.lerp(_exit_end, travel)
+	at.z = lerpf(_exit_start.z, _exit_end.z, smoothstep(0.0, 0.46, progress))
+	at.y = Market.support(at)
+	var rig = player.rig
+	var stride: Vector3 = (at - rig.global_position) / maxf(dt, 0.001)
+	rig.move_command = Vector3(stride.x, 0, stride.z)
+	rig.facing_override = true
+	rig.facing_heading = -PI * 0.5
+	rig.ground_height = at.y
+	rig.advance(dt)
+	_move_rig(rig, at)
+	var steer := smoothstep(0.0, 0.6, _exit_time)
+	cam.yaw = lerp_angle(_exit_view_start.x, -PI * 0.5, steer)
+	cam.pitch = lerpf(_exit_view_start.y, lerpf(0.045, -0.034, smoothstep(0.4, 0.95, progress)), steer)
+	var lens := cam.fp_transform()
+	var blend := 1.0 if _exit_was_first else steer
+	cam.camera.global_transform = _exit_camera_start.interpolate_with(lens, blend)
+	cam.camera.fov = lerpf(_exit_fov_start, P.getf("cam.first_fov"), blend)
+	if _exit_time >= _exit_walk_time + 0.60:
+		state = "finished"
+		state_t = 0.0
 
 
 func player_can_act() -> bool:
@@ -246,10 +320,11 @@ func step(dt: float, ctx: Dictionary) -> void:
 	if state != "egress":
 		return
 	_move_gate(_ease(0.26, 1.58, state_t))
-	var at: Vector3 = player.rig.global_position / Market.U
-	if at.x >= 18.25 and at.y >= 4.68 and absf(at.z - Market.RAMP_END.z) < 2.85:
-		state = "finished"
-		state_t = 0.0
+	var rig = player.rig
+	var at: Vector3 = rig.global_position / Market.U
+	if at.x >= Market.RAMP_START.x and at.y >= Market.REVEAL_HEIGHT and absf(at.z - Market.RAMP_START.z) <= 3.3 \
+		and not rig.is_attacking and rig.dash_time <= 0.0 and rig.jump_state in ["GROUND", "LANDING"]:
+		_begin_exit_reveal()
 
 
 func _move_gate(amount: float) -> void:
@@ -480,28 +555,6 @@ func _input(event: InputEvent) -> void:
 		return
 	if event.is_action_pressed("attack_light") and player_can_act():
 		_start_floor_chop()
-		return
-	if event is not InputEventKey or not event.pressed or event.echo:
-		return
-	if event.keycode != KEY_F8 and event.physical_keycode != KEY_F8:
-		return
-	if _debug_badge == null:
-		_debug_previous = P.getb("rules.god_mode")
-		var layer := CanvasLayer.new()
-		layer.layer = 18
-		add_child(layer)
-		_debug_badge = Style.label("F8  无敌调试", 17, Style.BATTLE_CUE)
-		_debug_badge.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		layer.add_child(_debug_badge)
-		_debug_badge.set_anchors_and_offsets_preset(Control.PRESET_TOP_RIGHT)
-		_debug_badge.offset_left = -156
-		_debug_badge.offset_right = -16
-		_debug_badge.offset_top = 58
-		_debug_badge.offset_bottom = 86
-	var enabled := not P.getb("rules.god_mode")
-	P.set_value("rules.god_mode", enabled)
-	_debug_badge.visible = enabled
-	get_viewport().set_input_as_handled()
 
 
 func _start_floor_chop() -> void:
@@ -566,11 +619,6 @@ func _aim_floor_chop() -> void:
 	var blade_length: float = rig.blade_span().y * authored.basis.get_scale().y
 	target.origin += axis * clampf(toward.length() - blade_length + 0.05, 0.0, 0.42 * Market.U)
 	rig.apply_terrain_blade(authored.interpolate_with(target, weight), Vector3.ZERO)
-
-
-func _exit_tree() -> void:
-	if is_instance_valid(_debug_badge) and is_instance_valid(P):
-		P.set_value("rules.god_mode", _debug_previous)
 
 
 func constrain_player(previous: Vector3) -> void:

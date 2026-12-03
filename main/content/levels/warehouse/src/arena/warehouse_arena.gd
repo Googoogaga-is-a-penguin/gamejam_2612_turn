@@ -4,11 +4,12 @@ const Kit := preload("res://src/arena/kit.gd")
 const Freight := preload("res://warehouse/src/arena/warehouse_freight.gd")
 const Fixtures := preload("res://warehouse/src/arena/warehouse_fixtures.gd")
 const Wall := preload("res://warehouse/src/arena/warehouse_wall.gd")
+const Street := preload("res://city_street/src/arena/street_arena.gd")
+const Access := preload("res://city_street/src/arena/street_access.gd")
 const U := 1.0 / 0.547
-const RAMP_START := Vector3(0, 0, -22)
-const RAMP_CORNER := Vector3(0, 2, -33)
-const RAMP_TURN := Vector3(4.2, 2, -36.3)
-const RAMP_END := Vector3(16.8, 4.8, -36.3)
+const RAMP_START := Vector3(0, 0, Access.MARKET_ORIGIN.z)
+const RAMP_END := Access.MARKET_ORIGIN - Vector3(4.8, 0, 0)
+const REVEAL_HEIGHT := 1.15
 const GATE_CENTER := Vector3(0, 1.87, -16)
 const GATE_SIZE := Vector3(7.6, 3.74, 0.34)
 const GATE_TRAVEL := 3.91
@@ -22,9 +23,10 @@ static func build(origin := Vector3.ZERO) -> Dictionary:
 	root.position = origin
 	var arena := {
 		"node": root, "name_cn": "黑市", "hint": "",
-		"bounds": AABB(Vector3(-24, 0, -42) * U, Vector3(48, 11, 62) * U),
+		"bounds": AABB(Vector3(-24, 0, -47) * U, Vector3(66.2, 11, 67) * U),
 		"floor_y": 0.0, "walls": [], "cover": [], "solids": [], "platforms": [],
 		"ramp_surfaces": [], "dynamic_solid_indices": [],
+		"street_origin": Access.MARKET_ORIGIN * U, "compact_street_preview": true,
 		"player_spawn": Transform3D(Basis(Vector3.UP, COMBAT_YAW), COMBAT_SPAWN * U),
 		"anchors": [Vector3(0, 0, -8.2) * U, Vector3(-4, 0, -5) * U,
 			Vector3(4, 0, 0) * U, Vector3(-4, 0, 8) * U, Vector3(4, 0, 10) * U],
@@ -66,21 +68,23 @@ static func nav_spec(arena: Dictionary) -> Dictionary:
 		ignored.append(arena["solids"][index])
 	return {
 		"ignore_box": ignored,
-		"floor_polys": [_rect(-22, 22, -16, 18), _rect(-3.8, 3.8, -22.12, -15.88)],
+		"floor_polys": [_rect(-22, 22, -16, 18), _rect(-3.8, 0.15, -26.8, -20.16),
+			_rect(-3.8, 3.8, -20.28, -15.88)],
 		"regions": [
-			{"poly": _rect(-4.2, 4.26, -39.6, -33), "y0": 2 * U, "id": "turn_landing"},
-			{"poly": _rect(16.8, 21, -39.6, -33), "y0": 4.8 * U, "id": "top_landing"},
+			{"poly": _rect(RAMP_END.x, Access.MARKET_ORIGIN.x + 2.0, -26.2, -20.8),
+				"y0": RAMP_END.y * U, "id": "top_landing"},
 		],
-		"lines": [_nav_ramp(RAMP_START, RAMP_CORNER, 8.4), _nav_ramp(RAMP_TURN, RAMP_END, 6.6)],
+		"lines": [_nav_ramp(RAMP_START, RAMP_END, 6.6)],
 	}
 
 
 static func support(at: Vector3) -> float:
 	var p := at / U
-	if p.x >= 4.2 and p.x <= 21.35 and p.z >= -39.9 and p.z <= -32.7:
-		return lerpf(2.0, 4.8, clampf(inverse_lerp(RAMP_TURN.x, RAMP_END.x, p.x), 0.0, 1.0)) * U
-	if absf(p.x) <= 4.45 and p.z <= -22 and p.z >= -39.9:
-		return lerpf(0.0, 2.0, clampf(inverse_lerp(RAMP_START.z, RAMP_CORNER.z, p.z), 0.0, 1.0)) * U
+	var across := absf(p.z - RAMP_START.z)
+	if p.x >= RAMP_END.x and p.x <= Access.MARKET_ORIGIN.x + Access.GROUND_END and across <= Access.APRON_HALF_WIDTH:
+		return Access.MARKET_ORIGIN.y * U
+	if p.x >= RAMP_START.x and p.x < RAMP_END.x and across <= 3.3:
+		return RAMP_END.y * U * inverse_lerp(RAMP_START.x, RAMP_END.x, p.x)
 	return 0.0
 
 
@@ -244,42 +248,37 @@ static func _dispatch_wall(root: Node3D, m: Dictionary) -> void:
 
 
 static func _egress(root: Node3D, arena: Dictionary, m: Dictionary) -> void:
-	_box(root, Vector3(8.4, 0.32, 6.0), Vector3(0, -0.16, -19), m.floor)
-	_landing(root, arena, Vector3(8.4, 0.36, 6.6), Vector3(0, 1.82, -36.3), m.rack)
-	_landing(root, arena, Vector3(4.4, 0.36, 6.6), Vector3(19.0, 4.62, -36.3), m.rack)
-	_ramp(root, arena, RAMP_START, RAMP_CORNER, 8.4, m)
-	_ramp(root, arena, RAMP_TURN, RAMP_END, 6.6, m)
-	_solid(root, arena, Vector3(0.40, 9.4, 24), Vector3(-4.4, 4.7, -28), m.wall)
-	_solid(root, arena, Vector3(0.40, 9.4, 17), Vector3(4.4, 4.7, -24.5), m.wall)
-	_solid(root, arena, Vector3(26.0, 9.4, 0.40), Vector3(8.4, 4.7, -39.8), m.wall)
-	_solid(root, arena, Vector3(17.2, 9.4, 0.40), Vector3(12.8, 4.7, -32.8), m.wall)
-	_solid(root, arena, Vector3(0.45, 9.4, 7.0), Vector3(21.2, 4.7, -36.3), m.wall)
-	_solid(root, arena, Vector3(9, 0.35, 24), Vector3(0, 9.40, -28), m.dark)
-	_solid(root, arena, Vector3(17.2, 0.35, 7.0), Vector3(12.95, 9.40, -36.3), m.dark)
-	for z: float in [-18.5, -22.0, -26.0, -30.0, -34.0, -38.0]:
-		var y := support(Vector3(0, 0, z) * U) / U
-		_box(root, Vector3(0.13, 0.16, 1.55), Vector3(-4.14, y + 0.54, z), m.cyan)
-		_light(root, Vector3(0, y + 3.25, z), Color("#badfff"), 1.07, 7.7)
-		_box(root, Vector3(8.35, 0.25, 0.33), Vector3(0, 9.10, z), m.rack)
-		_box(root, Vector3(1.90, 0.12, 0.48), Vector3(0, 8.94, z), m.dark)
-		_box(root, Vector3(1.55, 0.037, 0.18), Vector3(0, 8.87, z), m.ice)
-	for x: float in [7.2, 10.8, 14.4, 18.0]:
-		var y := support(Vector3(x, 0, -36.3) * U) / U
-		_box(root, Vector3(1.66, 0.13, 0.09), Vector3(x, y + 0.54, -39.54), m.cyan)
-		_light(root, Vector3(x, y + 2.70, -36.3), Color("#d3ecff"), 1.10, 8.2)
-		for wall_z: float in [-39.52, -33.08]:
-			_box(root, Vector3(0.16, 9.18 - y, 0.15), Vector3(x, (9.18 + y) * 0.5, wall_z), m.rack)
-		_box(root, Vector3(0.33, 0.25, 6.66), Vector3(x, 9.10, -36.3), m.rack)
-		_box(root, Vector3(0.48, 0.12, 1.90), Vector3(x, 8.94, -36.3), m.dark)
-		_box(root, Vector3(0.18, 0.037, 1.55), Vector3(x, 8.87, -36.3), m.ice)
-	var exit_frame := _node(root, "RampEnd", Vector3(20.73, 4.8, -36.3))
-	exit_frame.rotation.y = -PI * 0.5
-	for x: float in [-2.60, 2.60]:
-		_box(exit_frame, Vector3(0.28, 3.84, 0.22), Vector3(x, 1.92, 0), m.rack)
-		_box(exit_frame, Vector3(0.08, 3.46, 0.04), Vector3(x, 1.92, 0.13), m.cyan)
-	_box(exit_frame, Vector3(5.35, 0.27, 0.24), Vector3(0, 3.84, 0), m.rack)
-	_box(exit_frame, Vector3(4.93, 2.97, 0.09), Vector3(0, 1.50, 0.05), m.dark)
-	_sign(exit_frame, "SURFACE ACCESS", Vector3(0, 3.33, 0.11), Color("#a9e8fa"), 0.22)
+	var turn_z := RAMP_START.z
+	var ramp_length := RAMP_END.x
+	_landing(root, arena, Vector3(8.4, 0.34, 4.3), Vector3(0, -0.17, -18.15), m.floor)
+	_landing(root, arena, Vector3(4.2, 0.34, 6.6), Vector3(-2.1, -0.17, turn_z), m.floor)
+	_ramp(root, arena, RAMP_START, RAMP_END, 6.6, m)
+	_solid(root, arena, Vector3(0.40, 7.2, 11.25), Vector3(-4.4, 3.6, -21.55), m.wall)
+	_solid(root, arena, Vector3(0.40, 7.2, 4.28), Vector3(4.4, 3.6, -18.06), m.wall)
+	_solid(root, arena, Vector3(4.4 + ramp_length, 7.55, 0.40), Vector3((ramp_length - 4.4) * 0.5, 3.775, turn_z - 3.51), m.wall)
+	_solid(root, arena, Vector3(ramp_length - 4.2, 7.55, 0.40), Vector3((ramp_length + 4.2) * 0.5, 3.775, turn_z + 3.51), m.wall)
+	_solid(root, arena, Vector3(8.75, 0.34, 11.15), Vector3(0, 7.55, -21.6), m.dark)
+	_solid(root, arena, Vector3(ramp_length - 4.30, 0.34, 7.0), Vector3((ramp_length + 4.36) * 0.5, 7.55, turn_z), m.dark)
+	for z: float in [-18.3, -22.5, -25.9]:
+		_box(root, Vector3(0.13, 0.16, 1.28), Vector3(-4.14, 0.54, z), m.cyan)
+		_light(root, Vector3(0, 3.45, z), Color("#badfff"), 1.07, 7.7)
+		_box(root, Vector3(1.62, 0.07, 0.21), Vector3(0, 7.32, z), m.ice)
+	for x: float in [2.7, 5.55, 8.4]:
+		var y := support(Vector3(x, 0, turn_z) * U) / U
+		_box(root, Vector3(1.42, 0.11, 0.08), Vector3(x, y + 0.54, turn_z - 3.25), m.cyan)
+		_light(root, Vector3(x, y + 2.52, turn_z), Color("#d3ecff"), 1.10, 8.2)
+		_box(root, Vector3(0.30, 0.22, 6.75), Vector3(x, 7.25, turn_z), m.rack)
+		_box(root, Vector3(0.18, 0.037, 1.50), Vector3(x, 7.10, turn_z), m.ice)
+	var forecourt := Street.build_market_forecourt()
+	var street_origin: Vector3 = arena.street_origin
+	root.add_child(forecourt.node)
+	forecourt.node.position = street_origin
+	for box: AABB in forecourt.solids:
+		if box == forecourt.apron:
+			# A flat continuation of the slope, with the same support rules as the landing.
+			arena.ramp_surfaces.append({"transform": Transform3D(Basis.IDENTITY, box.get_center() + street_origin), "size": box.size})
+		else:
+			arena.solids.append(AABB(box.position + street_origin, box.size))
 
 
 static func _landing(root: Node3D, arena: Dictionary, size: Vector3, at: Vector3, mat: Material) -> void:

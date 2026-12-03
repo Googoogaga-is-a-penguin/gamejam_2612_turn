@@ -1,12 +1,25 @@
 extends "res://src/game/level.gd"
 
 const BladeTerrain := preload("res://core/blade_terrain.gd")
-const Caption := preload("res://ui/cinematic_caption.gd")
+const CommVisor := preload("res://ui/comm_visor.gd")
+const Style := preload("res://ui/turn_style.gd")
 const Roof := preload("res://roof_entry/src/arena/roof_arena.gd")
 const EarthSet := preload("res://city_street/src/arena/street_set.gd")
+const Lift := preload("res://city_street/src/arena/street_lift.gd")
 const Sentinel := preload("res://src/game/arc_encounter.gd")
 const Duelist := preload("res://src/game/duelist_encounter.gd")
 const U := Roof.U
+const DOOR_OPEN := 1.36
+const WALK_START := 0.92
+const WALK_STOP := 3.26
+const VIEW_END := 4.56
+const ARRIVAL_END := 4.75
+const ROOF_YAW := -1.84
+const DEPARTURE_TURN_SPEED := 3.4
+const DEPARTURE_TOP_SPEED := 4.5 * U
+const DEPARTURE_ACCEL := 6.0 * U
+const DEPARTURE_STEP := 0.38
+const PARKOUR_PITCH := -0.055
 const DUELIST_TEXT := [
 	"即使经过初级的义体改造,你体内的神经信号传输速度仍然不到150m/s",
 	"这样的你,接不住我的刀",
@@ -16,9 +29,19 @@ const DUELIST_TEXT := [
 
 var _duelist: Node3D
 var _dialogue_step := 0
-var _speech: Label
+var _speech: CommVisor
 var _speech_for := 0.0
 var _interaction := false
+var _arrival_time := 0.0
+var _arrival_started := false
+var _departure_time := 0.0
+var _departure_route: Array = []
+var _departure_speed := 0.0
+var _departure_stall := 0.0
+var _departure_settle := 0.0
+var _departure_camera := Transform3D.IDENTITY
+var _departure_fov := 0.0
+var _departure_was_first := true
 
 
 func start_level() -> void:
@@ -26,35 +49,233 @@ func start_level() -> void:
 	projectiles.clear_all()
 	player.rig.follow_platform_height = false
 	arena["camera_geometry"] = geometry
-	cam.camera.far = 1060 * U
+	cam.camera.far = 20000.0
+	cam.yaw = player.rig.heading
 	cam.pitch = -0.06
 	cam.snap(arena)
+	get_parent().get("hud").show()
+	_move_lift(0.0)
 	_dialogue_step = 0
 	_speech_for = 0.0
 	_interaction = false
 	if _speech == null:
-		_speech = Caption.new()
-		get_parent().get("hud").add_child(_speech)
-	_speech.hide()
+		_build_speech_panel()
+	_speech.hide_immediate()
 	for f: Dictionary in arena.fixtures:
 		f.on = false
 		f.hint.hide()
 		f.screen.material_override.emission_energy_multiplier = 1.76
 	for lamp: OmniLight3D in arena.lamps:
-		lamp.light_energy = 2.92
+		lamp.light_energy = float(lamp.get_meta(&"roof_base_energy", lamp.light_energy))
 	arena.relay_lamp.hide()
 	state = "fight"
+	if not _arrival_started:
+		arrive_from_street()
+
+
+func _build_speech_panel() -> void:
+	var footer := VBoxContainer.new()
+	footer.name = "RoofDialogue"
+	footer.theme = Style.theme()
+	footer.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	footer.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_WIDE)
+	footer.offset_left = 37
+	footer.offset_right = -37
+	footer.offset_top = -250
+	footer.offset_bottom = -70
+	footer.alignment = BoxContainer.ALIGNMENT_END
+	get_parent().get("hud").add_child(footer)
+	_speech = CommVisor.new()
+	footer.add_child(_speech)
+	_fit_speech_panel()
+	get_viewport().size_changed.connect(_fit_speech_panel)
+
+
+func _fit_speech_panel() -> void:
+	_speech.custom_minimum_size.x = clampf(get_viewport().get_visible_rect().size.x * 0.56, 480.0, 1020.0)
+
+
+func arrive_from_street() -> void:
+	if state == "lift_arrival":
+		return
+	_arrival_started = true
+	state = "lift_arrival"
+	_arrival_time = 0.0
+	P.set_value("cam.mode", "first")
+	player.reset(Transform3D(Basis(Vector3.UP, -PI * 0.5), (Lift.ROOF + Lift.CABIN_STOP) * U))
+	player.rig.follow_platform_height = false
+	cam.pitch = -0.034
+	cam.set_first_person(false)
+	_frame_arrival(player.rig.global_position)
+	get_parent().get("hud").hide()
+
+
+func step_cinematic(dt: float) -> bool:
+	if state == "roof_egress":
+		_step_egress(dt)
+		return true
+	if state == "roof_departure":
+		_step_departure(dt)
+		return true
+	if state != "lift_arrival":
+		return false
+	var before := _arrival_time
+	_arrival_time += dt
+	var doors := smoothstep(0.42, DOOR_OPEN, _arrival_time) * (1.0 - smoothstep(3.55, 4.29, _arrival_time))
+	_move_lift(doors)
+	if before < 0.21 and _arrival_time >= 0.21:
+		Snd.play_at("ping", Lift.ROOF * U, {"gain": 0.68})
+	if before < 4.29 and _arrival_time >= 4.29:
+		var doors_at := Lift.ROOF + Vector3(Lift.HALF_LENGTH, 1.25, 0.0)
+		Snd.play_at("slam", doors_at * U, {"gain": 0.44, "rate": 1.05})
+	var rig = player.rig
+	var previous: Vector3 = rig.global_position
+	var at := _arrival_feet(_arrival_time)
+	rig.move_command = (at - _arrival_feet(before)) / maxf(dt, 0.001)
+	rig.facing_override = true
+	rig.facing_heading = lerpf(-PI * 0.5, ROOF_YAW, smoothstep(2.63, WALK_STOP, _arrival_time))
+	rig.advance(dt)
+	rig.global_position = at
+	EarthSet.resolve_feet(rig, previous, arena.solids)
+	rig.weapon_xf = rig.weapon_spin.global_transform
+	_frame_arrival(rig.global_position)
+	if _arrival_time >= ARRIVAL_END:
+		state = "fight"
+		state_t = 0.0
+		get_parent().get("hud").show()
+	return true
+
+
+func _step_egress(dt: float) -> void:
+	_tick_speech(dt)
+	var rig = player.rig
+	var previous: Vector3 = rig.global_position
+	rig.move_command = Vector3.ZERO
+	rig.advance(dt)
+	EarthSet.resolve_feet(rig, previous, arena.solids)
+	rig.weapon_xf = rig.weapon_spin.global_transform
+	cam.step(dt, arena)
+	super.step(dt, context())
+	var settled: bool = rig.jump_state in ["GROUND", "LANDING"] and not rig.is_attacking and rig.dash_time <= 0.0
+	if _speech_for <= 0.0 and (settled or state_t >= 4.2):
+		_begin_departure()
+
+
+func _begin_departure() -> void:
+	state = "roof_departure"
+	_departure_time = 0.0
+	_departure_speed = 0.0
+	_departure_stall = 0.0
+	_departure_settle = 0.0
+	_departure_camera = cam.camera.global_transform
+	_departure_fov = cam.camera.fov
+	_departure_was_first = cam.first_person
+	_departure_route = []
+	var feet: Vector3 = player.rig.global_position
+	# The route is on the deck. A player stranded on equipment can still advance via the loader.
+	if feet.y <= DEPARTURE_STEP and not EarthSet.has_left_deck(feet, arena.bounds):
+		var route: Array = nav.path(feet, Vector3.ZERO, 1.2, DEPARTURE_STEP)
+		if not route.is_empty() and route[-1].distance_to(Vector3.ZERO) < 0.08:
+			_departure_route = route.duplicate()
+	get_parent().get("hud").hide()
+
+
+func _step_departure(dt: float) -> void:
+	_departure_time += dt
+	var rig = player.rig
+	var previous: Vector3 = rig.global_position
+	var stride := Vector3.ZERO
+	var yaw := Roof.PARKOUR_YAW
+	if not _departure_route.is_empty():
+		var waypoint: Vector3 = _departure_route[0]
+		var offset := (waypoint - previous).slide(Vector3.UP)
+		var pace := DEPARTURE_TOP_SPEED
+		if _departure_route.size() == 1:
+			pace = minf(pace, sqrt(2.0 * DEPARTURE_ACCEL * offset.length()))
+		_departure_speed = move_toward(_departure_speed, pace, DEPARTURE_ACCEL * dt)
+		stride = offset.limit_length(_departure_speed * dt)
+		if offset.length() > 0.1:
+			yaw = atan2(-offset.x, -offset.z)
+	cam.yaw = rotate_toward(cam.yaw, yaw, DEPARTURE_TURN_SPEED * dt)
+	cam.pitch = move_toward(cam.pitch, PARKOUR_PITCH, 1.2 * dt)
+	rig.move_command = stride / maxf(dt, 0.001)
+	rig.facing_override = true
+	rig.facing_heading = cam.yaw
+	rig.advance(dt)
+	rig.global_position = Vector3(previous.x + stride.x, rig.global_position.y, previous.z + stride.z)
+	EarthSet.resolve_feet(rig, previous, arena.solids)
+	rig.weapon_xf = rig.weapon_spin.global_transform
+	if not _departure_route.is_empty():
+		var feet: Vector3 = rig.global_position
+		if (feet - _departure_route[0]).slide(Vector3.UP).length() < 0.025:
+			_departure_route.pop_front()
+			_departure_stall = 0.0
+		elif (feet - previous).slide(Vector3.UP).length() < 0.006:
+			_departure_stall += dt
+			if _departure_stall >= 0.6:
+				_departure_route.clear()
+		else:
+			_departure_stall = 0.0
+	var eye: Transform3D = cam.fp_transform()
+	if not _departure_was_first:
+		var eye_blend := smoothstep(0.06, 0.92, _departure_time)
+		eye = _departure_camera.interpolate_with(eye, eye_blend)
+		cam.camera.fov = lerpf(_departure_fov, P.getf("cam.first_fov"), eye_blend)
+		if eye_blend > 0.76 and not cam.first_person:
+			cam.set_first_person(true)
+	cam.camera.global_transform = eye
+	super.step(dt, context())
+	if _departure_route.is_empty() and absf(angle_difference(cam.yaw, Roof.PARKOUR_YAW)) < 0.015 \
+			and is_equal_approx(cam.pitch, PARKOUR_PITCH):
+		_departure_settle += dt
+	if _departure_settle >= 0.24 and (_departure_was_first or _departure_time >= 0.92):
+		P.set_value("cam.mode", "first")
+		cam.set_first_person(true)
+		cam.camera.fov = P.getf("cam.first_fov")
+		state = "finished"
+
+
+func _arrival_feet(t: float) -> Vector3:
+	var stride := smoothstep(WALK_START, WALK_STOP, t)
+	return (Lift.ROOF + Lift.CABIN_STOP.lerp(Lift.ROOF_STOP, stride)) * U
+
+
+func _frame_arrival(feet_world: Vector3) -> void:
+	var t := _arrival_time
+	var feet := feet_world / U
+	var across_sill := smoothstep(1.89, 3.15, t)
+	var step_out := smoothstep(1.53, 3.19, t)
+	var handoff := smoothstep(3.22, VIEW_END, t)
+	cam.yaw = lerpf(-PI * 0.5, ROOF_YAW, step_out)
+	cam.pitch = lerpf(-0.034, 0.045, step_out)
+	var side := lerpf(1.01, 0.78, across_sill)
+	var eye := (feet + Vector3(lerpf(-0.90, -1.60, step_out), lerpf(1.97, 1.84, step_out), -side)) * U
+	var target := (feet + Vector3(2.10, lerpf(1.51, 1.19, step_out), 0.14 + 0.51 * step_out)) * U
+	var follow := Transform3D(Basis.looking_at(target - eye), eye)
+	var first_view: Transform3D = cam.fp_transform()
+	if handoff >= 0.79 and not cam.first_person:
+		cam.set_first_person(true)
+	var view := follow.interpolate_with(first_view, handoff)
+	# Clear the near shoulder before settling at eye level.
+	view.origin += Vector3(0.0, 0.37, -0.26) * (sin(PI * handoff) * U)
+	cam.camera.global_transform = view
+	cam.camera.fov = lerpf(lerpf(61.0, 72.0, step_out), P.getf("cam.first_fov"), handoff)
+
+
+func _move_lift(amount: float) -> void:
+	if Lift.open(arena.lift, arena.solids, geometry, amount):
+		nav = NavField.build(arena, Roof.nav_spec(arena))
 
 
 func _spawn_enemies() -> void:
-	for p: Vector3 in [Vector3(18, 0, -4), Vector3(28, 0, 5.2)]:
+	for p: Vector3 in [Vector3(-4.0, 0, -7.0), Vector3(6.0, 0, 4.8)]:
 		var unit := Sentinel.new()
 		_register(unit, p * U)
 		unit.use_ground_routes(sentinel_ground_move, sentinel_support_floor, sentinel_waypoint)
 	var duelist := Duelist.new()
 	duelist.level = self
 	add_child(duelist)
-	duelist.setup_duelist(player, [], arena.bounds, Vector3(39, 0, -2.2) * U, 3.0)
+	duelist.setup_duelist(player, [], arena.bounds, Vector3(2.8, 0, -2.8) * U, 3.0)
 	var blade := BladeTerrain.new()
 	duelist.terrain_blade_step = _constrain_duelist_blade.bind(blade)
 	duelist.terrain_blade_reset = blade.reset
@@ -77,40 +298,45 @@ func can_advance() -> bool:
 
 
 func player_can_act() -> bool:
-	return state in ["fight", "roof_egress"]
+	return state == "fight"
 
 
 func on_enemy_died(_enemy) -> void:
 	if state == "fight" and alive_count() == 0:
 		state = "roof_egress"
+		state_t = 0.0
+		projectiles.clear_all.call_deferred()
+		if _dialogue_step < 4:
+			_say(3, 2.30)
 
 
 func step(dt: float, ctx: Dictionary) -> void:
 	if player_can_act():
 		_step_interactions()
-	if _speech_for > 0.0:
-		_speech_for = maxf(0.0, _speech_for - dt)
-		_speech.visible = _speech_for > 0.0
-	var feet: Vector3 = player.rig.global_position / U
+	_tick_speech(dt)
+	var feet: Vector3 = player.rig.global_position
 	if player_can_act():
 		if not _duelist.alive and _dialogue_step < 4:
 			_say(3, 2.30)
-		elif feet.x > 10.0 and _dialogue_step == 0:
+		elif feet.x > -9.0 * U and _dialogue_step == 0:
 			_say(0, 3.2)
 		elif _dialogue_step == 1 and _speech_for <= 0.0:
 			_say(1, 2.35)
 		elif _dialogue_step == 2 and _speech_for <= 0.0 and _duelist.hp <= _duelist.max_hp * 0.67:
 			_say(2, 2.40)
 	super.step(dt, ctx)
-	if state == "roof_egress" and feet.x >= Roof.EXIT.x and absf(feet.z) < 1.65 and feet.y >= 0.85:
+
+
+func _tick_speech(dt: float) -> void:
+	if _speech_for > 0.0:
+		_speech_for = maxf(0.0, _speech_for - dt)
 		if _speech_for <= 0.0:
-			state = "finished"
+			_speech.hide_animated()
 
 
 func _say(line: int, time: float) -> void:
 	_dialogue_step = line + 1
-	_speech.text = DUELIST_TEXT[line]
-	_speech.show()
+	_speech.show_message(_duelist.display_name, DUELIST_TEXT[line])
 	_speech_for = time
 
 
@@ -125,7 +351,7 @@ func melee_clear(a: Vector3, b: Vector3) -> bool:
 
 
 func constrain_player(previous: Vector3) -> void:
-	EarthSet.resolve_feet(player.rig, previous, arena.solids, Roof.foot_support)
+	EarthSet.resolve_feet(player.rig, previous, arena.solids)
 	if EarthSet.has_left_deck(player.rig.global_position, arena.bounds):
 		player.invuln = 0.0
 		player.hurt(9999.0, Vector3.UP, "坠出设备屋面")
@@ -217,7 +443,7 @@ func _step_interactions() -> void:
 		f.screen.material_override.emission_energy_multiplier = 2.5 if f.on else 1.76
 		if i == 0:
 			for lamp: OmniLight3D in arena.lamps:
-				lamp.light_energy = 4.55 if f.on else 2.92
+				lamp.light_energy = float(lamp.get_meta(&"roof_base_energy")) * (1.45 if f.on else 1.0)
 		else:
 			arena.relay_lamp.visible = f.on
 		Snd.play_at("ping", at, {"pos": at, "gain": 0.37})

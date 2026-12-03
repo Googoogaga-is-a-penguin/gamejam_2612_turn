@@ -77,7 +77,7 @@ func step(dt: float) -> void:
 		_inspect_panels()
 	var body = _host.enemies[0]
 	if _host.state == "antenna_arrival" and not _greeting_done:
-		if _host.player.rig.global_position.z > 16.3 * U and _greeting_count == 0:
+		if _host.player.rig.global_position.z < 11.5 * U and _greeting_count == 0:
 			return
 		if _speech <= 0.0:
 			if _greeting_count == GREETING.size():
@@ -136,10 +136,10 @@ func cinematic(dt: float) -> bool:
 	_timing += dt
 	var sweep := smoothstep(0.38, 2.60, _timing)
 	var second := smoothstep(2.15, 8.0, _timing)
-	var stage := Vector3(12.4, 5.9, 15.25) * U
-	var elevated := Vector3(9.8, 15.1, 15.7) * U
+	var stage := Vector3(8.4, 5.9, 6.5) * U
+	var elevated := Vector3(-7.5, 17.0, 6.0) * U
 	_shot.position = _start.lerp(stage, sweep).lerp(elevated, second)
-	var target := _at.lerp(Vector3(0.0, 2.2, -10.6) * U, sweep).lerp(_host.arena.feed_point, second)
+	var target := _at.lerp(_at + Vector3.UP * 0.70 * U, sweep).lerp(_host.arena.feed_point, second)
 	_shot.look_at(target)
 	_shot.fov = lerpf(70.0, 54.0, sweep)
 	if previous < 1.15 and _timing >= 1.15:
@@ -173,7 +173,7 @@ func _begin_upload() -> void:
 	_shot.far = 4500.0
 	_shot.cull_mask = _host.cam.camera.cull_mask
 	add_child(_shot)
-	_start = Vector3(10.6, 5.55, 17.65) * U
-	_at = Vector3(0.0, 1.5, -2.0) * U
+	_start = Vector3(9.5, 5.55, 4.5) * U
+	_at = _host.arena.spawns[0].origin + Vector3.UP * 1.50 * U
 	_shot.position = _start
 	_shot.look_at(_at)

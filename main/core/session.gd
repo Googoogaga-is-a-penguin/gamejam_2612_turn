@@ -7,6 +7,7 @@ const LevelLoading = preload("res://ui/loading/level_loading.gd")
 const PauseMenu = preload("res://ui/pause/pause_menu.gd")
 const NavDebugView = preload("res://core/nav_debug_view.gd")
 const ShaderPrewarmer = preload("res://core/shader_prewarmer.gd")
+const Style = preload("res://ui/turn_style.gd")
 const OPTIONS_PATH := "user://turn_options.cfg"
 
 enum MenuPage { HOME, LEVELS }
@@ -38,6 +39,8 @@ var _debug_cursor := 0
 var _debug_filled := 0
 var _debug_gpu_ms := 0.0
 var _debug_gpu_tick := 0
+var _god_mode := false
+var _god_mode_badge: Label
 const DEBUG_SAMPLES := 240
 ## GPU 时间查询是同步型（驱动要等管线回读），每帧调会把 10–100ms 的
 ## 查询等待周期性打进帧时间 —— 实测就是 ~140ms 尖峰的来源之一。
@@ -57,6 +60,7 @@ func _ready() -> void:
 	_set_vsync(bool(get_option("display.vsync", false)))
 	_apply_render_options()
 	_build_debug_hud()
+	_build_god_mode_badge()
 	shader_prewarmer = ShaderPrewarmer.new()
 	shader_prewarmer.name = "ShaderPrewarmer"
 	shader_prewarmer.process_mode = Node.PROCESS_MODE_ALWAYS
@@ -98,6 +102,21 @@ func _build_debug_hud() -> void:
 	_debug_label.add_theme_constant_override("shadow_offset_y", 1)
 	_debug_panel.add_child(_debug_label)
 	_debug_samples.resize(DEBUG_SAMPLES)
+
+
+func _build_god_mode_badge() -> void:
+	var layer := CanvasLayer.new()
+	layer.layer = 18
+	add_child(layer)
+	_god_mode_badge = Style.label("F8  无敌调试", 17, Style.BATTLE_CUE)
+	_god_mode_badge.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	layer.add_child(_god_mode_badge)
+	_god_mode_badge.set_anchors_and_offsets_preset(Control.PRESET_TOP_RIGHT)
+	_god_mode_badge.offset_left = -156
+	_god_mode_badge.offset_right = -16
+	_god_mode_badge.offset_top = 58
+	_god_mode_badge.offset_bottom = 86
+	_god_mode_badge.hide()
 
 
 func toggle_debug_hud() -> void:
@@ -332,7 +351,11 @@ func _input(event: InputEvent) -> void:
 	var key: Key = KEY_NONE
 	if event is InputEventKey:
 		key = event.keycode if event.keycode != 0 else event.physical_keycode
-	if key == KEY_F11:
+	if (key == KEY_F8 or (event is InputEventKey and event.physical_keycode == KEY_F8)) \
+		and _active >= 0 and not _changing and _services != null:
+		get_viewport().set_input_as_handled()
+		set_game_param("rules.god_mode", not _god_mode)
+	elif key == KEY_F11:
 		get_viewport().set_input_as_handled()
 		_set_option("display.fullscreen", not _is_fullscreen())
 	elif key == KEY_ESCAPE and _home_settings != null:
@@ -587,6 +610,15 @@ func _apply_level_options() -> void:
 	for key in ["audio.master", "audio.spatial", "cam.shake_scale", "cam.sensitivity"]:
 		if _options.has_section_key("game", key):
 			parameters.set_value(key, _options.get_value("game", key))
+	parameters.set_value("rules.god_mode", _god_mode)
+	parameters.changed.connect(_on_level_param_changed)
+	_god_mode_badge.visible = _god_mode
+
+
+func _on_level_param_changed(key: String, _value: Variant) -> void:
+	if key == "rules.god_mode" or key == "*":
+		_god_mode = _services.get("p").getb("rules.god_mode")
+		_god_mode_badge.visible = _god_mode and _active >= 0
 
 
 func _process(delta: float) -> void:
@@ -618,7 +650,21 @@ func _switch(index: int) -> void:
 	var tree := get_tree()
 	var old := tree.current_scene
 	var old_mode := Node.PROCESS_MODE_INHERIT if old == null else old.process_mode
+	var previous_level: Node = old.get("level") if is_instance_valid(old) and _active >= 0 else null
+	var street_arrival: bool = from_id == "city_street" and to_id == "roof_entry" and previous_level != null \
+		and previous_level.get("state") == "finished"
+	var market_arrival := Vector3.INF
+	if from_id == "warehouse" and to_id == "city_street" and previous_level != null \
+		and previous_level.get("state") == "finished":
+		market_arrival = previous_level.call("street_arrival_position")
 	var recapture := false
+	var carry_view := Vector2.INF
+	var carry_first_person := false
+	if market_arrival.is_finite() or (is_instance_valid(old) and earth_seam and from_id in ["roof_entry", "rooftop_parkour"]):
+		var view = old.get("cam")
+		if is_instance_valid(view):
+			carry_view = Vector2(view.yaw, view.pitch)
+			carry_first_person = view.first_person
 	if shader_prewarmer != null and index >= 0:
 		shader_prewarmer.pause_startup()
 	if index >= 0:
@@ -628,19 +674,18 @@ func _switch(index: int) -> void:
 		scene_path = "res://runtime/levels/%s/%s" % [episode, "main.tscn" if entry_scene.is_empty() else entry_scene]
 		services_path = "res://runtime/systems/%s/services.gd" % Catalog.services_for(index)
 		if DisplayServer.get_name() != "headless":
+			_loading = LevelLoading.new()
 			if is_instance_valid(old):
 				old.process_mode = Node.PROCESS_MODE_DISABLED
 				if _active >= 0 and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
 					recapture = true
 					old.call("_release_mouse")
-			var previous_level: Node = old.get("level") if is_instance_valid(old) and _active >= 0 else null
-			_loading = LevelLoading.new()
 			_loading.level_title = entry[0]
 			_loading.recall_fade = (index == Catalog.index_for_id("warehouse")
 				and _active == Catalog.index_for_id("panopticon")
 				and progress.panopticon_story == "flashback"
 				and previous_level != null and previous_level.get("state") == "finished")
-			if earth_seam and previous_level != null:
+			if earth_seam and from_id == "rooftop_parkour" and previous_level != null:
 				_loading.recall_fade = previous_level.get("state") == "finished"
 			add_child(_loading)
 			_loading.set_stage("正在载入关卡场景", 0.08)
@@ -678,6 +723,8 @@ func _switch(index: int) -> void:
 		_services.call("stop")
 	_active = index
 	_debug_hud.visible = _debug_on and _active >= 0
+	if index < 0:
+		_god_mode_badge.hide()
 	_arguments.clear()
 	InputMap.load_from_project_settings()
 
@@ -711,6 +758,19 @@ func _switch(index: int) -> void:
 	tree.current_scene = current
 	if use_async_init:
 		await current.call("run_async_init", _loading)
+	if market_arrival.is_finite():
+		current.get("level").call("arrive_from_market", market_arrival)
+	if street_arrival:
+		current.get("level").call("arrive_from_street")
+	if carry_view.is_finite():
+		var view = current.get("cam")
+		var level = current.get("level")
+		if is_instance_valid(view) and is_instance_valid(level):
+			view.yaw = carry_view.x
+			view.pitch = carry_view.y
+			_services.get("p").call("set_value", "cam.mode", "first" if carry_first_person else "third")
+			view.set_first_person(carry_first_person)
+			view.snap(level.arena)
 	var _tp4 := Time.get_ticks_usec()
 	_apply_render_options()
 	if index < 0:

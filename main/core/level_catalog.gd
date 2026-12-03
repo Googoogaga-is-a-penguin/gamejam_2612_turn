@@ -6,7 +6,7 @@ const LEVELS := [
 	["回廊实验舱", "进入回廊实验舱，调查中央收容的能量体。", "panopticon", "", [], "panopticon", "room_shared"],
 	["黑市", "从地下货场取回能量剑，清场后沿装卸坡道撤离。", "warehouse", "", [], "warehouse", "room_shared"],
 	["城市街道", "从下城区的装卸坡道上街，沿高架向数据中心推进。", "city_street", "", [], "city_street", "room_shared"],
-	["楼顶", "从消防楼梯登顶，在设备屋面迎战人形刀客。", "roof_entry", "", [], "roof_entry", "room_shared"],
+	["楼顶", "乘货梯抵达屋面，在设备区迎战人形刀客。", "roof_entry", "", [], "roof_entry", "room_shared"],
 	["楼顶跑酷", "在雨夜楼顶与悬浮车流间跳跃穿行，击破警车防线，乘目标蓝灯警车穿云登顶。", "rooftop_parkour", "", [], "rooftop_parkour", "room_shared", "rooftop_parkour"],
 	["天线广场", "从中心塔落客台进入数据中心天线广场。", "shadow_chamber", "", ["--earth-antenna"], "antenna_plaza", "shadow_chamber"],
 	["霓虹窄巷", "移开视线，从侧面攻击。", "act", "", ["--act-level=1"], "neon_alley"],

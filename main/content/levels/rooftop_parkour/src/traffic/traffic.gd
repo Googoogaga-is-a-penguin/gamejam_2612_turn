@@ -1255,6 +1255,7 @@ func _update_target_ascent(dt: float) -> void:
 	var fwd: Vector3 = sm["tangent"]
 	var bank := sin(_convoy_time * 0.8) * 0.02
 	var basis := _clamped_pitch_basis(fwd, MAX_CLIMB_PITCH_DEG, bank)
+	basis = basis.slerp(_target_landing.basis, smoothstep(0.86, 0.99, t))
 	var pos_m: Vector3 = sm["pos"]
 	if pos_m.y < 528.0 and _target_car != null and is_instance_valid(_target_car):
 		pos_m = _push_clear_of_buildings_m(pos_m, _target_car.deck_half_m.length() + 2.0, _get_city_boxes_m(pos_m, 80.0))
@@ -1651,12 +1652,14 @@ func return_target_to_convoy() -> void:
 
 
 func _get_landing_transform() -> Transform3D:
+	# The car origin is the top of the rideable deck. Leave space below the actual hull.
+	var clearance := float(_target_car.deck_height) + 0.60 * U
 	var central = _ctx.get("central")
 	if central != null and is_instance_valid(central) and central.has_method("get_landing_transform"):
-		var xf = central.get_landing_transform()
+		var xf = central.get_landing_transform(clearance)
 		if xf is Transform3D:
 			return xf
-	return Transform3D(Basis.IDENTITY, Vector3(0, 660, 5450) * U)
+	return Transform3D(Basis(Vector3.UP, PI), Vector3(0, 660, 5450) * U + Vector3.UP * clearance)
 
 
 func get_target_state() -> Dictionary:
@@ -1897,6 +1900,8 @@ func _update_platforms() -> void:
 			"inv_xf": flat_xf.affine_inverse(),
 			"h": xf.origin.y,
 			"hull_depth": car.deck_height,
+			"support_hx": car.deck_half.x if car == _target_car and _target_state == "arrived" else lx,
+			"support_hz": car.deck_half.y if car == _target_car and _target_state == "arrived" else lz,
 			"vel": vel,
 			"step_delta": sd,
 			"yaw_delta": yd,

@@ -607,7 +607,7 @@ func _disperse_params(fast: bool) -> Dictionary:
 	}
 
 
-func _do_disperse(target_local: Vector3, fast: bool, hold: float) -> void:
+func _do_disperse(target_local: Vector3, fast: bool, hold: float, opening := Vector3.INF) -> void:
 	var old_home := _home_xz
 	_fast_swarm = fast
 	var dp := _disperse_params(fast)
@@ -616,13 +616,14 @@ func _do_disperse(target_local: Vector3, fast: bool, hold: float) -> void:
 	var center_local := Vector3(target_local.x, target_local.y + BODY_CENTER_H * rig.height_scale + _rig_base_y(), target_local.z)
 	var center_world := global_transform * center_local
 	# 1. snapshot the current (old-position) module transforms, start the burst
-	field.begin_disperse(center_world, dp["spread"], dp["fly"], dp["stagger"],
-		dp["arc"], dp["spin"])
+	var spread := float(dp["spread"]) if not opening.is_finite() else 0.56
+	field.begin_disperse(center_world, spread, dp["fly"], dp["stagger"],
+		dp["arc"], dp["spin"], 913771, opening)
 	# 2. move the whole rig to the destination so reform targets are correct
 	_home_xz = Vector2(target_local.x, target_local.z)
 	_home_y = target_local.y
 	rig.position = Vector3(_home_xz.x, _home_y + _rig_base_y(), _home_xz.y)
-	field.set_disperse_params(center_world, dp["spread"], dp["fly"], dp["stagger"],
+	field.set_disperse_params(center_world, spread, dp["fly"], dp["stagger"],
 		dp["arc"], dp["spin"])
 	_swarm_retract = 0.0
 	_reframe_studio(old_home, Vector2(target_local.x, target_local.z))
@@ -664,12 +665,12 @@ func _target_local(side: float) -> Vector3:
 	return Vector3(_home_xz.x + dirx * d, 0, _home_xz.y)
 
 
-func disperse_to(target: Vector3) -> void:
+func disperse_to(target: Vector3, opening := Vector3.INF) -> void:
 	var local := global_transform.affine_inverse() * target
 	_resume_anim = current_anim if current_anim in ["idle", "walk"] else "idle"
 	_resume_t = _t
 	_frozen_pose = _pose_for_anim(_resume_anim, _resume_t)
-	_do_disperse(local, false, 0.0)
+	_do_disperse(local, false, 0.0, opening)
 	current_anim = "disperse"
 	_t = 0.0
 	field.eval_disperse(0.0)
