@@ -2,9 +2,13 @@ extends CanvasLayer
 
 const Style = preload("res://ui/turn_style.gd")
 const Catalog = preload("res://core/level_catalog.gd")
+const CommVisor = preload("res://ui/comm_visor.gd")
 const RETICLE_COLOR := Color(0.88, 0.96, 1.0, 0.56)
 const TRACK := Color(0.14, 0.20, 0.30, 0.32)
 const ARC_TRACK := Color(0.68, 0.84, 1.0, 0.11)
+const OBJECTIVE_TOP_GAP := 34.0
+const OBJECTIVE_BOSS_GAP := 16.0
+const OBJECTIVE_STACK_GAP := 8.0
 
 var _canvas: Control
 var _font: Font
@@ -32,6 +36,18 @@ var _phase := ""
 var _phase_fill := 0.0
 var _phase_active := false
 var _death: Control
+var _visor: CommVisor
+var _visor_left := 0.0
+var _objective := ""
+var _objective_detail := ""
+var _objective_reveal := 0.0
+var _objective_target := 0.0
+var _objective_text_t := 9.0
+var _checkpoint_title := ""
+var _checkpoint_detail := ""
+var _checkpoint_left := 0.0
+var _checkpoint_reveal := 0.0
+var _checkpoint_target := 0.0
 var _threats := PackedVector2Array()
 var _guard_fill := 1.0
 var _dash_fill := 1.0
@@ -46,11 +62,48 @@ func _ready() -> void:
 	add_child(_canvas)
 	_font = Style.theme().default_font
 
+	var frame := MarginContainer.new()
+	frame.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	frame.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_WIDE)
+	frame.offset_top = -250
+	frame.offset_bottom = -70
+	frame.add_theme_constant_override("margin_left", 37)
+	frame.add_theme_constant_override("margin_right", 37)
+	frame.theme = Style.theme()
+	add_child(frame)
+
+	var column := VBoxContainer.new()
+	column.alignment = BoxContainer.ALIGNMENT_END
+	column.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	column.add_theme_constant_override("separation", 10)
+	frame.add_child(column)
+
+	_visor = CommVisor.new()
+	_fit_visor()
+	get_viewport().size_changed.connect(_fit_visor)
+	column.add_child(_visor)
+
+
+func _fit_visor() -> void:
+	if _visor != null and is_instance_valid(_visor):
+		_visor.custom_minimum_size.x = clampf(get_viewport().get_visible_rect().size.x * 0.56, 480.0, 1020.0)
+
 
 func _process(delta: float) -> void:
 	_level_left = maxf(0.0, _level_left - delta)
 	_toast_left = maxf(0.0, _toast_left - delta)
 	_tutorial_left = maxf(0.0, _tutorial_left - delta)
+	_objective_text_t += delta
+	_objective_reveal = move_toward(_objective_reveal, _objective_target, delta * 5.0)
+	if _checkpoint_target > 0.5 and _checkpoint_left > 0.0:
+		_checkpoint_left = maxf(0.0, _checkpoint_left - delta)
+		if _checkpoint_left <= 0.0:
+			_checkpoint_target = 0.0
+	_checkpoint_reveal = move_toward(_checkpoint_reveal, _checkpoint_target, delta * 4.5)
+	if _visor_left > 0.0:
+		_visor_left = maxf(0.0, _visor_left - delta)
+		if _visor_left <= 0.0 and _visor != null and is_instance_valid(_visor):
+			_visor.hide_animated()
 	_canvas.queue_redraw()
 
 
@@ -60,6 +113,19 @@ func set_level(index: int) -> void:
 	_level_left = 2.0
 	_toast_left = 0.0
 	_tutorial_left = 0.0
+	_visor_left = 0.0
+	_objective = ""
+	_objective_detail = ""
+	_objective_reveal = 0.0
+	_objective_target = 0.0
+	_objective_text_t = 0.0
+	_checkpoint_title = ""
+	_checkpoint_detail = ""
+	_checkpoint_left = 0.0
+	_checkpoint_reveal = 0.0
+	_checkpoint_target = 0.0
+	if _visor != null and is_instance_valid(_visor):
+		_visor.hide_immediate()
 	_threats.clear()
 
 
@@ -106,10 +172,66 @@ func set_boss_phase(title: String, value: String, progress: float, active: bool)
 	_phase_active = active
 
 
+func show_message(speaker: String, text: String, emergency := false, seconds := 6.0) -> void:
+	if _visor == null or not is_instance_valid(_visor):
+		return
+	if text.strip_edges().is_empty():
+		clear_message()
+		return
+	_visor.show_message(speaker if not speaker.strip_edges().is_empty() else "NOVA", text, emergency)
+	_visor_left = maxf(seconds, 0.6)
+
+
+func clear_message() -> void:
+	_visor_left = 0.0
+	if _visor != null and is_instance_valid(_visor):
+		_visor.hide_animated()
+
+
+func set_objective(main_text: String, detail_text := "") -> void:
+	var main := main_text.strip_edges()
+	var detail := detail_text.strip_edges()
+	if main.is_empty():
+		clear_objective()
+		return
+	if main == _objective and detail == _objective_detail:
+		return
+	var main_changed := main != _objective
+	_objective = main
+	_objective_detail = detail
+	if main_changed:
+		# 只有主目标变化才重新播放淡入；距离等副行刷新不得引起整栏抖动
+		_objective_text_t = 0.0
+	_objective_target = 1.0
+
+
+func clear_objective() -> void:
+	if _objective.is_empty():
+		return
+	_objective = ""
+	_objective_detail = ""
+	_objective_target = 0.0
+
+
+func show_checkpoint(title: String, detail_text := "", seconds := 3.0) -> void:
+	var main := title.strip_edges()
+	if main.is_empty():
+		return
+	_checkpoint_title = main
+	_checkpoint_detail = detail_text.strip_edges()
+	_checkpoint_left = maxf(seconds, 0.6)
+	_checkpoint_reveal = 0.0
+	_checkpoint_target = 1.0
+
+
 func show_banner(title: String, subtitle: String, seconds: float) -> void:
-	_toast = title if not title.is_empty() else subtitle
-	_toast_color = Style.TEXT
-	_toast_left = seconds if not _toast.is_empty() else 0.0
+	if (title.is_empty() and subtitle.is_empty()) or seconds <= 0.05:
+		clear_message()
+		return
+	var speaker := title if (not title.is_empty() and not subtitle.is_empty()) else "NOVA"
+	var body := subtitle if not subtitle.is_empty() else title
+	var emergency := ("坠落" in title) or ("警报" in title) or ("危险" in title) or ("中断" in title)
+	show_message(speaker, body, emergency, seconds)
 
 
 func flash_block() -> void:
@@ -259,6 +381,8 @@ func _draw_hud() -> void:
 		_text("剩余 %d" % _alive, Vector2(52, 62), 22, Color(Style.MUTED, 0.86))
 	if _boss_max > 0.0 and _boss != "":
 		_draw_boss(size)
+	_draw_objective(size)
+	_draw_checkpoint(size)
 	if _first_person:
 		var c := size * 0.5
 		_canvas.draw_circle(c, 1.6, RETICLE_COLOR)
@@ -282,11 +406,14 @@ func _draw_hud() -> void:
 	var prompt := _hint
 	if prompt.is_empty() and _tutorial_left > 0.0:
 		prompt = _tutorial
-	if prompt.is_empty() and _total == 0 and _room_key not in ["", "—"]:
-		var next_action := "返回关卡选择" if _level_idx == Catalog.level_count() - 1 else "下一关"
-		prompt = "%s  ·  %s" % [_room_key, next_action]
 	if not prompt.is_empty():
-		_chip(prompt, Vector2(size.x * 0.5, size.y - 54.0), 23, Color(Style.TEXT, 0.86))
+		var prompt_y := size.y - 54.0
+		if _visor != null and is_instance_valid(_visor) and _visor.visible and _visor.modulate.a > 0.08:
+			# 底部消息框展开时，操作提示整体抬到消息框上方，绝不重叠
+			var visor_rect := _visor.get_global_rect()
+			if visor_rect.position.y > size.y * 0.45:
+				prompt_y = minf(prompt_y, visor_rect.position.y - 20.0)
+		_chip(prompt, Vector2(size.x * 0.5, prompt_y), 23, Color(Style.TEXT, 0.86))
 	if not _state.is_empty():
 		_text(_state, Vector2(32, size.y - 24), 13, Color(Style.MUTED, 0.72))
 
@@ -303,6 +430,203 @@ func _draw_boss(size: Vector2) -> void:
 		var tint := Style.PHASE if _phase_active else Style.BATTLE_CUE
 		_meter(Rect2(edge, 94.0, width, 5.0), _phase_fill, Color(tint, 0.82))
 		_text(_phase, Vector2(edge, 126.0), 19, Color(tint, 0.84))
+
+
+## 顶部区域起点：有 Boss 血条时让到血条下方，否则贴屏幕顶部（1080p / 720p 通用）。
+func _top_stack_start() -> float:
+	if _boss_max > 0.0 and not _boss.is_empty():
+		var boss_bottom := 22.0 + (122.0 if not _phase.is_empty() else 84.0)
+		return boss_bottom + OBJECTIVE_BOSS_GAP
+	return OBJECTIVE_TOP_GAP
+
+
+func _objective_top() -> float:
+	return _top_stack_start()
+
+
+func _objective_height() -> float:
+	return 88.0 if not _objective_detail.is_empty() else 70.0
+
+
+func _checkpoint_top() -> float:
+	var top := _objective_top()
+	if not _objective.is_empty() or _objective_reveal > 0.01:
+		top += _objective_height() + OBJECTIVE_STACK_GAP
+	return top
+
+
+## 开放式悬浮目标栏：极淡羽化暗雾 + 宽字距标签 + 对称渐隐细线 +
+## 亮白主目标 / 青色副行 + 青→紫渐隐光轨与两端开放式斜切短翼。无 Hz、无波形、无闭合边框。
+func _draw_objective(size: Vector2) -> void:
+	if _objective.is_empty() or _objective_reveal <= 0.003:
+		return
+	var eased := _objective_reveal * _objective_reveal * (3.0 - 2.0 * _objective_reveal)
+	var fresh := smoothstep(0.0, 0.22, _objective_text_t)
+	var alpha := eased * fresh
+	if alpha <= 0.003:
+		return
+	var cx := size.x * 0.5
+	var width := clampf(size.x * 0.52, 440.0, 900.0)
+	var detail_on := not _objective_detail.is_empty()
+	var y := _objective_top() + (1.0 - fresh) * -6.0
+	_draw_feathered_fog(cx, width, y - 6.0, y + (74.0 if detail_on else 56.0), alpha)
+
+	var label_y := y + 13.0
+	var label_width := _draw_tracked_text(cx, label_y, "◈ 目标", 13, Color(Style.FOCUS, 0.90 * alpha), 5.0)
+	var side_span := minf(width * 0.30, 220.0)
+	_draw_fade_line(Vector2(cx - label_width * 0.5 - 14.0, label_y - 4.0),
+		Vector2(cx - label_width * 0.5 - 14.0 - side_span, label_y - 4.0),
+		Color(Style.FOCUS, 0.52 * alpha), 1.0)
+	_draw_fade_line(Vector2(cx + label_width * 0.5 + 14.0, label_y - 4.0),
+		Vector2(cx + label_width * 0.5 + 14.0 + side_span, label_y - 4.0),
+		Color(Style.ACCENT_ALT, 0.52 * alpha), 1.0)
+
+	_text_centered(_objective, cx, y + 44.0, 22, Color(Style.TEXT, 0.96 * alpha))
+	if detail_on:
+		_text_centered(_objective_detail, cx, y + 66.0, 15, Color(Style.FOCUS, 0.82 * alpha))
+	_draw_signal_rail(cx, y + (80.0 if detail_on else 62.0), width * 0.42, alpha)
+
+
+## 开放式悬浮存档点：中心切角菱形徽记 + CHECKPOINT 微标签 + 主/副标题 +
+## 紫→青渐隐光轨，横向展开淡入、收拢淡出。无 Hz、无波形、无闭合边框。
+func _draw_checkpoint(size: Vector2) -> void:
+	if _checkpoint_title.is_empty() or _checkpoint_reveal <= 0.003:
+		return
+	var reveal := smoothstep(0.0, 1.0, _checkpoint_reveal)
+	var alpha := reveal
+	var cx := size.x * 0.5
+	var top := _checkpoint_top()
+	var detail_on := not _checkpoint_detail.is_empty()
+	_draw_feathered_fog(cx, clampf(size.x * 0.42, 380.0, 720.0), top - 2.0,
+		top + (100.0 if detail_on else 82.0), alpha * 0.86)
+
+	_draw_checkpoint_emblem(Vector2(cx, top + 13.0), lerpf(0.45, 1.0, reveal), alpha)
+	_draw_tracked_text(cx, top + 46.0, "CHECKPOINT · 同步", 13,
+		Color(Style.ACCENT_ALT, 0.88 * alpha), 3.0)
+	_text_centered(_checkpoint_title, cx, top + 72.0, 20, Color(Style.TEXT, 0.95 * alpha))
+	if detail_on:
+		_text_centered(_checkpoint_detail, cx, top + 92.0, 15, Color(Style.FOCUS, 0.82 * alpha))
+	_draw_signal_rail(cx, top + (101.0 if detail_on else 83.0),
+		clampf(size.x * 0.24, 210.0, 420.0) * reveal, alpha, true)
+
+
+func _draw_checkpoint_emblem(at: Vector2, emblem_scale: float, alpha: float) -> void:
+	var pts := PackedVector2Array([
+		at + Vector2(0.0, -11.0) * emblem_scale,
+		at + Vector2(7.0, -4.0) * emblem_scale,
+		at + Vector2(11.0, 0.0) * emblem_scale,
+		at + Vector2(7.0, 4.0) * emblem_scale,
+		at + Vector2(0.0, 11.0) * emblem_scale,
+		at + Vector2(-7.0, 4.0) * emblem_scale,
+		at + Vector2(-11.0, 0.0) * emblem_scale,
+		at + Vector2(-7.0, -4.0) * emblem_scale,
+	])
+	_canvas.draw_colored_polygon(pts, Color(Style.INK, 0.52 * alpha))
+	var loop := PackedVector2Array(pts)
+	loop.append(pts[0])
+	_canvas.draw_polyline(loop, Color(Style.FOCUS, 0.62 * alpha), 1.2, true)
+	var inner := PackedVector2Array([
+		at + Vector2(0.0, -4.6) * emblem_scale,
+		at + Vector2(4.6, 0.0) * emblem_scale,
+		at + Vector2(0.0, 4.6) * emblem_scale,
+		at + Vector2(-4.6, 0.0) * emblem_scale,
+	])
+	_canvas.draw_colored_polygon(inner, Color(Style.ACCENT_ALT, 0.82 * alpha))
+	_canvas.draw_circle(at, 1.5 * emblem_scale, Color(0.95, 0.98, 1.0, 0.92 * alpha))
+
+
+## 两端完全透明的羽化暗雾：用带顶点色的多边形实现横向渐隐，没有任何边框。
+func _draw_feathered_fog(cx: float, width: float, top: float, bottom: float, alpha: float) -> void:
+	var half := width * 0.5
+	for layer in 2:
+		var grow := float(layer) * 18.0
+		var strength := (0.15 if layer == 0 else 0.07) * alpha
+		var y0 := top - grow
+		var y1 := bottom + grow
+		# 拆成左右两段矩形，避免共线顶点导致多边形三角化失败；两端 alpha 严格为 0
+		_draw_fog_band(cx - half - grow, cx, y0, y1, 0.0, strength)
+		_draw_fog_band(cx, cx + half + grow, y0, y1, strength, 0.0)
+
+
+func _draw_fog_band(x0: float, x1: float, y0: float, y1: float,
+		left_alpha: float, right_alpha: float) -> void:
+	if x1 - x0 <= 0.5 or y1 - y0 <= 0.5:
+		return
+	var points := PackedVector2Array([
+		Vector2(x0, y0), Vector2(x1, y0), Vector2(x1, y1), Vector2(x0, y1),
+	])
+	var colors := PackedColorArray([
+		Color(Style.INK, left_alpha), Color(Style.INK, right_alpha),
+		Color(Style.INK, right_alpha), Color(Style.INK, left_alpha),
+	])
+	_canvas.draw_polygon(points, colors)
+
+
+func _draw_tracked_text(cx: float, baseline: float, value: String, font_size: int,
+		color: Color, tracking: float) -> float:
+	var widths: Array[float] = []
+	var total := 0.0
+	for i in value.length():
+		var glyph := value.substr(i, 1)
+		var glyph_width := _font.get_string_size(glyph, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size).x
+		widths.append(glyph_width)
+		total += glyph_width
+	total += tracking * float(maxi(0, value.length() - 1))
+	var x := cx - total * 0.5
+	for i in value.length():
+		_canvas.draw_string(_font, Vector2(x, baseline), value.substr(i, 1),
+			HORIZONTAL_ALIGNMENT_LEFT, -1, font_size, color)
+		x += widths[i] + tracking
+	return total
+
+
+func _draw_fade_line(from: Vector2, to: Vector2, color: Color, line_width: float) -> void:
+	const STEPS := 14
+	for i in STEPS:
+		var t0 := float(i) / float(STEPS)
+		var t1 := float(i + 1) / float(STEPS)
+		var fade := 1.0 - (t0 + t1) * 0.5
+		_canvas.draw_line(from.lerp(to, t0), from.lerp(to, t1),
+			Color(color, color.a * fade), line_width, true)
+
+
+## 青→紫渐变信号光轨（多层辉光 + 两端渐隐），两端各接一对开放式斜切短翼。
+func _draw_signal_rail(cx: float, y: float, half_length: float, alpha: float,
+		reverse := false) -> void:
+	if half_length <= 0.5:
+		return
+	var left := cx - half_length
+	var right := cx + half_length
+	const STEPS := 30
+	var layers := [[7.0, 0.10], [3.0, 0.24], [1.2, 0.86]]
+	for layer: Array in layers:
+		var line_width := float(layer[0])
+		var layer_alpha := float(layer[1]) * alpha
+		for i in STEPS:
+			var t0 := float(i) / float(STEPS)
+			var t1 := float(i + 1) / float(STEPS)
+			var edge := smoothstep(0.0, 0.18, t0) * smoothstep(0.0, 0.18, 1.0 - t0)
+			var from_t := 1.0 - t0 if reverse else t0
+			var to_t := 1.0 - t1 if reverse else t1
+			var color := Style.FOCUS.lerp(Style.ACCENT_ALT, (from_t + to_t) * 0.5)
+			_canvas.draw_line(Vector2(lerpf(left, right, t0), y), Vector2(lerpf(left, right, t1), y),
+				Color(color, layer_alpha * edge), line_width, true)
+	var left_color := Color(Style.ACCENT_ALT if reverse else Style.FOCUS, 0.85 * alpha)
+	var right_color := Color(Style.FOCUS if reverse else Style.ACCENT_ALT, 0.85 * alpha)
+	_canvas.draw_line(Vector2(left, y), Vector2(left - 12.0, y + 8.0), left_color, 1.4, true)
+	_canvas.draw_line(Vector2(left, y), Vector2(left - 6.0, y - 3.0),
+		Color(left_color, left_color.a * 0.36), 1.0, true)
+	_canvas.draw_line(Vector2(right, y), Vector2(right + 12.0, y + 8.0), right_color, 1.4, true)
+	_canvas.draw_line(Vector2(right, y), Vector2(right + 6.0, y - 3.0),
+		Color(right_color, right_color.a * 0.36), 1.0, true)
+
+
+func _text_centered(value: String, cx: float, baseline: float, font_size: int, color: Color) -> void:
+	var width := _font.get_string_size(value, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size).x
+	var origin := Vector2(cx - width * 0.5, baseline)
+	_canvas.draw_string(_font, origin + Vector2(1.0, 1.4), value,
+		HORIZONTAL_ALIGNMENT_LEFT, -1, font_size, Color(Style.INK, 0.48 * color.a))
+	_canvas.draw_string(_font, origin, value, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size, color)
 
 
 func _meter_arc(center: Vector2, side: float, fill: float, color: Color) -> void:

@@ -5,7 +5,6 @@ const CommVisor = preload("res://ui/comm_visor.gd")
 
 var _fade: ColorRect
 var _visor: CommVisor
-var _instruction: Label
 var _interaction_panel: PanelContainer
 var _interaction: Label
 var _fade_age := 0.0
@@ -14,6 +13,7 @@ var _queued_lines: Array[String] = []
 var _queued_times: Array[float] = []
 var _speaker_name := "NOVA"
 var _is_emergency := false
+var _active_text := ""
 
 
 func _ready() -> void:
@@ -44,18 +44,11 @@ func _ready() -> void:
 	get_viewport().size_changed.connect(_fit_dialogue)
 	column.add_child(_visor)
 
-	_instruction = Style.label("", 23, Color(Style.BATTLE_CUE, 0.90))
-	_instruction.add_theme_color_override("font_outline_color", Color(0.03, 0.05, 0.10, 0.85))
-	_instruction.add_theme_constant_override("outline_size", 4)
-	_instruction.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	column.add_child(_instruction)
-	_instruction.hide()
-
 	var interaction_area := CenterContainer.new()
 	interaction_area.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	interaction_area.anchor_right = 1.0
-	interaction_area.anchor_top = 0.81
-	interaction_area.anchor_bottom = 0.88
+	interaction_area.anchor_top = 0.72
+	interaction_area.anchor_bottom = 0.79
 	interaction_area.theme = frame.theme
 	add_child(interaction_area)
 
@@ -79,9 +72,13 @@ func reset() -> void:
 	_fade.color = Color(0.035, 0.045, 0.085, 0.60)
 	_fade.show()
 	_visor.hide_immediate()
+	var hud = _hud()
+	if hud != null and hud.has_method("clear_message"):
+		hud.clear_message()
 	_queued_lines.clear()
 	_queued_times.clear()
 	_line_left = 0.0
+	_active_text = ""
 	set_instruction("")
 	set_interaction("")
 
@@ -101,20 +98,41 @@ func speak(text: String, duration: float, emergency := false) -> void:
 	_show_next_line()
 
 
+func _hud():
+	var parent := get_parent()
+	return parent.get("hud") if parent != null else null
+
+
 func _show_next_line() -> void:
 	if _queued_lines.is_empty():
+		_active_text = ""
 		_visor.hide_animated()
-		_instruction.visible = not _instruction.text.is_empty()
+		var hud = _hud()
+		if hud != null and hud.has_method("clear_message"):
+			hud.clear_message()
 		return
 	var next_text: String = _queued_lines.pop_front()
 	_line_left = _queued_times.pop_front()
-	_visor.show_message(_speaker_name, next_text, _is_emergency)
-	_instruction.hide()
+	_active_text = next_text
+	var hud = _hud()
+	if hud != null and hud.visible and hud.has_method("show_message"):
+		# 游戏内统一走 HUD 的 CommVisor，保证 hint 自动抬升、只存在一个消息框
+		_visor.hide_animated()
+		hud.show_message(_speaker_name, next_text, _is_emergency, _line_left)
+	else:
+		# 开场 CG 期间 HUD 被隐藏，使用简报层自带的 CommVisor
+		_visor.show_message(_speaker_name, next_text, _is_emergency)
 
 
 func set_instruction(text: String) -> void:
-	_instruction.text = text
-	_instruction.visible = not _visor.is_showing() and not text.is_empty()
+	# 目标统一走 HUD 顶部开放式目标栏，底部仅保留 CommVisor 消息框，杜绝重叠。
+	var hud = _hud()
+	if hud == null or not hud.has_method("set_objective"):
+		return
+	if text.strip_edges().is_empty():
+		hud.clear_objective()
+	else:
+		hud.set_objective(text)
 
 
 func step(dt: float) -> void:
@@ -123,9 +141,14 @@ func step(dt: float) -> void:
 		_fade.color.a = 0.60 * (1.0 - smoothstep(0.0, 1.15, _fade_age))
 		if _fade_age >= 1.15:
 			_fade.hide()
-	if _visor.is_showing():
-		_line_left -= dt
-		if _line_left <= 0.0:
+	var hud = _hud()
+	if hud != null and hud.visible and not _active_text.is_empty() and _visor.is_showing():
+		# 开场 CG 结束、HUD 重新显示的瞬间，把仍在播放的简报句迁移到统一消息框
+		_visor.hide_immediate()
+		hud.show_message(_speaker_name, _active_text, _is_emergency, maxf(_line_left, 0.6))
+	if _line_left > 0.0:
+		_line_left = maxf(0.0, _line_left - dt)
+		if _line_left <= 0.0 and not _active_text.is_empty():
 			_show_next_line()
 
 

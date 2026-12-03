@@ -242,7 +242,7 @@ func _step_evacuation(dt: float, ctx: Dictionary) -> void:
 	if state_t >= ROUTE_ARRIVAL and not _route_sent:
 		_route_sent = true
 		arena["guide"].show()
-		instruction_changed.emit("沿青色指引撤离")
+		instruction_changed.emit("")
 		radio_line.emit("快走 路线发给你了 去实验室,那里有...", 3.1, false)
 	if state_t >= 4.6 and not _radio_cut:
 		_radio_cut = true

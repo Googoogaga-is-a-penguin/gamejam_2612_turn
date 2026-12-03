@@ -2,6 +2,7 @@ extends Node
 ## The archive recall and the return to the console are separate cinematics.
 
 const Style := preload("res://ui/turn_style.gd")
+const CommVisor := preload("res://ui/comm_visor.gd")
 const Airlock := preload("res://panopticon/src/arena/panopticon_airlock.gd")
 
 enum Shot { RECALL, RETURN, AIRLOCK }
@@ -36,8 +37,8 @@ var _shot: Camera3D
 var _overlay: CanvasLayer
 var _fade: ColorRect
 var _title: VBoxContainer
-var _echo: Label
-var _echo_card: PanelContainer
+var _echo_visor: CommVisor
+var _echo_line := ""
 var _memory_tone: AudioStreamPlayer
 var _wind: AudioStreamPlayer3D
 
@@ -120,7 +121,9 @@ func _enter(first_person: Transform3D, camera: Camera3D, hud: CanvasLayer, rig: 
 	_shot.make_current()
 	_fade.color = Color(DARK, 0.0)
 	_title.modulate.a = 0.0
-	_echo_card.hide()
+	_echo_line = ""
+	if _echo_visor != null and is_instance_valid(_echo_visor):
+		_echo_visor.hide_immediate()
 	_overlay.show()
 
 
@@ -167,11 +170,14 @@ func _step_recall(dt: float) -> void:
 		_pulse_sound = true
 		Snd.play_at("chime", _rig.head.global_position, {"gain": 0.33, "rate": 0.54})
 	var first_line := _time < 5.95
-	_echo.text = "别看它。" if first_line else "转身，听它。"
+	var echo_text := "别看它。" if first_line else "转身，听它。"
+	if echo_text != _echo_line:
+		_echo_line = echo_text
+		_echo_visor.show_message("NOVA", echo_text)
 	var echo_at := _time - (3.80 if first_line else 6.03)
 	var opacity := smoothstep(0.0, 0.26, echo_at) * (1.0 - smoothstep(1.57, 1.99, echo_at))
-	_echo_card.visible = opacity > 0.001
-	_echo_card.modulate.a = opacity
+	_echo_visor.visible = opacity > 0.001
+	_echo_visor.modulate.a = opacity
 
 	# Keep the camera moving while the spoken fragments come and go.
 	var travel := clampf(_time / 11.0, 0.0, 1.0)
@@ -371,19 +377,11 @@ func _create_view() -> void:
 	subtitles.offset_bottom = -60
 	subtitles.theme = Style.theme()
 	bars.add_child(subtitles)
-	_echo_card = PanelContainer.new()
-	_echo_card.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_echo_card.add_theme_stylebox_override("panel", Style.comm_surface(false))
-	subtitles.add_child(_echo_card)
+	_echo_visor = CommVisor.new()
+	subtitles.add_child(_echo_visor)
 	_fit_echo()
 	get_viewport().size_changed.connect(_fit_echo)
-	var lines := VBoxContainer.new()
-	lines.add_theme_constant_override("separation", 2)
-	_echo_card.add_child(lines)
-	lines.add_child(Style.label("NOVA", 13, Style.FOCUS))
-	_echo = Style.label("", 19)
-	lines.add_child(_echo)
-	_echo_card.hide()
+	_echo_visor.hide_immediate()
 	_memory_tone = AudioStreamPlayer.new()
 	var recall_recording: AudioStream = recordings.level_stream("recall_tone") if recordings != null else null
 	_memory_tone.stream = _recall_tone() if recall_recording == null else recall_recording
@@ -391,7 +389,8 @@ func _create_view() -> void:
 
 
 func _fit_echo() -> void:
-	_echo_card.custom_minimum_size.x = clampf(get_viewport().get_visible_rect().size.x * 0.62, 330.0, 850.0)
+	if _echo_visor != null and is_instance_valid(_echo_visor):
+		_echo_visor.custom_minimum_size.x = clampf(get_viewport().get_visible_rect().size.x * 0.56, 480.0, 1020.0)
 
 
 func _recall_tone() -> AudioStreamWAV:

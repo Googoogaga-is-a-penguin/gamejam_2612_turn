@@ -9,7 +9,6 @@ extends "res://src/game/level.gd"
 
 const LeviathanEncounter := preload("res://src/game/leviathan_encounter.gd")
 const HangarCG := preload("res://hangar/src/arena/hangar_cg.gd")
-const Style := preload("res://ui/turn_style.gd")
 const U := 1.0 / 0.547
 
 const INTRO_LINES := [
@@ -27,15 +26,9 @@ var _drone_t := 0.0
 var _broadcast_idx := -1
 var _broadcast_t := 0.0
 
-var _sub_layer: CanvasLayer
-var _sub_panel: PanelContainer
-var _sub_speaker: Label
-var _sub_text: Label
-
 
 func start_level() -> void:
 	super.start_level()
-	_ensure_ui()
 	if _cg == null or not is_instance_valid(_cg):
 		_cg = HangarCG.new()
 		_cg.name = "HangarCG"
@@ -126,7 +119,7 @@ func on_intro_cg_finished() -> void:
 	state_t = 0.0
 	_broadcast_idx = 0
 	_broadcast_t = 0.0
-	_show_line(INTRO_LINES[0]["speaker"], INTRO_LINES[0]["text"])
+	_show_line(INTRO_LINES[0]["speaker"], INTRO_LINES[0]["text"], float(INTRO_LINES[0]["dur"]))
 
 
 func on_boss_phase2() -> void:
@@ -195,7 +188,8 @@ func step(dt: float, ctx: Dictionary) -> void:
 				_broadcast_t = 0.0
 				_broadcast_idx += 1
 				if _broadcast_idx < INTRO_LINES.size():
-					_show_line(INTRO_LINES[_broadcast_idx]["speaker"], INTRO_LINES[_broadcast_idx]["text"])
+					_show_line(INTRO_LINES[_broadcast_idx]["speaker"], INTRO_LINES[_broadcast_idx]["text"],
+						float(INTRO_LINES[_broadcast_idx]["dur"]))
 				else:
 					_hide_sub()
 					_broadcast_idx = -1
@@ -255,51 +249,13 @@ func _find_rig(node_name: String) -> Node:
 	return arena_node.find_child(node_name, true, false)
 
 
-func _ensure_ui() -> void:
-	if _sub_layer != null and is_instance_valid(_sub_layer):
-		return
-	_sub_layer = CanvasLayer.new()
-	_sub_layer.name = "HangarBroadcastLayer"
-	_sub_layer.layer = 44
-	add_child(_sub_layer)
-
-	_sub_panel = PanelContainer.new()
-	_sub_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_sub_panel.anchor_left = 0.18
-	_sub_panel.anchor_right = 0.82
-	_sub_panel.anchor_top = 0.82
-	_sub_panel.anchor_bottom = 0.94
-	_sub_panel.theme = Style.theme()
-	var sb := StyleBoxFlat.new()
-	sb.bg_color = Color(0.025, 0.035, 0.055, 0.76)
-	sb.border_color = Color(0.88, 0.56, 0.22, 0.65)
-	sb.border_width_left = 3
-	sb.content_margin_left = 20
-	sb.content_margin_right = 20
-	sb.content_margin_top = 10
-	sb.content_margin_bottom = 10
-	_sub_panel.add_theme_stylebox_override("panel", sb)
-	_sub_panel.visible = false
-	_sub_layer.add_child(_sub_panel)
-
-	var vb := VBoxContainer.new()
-	vb.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	vb.add_theme_constant_override("separation", 4)
-	_sub_panel.add_child(vb)
-	_sub_speaker = Style.label("", 14, Color(0.96, 0.68, 0.28))
-	vb.add_child(_sub_speaker)
-	_sub_text = Style.label("", 20, Color(0.94, 0.96, 0.99))
-	_sub_text.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	vb.add_child(_sub_text)
-
-
-func _show_line(speaker: String, txt: String) -> void:
-	if _sub_panel != null:
-		_sub_speaker.text = speaker
-		_sub_text.text = txt
-		_sub_panel.visible = true
+func _show_line(speaker: String, txt: String, duration := 6.0) -> void:
+	var hud = get_parent().get("hud") if get_parent() != null else null
+	if hud != null and hud.has_method("show_message"):
+		hud.show_message(speaker, txt, false, duration)
 
 
 func _hide_sub() -> void:
-	if _sub_panel != null:
-		_sub_panel.visible = false
+	var hud = get_parent().get("hud") if get_parent() != null else null
+	if hud != null and hud.has_method("clear_message"):
+		hud.clear_message()

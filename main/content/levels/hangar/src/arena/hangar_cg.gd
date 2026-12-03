@@ -13,7 +13,7 @@ extends Node
 ##     6. (22.5..31.5s) 推进器熄灭，光线步进体积火焰自发动机舱向全舰缓慢扩散引爆；
 ##     7. (31.5..42.0s) 警报骤停 + Nova0 终章对话 + 母舰白光引爆。
 
-const Style := preload("res://ui/turn_style.gd")
+const CommVisor := preload("res://ui/comm_visor.gd")
 const U := 1.0 / 0.547
 
 enum Mode { NONE, INTRO, FINALE }
@@ -74,9 +74,8 @@ var _trail_pts: Array = []
 
 var _ship_flash_light: OmniLight3D
 var _sub_layer: CanvasLayer
-var _sub_panel: PanelContainer
-var _sub_speaker: Label
-var _sub_text: Label
+var _sub_visor: CommVisor
+var _sub_line_key := ""
 var _fade_rect: ColorRect
 
 var _boss_boom_idx := 0
@@ -120,42 +119,30 @@ func _ensure_nodes() -> void:
 		_fade_rect.color = Color(1.0, 0.95, 0.88, 0.0)
 		_sub_layer.add_child(_fade_rect)
 
-		_sub_panel = PanelContainer.new()
-		_sub_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		_sub_panel.anchor_left = 0.16
-		_sub_panel.anchor_right = 0.84
-		_sub_panel.anchor_top = 0.80
-		_sub_panel.anchor_bottom = 0.93
-		_sub_panel.theme = Style.theme()
-		var sb := StyleBoxFlat.new()
-		sb.bg_color = Color(0.025, 0.032, 0.045, 0.84)
-		sb.border_color = Color(0.62, 0.72, 0.84, 0.65)
-		sb.border_width_left = 3
-		sb.border_width_top = 1
-		sb.border_width_right = 1
-		sb.border_width_bottom = 1
-		sb.content_margin_left = 22
-		sb.content_margin_right = 22
-		sb.content_margin_top = 12
-		sb.content_margin_bottom = 12
-		_sub_panel.add_theme_stylebox_override("panel", sb)
-		_sub_panel.visible = false
-		_sub_layer.add_child(_sub_panel)
+		var frame := MarginContainer.new()
+		frame.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		frame.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_WIDE)
+		frame.offset_top = -250
+		frame.offset_bottom = -70
+		frame.add_theme_constant_override("margin_left", 37)
+		frame.add_theme_constant_override("margin_right", 37)
+		_sub_layer.add_child(frame)
 
-		var vb := VBoxContainer.new()
-		vb.add_theme_constant_override("separation", 4)
-		_sub_panel.add_child(vb)
+		var column := VBoxContainer.new()
+		column.alignment = BoxContainer.ALIGNMENT_END
+		column.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		column.add_theme_constant_override("separation", 10)
+		frame.add_child(column)
 
-		_sub_speaker = Label.new()
-		_sub_speaker.add_theme_font_size_override("font_size", 13)
-		_sub_speaker.add_theme_color_override("font_color", Color(0.76, 0.84, 0.94))
-		vb.add_child(_sub_speaker)
+		_sub_visor = CommVisor.new()
+		_fit_sub_visor()
+		get_viewport().size_changed.connect(_fit_sub_visor)
+		column.add_child(_sub_visor)
 
-		_sub_text = Label.new()
-		_sub_text.add_theme_font_size_override("font_size", 19)
-		_sub_text.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-		_sub_text.add_theme_color_override("font_color", Color(0.94, 0.96, 0.99))
-		vb.add_child(_sub_text)
+
+func _fit_sub_visor() -> void:
+	if _sub_visor != null and is_instance_valid(_sub_visor):
+		_sub_visor.custom_minimum_size.x = clampf(get_viewport().get_visible_rect().size.x * 0.56, 480.0, 1020.0)
 
 
 func _build_cg_props() -> void:
@@ -299,8 +286,9 @@ func reset() -> void:
 		_sword_trail_mi.visible = false
 	if _ship_flash_light != null:
 		_ship_flash_light.light_energy = 0.0
-	if _sub_panel != null:
-		_sub_panel.visible = false
+	_sub_line_key = ""
+	if _sub_visor != null and is_instance_valid(_sub_visor):
+		_sub_visor.hide_immediate()
 	if _fade_rect != null:
 		_fade_rect.color = Color(1.0, 0.95, 0.88, 0.0)
 	var plumes := _get_ship_plumes_node()
@@ -952,8 +940,9 @@ func _step_finale(dt: float) -> void:
 	if t >= FINALE_DUR:
 		running = false
 		mode = Mode.NONE
-		if _sub_panel != null:
-			_sub_panel.visible = false
+		_sub_line_key = ""
+		if _sub_visor != null and is_instance_valid(_sub_visor):
+			_sub_visor.hide_animated()
 		if _level != null and _level.has_method("on_finale_cg_finished"):
 			_level.call("on_finale_cg_finished")
 
@@ -1118,17 +1107,20 @@ func _update_finale_dialogue(dt: float) -> void:
 		if t >= t0 and t < t0 + dur:
 			active = line
 			break
-	if active.is_empty():
-		_sub_panel.visible = false
-	else:
-		_sub_panel.visible = true
-		_sub_speaker.text = String(active["speaker"])
-		_sub_text.text = String(active["text"])
-		if bool(active.get("alarm", false)):
-			_alarm_cd -= dt
-			if _alarm_cd <= 0.0:
-				_alarm_cd = 0.72
-				Snd.play_at("gaze_alert", _shot_cam.global_position, {"gain": 1.35, "prio": 4})
+	var line_key := "" if active.is_empty() else String(active["speaker"]) + "\u0001" + String(active["text"])
+	if line_key != _sub_line_key:
+		_sub_line_key = line_key
+		if _sub_visor != null and is_instance_valid(_sub_visor):
+			if active.is_empty():
+				_sub_visor.hide_animated()
+			else:
+				_sub_visor.show_message(String(active["speaker"]), String(active["text"]),
+					bool(active.get("alarm", false)))
+	if not active.is_empty() and bool(active.get("alarm", false)):
+		_alarm_cd -= dt
+		if _alarm_cd <= 0.0:
+			_alarm_cd = 0.72
+			Snd.play_at("gaze_alert", _shot_cam.global_position, {"gain": 1.35, "prio": 4})
 
 
 func _get_barrier_node() -> Node3D:
