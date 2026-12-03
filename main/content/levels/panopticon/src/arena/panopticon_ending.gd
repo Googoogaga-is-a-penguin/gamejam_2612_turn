@@ -8,7 +8,9 @@ const Airlock := preload("res://panopticon/src/arena/panopticon_airlock.gd")
 enum Shot { RECALL, RETURN, AIRLOCK }
 
 const RECALL_DURATION := 12.2
-const RETURN_DURATION := 5.65
+const RETURN_HOLD := 2.8
+const RETURN_MOVE_DURATION := 5.65
+const RETURN_DURATION := RETURN_HOLD + RETURN_MOVE_DURATION
 const PRESS_TIME := 3.20
 const AIRLOCK_DURATION := 7.45
 const DARK := Style.RECALL_DARK
@@ -193,17 +195,19 @@ func _step_recall(dt: float) -> void:
 
 
 func _step_return(dt: float) -> void:
+	var cue := maxf(0.0, _time - RETURN_HOLD)
+	var hold := 1.0 - smoothstep(0.26, RETURN_HOLD, _time)
 	var button: Vector3 = _room["switch_aim"]
 	var display: Vector3 = _room["screen_aim"]
 	var station_basis: Basis = _room["station_basis"]
 	var footing := button.slide(Vector3.UP) + station_basis * Vector3(0.43, 0.0, 1.42)
 	var direction := (button - footing).slide(Vector3.UP)
 	var console_yaw := atan2(-direction.x, -direction.z)
-	var heading := lerp_angle(_room["facing_yaw"] - 0.58, console_yaw, smoothstep(0.30, 2.20, _time))
-	var settle := smoothstep(0.24, 2.56, _time)
+	var heading := lerp_angle(_room["facing_yaw"] - 0.58, console_yaw, smoothstep(0.30, 2.20, cue))
+	var settle := smoothstep(0.24, 2.56, cue)
 	_pose_body(_initial_feet.lerp(footing, settle), heading, dt, 0.14, 0.0)
-	_rig.head.rotation.x += lerpf(0.10, -0.21, smoothstep(0.60, 2.77, _time))
-	var reach := smoothstep(2.28, 3.07, _time) * (1.0 - smoothstep(3.64, 4.83, _time))
+	_rig.head.rotation.x += lerpf(0.10, -0.21, smoothstep(0.60, 2.77, cue))
+	var reach := smoothstep(2.28, 3.07, cue) * (1.0 - smoothstep(3.64, 4.83, cue))
 	var arm: Dictionary = _rig.arms[1]
 	var hand: Node3D = arm["wrist"]
 	var contact := button + station_basis * Vector3(0.012, 0.065, 0.012)
@@ -211,27 +215,27 @@ func _step_return(dt: float) -> void:
 	_rig._solve_arm(arm, _rig.torso.to_local(path), Vector3.UP, Vector3.RIGHT)
 	_rig.sync_replay_pose()
 
-	_room["guard"].rotation.x = -1.07 * smoothstep(2.22, 2.98, _time)
-	var press := smoothstep(3.06, PRESS_TIME, _time) * (1.0 - smoothstep(3.31, 3.57, _time))
+	_room["guard"].rotation.x = -1.07 * smoothstep(2.22, 2.98, cue)
+	var press := smoothstep(3.06, PRESS_TIME, cue) * (1.0 - smoothstep(3.31, 3.57, cue))
 	_room["indicator"].position.y = _button_y - 0.052 * press
-	if not _armed and _time >= PRESS_TIME:
+	if not _armed and cue >= PRESS_TIME:
 		_apply_armed_state()
 		Snd.play_at("clang", button, {"gain": 0.37, "rate": 1.31})
 		Snd.play_at("ping", display, {"gain": 0.39, "rate": 0.75})
 		var core: Node3D = _arena["energy_eye"]
 		_play_recording("self_destruct_rise", core.global_position, 0.92)
 	if _armed:
-		var energy := smoothstep(PRESS_TIME, RETURN_DURATION, _time)
+		var energy := smoothstep(PRESS_TIME, RETURN_MOVE_DURATION, cue)
 		_arena["energy_eye"].set_instability(energy * 0.76)
 		_set_display("armed", 0.30 + energy * 0.70)
 
-	var travel := clampf(_time / RETURN_DURATION, 0.0, 1.0)
+	var travel := clampf(cue / RETURN_MOVE_DURATION, 0.0, 1.0)
 	var local_at := Vector3(-3.02, 1.77, -0.98).bezier_interpolate(
 		Vector3(-3.45, 1.08, 0.64), Vector3(-2.52, 1.63, 1.47), Vector3(1.08, 2.16, 6.60), travel)
-	var at := button + station_basis * local_at
+	var at := button + station_basis * (local_at + Vector3(-0.45, 0.22, 0.36) * hold)
 	var body_focus := footing + Vector3.UP * 3.38
-	var aim := body_focus.lerp(button, smoothstep(0.98, 2.78, _time))
-	aim = aim.lerp(_room["film_target"], smoothstep(3.34, RETURN_DURATION, _time))
+	var aim := body_focus.lerp(button, smoothstep(0.98, 2.78, cue))
+	aim = aim.lerp(_room["film_target"], smoothstep(3.34, RETURN_MOVE_DURATION, cue))
 	_shot.global_transform = Transform3D(Basis.IDENTITY, at).looking_at(aim, Vector3.UP)
 	_shot.fov = lerpf(56.0, 62.0, travel)
 	_fade.color = Color(DARK, 1.0 - smoothstep(0.0, 0.78, _time))

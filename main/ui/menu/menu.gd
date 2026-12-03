@@ -4,8 +4,8 @@ const Catalog = preload("res://core/level_catalog.gd")
 const Style = preload("res://ui/turn_style.gd")
 const Wordmark = preload("res://ui/menu/wordmark.gd")
 const IntroSplash = preload("res://ui/menu/intro_splash.gd")
-const COVER = preload("res://assets/ui/level_previews/rain_plaza.webp")
-const ORBIT_IDS := ["cargo_hold_02", "galleria", "panopticon", "galleria_height_test", "space_hull", "hangar"]
+const COVER = preload("res://assets/ui/level_previews/city_street.webp")
+const ORBIT_IDS := ["cargo_hold_02", "galleria", "panopticon", "space_hull", "hangar"]
 
 var _page: Control
 var _status: Label
@@ -666,7 +666,7 @@ func _show_home() -> void:
 	_commands.clear()
 	var progress := TurnSession.progress
 	var checkpoint := progress.resume_index()
-	if progress.cleared_count() == Catalog.level_count():
+	if checkpoint < 0 and progress.cleared_count() == Catalog.level_count():
 		_commands.append({"label": "关卡选择", "sub": "全部关卡已通关", "action": _go.bind(TurnSession.MenuPage.LEVELS)})
 	else:
 		var caption := "继续游戏" if checkpoint >= 0 else "开始游戏"

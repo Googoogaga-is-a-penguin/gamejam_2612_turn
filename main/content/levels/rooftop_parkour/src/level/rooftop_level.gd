@@ -1638,7 +1638,9 @@ func _at_dock_exit() -> bool:
 		return false
 	var finish: Transform3D = checkpoints["finish"]["xf"]
 	var delta: Vector3 = player.rig.global_position - finish.origin
-	return absf(delta.y) < 0.25 * U and Vector2(delta.x, delta.z).length() < 1.25 * U
+	# The marked lane also catches a running jump from the taller police car.
+	return absf(delta.y) < 0.25 * U and absf(delta.x) < 2.2 * U \
+		and delta.z >= -1.25 * U and delta.z <= 9.2 * U
 
 
 func _rebuild_ctx() -> void:

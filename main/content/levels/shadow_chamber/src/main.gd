@@ -317,7 +317,7 @@ func _process(delta: float) -> void:
 
 
 func _update_fold_hud() -> void:
-	if level.enemies.is_empty():
+	if level.enemies.is_empty() or level.state in ["antenna_dock_departure", "antenna_arrival"]:
 		hud.set_boss_health("", 0.0, 0.0)
 		return
 	var fold = level.enemies[0].controller

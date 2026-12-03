@@ -1946,7 +1946,10 @@ func begin_target_ascent() -> void:
 		Vector3(lerp(start_m.x, 0.0, 0.35), 210.0, lerp(start_m.z, landing_m.z, 0.30)),
 		Vector3(0.0, 330.0, landing_m.z - 420.0),
 		Vector3(0.0, 470.0, landing_m.z - 260.0),
-		Vector3(0.0, 585.0, landing_m.z - 110.0),
+		Vector3(0.0, 620.0, landing_m.z - 158.0),
+		landing_m + Vector3(0.0, 10.5, -88.0),
+		landing_m + Vector3(0.0, 7.6, -55.0),
+		landing_m + Vector3(0.0, 2.8, -25.0),
 		landing_m,
 	]
 	_target_ascent = _make_path(pts, false)

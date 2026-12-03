@@ -1,6 +1,9 @@
 extends Node
 
-const Caption := preload("res://ui/cinematic_caption.gd")
+const CommVisor := preload("res://ui/comm_visor.gd")
+const Style := preload("res://ui/turn_style.gd")
+const TAKEOFF_END := 3.75
+const FLIGHT_END := 8.5
 const U := 1.0 / 0.547
 const GREETING := [
 	"这个意识信号?你是Nova?他们上传了你的意识?",
@@ -17,7 +20,7 @@ const CORPORATE := [
 ]
 
 var _host
-var _caption: Label
+var _caption: CommVisor
 var _layer: CanvasLayer
 var _fade: ColorRect
 var _shot: Camera3D
@@ -28,7 +31,10 @@ var _signal_count := 0
 var _greeting_done := false
 var _start := Vector3.ZERO
 var _at := Vector3.ZERO
-var _interaction := false
+var _dock_vehicle
+var _dock_start := Transform3D.IDENTITY
+var _dock_time := 0.0
+var _dock_hud_visible := true
 
 
 func setup(host) -> void:
@@ -41,8 +47,24 @@ func setup(host) -> void:
 	_fade.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	_fade.color = Color(0.005, 0.007, 0.016, 0.0)
 	_layer.add_child(_fade)
-	_caption = Caption.new()
-	_layer.add_child(_caption)
+	var footer := VBoxContainer.new()
+	footer.theme = Style.theme()
+	footer.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	footer.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_WIDE)
+	footer.offset_left = 37
+	footer.offset_right = -37
+	footer.offset_top = -250
+	footer.offset_bottom = -70
+	footer.alignment = BoxContainer.ALIGNMENT_END
+	_layer.add_child(footer)
+	_caption = CommVisor.new()
+	footer.add_child(_caption)
+	_fit_dialogue()
+	get_viewport().size_changed.connect(_fit_dialogue)
+
+
+func _fit_dialogue() -> void:
+	_caption.custom_minimum_size.x = clampf(get_viewport().get_visible_rect().size.x * 0.56, 480.0, 1020.0)
 
 
 func reset() -> void:
@@ -51,44 +73,28 @@ func reset() -> void:
 	_greeting_count = 0
 	_signal_count = 0
 	_greeting_done = false
-	_interaction = false
-	_caption.hide()
+	_caption.hide_immediate()
+	if is_instance_valid(_dock_vehicle):
+		_dock_vehicle.queue_free()
+	_dock_vehicle = null
 	_fade.color.a = 0.0
 	if is_instance_valid(_shot):
 		_shot.queue_free()
 		_shot = null
 	_host.get_parent().hud.show()
-	_host.cam.camera.far = 4500.0
 	_host.cam.camera.make_current()
-	for f: Dictionary in _host.arena.fixtures:
-		f.marker.hide()
-		f.lamp.hide()
-		f.screen.material_override.emission_energy_multiplier = 1.76
 	for strip: MeshInstance3D in _host.arena.feed_lights:
-		strip.material_override = strip.material_override.duplicate()
 		strip.material_override.emission_energy_multiplier = 1.76
 
 
 func step(dt: float) -> void:
-	if _speech > 0.0:
-		_speech = maxf(0.0, _speech - dt)
-		_caption.visible = _speech > 0.0
-	if _host.state in ["antenna_arrival", "intro", "fight"]:
-		_inspect_panels()
-	var body = _host.enemies[0]
-	if _host.state == "antenna_arrival" and not _greeting_done:
-		if _host.player.rig.global_position.z < 11.5 * U and _greeting_count == 0:
-			return
-		if _speech <= 0.0:
-			if _greeting_count == GREETING.size():
-				_greeting_done = true
-				_host.state = "intro"
-				_host.state_t = 0.0
-				body.controller.begin_intro()
-			else:
-				_say(GREETING[_greeting_count], 2.75 if _greeting_count != 0 else 3.6)
-				_greeting_count += 1
-	if _host.state == "fight" and _speech <= 0.0:
+	if is_instance_valid(_dock_vehicle):
+		_advance_dock_vehicle(dt)
+	_tick_dialogue(dt)
+	if _host.state == "antenna_arrival":
+		advance_greeting()
+	elif _host.state == "fight" and _speech <= 0.0:
+		var body = _host.enemies[0]
 		var count := 0
 		if body.hp <= body.controller.max_hp * 0.5:
 			count = 1
@@ -98,55 +104,99 @@ func step(dt: float) -> void:
 			count = 3
 		if count > _signal_count:
 			_signal_count = count
-			_say(SIGNAL[count - 1], 2.2)
+			_say("NOVA-04", SIGNAL[count - 1], 2.2)
 
 
-func _say(caption: String, seconds: float) -> void:
-	_caption.text = caption
-	_caption.show()
+func advance_greeting() -> void:
+	if _greeting_done or _speech > 0.0:
+		return
+	if _greeting_count == GREETING.size():
+		_greeting_done = true
+		_host.state = "intro"
+		_host.state_t = 0.0
+		_host.enemies[0].controller.release_intro()
+		return
+	var speaker := "SIVI" if _greeting_count % 2 == 0 else "NOVA-04"
+	_say(speaker, GREETING[_greeting_count], 3.6 if _greeting_count == 0 else 2.75)
+	_greeting_count += 1
+
+
+func _say(speaker: String, line: String, seconds: float) -> void:
+	_caption.show_message(speaker, line)
 	_speech = seconds
 
 
-func _input(event: InputEvent) -> void:
-	if event.is_action_pressed("interact") and _host != null and not _host.get_parent()._menus_open():
-		_interaction = true
+func _tick_dialogue(dt: float) -> void:
+	if _speech <= 0.0:
+		return
+	_speech = maxf(0.0, _speech - dt)
+	if _speech <= 0.0:
+		_caption.hide_animated()
 
 
-func _inspect_panels() -> void:
-	var used := _interaction
-	_interaction = false
-	for f: Dictionary in _host.arena.fixtures:
-		var at: Vector3 = f.marker.global_position
-		f.marker.visible = _host.player.rig.global_position.distance_to(at) < 3.2 * U and _host.cam.camera.is_position_in_frustum(at) and _host.geometry.segment_clear(_host.cam.camera.global_position, at)
-		if f.marker.visible:
-			f.marker.text = B.event_text("interact")
-			if used:
-				used = false
-				f.lamp.visible = not f.lamp.visible
-				f.screen.material_override.emission_energy_multiplier = 3.20 if f.lamp.visible else 1.76
-				Snd.play_at("ping", at, {"pos": at, "gain": 0.39})
+func begin_dock_departure(vehicle: Node3D) -> void:
+	_dock_vehicle = vehicle
+	_dock_start = vehicle.global_transform
+	_dock_hud_visible = _host.get_parent().hud.visible
+	_host.get_parent().hud.hide()
+	_host.state = "antenna_dock_departure"
+	_dock_time = 0.0
+
+
+func _step_dock_departure(dt: float) -> void:
+	_tick_dialogue(dt)
+	advance_greeting()
+	_advance_dock_vehicle(dt)
+	_host.enemies[0].controller.advance_intro(dt)
+	_host.cam.step(dt, _host.arena)
+	if _dock_time >= TAKEOFF_END:
+		_host.get_parent().hud.visible = _dock_hud_visible
+		_host.state = "antenna_arrival"
+		_host.state_t = 0.0
+
+
+func _advance_dock_vehicle(dt: float) -> void:
+	_dock_time += dt
+	var lift := smoothstep(0.16, 1.14, _dock_time)
+	var travel := pow(clampf((_dock_time - 0.48) / (FLIGHT_END - 0.48), 0.0, 1.0), 1.75)
+	var flight := Vector3.ZERO.bezier_interpolate(
+		Vector3(-13, 0, 8), Vector3(-30, 13, 58), Vector3(-211, 142, 830), travel)
+	var dock_pose := _dock_start
+	dock_pose.origin += (Vector3.UP * 4.7 * lift + flight) * U
+	var heading := smoothstep(0.55, 1.88, _dock_time)
+	var outbound := Basis.looking_at(Vector3(-0.27, 0.14, 1.0).normalized(), Vector3.UP)
+	dock_pose.basis = _dock_start.basis.slerp(outbound, heading)
+	_dock_vehicle.global_transform = dock_pose
+	_dock_vehicle.set_engine(lerpf(0.35, 0.98, smoothstep(0.16, 1.19, _dock_time)))
+	if _dock_time >= FLIGHT_END:
+		_dock_vehicle.queue_free()
+		_dock_vehicle = null
 
 
 func cinematic(dt: float) -> bool:
+	if _host.state == "antenna_dock_departure":
+		_step_dock_departure(dt)
+		return true
 	if _host.state != "antenna_upload":
 		return false
 	if _shot == null:
 		_begin_upload()
+	_tick_dialogue(dt)
 	var previous := _timing
 	_timing += dt
 	var sweep := smoothstep(0.38, 2.60, _timing)
 	var second := smoothstep(2.15, 8.0, _timing)
-	var stage := Vector3(8.4, 5.9, 6.5) * U
-	var elevated := Vector3(-7.5, 17.0, 6.0) * U
+	var stage := _at + Vector3(6.5, 3.9, -6.5) * U
+	var elevated := Vector3(-24.0, 20.0, 19.0) * U
 	_shot.position = _start.lerp(stage, sweep).lerp(elevated, second)
-	var target := _at.lerp(_at + Vector3.UP * 0.70 * U, sweep).lerp(_host.arena.feed_point, second)
+	var dish: Vector3 = _host.arena.feed_point - Vector3.UP * 4.5 * U
+	var target := _at.lerp(_at + Vector3.UP * 0.70 * U, sweep).lerp(dish, second)
 	_shot.look_at(target)
 	_shot.fov = lerpf(70.0, 54.0, sweep)
 	if previous < 1.15 and _timing >= 1.15:
-		_say(CORPORATE[0], 3.75)
+		_say("AETHEL", CORPORATE[0], 3.75)
 	if previous < 4.95 and _timing >= 4.95:
-		_say(CORPORATE[1], 2.45)
-	_caption.visible = (_timing >= 1.15 and _timing < 4.90) or (_timing >= 4.95 and _timing < 7.40)
+		_say("AETHEL", CORPORATE[1], 2.45)
 	for i in _host.arena.feed_lights.size():
 		var u := smoothstep(5.48 + i * 0.16, 6.18 + i * 0.16, _timing)
 		_host.arena.feed_lights[i].material_override.emission_energy_multiplier = lerpf(1.76, 6.5, u)
@@ -164,16 +214,18 @@ func cinematic(dt: float) -> bool:
 func _begin_upload() -> void:
 	_host.projectiles.clear_all()
 	_host.get_parent().hud.hide()
-	for f: Dictionary in _host.arena.fixtures:
-		f.marker.hide()
 	P.set_value("cam.mode", "third")
 	_host.cam.set_first_person(false)
+	_make_camera()
+	var centre: Vector3 = _host.enemies[0].rig.global_position
+	_at = centre + Vector3.UP * (1.65 * U)
+	_start = centre + Vector3(8.8, 5.5, -4.5) * U
+	_shot.global_transform = Transform3D(Basis.looking_at(_at - _start, Vector3.UP), _start)
+
+
+func _make_camera() -> void:
 	_shot = Camera3D.new()
 	_shot.near = 0.08
-	_shot.far = 4500.0
+	_shot.far = _host.cam.camera.far
 	_shot.cull_mask = _host.cam.camera.cull_mask
 	add_child(_shot)
-	_start = Vector3(9.5, 5.55, 4.5) * U
-	_at = _host.arena.spawns[0].origin + Vector3.UP * 1.50 * U
-	_shot.position = _start
-	_shot.look_at(_at)

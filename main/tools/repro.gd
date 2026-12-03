@@ -1,5 +1,7 @@
 extends Node
 
+const Catalog = preload("res://core/level_catalog.gd")
+
 var _level
 var _player
 var _cam
@@ -14,8 +16,9 @@ func _log(s: String) -> void:
 	_report.append(s)
 
 func _run() -> void:
-	TurnSession.open_level(9)
-	while TurnSession.active_level_index() != 9 or get_tree().current_scene == null:
+	var index := Catalog.index_for_id("galleria")
+	TurnSession.open_level(index, PackedStringArray(["--galleria-height-test"]))
+	while TurnSession.active_level_index() != index or get_tree().current_scene == null:
 		await get_tree().process_frame
 	for i in 30:
 		await get_tree().process_frame

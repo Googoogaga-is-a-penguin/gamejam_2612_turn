@@ -35,15 +35,17 @@
 
 | 目录 | 关卡与内容 |
 | --- | --- |
-| `levels/actdemo/` | 霓虹窄巷和雨夜广场的原型关卡模块，两关由同一个模块生成 |
-| `levels/shadow_chamber/` | 灯墙之厅，包含折相的战斗接入和场景灯墙 |
-| `levels/cargo_hold2/` | 货舱 02，包含货舱地图、出生点和刷怪配置 |
-| `levels/city/` | 霓虹街区，包含街道、掩体和敌人配置 |
+| `levels/cargo_hold2/` | 货舱 02，包含开场、教学和撤离 |
 | `levels/galleria/` | 坠击中庭，包含高低台地形、角色出生点和敌人配置 |
-| `levels/warehouse/` | 仓库，独立入口、货架和装卸区地图、遮挡、地面材质 |
-| `levels/panopticon/` | 回廊实验舱，独立入口、环廊和玻璃罐地图、液体材质 |
-| `levels/ward/` | 病房 · 夜班，独立入口、病床与隔帘地图、平面镜 |
-| `levels/shared/` | 仓库、回廊实验舱和病房共用的玩家、界面、音效和部分材质 |
+| `levels/panopticon/` | 回廊实验舱，包含中央收容区、闪回及返回实验室的演出 |
+| `levels/warehouse/` | 黑市，包含地下货场和装卸出口 |
+| `levels/city_street/` | 城市街道，包含街道战斗和电梯转场 |
+| `levels/roof_entry/` | 楼顶，包含设备区和人形刀客战斗 |
+| `levels/rooftop_parkour/` | 楼顶跑酷，连接屋顶、车流和中心塔落客台 |
+| `levels/shadow_chamber/` | 天线广场，包含折相战斗和闪回结尾 |
+| `levels/space_hull/` | 自由号 · 外壳，包含零重力移动和外壳战斗 |
+| `levels/hangar/` | 三号船坞，包含 Leviathan 首领战 |
+| `levels/shared/` | 多关复用的玩家、界面、音效和部分材质 |
 
 关卡内的 `src/` 存场景脚本，`gfx/` 和 `shaders/` 存着色器，`assets/` 存贴图、字体和音频等资源。共享组件放在实际使用它们的公共目录。关卡独有的布光、碰撞、出生点和刷怪配置随关卡维护。
 

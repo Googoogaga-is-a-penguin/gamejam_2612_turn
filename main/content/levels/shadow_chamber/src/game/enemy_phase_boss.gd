@@ -74,7 +74,7 @@ func step(dt: float, ctx: Dictionary) -> void:
 		return
 	var player: PlayerUnit = ctx["player"]
 	var cam: GameCam = ctx["cam"]
-	if level.state == "intro":
+	if level.state in ["intro", "antenna_arrival"]:
 		controller.advance_intro(dt)
 	elif player.alive and level.state == "fight":
 		controller.step(dt, player.rig.global_position, cam.camera, player.capsule(),

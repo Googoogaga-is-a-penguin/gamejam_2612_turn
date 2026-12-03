@@ -276,11 +276,11 @@ func binding_label(action: String) -> String:
 	return _services.get("b").event_text(action) if _services != null else "—"
 
 
-func open_level(index: int) -> void:
+func open_level(index: int, extra_arguments := PackedStringArray()) -> void:
 	if _home_settings != null or _changing or index < 0 or index >= Catalog.level_count():
 		return
 	_changing = true
-	_switch.call_deferred(index)
+	_switch.call_deferred(index, extra_arguments)
 
 
 func return_to_menu() -> void:
@@ -318,13 +318,10 @@ func advance_level() -> void:
 				open_level(Catalog.index_for_id("space_hull"))
 				return
 			_update_save_status(progress.set_panopticon_story("flashback"))
-		elif id == "antenna_plaza" and progress.panopticon_story == "flashback":
+		elif id == "antenna_plaza":
 			_update_save_status(progress.set_panopticon_story("airlock"))
 			open_level(Catalog.index_for_id("panopticon"))
 			return
-	if id == "antenna_plaza":
-		return_to_menu()
-		return
 	if _active == Catalog.level_count() - 1:
 		return_to_menu()
 	else:
@@ -332,8 +329,11 @@ func advance_level() -> void:
 
 
 func record_level_clear() -> void:
-	if _active >= 0:
-		_update_save_status(progress.complete(_active))
+	if _active < 0:
+		return
+	if Catalog.level_id(_active) == "panopticon" and progress.panopticon_story == "airlock":
+		return
+	_update_save_status(progress.complete(_active))
 
 
 func _update_save_status(result: Error) -> void:
@@ -640,7 +640,34 @@ func _compact(value: int) -> String:
 	return str(value)
 
 
-func _switch(index: int) -> void:
+func _antenna_landing_snapshot(scene: Node, level: Node) -> Dictionary:
+	var modules: Dictionary = level.get("modules")
+	var tower = modules.get("central")
+	var traffic = modules.get("traffic")
+	if not is_instance_valid(tower) or not is_instance_valid(traffic):
+		return {}
+	var car = traffic.get_target_car()
+	if not is_instance_valid(car) or not traffic.is_target_arrived():
+		return {}
+	var deck: Vector3 = tower.get_platform_center()
+	var rig: Node3D = level.get("player").rig
+	var view = scene.get("cam")
+	var camera_pose: Transform3D = view.camera.global_transform
+	camera_pose.origin -= deck
+	var car_pose: Transform3D = car.global_transform
+	car_pose.origin -= deck
+	var look_settings := {}
+	for key in ["cam.distance", "cam.height", "cam.focus_height", "cam.fov", "cam.first_fov", "cam.first_height"]:
+		look_settings[key] = _services.get("p").getf(key)
+	return {
+		"feet": Transform3D(Basis(Vector3.UP, rig.heading), rig.global_position - deck),
+		"camera": camera_pose, "yaw": view.yaw, "pitch": view.pitch, "first": view.first_person,
+		"fov": view.camera.fov, "near": view.camera.near, "look_settings": look_settings,
+		"car": car_pose,
+	}
+
+
+func _switch(index: int, extra_arguments := PackedStringArray()) -> void:
 	var from_id := Catalog.level_id(_active) if _active >= 0 else ""
 	var to_id := Catalog.level_id(index) if index >= 0 else ""
 	var earth_seam: bool = {"warehouse": "city_street", "city_street": "roof_entry",
@@ -653,6 +680,10 @@ func _switch(index: int) -> void:
 	var previous_level: Node = old.get("level") if is_instance_valid(old) and _active >= 0 else null
 	var street_arrival: bool = from_id == "city_street" and to_id == "roof_entry" and previous_level != null \
 		and previous_level.get("state") == "finished"
+	var antenna_landing := {}
+	if from_id == "rooftop_parkour" and to_id == "antenna_plaza" and previous_level != null \
+			and previous_level.get("state") == "finished":
+		antenna_landing = _antenna_landing_snapshot(old, previous_level)
 	var market_arrival := Vector3.INF
 	if from_id == "warehouse" and to_id == "city_street" and previous_level != null \
 		and previous_level.get("state") == "finished":
@@ -660,7 +691,7 @@ func _switch(index: int) -> void:
 	var recapture := false
 	var carry_view := Vector2.INF
 	var carry_first_person := false
-	if market_arrival.is_finite() or (is_instance_valid(old) and earth_seam and from_id in ["roof_entry", "rooftop_parkour"]):
+	if market_arrival.is_finite() or (is_instance_valid(old) and earth_seam and from_id == "roof_entry"):
 		var view = old.get("cam")
 		if is_instance_valid(view):
 			carry_view = Vector2(view.yaw, view.pitch)
@@ -685,8 +716,6 @@ func _switch(index: int) -> void:
 				and _active == Catalog.index_for_id("panopticon")
 				and progress.panopticon_story == "flashback"
 				and previous_level != null and previous_level.get("state") == "finished")
-			if earth_seam and from_id == "rooftop_parkour" and previous_level != null:
-				_loading.recall_fade = previous_level.get("state") == "finished"
 			add_child(_loading)
 			_loading.set_stage("正在载入关卡场景", 0.08)
 			await RenderingServer.frame_post_draw
@@ -726,6 +755,7 @@ func _switch(index: int) -> void:
 	if index < 0:
 		_god_mode_badge.hide()
 	_arguments.clear()
+	var returning_to_lab := to_id == "panopticon" and progress.panopticon_story == "airlock"
 	InputMap.load_from_project_settings()
 
 	_services = next_services
@@ -733,7 +763,8 @@ func _switch(index: int) -> void:
 		menu_page = MenuPage.LEVELS
 		selected_level_index = index
 		_arguments = PackedStringArray(Catalog.get_entry(index)[4])
-		if Catalog.level_id(index) == "panopticon" and progress.panopticon_story == "airlock":
+		_arguments.append_array(extra_arguments)
+		if returning_to_lab:
 			_arguments.append("--panopticon-after-flashback")
 		if DisplayServer.get_name() == "headless":
 			_arguments.append("--no-mouse-capture")
@@ -747,13 +778,15 @@ func _switch(index: int) -> void:
 		await get_tree().process_frame
 	var current: Node = await _instantiate_threaded(packed)
 	var _tp3 := Time.get_ticks_usec()
-	_update_save_status(progress.visit(index) if index >= 0 else progress.flush())
+	_update_save_status(progress.visit(index) if index >= 0 and not returning_to_lab else progress.flush())
 	var current_mode := current.process_mode
 	var use_async_init := is_instance_valid(_loading) and current.has_method("run_async_init")
 	if use_async_init:
 		current.set_meta(&"defer_start_level", true)
 	if is_instance_valid(_loading):
 		current.process_mode = Node.PROCESS_MODE_DISABLED
+	if not antenna_landing.is_empty():
+		current.set_meta(&"antenna_landing", antenna_landing)
 	tree.root.add_child(current)
 	tree.current_scene = current
 	if use_async_init:

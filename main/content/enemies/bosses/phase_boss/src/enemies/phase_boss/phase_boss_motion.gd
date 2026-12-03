@@ -7,6 +7,7 @@ const PHASE_FIGHT_END := PHASE_FIGHT_START + PhaseState.ACTIVE_TIME
 const PHASE_CYCLE_TIME := PHASE_FIGHT_END + PhaseState.RETURN_TIME
 const PHASE_ATTACK_RATE := 1.22
 const PHASE_MOVE_RATE := 1.28
+const ARENA_SCALE := 1.35
 const INTRO_SLEEP_TIME := 1.45
 const INTRO_GROWL_TIME := 3.12
 const INTRO_DURATION := 4.65
@@ -188,7 +189,7 @@ func _init(rig: Node3D) -> void:
 		_fins.append(fin.rotation_degrees)
 
 
-func sample(clip: String, time: float) -> Pose:
+func sample(clip: String, time: float, breath_time := -1.0) -> Pose:
 	var p := Pose.new()
 	p.paw_positions = _rest_feet.duplicate()
 	match clip:
@@ -228,7 +229,7 @@ func sample(clip: String, time: float) -> Pose:
 		"phase_exit":
 			return_from_phase(p, time)
 		"wake_intro":
-			_wake_intro(p, time)
+			_wake_intro(p, time, breath_time if breath_time >= 0.0 else time)
 		"cycle":
 			return _phase_cycle(time)
 		"sprint":
@@ -340,13 +341,13 @@ func _idle(p: Pose, t: float) -> void:
 	p.tail_sweep = breath * 5.0
 
 
-func _wake_intro(p: Pose, t: float) -> void:
+func _wake_intro(p: Pose, t: float, breath_time: float) -> void:
 	var asleep := 1.0 - _ramp(INTRO_SLEEP_TIME, 2.06, t)
 	var low := 1.0 - _ramp(2.05, 2.98, t)
 	var folded := 1.0 - _ramp(2.43, 3.13, t)
 	var brace := _pulse(1.89, 2.35, 2.53, 3.10, t)
 	var growl := _pulse(2.99, 3.30, 3.53, 4.23, t)
-	var breath := sin(t * TAU / 2.75) * asleep
+	var breath := sin(breath_time * TAU / 2.75) * asleep
 	var look_up := _pulse(1.48, 1.93, 2.45, 3.05, t)
 
 	p.position.y = -1.04 * low

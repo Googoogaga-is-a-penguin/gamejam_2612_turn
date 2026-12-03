@@ -4,6 +4,8 @@ class_name GameCam
 ## 尺度：本文件里的硬编码距离 / 速度都是**世界单位**（1 u = 0.547 m，见 src/core/units.gd）；
 ## 玩家可见的数值一律走 P.getm()（真实米）。
 
+const LANDING_BLEND_TIME := 0.66
+
 var rig: Node3D
 var camera: Camera3D
 var yaw := 0.0
@@ -15,6 +17,10 @@ var _pos_smooth := Vector3.ZERO
 var _focus_smooth := Vector3.ZERO
 var _initialized := false
 var _shake_t := 0.0
+var _landing_pose := Transform3D.IDENTITY
+var _landing_feet := Vector3.ZERO
+var _landing_fov := 0.0
+var _landing_blend := 0.0
 
 
 func _ready() -> void:
@@ -45,6 +51,7 @@ func set_first_person(on: bool) -> void:
 ## 否则关卡的第一帧敌人/AI 读到的还是上一关的相机位置。
 func snap(arena: Dictionary) -> void:
 	_initialized = false
+	_landing_blend = 0.0
 	step(0.0, arena)
 
 
@@ -114,7 +121,28 @@ func flat_right() -> Vector3:
 	return Vector3(cos(yaw), 0.0, -sin(yaw))
 
 
+func match_landing_view(pose: Transform3D, fov: float) -> void:
+	_landing_pose = pose
+	_landing_feet = rig.global_position
+	_landing_fov = fov
+	_landing_blend = LANDING_BLEND_TIME
+	camera.global_transform = pose
+	camera.fov = fov
+
+
 func step(dt: float, arena: Dictionary) -> void:
+	_step_view(dt, arena)
+	if _landing_blend <= 0.0:
+		return
+	_landing_blend = maxf(0.0, _landing_blend - dt)
+	var start := _landing_pose
+	start.origin += rig.global_position - _landing_feet
+	var mix := 1.0 - smoothstep(0.0, LANDING_BLEND_TIME, _landing_blend)
+	camera.global_transform = start.interpolate_with(camera.global_transform, mix)
+	camera.fov = lerpf(_landing_fov, camera.fov, mix)
+
+
+func _step_view(dt: float, arena: Dictionary) -> void:
 	if rig == null:
 		return
 	var want_fp := P.gets("cam.mode") == "first"

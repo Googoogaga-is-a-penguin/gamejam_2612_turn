@@ -18,6 +18,9 @@ extends Node3D
 
 const Builder = preload("res://rooftop_parkour/src/central/builder.gd")
 const ScreenBatch = preload("res://rooftop_parkour/src/city/screen_batch.gd")
+const Deck := preload("res://rooftop_parkour/src/central/antenna_deck.gd")
+const FoldModel := preload("res://team/fold/scenes/phase_boss/phase_boss_model.tscn")
+const FoldMotion := preload("res://team/fold/src/enemies/phase_boss/phase_boss_motion.gd")
 
 const U := 1.0 / 0.547
 const TOWER_X := 0.0
@@ -71,6 +74,9 @@ var _overlay_mat: ShaderMaterial
 var _guide_beams: Array[Node3D] = []
 var _searchlights: Array[Node3D] = []
 var _time := 0.0
+var _sleeping_fold: Node3D
+var _sleep_motion: FoldMotion
+var _sleep_breath := 0.0
 
 var _cloud_layers: Array[MeshInstance3D] = []
 
@@ -107,6 +113,25 @@ func _process(delta: float) -> void:
 	for i in _searchlights.size():
 		_searchlights[i].rotation.y = _time * (0.16 + 0.05 * float(i)) + float(i) * 2.4
 	_update_cloud_overlay()
+	if is_instance_valid(_sleeping_fold) and _sleeping_fold.visible:
+		_sleep_breath += delta
+		_sleep_motion.apply(_sleep_motion.sample("wake_intro", 0.0, _sleep_breath))
+
+
+func on_phase(phase: String) -> void:
+	var approaching := phase in ["ascent", "finish"]
+	if approaching and not is_instance_valid(_sleeping_fold):
+		_sleeping_fold = FoldModel.instantiate()
+		_sleeping_fold.name = "SleepingFold"
+		_sleeping_fold.position = get_platform_center() + Deck.FOLD_START * U
+		_sleeping_fold.scale = Vector3.ONE * FoldMotion.ARENA_SCALE
+		add_child(_sleeping_fold)
+		_sleep_motion = FoldMotion.new(_sleeping_fold)
+		var rest := _sleep_motion.sample("wake_intro", 0.0)
+		_sleep_motion.apply(rest)
+		_sleeping_fold.set_motion_lights(0.0, 0.0, 0.0, 0.0, 0.0, rest.lamp_power)
+	if is_instance_valid(_sleeping_fold):
+		_sleeping_fold.visible = approaching
 
 
 func _half_at(y: float) -> float:
@@ -310,8 +335,9 @@ func _build_world() -> void:
 	_build_tower_near(_world)
 	_build_tower_mid(_world)
 	_build_tower_far(_world)
-	_build_platform_near(_world)
-	_build_platform_mid(_world)
+	var deck: Node3D = Deck.build()["node"]
+	deck.position = get_platform_center()
+	add_child(deck)
 	_build_clouds(_world)
 	_build_corp_landmarks(_world)
 	_build_beams(_world)
@@ -735,22 +761,6 @@ func _build_crown(b: Builder, rich: bool) -> void:
 			b.beam("metal", p0, p1, 1.4, 1.4, Color(0.58, 0.62, 0.68, 0.5))
 			b.beam("metal", p1, Vector3(cos(a) * 39.0, 648.0, sin(a) * 39.0),
 				1.0, 1.0, Color(0.58, 0.62, 0.68, 0.5))
-	# four antenna masts on the crown ring
-	for sx in [-1.0, 1.0]:
-		for sz in [-1.0, 1.0]:
-			b.cyl("metal", Vector3(sx * 34.0, 648.0, sz * 34.0),
-				Vector3(sx * 34.0, 690.0, sz * 34.0), 1.2, 0.35, 8,
-				Color(0.55, 0.58, 0.64, 0.0), false)
-			for yy in [662.0, 674.0, 684.0]:
-				b.box_at("metal", Vector3(sx * 34.0, yy, sz * 34.0),
-					Vector3(4.2, 0.25, 0.25) if sx > 0.0 else Vector3(4.2, 0.25, 0.25),
-					Color(0.6, 0.64, 0.7, 0.5))
-				b.box_at("metal", Vector3(sx * 34.0, yy, sz * 34.0),
-					Vector3(0.25, 0.25, 4.2), Color(0.6, 0.64, 0.7, 0.5))
-			b.box_at("beacon", Vector3(sx * 34.0, 691.0, sz * 34.0), Vector3(1.0, 1.0, 1.0),
-				Color(C_RED.r, C_RED.g, C_RED.b, absf(float(sx) + float(sz)) * 0.2))
-			b.box_at("neon", Vector3(sx * 34.0, 676.0, sz * 34.0), Vector3(0.45, 26.0, 0.45),
-				_with_phase(C_CYAN, float(sx + sz) * 0.12))
 
 
 # ================================================================== facade detail
@@ -1448,6 +1458,8 @@ func _build_corp_landmarks(parent: Node) -> void:
 	var mesh := b.commit()
 	var mi := MeshInstance3D.new()
 	mi.name = "CentralHoloRings"
+	mi.visibility_range_begin = 1200.0 * U
+	mi.visibility_range_begin_margin = 100.0 * U
 	mi.mesh = mesh
 	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	mi.gi_mode = GeometryInstance3D.GI_MODE_DISABLED
@@ -1489,6 +1501,8 @@ func _build_beams(parent: Node) -> void:
 	mi3.gi_mode = GeometryInstance3D.GI_MODE_DISABLED
 	for k in b3.surface_keys().size():
 		mi3.set_surface_override_material(k, _mats["beam_beacon"])
+	mi3.visibility_range_begin = 1200.0 * U
+	mi3.visibility_range_begin_margin = 100.0 * U
 	parent.add_child(mi3)
 
 	var b2 := Builder.new()
@@ -1523,7 +1537,6 @@ func _build_platform_lights() -> void:
 
 
 func _build_lights() -> void:
-	_build_platform_lights()
 	# architectural uplights on the shaft (reveal fins / ledges at 300 m)
 	_add_spot(Vector3(-18.0, 160.0, -36.0), Vector3(-14.0, 340.0, -30.0),
 		Color(0.65, 0.82, 1.0), 45.0, 260.0, 30.0)
@@ -1730,13 +1743,9 @@ func _build_collision() -> void:
 	body.collision_layer = 1
 	body.collision_mask = 1
 	add_child(body)
-	# whole tower body (coarse) + landing deck + terminal
+	# The shared landing deck owns its own collision. This box covers the shaft.
 	_add_box_shape(body, Vector3(TOWER_X, 0, TOWER_Z) * U + Vector3(0, 330.0 * U, 0),
 		Vector3(60.0 * U, 660.0 * U, 60.0 * U))
-	_add_box_shape(body, Vector3(TOWER_X, 0, TOWER_Z) * U + Vector3(0, 657.0 * U, 0),
-		Vector3(60.0 * U, 6.0 * U, 60.0 * U))
-	_add_box_shape(body, Vector3(TOWER_X, 0, TOWER_Z) * U + Vector3(0, 663.0 * U, 25.0 * U),
-		Vector3(16.2 * U, 6.6 * U, 6.2 * U))
 
 
 func _add_box_shape(body: StaticBody3D, center: Vector3, size: Vector3) -> void:
@@ -1763,8 +1772,8 @@ func _log_mesh(mi: MeshInstance3D, label: String) -> void:
 func get_platform() -> Dictionary:
 	return {
 		"c": Vector3(TOWER_X, 0.0, TOWER_Z) * U,
-		"hx": TOWER_HALF * U,
-		"hz": TOWER_HALF * U,
+		"hx": Deck.DECK_HALF * U,
+		"hz": Deck.DECK_HALF * U,
 		"h": DECK_Y * U,
 	}
 
