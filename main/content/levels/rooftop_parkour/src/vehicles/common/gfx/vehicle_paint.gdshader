@@ -85,7 +85,7 @@ varying vec3 lpos;
 varying vec3 vcol;
 varying float v_obj_y;
 varying vec3 obj_pos;
-varying float v_inst;
+varying flat float v_inst;
 varying vec3 v_inst_color;
 
 void vertex() {

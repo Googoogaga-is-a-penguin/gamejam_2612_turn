@@ -212,7 +212,7 @@ static func _build_a(kit, ctx: Dictionary) -> void:
 		Vector3(-A_BASE_HX, 0, A_CZ + A_BASE_HZ), 0.0, A_BASE_TOP, Vector3(-1, 0, 0), 2.9, 3.5, C_CONC)
 
 	# Base roof slab + parapet + mechanical band around the tower.
-	_fbox(kit, "roof", -A_BASE_HX, A_BASE_HX, 69.35, 70.0, A_CZ - A_BASE_HZ, A_CZ + A_BASE_HZ, C_CONC_COOL)
+	_fbox(kit, "roof", -A_BASE_HX + 0.04, A_BASE_HX - 0.04, 69.35, 70.0, A_CZ - A_BASE_HZ + 0.04, A_CZ + A_BASE_HZ - 0.04, C_CONC_COOL)
 	_parapet_rect(kit, ctx, -A_BASE_HX, A_BASE_HX, A_CZ - A_BASE_HZ, A_CZ + A_BASE_HZ,
 		A_BASE_TOP, 0.9, 0.16, C_CONC, true)
 	# Louver band under the tower (mechanical floor).
@@ -240,7 +240,7 @@ static func _build_a(kit, ctx: Dictionary) -> void:
 		A_CZ - A_TOP_HZ - 0.30, A_CZ + A_TOP_HZ + 0.30, C_CONC)
 
 	# Roof deck surface + rear service strip.
-	_fbox(kit, "roof", -A_TOP_HX, A_TOP_HX, A_ROOF - 0.35, A_ROOF, A_ROOF_Z0, A_ROOF_Z1, C_CONC_COOL)
+	_fbox(kit, "roof", -A_TOP_HX + 0.04, A_TOP_HX - 0.04, A_ROOF - 0.35, A_ROOF, A_ROOF_Z0 + 0.04, A_ROOF_Z1 - 0.04, C_CONC_COOL)
 	_fbox(kit, "concrete_dark", -A_TOP_HX, A_TOP_HX, A_ROOF - 0.30, A_ROOF - 0.02,
 		A_ROOF_Z0, A_ROOF_Z0 + 0.55, C_CONC)
 	# Expansion joints / painted lanes.

@@ -42,7 +42,7 @@ varying vec3 v_local_m;
 varying vec3 v_world;
 varying vec3 v_wn;
 varying vec2 v_uv;
-varying vec2 v_code;
+varying flat vec2 v_code;
 varying vec4 v_color;
 
 // ------------------------------------------------------------------- hashes
@@ -67,6 +67,8 @@ vec2 h22(vec2 p) {
 }
 
 float vnoise(vec2 p) {
+	vec2 _fwv = fwidth(p);
+	float _fade = 1.0 - smoothstep(0.40, 1.40, max(_fwv.x, _fwv.y));
 	vec2 i = floor(p);
 	vec2 f = fract(p);
 	vec2 u = f * f * (3.0 - 2.0 * f);
@@ -74,7 +76,7 @@ float vnoise(vec2 p) {
 	float b = h12(i + vec2(1.0, 0.0));
 	float c = h12(i + vec2(0.0, 1.0));
 	float d = h12(i + vec2(1.0, 1.0));
-	return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+	return mix(0.5, mix(mix(a, b, u.x), mix(c, d, u.x), u.y), _fade);
 }
 
 float fbm(vec2 p) {
@@ -103,11 +105,21 @@ float fbm3(vec2 p) {
 vec3 bump_map(vec3 n_world, vec3 p, float hgt, float strength) {
 	vec3 dpx = dFdx(p);
 	vec3 dpy = dFdy(p);
+	float foot = max(length(dpx), length(dpy));
+	float foot_fade = 1.0 - smoothstep(0.02, 0.14, foot);
+	float w = strength * foot_fade;
+	if (w <= 0.001) {
+		return n_world;
+	}
 	vec3 r1 = cross(dpy, n_world);
 	vec3 r2 = cross(n_world, dpx);
 	float det = dot(dpx, r1);
-	vec3 grad = sign(det) * (dFdx(hgt) * r1 + dFdy(hgt) * r2);
-	return normalize(abs(det) * n_world - grad * strength);
+	float inv_det = det / (det * det + 1e-6);
+	vec3 grad = (dFdx(hgt) * r1 + dFdy(hgt) * r2) * inv_det;
+	grad *= smoothstep(1e-6, 1e-4, abs(det));
+	float gl = length(grad);
+	grad /= (1.0 + gl / 0.55);
+	return normalize(n_world - w * grad);
 }
 
 // Cotangent frame, used to bring generated normal maps into world space.

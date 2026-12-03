@@ -19,7 +19,7 @@ uniform float metalness : hint_range(0.0, 1.0) = 0.72;
 uniform float panel_scale = 1.0;
 uniform sampler2D normal_tex : hint_normal;
 uniform float normal_strength : hint_range(0.0, 4.0) = 1.15;
-varying vec3 vseed;
+varying flat vec3 vseed;
 
 float h21(vec2 p) {
 	vec3 p3 = fract(vec3(p.xyx) * 0.1031);
@@ -28,11 +28,13 @@ float h21(vec2 p) {
 }
 
 float vnoise(vec2 p) {
+	vec2 _fwv = fwidth(p);
+	float _fade = 1.0 - smoothstep(0.40, 1.40, max(_fwv.x, _fwv.y));
 	vec2 i = floor(p);
 	vec2 f = fract(p);
 	f = f * f * (3.0 - 2.0 * f);
-	return mix(mix(h21(i), h21(i + vec2(1.0, 0.0)), f.x),
-		mix(h21(i + vec2(0.0, 1.0)), h21(i + vec2(1.0, 1.0)), f.x), f.y);
+	return mix(0.5, mix(mix(h21(i), h21(i + vec2(1.0, 0.0)), f.x),
+		mix(h21(i + vec2(0.0, 1.0)), h21(i + vec2(1.0, 1.0)), f.x), f.y), _fade);
 }
 
 float fbm(vec2 p) {

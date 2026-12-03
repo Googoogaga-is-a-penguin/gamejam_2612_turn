@@ -37,12 +37,14 @@ void fragment() {
 	col += sheen_color * 0.08 * micro;
 
 	// Busbars: thin silver fingers every cell, wider collector bars.
-	float finger = 1.0 - smoothstep(0.0, 0.055, abs(f.x - 0.5) - 0.38);
+	vec2 fw_g = max(fwidth(grid), vec2(0.0004));
+	float fade_g = 1.0 - smoothstep(0.25, 0.75, max(fw_g.x, fw_g.y));
+	float finger = (1.0 - smoothstep(0.0, 0.055 + fw_g.x * 1.2, abs(f.x - 0.5) - 0.38)) * fade_g;
 	float bus = 1.0 - smoothstep(0.010, 0.024, min(uv.x, 1.0 - uv.x));
 	col = mix(col, vec3(0.20, 0.24, 0.29), finger * 0.45 + bus * 0.6);
 
 	// Cell gaps: dark anodised valleys.
-	float gap = 1.0 - smoothstep(0.0, 0.035, min(min(f.x, 1.0 - f.x), min(f.y, 1.0 - f.y)));
+	float gap = (1.0 - smoothstep(0.0, 0.035 + max(fw_g.x, fw_g.y) * 1.2, min(min(f.x, 1.0 - f.x), min(f.y, 1.0 - f.y)))) * fade_g;
 	col = mix(col, vec3(0.010, 0.012, 0.016), gap * 0.9);
 
 	// Rain beads / run-off on the glass.

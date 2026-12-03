@@ -11,7 +11,7 @@ uniform float energy = 3.2;
 uniform float seed = 0.0;
 uniform float flicker = 0.06;
 
-varying vec3 vseed;
+varying flat vec3 vseed;
 
 float h11(float p) {
 	p = fract(p * 0.1031);

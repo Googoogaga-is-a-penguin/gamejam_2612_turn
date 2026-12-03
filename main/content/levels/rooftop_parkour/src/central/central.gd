@@ -1087,9 +1087,9 @@ func _build_deck(b: Builder, rich: bool) -> void:
 func _build_deck_trim(b: Builder) -> void:
 	# chamfered metal border around the pad
 	for sx in [-1.0, 1.0]:
-		b.box_at("metal", Vector3(sx * 29.4, DECK_Y + 0.08, 0), Vector3(1.2, 0.5, 60.0),
+		b.box_at("metal", Vector3(sx * 29.44, DECK_Y + 0.08, 0), Vector3(1.2, 0.5, 60.08),
 			Color(0.5, 0.53, 0.58, 0.5))
-		b.box_at("metal", Vector3(0, DECK_Y + 0.08, sx * 29.4), Vector3(60.0, 0.5, 1.2),
+		b.box_at("metal", Vector3(0, DECK_Y + 0.08, sx * 29.44), Vector3(57.68, 0.5, 1.2),
 			Color(0.5, 0.53, 0.58, 0.5))
 		b.box_at("neon", Vector3(sx * 29.9, DECK_Y + 0.12, 0), Vector3(0.10, 0.10, 58.0),
 			_with_phase(C_MAGENTA, 0.3))

@@ -16,7 +16,7 @@ uniform vec3 horizon_col : source_color = vec3(0.055, 0.07, 0.10);
 varying vec3 wpos;
 varying vec3 wnrm;
 varying vec2 suv;
-varying vec4 par;   // mat, seed01, em01, style
+varying flat vec4 par;   // mat, seed01, em01, style
 varying vec3 vtint;
 
 void vertex() {
@@ -42,11 +42,13 @@ float h12(vec2 p) {
 	return fract((p3.x + p3.y) * p3.z);
 }
 float vnoise(vec2 p) {
+	vec2 _fwv = fwidth(p);
+	float _fade = 1.0 - smoothstep(0.40, 1.40, max(_fwv.x, _fwv.y));
 	vec2 i = floor(p);
 	vec2 f = fract(p);
 	vec2 u = f * f * (3.0 - 2.0 * f);
-	return mix(mix(h12(i), h12(i + vec2(1, 0)), u.x),
-		mix(h12(i + vec2(0, 1)), h12(i + vec2(1, 1)), u.x), u.y);
+	return mix(0.5, mix(mix(h12(i), h12(i + vec2(1, 0)), u.x),
+		mix(h12(i + vec2(0, 1)), h12(i + vec2(1, 1)), u.x), u.y), _fade);
 }
 float fbm2(vec2 p) {
 	float s = 0.0;

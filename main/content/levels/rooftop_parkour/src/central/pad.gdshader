@@ -23,11 +23,13 @@ float hash12(vec2 p) {
 }
 
 float vnoise(vec2 p) {
+	vec2 _fwv = fwidth(p);
+	float _fade = 1.0 - smoothstep(0.40, 1.40, max(_fwv.x, _fwv.y));
 	vec2 i = floor(p);
 	vec2 f = fract(p);
 	f = f * f * (3.0 - 2.0 * f);
-	return mix(mix(hash12(i), hash12(i + vec2(1, 0)), f.x),
-		mix(hash12(i + vec2(0, 1)), hash12(i + vec2(1, 1)), f.x), f.y);
+	return mix(0.5, mix(mix(hash12(i), hash12(i + vec2(1, 0)), f.x),
+		mix(hash12(i + vec2(0, 1)), hash12(i + vec2(1, 1)), f.x), f.y), _fade);
 }
 
 float line_dist(vec2 p, vec2 a, vec2 b) {
