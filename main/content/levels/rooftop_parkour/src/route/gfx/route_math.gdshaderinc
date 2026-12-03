@@ -31,7 +31,7 @@ float r_hash31(vec3 p) {
 	return fract((p.x + p.y) * p.z);
 }
 
-float r_noise2(vec2 p) {
+float r_noise2_raw(vec2 p) {
 	vec2 i = floor(p);
 	vec2 f = fract(p);
 	vec2 u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
@@ -42,27 +42,41 @@ float r_noise2(vec2 p) {
 	return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
 }
 
+float r_noise2(vec2 p) {
+	vec2 fwv = fwidth(p);
+	float fade = 1.0 - smoothstep(0.40, 1.40, max(fwv.x, fwv.y));
+	return mix(0.5, r_noise2_raw(p), fade);
+}
+
 float r_fbm2(vec2 p, int oct) {
+	vec2 fwv = fwidth(p);
+	float fw = max(fwv.x, fwv.y);
 	float a = 0.5;
 	float s = 0.0;
 	float n = 0.0;
 	for (int i = 0; i < oct; i++) {
-		s += a * r_noise2(p);
+		float fade = 1.0 - smoothstep(0.40, 1.40, fw);
+		s += a * mix(0.5, r_noise2_raw(p), fade);
 		n += a;
 		p = p * 2.03 + vec2(11.7, 5.1);
+		fw *= 2.03;
 		a *= 0.5;
 	}
 	return s / max(n, 0.0001);
 }
 
 float r_turb2(vec2 p, int oct) {
+	vec2 fwv = fwidth(p);
+	float fw = max(fwv.x, fwv.y);
 	float a = 0.5;
 	float s = 0.0;
 	float n = 0.0;
 	for (int i = 0; i < oct; i++) {
-		s += a * abs(r_noise2(p) * 2.0 - 1.0);
+		float fade = 1.0 - smoothstep(0.40, 1.40, fw);
+		s += a * abs(mix(0.5, r_noise2_raw(p), fade) * 2.0 - 1.0);
 		n += a;
 		p = p * 2.05 + vec2(4.3, 9.1);
+		fw *= 2.05;
 		a *= 0.5;
 	}
 	return s / max(n, 0.0001);
@@ -89,21 +103,35 @@ float r_panels(vec2 p, vec2 cell_size, float stagger, float seed,
 vec3 r_bump(vec3 N, vec3 P, float h, float strength) {
 	vec3 dpdx = dFdx(P);
 	vec3 dpdy = dFdy(P);
-	float dhdx = dFdx(h) * strength;
-	float dhdy = dFdy(h) * strength;
+	float foot = max(length(dpdx), length(dpdy));
+	float foot_fade = 1.0 - smoothstep(0.015, 0.09, foot);
+	float ndv = abs(dot(N, normalize(-P)));
+	float view_fade = smoothstep(0.08, 0.35, ndv);
+	float w = strength * foot_fade * view_fade;
+	if (w <= 0.001) {
+		return N;
+	}
+	float dhdx = dFdx(h) * w;
+	float dhdy = dFdy(h) * w;
 	vec3 r1 = cross(dpdy, N);
 	vec3 r2 = cross(N, dpdx);
 	float det = dot(dpdx, r1);
-	vec3 grad = sign(det) * (dhdx * r1 + dhdy * r2);
-	vec3 slope = grad / max(abs(det), 1e-8);
-	slope /= max(1.0, length(slope) / 1.2);
+	float inv_det = det / (det * det + 1e-6);
+	vec3 slope = (dhdx * r1 + dhdy * r2) * inv_det;
+	slope *= smoothstep(1e-6, 1e-4, abs(det));
+	float sl = length(slope);
+	slope /= (1.0 + sl / 0.45);
 	return normalize(N - slope);
 }
 
 // Anti-aliased grid line on a metric coordinate (1 at cell boundary).
 float r_grid_line(float x, float width) {
+	float fw = max(fwidth(x), 1e-4);
+	float w = clamp(width, 0.0, 1.0);
 	float f = abs(fract(x) - 0.5) * 2.0;
-	return smoothstep(1.0 - width, 1.0, f);
+	float aa = smoothstep(1.0 - w - fw, 1.0 - w + fw, f);
+	float fade = 1.0 - smoothstep(0.28, 0.85, fw);
+	return mix(w * 0.5, aa, fade);
 }
 
 float r_streaks(vec2 p, float scale, float seed) {

@@ -16,12 +16,11 @@ VESPER_RUNTIME = Path("characters/vesper/design")
 MODULES = {
     "act": ("main/content/levels/actdemo", "Act"),
     "cargo": ("main/content/levels/cargo_hold2", "Cargo"),
-    "city": ("main/content/levels/city", "City"),
     "galleria": ("main/content/levels/galleria", "Galleria"),
     "shadow_chamber": ("main/content/levels/shadow_chamber", "Fold"),
     "room_shared": ("main/content/levels/shared", "Room"),
 }
-ROOM_LEVELS = ("warehouse", "panopticon", "ward", "hangar", "space_hull", "rooftop_parkour", "city_street", "roof_entry")
+ROOM_LEVELS = ("warehouse", "panopticon", "hangar", "space_hull", "rooftop_parkour", "city_street", "roof_entry")
 ROOM_AUTOLOADS = {
     "P": "src/core/params.gd",
     "B": "src/core/binds.gd",

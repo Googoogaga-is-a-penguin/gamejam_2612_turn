@@ -29,7 +29,7 @@ uniform float fade_near = 1.6;
 uniform float fade_far = 52.0;
 
 varying float v_dist_fade;
-varying float v_seed;
+varying flat float v_seed;
 varying vec3 v_color;
 
 float hash13(vec3 p) {

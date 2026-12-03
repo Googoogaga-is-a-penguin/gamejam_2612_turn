@@ -69,7 +69,7 @@ varying vec3 lp;
 varying vec3 v_obj;
 varying vec2 plume_uv;
 varying vec2 lens_uv;
-varying float v_inst;
+varying flat float v_inst;
 
 void vertex() {
 	VERTEX.z *= flow_len;

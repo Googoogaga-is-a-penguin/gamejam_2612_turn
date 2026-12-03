@@ -26,6 +26,8 @@ float hash21(vec2 p) {
 }
 
 float value_noise(vec2 p) {
+	vec2 _fwv = fwidth(p);
+	float _fade = 1.0 - smoothstep(0.40, 1.40, max(_fwv.x, _fwv.y));
 	vec2 i = floor(p);
 	vec2 f = fract(p);
 	f = f * f * (3.0 - 2.0 * f);
@@ -33,7 +35,7 @@ float value_noise(vec2 p) {
 	float b = hash21(i + vec2(1.0, 0.0));
 	float c = hash21(i + vec2(0.0, 1.0));
 	float d = hash21(i + vec2(1.0, 1.0));
-	return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+	return mix(0.5, mix(mix(a, b, f.x), mix(c, d, f.x), f.y), _fade);
 }
 
 float fbm(vec2 p) {
