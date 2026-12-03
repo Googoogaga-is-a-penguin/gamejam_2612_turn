@@ -175,8 +175,6 @@ func _process(delta: float) -> void:
 				hud.show_banner("第一人称视野黑幕", "你已经就在第一人称画面里 —— 按 V 切第三人称再看", 1.8)
 		if B.just("restart"):
 			restart_level()
-		if B.just("next_level"):
-			next_level()
 		if B.just("hud_toggle"):
 			hud.set_hud_visible(not hud.visible)
 
@@ -252,7 +250,7 @@ func _process(delta: float) -> void:
 	elif level.state == "clear" and _last_state != "clear":
 		hud.show_banner("本关通过", "下一关即将开始…", 1.4)
 	elif level.state == "finished" and _last_state != "finished":
-		hud.show_banner("全部通关", "按 R 重开本关 / N 下一关", 6.0)
+		hud.show_banner("全部通关", "按 R 重开本关", 6.0)
 	_last_state = level.state
 
 	# ---------------- 相机 / HUD

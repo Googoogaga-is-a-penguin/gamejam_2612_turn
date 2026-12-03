@@ -168,8 +168,6 @@ func _process(delta: float) -> void:
 				hud.show_banner("第一人称视野黑幕", "你已经就在第一人称画面里 —— 按 V 切第三人称再看", 1.8)
 		if B.just("restart"):
 			restart_level()
-		if B.just("next_level"):
-			next_level()
 		if B.just("hud_toggle"):
 			hud.set_hud_visible(not hud.visible)
 

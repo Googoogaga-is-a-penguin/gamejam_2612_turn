@@ -21,7 +21,7 @@ const BIND_LABELS := {
 	"pause": "暂停",
 	"restart": "重新开始本关",
 }
-const ADVANCED_ACTIONS := ["tuning", "next_level", "hud_toggle", "audio_test", "replay_toggle"]
+const ADVANCED_ACTIONS := ["tuning", "hud_toggle", "audio_test", "replay_toggle"]
 
 var level_title := ""
 var level_hint := ""

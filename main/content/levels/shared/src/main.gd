@@ -30,6 +30,7 @@ var _fp_mask_on := false
 var replay
 var _cam_mode_before := ""
 var _block_banner_cd := 0.0
+var _parry_snd_cd := 0.0
 var _open_frame := -1
 var _last_state := ""
 var _was_in_cinematic := false
@@ -199,12 +200,11 @@ func _process(delta: float) -> void:
 				hud.show_banner("第一人称视野黑幕", "你已经就在第一人称画面里 —— 按 V 切第三人称再看", 1.8)
 		if B.just("restart"):
 			restart_level()
-		if B.just("next_level"):
-			next_level()
 		if B.just("hud_toggle"):
 			hud.set_hud_visible(not hud.visible)
 
 	_block_banner_cd = maxf(0.0, _block_banner_cd - delta)
+	_parry_snd_cd = maxf(0.0, _parry_snd_cd - delta)
 	if _menus_open():
 		return
 	if level.step_cinematic(minf(delta, 0.05)):
@@ -295,7 +295,7 @@ func _process(delta: float) -> void:
 		if advance_on_finish:
 			next_level()
 		else:
-			hud.show_banner("全部通关", "按 R 重开本关 / N 下一关", 6.0)
+			hud.show_banner("全部通关", "按 R 重开本关", 6.0)
 	_last_state = level.state
 
 	# ---------------- 相机 / HUD
@@ -319,8 +319,6 @@ func _process(delta: float) -> void:
 		hud.set_state("⚠ 画面里 %d 个敌人在格挡 —— 转开视线 / 按 V" % blocking)
 	elif player.rig.is_attacking:
 		hud.set_state("出刀中 · %s" % player.rig.attack_name)
-	elif level.total_enemies == 0:
-		hud.set_state("按 %s 继续" % B.event_text("next_level"))
 	else:
 		hud.set_state("")
 
@@ -372,7 +370,9 @@ func _on_melee_parry(r: Dictionary) -> void:
 	var pos: Vector3 = r.get("pos", Vector3.ZERO)
 	replay.note_event("parry", pos)
 	hitstop = maxf(hitstop, P.getf("parry.block_hitstop"))
-	Snd.play_at("parry", pos, {"gain": 1.25, "prio": 4})
+	if _parry_snd_cd <= 0.0:
+		_parry_snd_cd = 0.045
+		Snd.play_at("parry", pos, {"gain": 1.25, "prio": 4})
 	if Fx != null:
 		Fx.clang(pos, r.get("normal", Vector3.UP))
 		Fx.impact_ring(pos, 2.8, 1.3)
@@ -384,7 +384,10 @@ func _on_melee_parry(r: Dictionary) -> void:
 func _on_projectile_event(ev: Dictionary) -> void:
 	match String(ev["kind"]):
 		"parry":
-			Snd.play_at("parry", ev.get("pos", Vector3.ZERO), {"gain": 1.1})
+			# 高频格挡时同一帧会有多颗弹同时弹反：短冷却只保留一记刀鸣，避免叠成爆音。
+			if _parry_snd_cd <= 0.0:
+				_parry_snd_cd = 0.045
+				Snd.play_at("parry", ev.get("pos", Vector3.ZERO), {"gain": 1.1})
 			hud.set_state("弹反成功！")
 		"counter":
 			hud.set_state("它补射了一箭拦截！")

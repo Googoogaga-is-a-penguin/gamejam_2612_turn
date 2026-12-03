@@ -263,7 +263,7 @@ func _process(delta: float) -> void:
 	elif level.state == "clear" and _last_state != "clear":
 		hud.show_banner("本关通过", "下一关即将开始…", 1.4)
 	elif level.state == "finished" and _last_state != "finished":
-		hud.show_banner("全部通关", "按 R 重开本关 / N 下一关", 6.0)
+		hud.show_banner("全部通关", "按 R 重开本关", 6.0)
 	_last_state = level.state
 
 	# ---------------- 相机 / HUD
