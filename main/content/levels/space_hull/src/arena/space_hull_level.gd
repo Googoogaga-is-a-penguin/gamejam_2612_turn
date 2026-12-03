@@ -13,8 +13,8 @@ const PhantomMob = preload("res://src/game/shard_encounter.gd")
 const EnergyHub = preload("res://space_hull/src/arena/space_energy_hub.gd")
 const SpaceThruster = preload("res://space_hull/src/arena/space_thruster.gd")
 const SpaceArena = preload("res://space_hull/src/arena/space_hull_arena.gd")
-const Style = preload("res://ui/turn_style.gd")
 const U := 1.0 / 0.547
+const AA_LAG_SECONDS := 0.30
 
 var _hubs: Array = []
 var _destroyed_hubs: Array[bool] = [false, false, false]
@@ -26,6 +26,7 @@ var _kill_beam: Node3D = null
 var _kill_beam_t := 0.0
 var _tutorial_timer := 0.0
 var _time := 0.0
+var _aa_pos_history: Array = []
 var _dock_reached := false
 var _eject_active := false
 var _eject_t := 0.0
@@ -36,11 +37,8 @@ const HUB1_GUIDE_TEXT := "那是前面激光防空武器的能量中枢 摧毁�
 const DOCK_GUIDE_TEXT := "继续往前,去后面的机库,那里有逃生飞船,可以赶在飞船爆炸前离开"
 var _hub1_dialogue_shown := false
 var _dock_dialogue_shown := false
-var _dialogue_layer: CanvasLayer = null
-var _dialogue_card: PanelContainer = null
-var _dialogue_speaker: Label = null
-var _dialogue_line: Label = null
-var _dialogue_left := 0.0
+var _objective_main := ""
+var _objective_detail := ""
 var _aa_lock_zone := -1
 var _aa_lock_barrel := -1
 var _aa_lock_t := 0.0
@@ -56,23 +54,24 @@ func start_level() -> void:
 	_eject_sfx_played = false
 	_hub1_dialogue_shown = false
 	_dock_dialogue_shown = false
-	_dialogue_left = 0.0
-	_ensure_dialogue_ui()
-	if _dialogue_card != null:
-		_dialogue_card.hide()
+	_objective_main = ""
+	_objective_detail = ""
 	_aa_lock_zone = -1
 	_aa_lock_barrel = -1
 	_aa_lock_t = 0.0
 	_time = 0.0
 	_tutorial_timer = 9.0
 	_kill_beam_t = 0.0
+	_aa_pos_history.clear()
+	if projectiles != null:
+		projectiles.clear_all()
 	var airlock = arena.get("airlock")
 	if airlock != null and is_instance_valid(airlock) and airlock.has_method("pressure_stream"):
 		airlock.pressure_stream(0.0)
 	if _kill_beam != null and is_instance_valid(_kill_beam):
 		_kill_beam.visible = false
-	for i in 3:
-		_wave_activated[i] = false
+	# 当前重生点之前的波次保持已清空/已激活状态；之后的波次重新武装。
+	_restore_waves_after_respawn()
 	# 恢复能量枢纽与防空激光状态：已摧毁的能量枢纽与熄灭的防空激光炮重生时不再恢复
 	var zones: Array = arena.get("aa_zones", [])
 	for i in _hubs.size():
@@ -112,7 +111,8 @@ func start_level() -> void:
 		state_t = 0.0
 		_tutorial_timer = 0.0
 		if hud != null:
-			hud.show_banner("存档点重生 · 能量枢纽 #%d" % (_checkpoint_hub_idx + 1),
+			hud.set_hint("")
+			hud.show_checkpoint("存档点 · 能量枢纽 #%d" % (_checkpoint_hub_idx + 1),
 				"已摧毁的能量枢纽与离线防空阵列保持关闭，继续向船尾推进", 3.0)
 	else:
 		# 启动玩家零重力 6-DOF 模式：起点严格位于实验室气闸前长廊道内部，沿 -Z 穿过气闸飞入外太空
@@ -128,6 +128,24 @@ func start_level() -> void:
 			hud.show_banner("零重力外层空间",
 				"鼠标转向 · Z/X 滚转(Roll) · WASD+Shift 推进 · 空格 向上推进 · 摧毁桁架能量枢纽关闭防空激光", 5.5)
 			hud.set_hint("Z / X 控制滚转(Roll) · WASD+Shift 推进器冲刺 · 空格 向上推进 · 左键攻击枢纽与敌机")
+	if hud != null and player != null and player.rig != null:
+		_update_hud_status(player.rig.global_position, 0.0)
+
+
+## 重生后恢复波次门控：当前存档点（枢纽）之前的波次视为已清空并强制压回死亡态，
+## 避免 super.start_level() 的全体 respawn 把这批怪重新拉起来；之后的波次重新武装。
+## 不调用 die()，因此不会重复播放碎裂特效/死亡音效。
+func _restore_waves_after_respawn() -> void:
+	for wi in 3:
+		if wi <= _checkpoint_hub_idx:
+			_wave_activated[wi] = true
+			for e in _wave_units[wi]:
+				if is_instance_valid(e):
+					e.alive = false
+					e.visible = false
+					e.finish_death(1.0)
+		else:
+			_wave_activated[wi] = false
 
 
 ## 开场衔接演出：从第三关同款实验室长廊道起点被失压气流抛射穿过舷外气闸，平稳飞入自由号外层空间
@@ -404,8 +422,8 @@ func _on_hub_destroyed(hub_idx: int) -> void:
 		_set_aa_zone_active(zones[hub_idx], false)
 	var hud = get_parent().get("hud")
 	if hud != null:
-		hud.show_banner("防空阵列 #%d 已离线 · 存档点已更新" % (hub_idx + 1),
-			"能量枢纽已摧毁，重生时将保留此进度", 3.0)
+		hud.show_checkpoint("防空阵列 #%d 已离线" % (hub_idx + 1),
+			"存档点已更新 · 重生时将保留此进度", 3.0)
 	if hub_idx == 2:
 		_trigger_dock_dialogue()
 
@@ -469,7 +487,7 @@ func step(dt: float, ctx: Dictionary) -> void:
 	_update_dock_beacons()
 	_update_aa_zones(ppos, dt)
 	_update_dock_goal(ppos)
-	_update_dialogue(ppos, dt)
+	_update_dialogue(ppos)
 	_update_hud_status(ppos, dt)
 
 
@@ -502,10 +520,31 @@ func _update_stern_thrusters() -> void:
 			inner.scale = Vector3(1.0, flick * 1.03, 1.0)
 
 
+func _sample_aa_delayed_pos(target_t: float, fallback: Vector3) -> Vector3:
+	if _aa_pos_history.is_empty():
+		return fallback
+	if target_t <= float(_aa_pos_history[0]["t"]):
+		return _aa_pos_history[0]["pos"] as Vector3
+	var last_i := _aa_pos_history.size() - 1
+	if target_t >= float(_aa_pos_history[last_i]["t"]):
+		return _aa_pos_history[last_i]["pos"] as Vector3
+	for i in range(last_i, 0, -1):
+		var t0: float = float(_aa_pos_history[i - 1]["t"])
+		var t1: float = float(_aa_pos_history[i]["t"])
+		if target_t >= t0 and target_t <= t1:
+			var f := clampf((target_t - t0) / maxf(t1 - t0, 1e-5), 0.0, 1.0)
+			return (_aa_pos_history[i - 1]["pos"] as Vector3).lerp(_aa_pos_history[i]["pos"] as Vector3, f)
+	return fallback
+
+
 func _update_aa_zones(ppos: Vector3, dt: float) -> void:
 	var player_center := ppos
 	if player != null and player.rig != null and cam != null:
 		player_center = ppos + cam.zero_g_basis.y * (1.25 * U)
+	_aa_pos_history.append({"t": _time, "pos": player_center})
+	while _aa_pos_history.size() > 2 and float(_aa_pos_history[1]["t"]) < _time - 1.5:
+		_aa_pos_history.pop_front()
+	var delayed_target := _sample_aa_delayed_pos(_time - AA_LAG_SECONDS, player_center)
 	var hit_radius := (1.35 + 1.15) * U # 激光束半径 + 机甲受击半径
 
 	for z: Dictionary in arena.get("aa_zones", []):
@@ -524,18 +563,15 @@ func _update_aa_zones(ppos: Vector3, dt: float) -> void:
 				continue
 			var cur_q := br.transform.basis.orthonormalized().get_rotation_quaternion()
 			if in_zone:
-				# 仅在进入该防空覆盖区间后，炮管快速转向玩家（每帧按角速度平滑转动）
-				var span := player_center - br.global_position
+				# 不按固定角速度扫射，而是始终追踪玩家 0.30s 前的历史位置（远近一致、移动可规避、停顿即命中）
+				var span := delayed_target - br.global_position
 				if span.length_squared() > 1.0:
 					var dir := span.normalized()
 					var up_ref := Vector3.RIGHT if absf(dir.dot(Vector3.UP)) > 0.95 else Vector3.UP
 					var want_world_b := Basis.looking_at(dir, up_ref) * Basis(Vector3.RIGHT, -PI * 0.5)
 					var parent_b := (br.get_parent() as Node3D).global_transform.basis.orthonormalized()
 					var want_local_q := (parent_b.inverse() * want_world_b).orthonormalized().get_rotation_quaternion()
-					var ang := cur_q.angle_to(want_local_q)
-					var max_step := 4.8 * dt # 快速转炮角速度（约 275°/s）
-					var frac := clampf(max_step / maxf(ang, 0.0001), 0.0, 1.0)
-					br.transform.basis = Basis(cur_q.slerp(want_local_q, frac))
+					br.transform.basis = Basis(cur_q.slerp(want_local_q, 1.0 - exp(-14.0 * dt)))
 			elif bi < rests.size():
 				# 未进入覆盖区间：保持/平滑回到默认警戒指向，不提前照射玩家
 				var rest_q := (rests[bi] as Basis).get_rotation_quaternion()
@@ -591,65 +627,10 @@ func _update_dock_goal(ppos: Vector3) -> void:
 			hud.show_banner("已进入船尾三号船坞", "正在切入船坞内部……", 2.2)
 
 
-func _ensure_dialogue_ui() -> void:
-	if _dialogue_layer != null and is_instance_valid(_dialogue_layer):
-		return
-	_dialogue_layer = CanvasLayer.new()
-	_dialogue_layer.name = "SpaceHullBriefing"
-	_dialogue_layer.layer = 43
-	add_child(_dialogue_layer)
-
-	var frame := MarginContainer.new()
-	frame.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	frame.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_WIDE)
-	frame.offset_top = -182
-	frame.offset_bottom = -49
-	frame.add_theme_constant_override("margin_left", 37)
-	frame.add_theme_constant_override("margin_right", 37)
-	frame.theme = Style.theme()
-	_dialogue_layer.add_child(frame)
-
-	var column := VBoxContainer.new()
-	column.alignment = BoxContainer.ALIGNMENT_END
-	column.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	column.add_theme_constant_override("separation", 8)
-	frame.add_child(column)
-
-	_dialogue_card = PanelContainer.new()
-	_dialogue_card.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_dialogue_card.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
-	_fit_dialogue_card()
-	get_viewport().size_changed.connect(_fit_dialogue_card)
-	_dialogue_card.add_theme_stylebox_override("panel", Style.comm_surface(false))
-	column.add_child(_dialogue_card)
-
-	var box := VBoxContainer.new()
-	box.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	box.add_theme_constant_override("separation", 2)
-	_dialogue_card.add_child(box)
-
-	_dialogue_speaker = Style.label("NOVA", 13, Style.FOCUS)
-	box.add_child(_dialogue_speaker)
-	_dialogue_line = Style.label("", 19)
-	_dialogue_line.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	box.add_child(_dialogue_line)
-	_dialogue_card.hide()
-
-
-func _fit_dialogue_card() -> void:
-	if _dialogue_card != null and is_instance_valid(_dialogue_card):
-		_dialogue_card.custom_minimum_size.x = clampf(get_viewport().get_visible_rect().size.x * 0.62, 330.0, 850.0)
-
-
 func _show_dialogue(text: String, duration := 8.0) -> void:
-	_ensure_dialogue_ui()
-	if _dialogue_speaker != null:
-		_dialogue_speaker.text = "NOVA"
-	if _dialogue_line != null:
-		_dialogue_line.text = text
-	if _dialogue_card != null:
-		_dialogue_card.show()
-	_dialogue_left = duration
+	var hud = get_parent().get("hud")
+	if hud != null and hud.has_method("show_message"):
+		hud.show_message("NOVA", text, false, duration)
 	if player != null and player.rig != null:
 		Snd.play_at("ping", player.rig.global_position, {"gain": 0.48, "rate": 0.86})
 
@@ -661,7 +642,7 @@ func _trigger_dock_dialogue() -> void:
 	_show_dialogue(DOCK_GUIDE_TEXT, 8.0)
 
 
-func _update_dialogue(ppos: Vector3, dt: float) -> void:
+func _update_dialogue(ppos: Vector3) -> void:
 	if player != null and player.alive and state == "fight":
 		if not _hub1_dialogue_shown and _hubs.size() > 0 and is_instance_valid(_hubs[0]) and _hubs[0].alive:
 			if ppos.distance_to(_hubs[0].global_position) <= 185.0 * U or ppos.z <= (SpaceArena.WAVE1_Z_M + 145.0) * U:
@@ -669,10 +650,6 @@ func _update_dialogue(ppos: Vector3, dt: float) -> void:
 				_show_dialogue(HUB1_GUIDE_TEXT, 7.0)
 		if not _dock_dialogue_shown and ppos.z <= -800.0 * U:
 			_trigger_dock_dialogue()
-	if _dialogue_card != null and _dialogue_card.visible:
-		_dialogue_left -= dt
-		if _dialogue_left <= 0.0 or not player.alive:
-			_dialogue_card.hide()
 
 
 func _update_hud_status(ppos: Vector3, dt: float) -> void:
@@ -680,8 +657,10 @@ func _update_hud_status(ppos: Vector3, dt: float) -> void:
 	if hud == null:
 		return
 	if _tutorial_timer > 0.0:
+		var tutorial_before := _tutorial_timer
 		_tutorial_timer = maxf(0.0, _tutorial_timer - dt)
-		return
+		if tutorial_before > 0.0 and _tutorial_timer <= 0.0:
+			hud.set_hint("")
 	var dock_center: Vector3 = arena.get("dock_center", Vector3.ZERO)
 	var dist_dock_m := int(roundf(ppos.distance_to(dock_center) * 0.547))
 	var active_hub_idx := -1
@@ -689,11 +668,19 @@ func _update_hud_status(ppos: Vector3, dt: float) -> void:
 		if is_instance_valid(_hubs[i]) and _hubs[i].alive:
 			active_hub_idx = i
 			break
+	var main_text := ""
+	var detail_text := ""
 	if active_hub_idx >= 0:
 		var hub = _hubs[active_hub_idx]
 		var pct := int(roundf(hub.hp / maxf(hub.max_hp, 0.001) * 100.0))
 		var dist_hub_m := int(roundf(ppos.distance_to(hub.global_position) * 0.547))
-		hud.set_hint("目标：摧毁防空能量枢纽 #%d（剩余 %d%% · 距离 %d m） | 距船尾船坞 %d m | Z/X 滚转"
-			% [active_hub_idx + 1, pct, dist_hub_m, dist_dock_m])
+		main_text = "摧毁防空能量枢纽 #%d" % (active_hub_idx + 1)
+		detail_text = "剩余 %d%% · 距离 %d m · 距船尾船坞 %d m · Z/X 滚转" % [pct, dist_hub_m, dist_dock_m]
 	else:
-		hud.set_hint("全部防空阵列已离线 · 沿船背飞向船尾推进器旁的船坞入口（距离 %d m） | Z/X 滚转" % dist_dock_m)
+		main_text = "沿船背飞向船尾推进器旁的船坞入口"
+		detail_text = "全部防空阵列已离线 · 距离 %d m · Z/X 滚转" % dist_dock_m
+	# 仅在文本变化时提交，避免每帧重绘抖动
+	if main_text != _objective_main or detail_text != _objective_detail:
+		_objective_main = main_text
+		_objective_detail = detail_text
+		hud.set_objective(main_text, detail_text)
