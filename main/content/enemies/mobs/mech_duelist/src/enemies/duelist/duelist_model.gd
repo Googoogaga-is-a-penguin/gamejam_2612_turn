@@ -252,7 +252,7 @@ func _build_core() -> void:
 	Fuselage.thorax(torso, _casing_materials())
 	Hardware.build_chest(torso, _casing_materials())
 	_core_spill = _light(torso, "ReactorSpill", Vector3(0, 0.73, -0.62),
-		MaxwellEye.get_shader_parameter("iris_color"), 0.65, 2.05)
+		CHEST_IDLE, 0.65, 3.3)
 	for i in 4:
 		var y := -0.035 + 0.086 * i
 		var size := 0.208 + 0.015 * i
@@ -855,8 +855,10 @@ func set_charge_state(age: float, blade_discharge := 0.0, attack_glow := 0.0) ->
 	_optic.emission_energy_multiplier = lerpf(lerpf(3.8, 6.1, attack_glow), 12.0, flash)
 	_core_spill.light_energy = lerpf(lerpf(0.65 - dip * 0.50 + feed * 0.45, 1.7, attack_glow), 3.15, flash)
 	# 胸灯：正常绿、攻击红；灯体比原来大一圈（2.05 → 3.3/4.4）
-	_core_spill.light_color = CHEST_IDLE.lerp(CHEST_ATTACK, attack_glow)
+	var chest_col := CHEST_IDLE.lerp(CHEST_ATTACK, attack_glow)
+	_core_spill.light_color = chest_col
 	_core_spill.omni_range = lerpf(3.3, 4.4, attack_glow)
+	_core.set_shader_parameter("iris_color", chest_col)
 	_visor_spill.light_color = _optic.emission
 	_visor_spill.light_energy = lerpf(lerpf(0.22, 1.25, attack_glow), 2.65, flash)
 
