@@ -63,6 +63,9 @@ var _verbose := false
 var _empty_marks := {}
 var _last_tick_ms := 0
 var _frame_hooked := false
+var _prev_focus := Vector3.INF
+var _focus_speed_mps := 0.0
+var _pump_cooldown := 0
 
 
 func _ready() -> void:
@@ -134,6 +137,8 @@ func setup_async(ctx: Dictionary, loading: Node = null) -> void:
 	_world = Node3D.new()
 	_world.name = "CityChunks"
 	add_child(_world)
+	# Pre-build the shared media atlas once on the main thread so async chunk commits never stall.
+	CityMedia.material()
 	var abyss := MeshInstance3D.new()
 	abyss.name = "CityHorizonAbyss"
 	var apm := PlaneMesh.new()
@@ -170,9 +175,6 @@ func setup_async(ctx: Dictionary, loading: Node = null) -> void:
 	add_child(_bd_upper)
 	add_child(_bd_lower)
 	set_process(false)
-	if not _frame_hooked and tree != null:
-		tree.process_frame.connect(Callable(self, "_on_frame"))
-		_frame_hooked = true
 	_last_tick_ms = Time.get_ticks_msec()
 	_focus = _resolve_focus()
 	_refresh_queue()
@@ -180,6 +182,10 @@ func setup_async(ctx: Dictionary, loading: Node = null) -> void:
 	if tree != null:
 		await tree.process_frame
 	await _initial_two_async()
+	_last_tick_ms = Time.get_ticks_msec()
+	if not _frame_hooked and tree != null:
+		tree.process_frame.connect(Callable(self, "_on_frame"))
+		_frame_hooked = true
 	print("[city] async setup total %.0f ms" % [float(Time.get_ticks_usec() - t_setup) / 1000.0])
 	_print_stats("startup")
 
@@ -223,13 +229,7 @@ func _generate_async(e: Dictionary) -> void:
 	var detail := int(e["detail"])
 	var key := Vector2i(cx, cz)
 	var t0 := Time.get_ticks_usec()
-	var mat_use := _mat
-	var dist_now := _rect_dist(cx, cz, _focus)
-	var is_upper := Lots.chunk_origin(cx, cz).z >= 3000.0
-	if is_upper:
-		mat_use = _mat_far_upper if (detail == 0 and dist_now > 380.0) else _mat_upper
-	elif detail == 0:
-		mat_use = _mat_far if dist_now > 380.0 else _mat
+	var mat_use := _chunk_material_for(cx, cz, detail)
 	var mats_ref := _mats
 	var focus_ref := _focus
 	var out_res := [{}]
@@ -243,48 +243,7 @@ func _generate_async(e: Dictionary) -> void:
 	# The frame queue can finish this same chunk while the startup worker yields.
 	if _chunks.has(key) or _rect_dist(cx, cz, _focus) > FAR_R:
 		return
-	var res: Dictionary = out_res[0]
-	var ms := float(Time.get_ticks_usec() - t0) / 1000.0
-	_gen_count += 1
-	_gen_total_us += Time.get_ticks_usec() - t0
-	_gen_last_ms = ms
-	_gen_max_ms = maxf(_gen_max_ms, ms)
-	if res.get("mesh") == null:
-		_empty_marks[key] = true
-		return
-	var mi := MeshInstance3D.new()
-	mi.name = "Chunk_%d_%d_%s" % [cx, cz, "D" if detail == 1 else "F"]
-	mi.mesh = res["mesh"]
-	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	mi.gi_mode = GeometryInstance3D.GI_MODE_DISABLED
-	var origin := Lots.chunk_origin(cx, cz)
-	mi.position = origin * U
-	_world.add_child(mi)
-	var media_mesh = res.get("media_mesh", null)
-	if media_mesh != null:
-		var mm := MeshInstance3D.new()
-		mm.name = "Media"
-		mm.mesh = media_mesh
-		mm.material_override = CityMedia.material()
-		mm.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		mm.gi_mode = GeometryInstance3D.GI_MODE_DISABLED
-		mi.add_child(mm)
-		_media_panels += int(res.get("media_panels", 0))
-	_chunks[key] = {
-		"node": mi, "detail": detail, "tris": int(res["tris"]),
-		"lots": int(res.get("lots", 0)), "bridges": int(res.get("bridge_count", 0)),
-		"media_panels": int(res.get("media_panels", 0)),
-		"boxes_m": Lots.chunk_boxes_m(cx, cz, detail),
-		"ms": ms, "t_plan": float(res.get("t_plan_ms", 0.0)),
-		"t_parts": float(res.get("t_parts_ms", 0.0)),
-		"t_conn": float(res.get("t_conn_ms", 0.0)),
-		"t_merge": float(res.get("t_merge_ms", 0.0)),
-	}
-	_loaded_tris += int(res["tris"])
-	_loaded_lots += int(res.get("lots", 0))
-	_loaded_bridges += int(res.get("bridge_count", 0))
-	for p in res.get("platforms", []):
-		_platforms.append(p)
+	_commit_chunk(e, out_res[0], Time.get_ticks_usec() - t0, false)
 
 
 func _start() -> void:
@@ -303,6 +262,7 @@ func _start() -> void:
 	_world = Node3D.new()
 	_world.name = "CityChunks"
 	add_child(_world)
+	CityMedia.material()
 	var abyss := MeshInstance3D.new()
 	abyss.name = "CityHorizonAbyss"
 	var apm := PlaneMesh.new()
@@ -383,6 +343,10 @@ func _on_frame() -> void:
 	_queue_t += dt
 	_stats_t += dt
 	var f := _resolve_focus()
+	if _prev_focus != Vector3.INF and dt > 0.001:
+		var inst_spd := f.distance_to(_prev_focus) / dt
+		_focus_speed_mps = lerpf(_focus_speed_mps, inst_spd, 0.35)
+	_prev_focus = f
 	if f.distance_to(_last_focus) > 38.0:
 		_queue_t = QUEUE_INTERVAL
 	if _queue_t >= QUEUE_INTERVAL:
@@ -446,6 +410,7 @@ func _refresh_queue() -> void:
 	cx0 = maxi(0, cx0); cx1 = mini(Lots.CX_COUNT - 1, cx1)
 	cz0 = maxi(0, cz0); cz1 = mini(Lots.CZ_COUNT - 1, cz1)
 	var wanted := {}
+	var skip_detail := _skip_detail_streaming()
 	for cz in range(cz0, cz1 + 1):
 		for cx in range(cx0, cx1 + 1):
 			if not Lots.is_active(cx, cz):
@@ -453,6 +418,13 @@ func _refresh_queue() -> void:
 			var key := Vector2i(cx, cz)
 			var d := _rect_dist(cx, cz, _focus)
 			var st = _chunks.get(key, null)
+			if skip_detail:
+				if d <= FAR_R:
+					if st == null:
+						wanted[key] = {"cx": cx, "cz": cz, "detail": 0, "dist": d}
+				elif st != null:
+					_remove_chunk(key)
+				continue
 			if d <= DETAIL_R:
 				if st == null:
 					wanted[key] = {"cx": cx, "cz": cz, "detail": 1, "dist": d}
@@ -501,33 +473,35 @@ func _rect_dist(cx: int, cz: int, p: Vector3) -> float:
 	return sqrt(dx * dx + dz * dz)
 
 
+func _skip_detail_streaming() -> bool:
+	return (_focus.y > 90.0) or (_focus_speed_mps > 24.0)
+
+
 func _pump_queue() -> void:
-	var t0 := Time.get_ticks_usec()
-	var made := 0
-	while made < 1:
-		var e := _pop_next()
-		if e.is_empty():
-			break
-		var elapsed := Time.get_ticks_usec() - t0
-		if elapsed > FRAME_BUDGET_US:
-			_todo_detail.push_front(e)
-			break
-		_generate(e)
-		made += 1
+	if _pump_cooldown > 0:
+		_pump_cooldown -= 1
+		return
+	var e := _pop_next()
+	if e.is_empty():
+		return
+	_generate(e)
+	_pump_cooldown = 6 if _skip_detail_streaming() else 2
 
 
 func _pop_next() -> Dictionary:
-	while not _todo_detail.is_empty():
-		var e: Dictionary = _todo_detail.pop_front()
-		var key := Vector2i(int(e["cx"]), int(e["cz"]))
-		var d := _rect_dist(key.x, key.y, _focus)
-		var st = _chunks.get(key, null)
-		if st != null and int(st.get("detail", 0)) == 1:
-			continue
-		if d > DETAIL_KEEP:
-			continue
-		e["detail"] = 1
-		return e
+	var skip_detail := _skip_detail_streaming()
+	if not skip_detail:
+		while not _todo_detail.is_empty():
+			var e: Dictionary = _todo_detail.pop_front()
+			var key := Vector2i(int(e["cx"]), int(e["cz"]))
+			var d := _rect_dist(key.x, key.y, _focus)
+			var st = _chunks.get(key, null)
+			if st != null and int(st.get("detail", 0)) == 1:
+				continue
+			if d > DETAIL_KEEP:
+				continue
+			e["detail"] = 1
+			return e
 	while not _todo_far.is_empty():
 		var e: Dictionary = _todo_far.pop_front()
 		var key := Vector2i(int(e["cx"]), int(e["cz"]))
@@ -537,28 +511,29 @@ func _pop_next() -> Dictionary:
 		var st = _chunks.get(key, null)
 		if st != null and not bool(e.get("replace", false)):
 			continue
-		e["detail"] = 0 if d > DETAIL_R else 1
+		e["detail"] = 0 if (skip_detail or d > DETAIL_R) else 1
 		return e
 	return {}
 
 
-func _generate(e: Dictionary) -> void:
+func _chunk_material_for(cx: int, cz: int, detail: int) -> ShaderMaterial:
+	var dist_now := _rect_dist(cx, cz, _focus)
+	var is_upper := Lots.chunk_origin(cx, cz).z >= 3000.0
+	if is_upper:
+		return _mat_far_upper if (detail == 0 and dist_now > 380.0) else _mat_upper
+	if detail == 0 and dist_now > 380.0:
+		return _mat_far
+	return _mat
+
+
+func _commit_chunk(e: Dictionary, res: Dictionary, elapsed_us: int, cast_detail_shadows: bool) -> void:
 	var cx := int(e["cx"])
 	var cz := int(e["cz"])
 	var detail := int(e["detail"])
 	var key := Vector2i(cx, cz)
-	var t0 := Time.get_ticks_usec()
-	var mat_use := _mat
-	var dist_now := _rect_dist(cx, cz, _focus)
-	var is_upper := Lots.chunk_origin(cx, cz).z >= 3000.0
-	if is_upper:
-		mat_use = _mat_far_upper if (detail == 0 and dist_now > 380.0) else _mat_upper
-	elif detail == 0:
-		mat_use = _mat_far if dist_now > 380.0 else _mat
-	var res := Builder.build(cx, cz, detail, _mats, mat_use, _focus)
-	var ms := float(Time.get_ticks_usec() - t0) / 1000.0
+	var ms := float(elapsed_us) / 1000.0
 	_gen_count += 1
-	_gen_total_us += Time.get_ticks_usec() - t0
+	_gen_total_us += elapsed_us
 	_gen_last_ms = ms
 	_gen_max_ms = maxf(_gen_max_ms, ms)
 	if res.get("mesh") == null:
@@ -567,9 +542,10 @@ func _generate(e: Dictionary) -> void:
 	var mi := MeshInstance3D.new()
 	mi.name = "Chunk_%d_%d_%s" % [cx, cz, "D" if detail == 1 else "F"]
 	mi.mesh = res["mesh"]
-	_remove_chunk(key)
-	# Near detail==1 chunks cast real silver-blue moonlight shadows!
-	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON if detail == 1 \
+	if cast_detail_shadows:
+		_remove_chunk(key)
+	# Near detail==1 chunks cast real silver-blue moonlight shadows when built at runtime.
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON if (cast_detail_shadows and detail == 1) \
 		else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	mi.gi_mode = GeometryInstance3D.GI_MODE_DISABLED
 	var origin := Lots.chunk_origin(cx, cz)
@@ -600,10 +576,20 @@ func _generate(e: Dictionary) -> void:
 	_loaded_bridges += int(res.get("bridge_count", 0))
 	for p in res.get("platforms", []):
 		_platforms.append(p)
-	if _verbose:
+	if cast_detail_shadows and _verbose:
 		print("[city] chunk %d,%d detail=%d lots=%d bridges=%d parts=%d tris=%d media=%d %.1f ms" % [
 			cx, cz, detail, int(res.get("lots", 0)), int(res.get("bridge_count", 0)),
 			int(res.get("parts", 0)), int(res["tris"]), int(res.get("media_panels", 0)), ms])
+
+
+func _generate(e: Dictionary) -> void:
+	var cx := int(e["cx"])
+	var cz := int(e["cz"])
+	var detail := int(e["detail"])
+	var t0 := Time.get_ticks_usec()
+	var mat_use := _chunk_material_for(cx, cz, detail)
+	var res := Builder.build(cx, cz, detail, _mats, mat_use, _focus)
+	_commit_chunk(e, res, Time.get_ticks_usec() - t0, true)
 
 
 func _remove_chunk(key: Vector2i) -> void:

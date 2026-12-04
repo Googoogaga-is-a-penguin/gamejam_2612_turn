@@ -34,7 +34,6 @@ const CORRIDORS := [
 	{"half": 42.0, "y": 132.0, "pts": [Vector2(-1540, 3690), Vector2(1540, 3690)]},
 ]
 
-static var _hash_cache := {}
 static var _box_cache := {}
 
 
@@ -62,15 +61,11 @@ static func is_active_point(x: float, z: float) -> bool:
 
 
 static func chunk_seed(cx: int, cz: int) -> int:
-	var key := (cx & 0xffff) | ((cz & 0xffff) << 16)
-	if _hash_cache.has(key):
-		return _hash_cache[key]
 	var h: int = (cx * 374761393 + cz * 668265263 + 1442695041) & 0x7fffffff
 	h = (h ^ (h >> 13)) * 1274126177
 	h = h ^ (h >> 16)
 	if h < 0:
 		h = -h
-	_hash_cache[key] = h
 	return h
 
 
