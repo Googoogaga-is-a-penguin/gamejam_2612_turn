@@ -169,7 +169,7 @@ static func build(origin: Vector3 = Vector3.ZERO) -> Dictionary:
 	return {
 		"node": root,
 		"kind": "rooftop_parkour",
-		"name_cn": "楼顶跑酷",
+		"name_cn": "悬流踏破云飞",
 		"hint": "从 A 楼顶跃向 B 停车坪，绕过太阳能阵列与设备，经连廊抵达 C 楼顶；锁闭的检修门后是亮着灯的走廊。",
 		"floor_y": 0.0,
 		"bounds": bounds,

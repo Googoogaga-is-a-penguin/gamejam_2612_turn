@@ -38,7 +38,7 @@ static func build(origin := Vector3.ZERO) -> Dictionary:
 	var airlock := room._airlock()
 	room._lighting()
 	return {
-		"node": room.root, "kind": "panopticon", "name_cn": "回廊实验舱", "hint": "",
+		"node": room.root, "kind": "panopticon", "name_cn": "寒瞳深锁旧玄机", "hint": "",
 		"bounds": AABB(Vector3(-64, 0, -86), Vector3(128, 28, 164)),
 		"inner_hall": Vector3(120, 27.10, 120),
 		"floor_y": 0.0, "solids": room.solids, "walls": [],

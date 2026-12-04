@@ -107,7 +107,7 @@ static func build(origin := Vector3.ZERO) -> Dictionary:
 	return {
 		"node": root,
 		"kind": "space_hull",
-		"name_cn": "自由号 · 外壳空域",
+		"name_cn": "裂阳驰舰外",
 		"hint": "零重力太空战：Z 左滚 / X 右滚 · WASD+Shift 推进 · 空格 向上推进 · 摧毁桁架能量枢纽解除防空激光",
 		"floor_y": -10000.0,
 		"bounds": AABB(), # 无限外层空间，不设空气墙边界

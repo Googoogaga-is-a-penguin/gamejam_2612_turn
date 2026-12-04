@@ -87,8 +87,8 @@ func _build() -> Dictionary:
 	_kit.commit(_root, "CargoStructure")
 	_lighting()
 	return {
-		"node": _root, "kind": "cargo_hold2", "name_cn": "货舱 02",
-		"hint": "适应义体，突破巡检哨兵，沿指引撤离。",
+		"node": _root, "kind": "cargo_hold2", "name_cn": "暗柜残躯初醒",
+		"hint": "编号 C-02 的货箱在轨道巨舰底舱悄然开启，她在残缺的记忆中苏醒。耳畔响起自称故人的电子音，而门外逼近的巡检哨兵只有一条破绽——别看它。",
 		"floor_y": 0.0, "bounds": AABB(Vector3(-HALF_WIDTH, 0, EXIT_SPINE_BACK),
 			Vector3(HALF_WIDTH * 2, CEILING, HALF_DEPTH - EXIT_SPINE_BACK)),
 		"walls": _walls, "cover": [], "solids": _solids, "camera_solids": _camera_solids,
