@@ -25,6 +25,8 @@ const A_TOP_HZ := 20.0
 const A_ROOF := 80.0
 const A_ROOF_Z0 := 1778.8    # 1.2 m rear service strip so spawn z=1780 is safe
 const A_ROOF_Z1 := 1820.0
+const A_BASE_Z0 := A_CZ - A_BASE_HZ
+const A_BASE_Z1 := A_ROOF_Z1
 const A_JUMP_GAP := 4.5      # half width of the open take-off edge
 
 # B -------------------------------------------------------------------------
@@ -126,7 +128,7 @@ static func build(origin: Vector3 = Vector3.ZERO) -> Dictionary:
 
 	var nav_regions := [
 		_region_poly(-A_TOP_HX, A_TOP_HX, A_ROOF_Z0, A_ROOF_Z1, A_ROOF, "a_roof", origin),
-		_region_poly(-A_BASE_HX, A_BASE_HX, A_CZ - A_BASE_HZ, A_CZ + A_BASE_HZ, A_BASE_TOP, "a_base", origin),
+		_region_poly(-A_BASE_HX, A_BASE_HX, A_BASE_Z0, A_BASE_Z1, A_BASE_TOP, "a_base", origin),
 		_region_poly(-B_HX, B_HX, B_NEAR, B_FAR, B_DECK, "b_deck", origin),
 		_region_poly(-BR_HX, BR_HX, BR_CZ - BR_HZ, BR_CZ + BR_HZ, BR_TOP, "bridge", origin),
 		_region_poly(-C_HX, C_HX, C_Z0, C_Z1, C_TOP, "c_roof", origin),
@@ -198,47 +200,50 @@ static func build(origin: Vector3 = Vector3.ZERO) -> Dictionary:
 static func _build_a(kit, ctx: Dictionary) -> void:
 	kit.set_zone("A")
 
-	# ---- structural volumes / collision (100% unchanged) ----
-	_solid(ctx, -A_BASE_HX, A_BASE_HX, 0.0, A_BASE_TOP, A_CZ - A_BASE_HZ, A_CZ + A_BASE_HZ, true)
+	# ---- structural volumes / collision (A north/south face ends cleanly at A_ROOF_Z1 so A jumps straight to B) ----
+	_solid(ctx, -A_BASE_HX, A_BASE_HX, 0.0, A_BASE_TOP, A_BASE_Z0, A_BASE_Z1, true)
 	_solid(ctx, -A_TOP_HX, A_TOP_HX, A_BASE_TOP, A_ROOF, A_CZ - A_TOP_HZ, A_CZ + A_TOP_HZ, true)
 	_solid(ctx, -A_TOP_HX, A_TOP_HX, A_ROOF - 0.4, A_ROOF, A_ROOF_Z0, A_CZ - A_TOP_HZ, true)
 	_platform(ctx, 0.0, (A_ROOF_Z0 + A_ROOF_Z1) * 0.5, A_TOP_HX, (A_ROOF_Z1 - A_ROOF_Z0) * 0.5, A_ROOF)
-	_platform(ctx, 0.0, A_CZ, A_BASE_HX, A_BASE_HZ, A_BASE_TOP)
+	_platform(ctx, 0.0, (A_BASE_Z0 + A_BASE_Z1) * 0.5, A_BASE_HX, (A_BASE_Z1 - A_BASE_Z0) * 0.5, A_BASE_TOP)
 
 	# ---- V4 base façade (0..70): brutalist concrete + refractory brick + mega-ribs ----
-	_curtain(kit, "facade_office", Vector3(-A_BASE_HX, 0, A_CZ + A_BASE_HZ),
-		Vector3(A_BASE_HX, 0, A_CZ + A_BASE_HZ), 0.0, A_BASE_TOP, Vector3(0, 0, 1), 3.0, 3.5, C_CONC)
-	_curtain(kit, "facade_office", Vector3(A_BASE_HX, 0, A_CZ - A_BASE_HZ),
-		Vector3(-A_BASE_HX, 0, A_CZ - A_BASE_HZ), 0.0, A_BASE_TOP, Vector3(0, 0, -1), 3.0, 3.5, C_CONC)
-	_curtain(kit, "facade_office", Vector3(A_BASE_HX, 0, A_CZ + A_BASE_HZ),
-		Vector3(A_BASE_HX, 0, A_CZ - A_BASE_HZ), 0.0, A_BASE_TOP, Vector3(1, 0, 0), 3.0, 3.5, C_CONC)
-	_curtain(kit, "facade_office", Vector3(-A_BASE_HX, 0, A_CZ - A_BASE_HZ),
-		Vector3(-A_BASE_HX, 0, A_CZ + A_BASE_HZ), 0.0, A_BASE_TOP, Vector3(-1, 0, 0), 3.0, 3.5, C_CONC)
+	_curtain(kit, "facade_office", Vector3(-A_BASE_HX, 0, A_BASE_Z1),
+		Vector3(A_BASE_HX, 0, A_BASE_Z1), 0.0, A_BASE_TOP, Vector3(0, 0, 1), 3.0, 3.5, C_CONC)
+	_curtain(kit, "facade_office", Vector3(A_BASE_HX, 0, A_BASE_Z0),
+		Vector3(-A_BASE_HX, 0, A_BASE_Z0), 0.0, A_BASE_TOP, Vector3(0, 0, -1), 3.0, 3.5, C_CONC)
+	_curtain(kit, "facade_office", Vector3(A_BASE_HX, 0, A_BASE_Z1),
+		Vector3(A_BASE_HX, 0, A_BASE_Z0), 0.0, A_BASE_TOP, Vector3(1, 0, 0), 3.0, 3.5, C_CONC)
+	_curtain(kit, "facade_office", Vector3(-A_BASE_HX, 0, A_BASE_Z0),
+		Vector3(-A_BASE_HX, 0, A_BASE_Z1), 0.0, A_BASE_TOP, Vector3(-1, 0, 0), 3.0, 3.5, C_CONC)
 
-	# External Neo-Brutalist battered concrete load-bearing buttress ribs along 60x60 base
+	# External Neo-Brutalist battered concrete load-bearing buttress ribs along base (none protruding into A->B gap)
 	for bi in 5:
 		var off := -24.0 + float(bi) * 12.0
+		kit.tapered_box("concrete", Vector3(off, 0.0, A_BASE_Z0 - 0.9),
+			Vector2(2.2, 2.2), Vector2(1.15, 0.85), A_BASE_TOP - 0.6,
+			Vector2(0.0, 0.65), 0.0, C_CONC)
+		var rib_z := A_CZ + off
+		if rib_z <= A_BASE_Z1 - 2.0:
+			for sx: float in [-1.0, 1.0]:
+				kit.tapered_box("concrete", Vector3(sx * (A_BASE_HX + 0.9), 0.0, rib_z),
+					Vector2(2.2, 2.2), Vector2(0.85, 1.15), A_BASE_TOP - 0.6,
+					Vector2(-sx * 0.65, 0.0), 0.0, C_CONC)
+	# Corner monumental concrete pylons + dark refractory brick upper interlayer (flush at A_BASE_Z1)
+	for sx: float in [-1.0, 1.0]:
 		for sz: float in [-1.0, 1.0]:
-			kit.tapered_box("concrete", Vector3(off, 0.0, A_CZ + sz * (A_BASE_HZ + 0.9)),
-				Vector2(2.2, 2.2), Vector2(1.15, 0.85), A_BASE_TOP - 0.6,
-				Vector2(0.0, -sz * 0.65), 0.0, C_CONC)
-		for sx: float in [-1.0, 1.0]:
-			kit.tapered_box("concrete", Vector3(sx * (A_BASE_HX + 0.9), 0.0, A_CZ + off),
-				Vector2(2.2, 2.2), Vector2(0.85, 1.15), A_BASE_TOP - 0.6,
-				Vector2(-sx * 0.65, 0.0), 0.0, C_CONC)
-	# Corner monumental concrete pylons + dark refractory brick upper interlayer
-	for sx in [-1.0, 1.0]:
-		for sz in [-1.0, 1.0]:
+			var pz0: float = (A_BASE_Z0 - 0.95) if sz < 0.0 else (A_BASE_Z1 - 1.90)
+			var pz1: float = (A_BASE_Z0 + 0.95) if sz < 0.0 else A_BASE_Z1
 			_fbox(kit, "concrete_dark", sx * A_BASE_HX - 0.95, sx * A_BASE_HX + 0.95,
-				0.0, A_BASE_TOP, A_CZ + sz * A_BASE_HZ - 0.95, A_CZ + sz * A_BASE_HZ + 0.95, C_CONC)
+				0.0, A_BASE_TOP, pz0, pz1, C_CONC)
 	_band(kit, "brick_dark", -A_BASE_HX - 0.22, A_BASE_HX + 0.22, A_BASE_TOP - 4.8, A_BASE_TOP - 1.2,
-		A_CZ - A_BASE_HZ - 0.22, A_CZ + A_BASE_HZ + 0.22, C_BRICK)
+		A_BASE_Z0 - 0.22, A_BASE_Z1, C_BRICK)
 	_band(kit, "concrete_dark", -A_BASE_HX - 0.48, A_BASE_HX + 0.48, A_BASE_TOP - 1.2, A_BASE_TOP - 0.075,
-		A_CZ - A_BASE_HZ - 0.48, A_CZ + A_BASE_HZ + 0.48, C_CONC)
+		A_BASE_Z0 - 0.48, A_BASE_Z1, C_CONC)
 
-	# Base roof slab + parapet (collision preserved via _parapet_rect!)
-	_fbox(kit, "roof", -A_BASE_HX + 0.04, A_BASE_HX - 0.04, 69.35, 70.0, A_CZ - A_BASE_HZ + 0.04, A_CZ + A_BASE_HZ - 0.04, C_CONC_COOL)
-	_parapet_rect(kit, ctx, -A_BASE_HX, A_BASE_HX, A_CZ - A_BASE_HZ, A_CZ + A_BASE_HZ,
+	# Base roof slab + parapet (flush at A_BASE_Z1, no overhang into jump gap)
+	_fbox(kit, "roof", -A_BASE_HX + 0.04, A_BASE_HX - 0.04, 69.35, 70.0, A_BASE_Z0 + 0.04, A_BASE_Z1 - 0.04, C_CONC_COOL)
+	_parapet_rect(kit, ctx, -A_BASE_HX, A_BASE_HX, A_BASE_Z0, A_BASE_Z1,
 		A_BASE_TOP, 0.9, 0.16, C_CONC, true)
 
 	# ---- V4 upper tower shell (70..80): refractory brick interlayer + concrete mega-ribs ----
@@ -260,18 +265,18 @@ static func _build_a(kit, ctx: Dictionary) -> void:
 	_band(kit, "concrete_dark", -A_TOP_HX - 0.42, A_TOP_HX + 0.42, A_ROOF - 0.58, A_ROOF - 0.075,
 		A_CZ - A_TOP_HZ - 0.42, A_CZ + A_TOP_HZ + 0.42, C_CONC)
 
-	# External concrete buttress ribs & steel diagonal rakers on the 70m terrace (visual only, outside 40x40!)
+	# External concrete buttress ribs & steel diagonal rakers on rear/side 70m terrace (none on +Z gap face!)
 	for ri in 5:
 		var roff := -16.0 + float(ri) * 8.0
-		for sz: float in [-1.0, 1.0]:
-			var rz := A_CZ + sz * (A_TOP_HZ + 0.55)
-			kit.tapered_box("concrete", Vector3(roff, A_BASE_TOP, rz),
-				Vector2(1.25, 1.35), Vector2(0.85, 0.55), 9.45, Vector2(0.0, -sz * 0.38), 0.0, C_CONC)
-			if ri % 2 == 0:
-				kit.i_beam("steel_dark", Vector3(roff, A_BASE_TOP + 0.3, A_CZ + sz * (A_TOP_HZ + 5.6)),
-					Vector3(roff, A_ROOF - 1.1, A_CZ + sz * (A_TOP_HZ + 0.25)), 0.38, 0.24, 0.05, C_METAL)
-				_fbox(kit, "concrete_dark", roff - 0.7, roff + 0.7, A_BASE_TOP, A_BASE_TOP + 0.85,
-					A_CZ + sz * (A_TOP_HZ + 5.6) - 0.7, A_CZ + sz * (A_TOP_HZ + 5.6) + 0.7, C_CONC)
+		var sz := -1.0
+		var rz := A_CZ + sz * (A_TOP_HZ + 0.55)
+		kit.tapered_box("concrete", Vector3(roff, A_BASE_TOP, rz),
+			Vector2(1.25, 1.35), Vector2(0.85, 0.55), 9.45, Vector2(0.0, -sz * 0.38), 0.0, C_CONC)
+		if ri % 2 == 0:
+			kit.i_beam("steel_dark", Vector3(roff, A_BASE_TOP + 0.3, A_CZ + sz * (A_TOP_HZ + 5.6)),
+				Vector3(roff, A_ROOF - 1.1, A_CZ + sz * (A_TOP_HZ + 0.25)), 0.38, 0.24, 0.05, C_METAL)
+			_fbox(kit, "concrete_dark", roff - 0.7, roff + 0.7, A_BASE_TOP, A_BASE_TOP + 0.85,
+				A_CZ + sz * (A_TOP_HZ + 5.6) - 0.7, A_CZ + sz * (A_TOP_HZ + 5.6) + 0.7, C_CONC)
 		for sx: float in [-1.0, 1.0]:
 			var rx := sx * (A_TOP_HX + 0.55)
 			kit.tapered_box("concrete", Vector3(rx, A_BASE_TOP, A_CZ + roff),
@@ -294,9 +299,9 @@ static func _build_a(kit, ctx: Dictionary) -> void:
 			Vector3(sx * 20.55, A_ROOF - 0.85, A_ROOF_Z1 - 0.5), 0.24, 5.5, 10, C_DARK, C_METAL)
 		kit.flanged_pipe("metal_dark", "steel_dark",
 			Vector3(sx * 24.5, A_BASE_TOP + 1.2, 1775.0),
-			Vector3(sx * 24.5, A_BASE_TOP + 1.2, 1825.0), 0.42, 7.5, 12, C_DARK, C_METAL)
-		# Terrace industrial smokestack (top at y=78.4 < 80.0 so sightlines stay wide open)
-		var sp := Vector3(sx * 25.5, A_BASE_TOP, 1825.0)
+			Vector3(sx * 24.5, A_BASE_TOP + 1.2, 1818.0), 0.42, 7.5, 12, C_DARK, C_METAL)
+		# Terrace industrial smokestack at rear -Z corner (top at y=78.4 < 80.0)
+		var sp := Vector3(sx * 25.5, A_BASE_TOP, 1775.0)
 		kit.cyl("concrete", 1.55, 1.18, 8.4, sp + Vector3(0, 4.2, 0), Basis.IDENTITY, 16, C_CONC)
 		for hy: float in [2.6, 5.4, 8.0]:
 			kit.cyl("metal_dark", 1.52 - hy * 0.035, 1.52 - hy * 0.035, 0.22, sp + Vector3(0, hy, 0), Basis.IDENTITY, 16, C_DARK)
@@ -392,14 +397,13 @@ static func _build_a(kit, ctx: Dictionary) -> void:
 			Vector3(-16.5, A_ROOF + 0.012, 1802.5), Vector3(3.2, A_ROOF + 0.012, 1790.0)]:
 		_puddle(kit, p, Vector2(3.1, 1.9), 0.35)
 
-	# Industrial billboards & warning boards on base (visible when looking back from B).
-	_billboard(kit, Vector3(-11.5, A_BASE_TOP, 1824.5), Vector2(12.0, 5.2), 1.0, COL_CRIMSON, COL_FURNACE)
-	_wall_sign(kit, Vector3(0.0, 60.0, A_CZ + A_BASE_HZ + 0.18), Vector2(22.0, 6.8),
+	# Industrial warning boards on base (flush on A_BASE_Z1 facing B, zero protruding gap terrace).
+	_wall_sign(kit, Vector3(0.0, 60.0, A_BASE_Z1 + 0.18), Vector2(22.0, 6.8),
 		Vector3(0, 0, 1), COL_FURNACE, COL_CRIMSON)
 	_blade_sign(kit, Vector3(A_BASE_HX + 0.25, 48.0, 1806.0), Vector2(2.4, 22.0), 1.0, COL_CRIMSON, COL_FURNACE)
 	for y in [18.0, 36.0, 54.0]:
 		_louver_band(kit, -A_BASE_HX - 0.18, A_BASE_HX + 0.18, y, y + 1.35,
-			A_CZ + A_BASE_HZ + 0.18, A_CZ + A_BASE_HZ + 0.18, true)
+			A_BASE_Z1 + 0.18, A_BASE_Z1 + 0.18, true)
 
 	_a_roof_detail(kit, ctx)
 
