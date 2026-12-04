@@ -373,7 +373,7 @@ func _create_view() -> void:
 	_title.add_theme_constant_override("separation", 12)
 	anchor.add_child(_title)
 	_title.add_child(_card_text("闪回", 22, Color("95bdc3")))
-	_title.add_child(_card_text("地球 · 快递柜", 43, Color("e6eeef")))
+	_title.add_child(_card_text("地球", 43, Color("e6eeef")))
 	var subtitles := CenterContainer.new()
 	subtitles.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	subtitles.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_WIDE)
