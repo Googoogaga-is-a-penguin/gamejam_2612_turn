@@ -809,17 +809,12 @@ static func _build_lab_breach(root: Node3D, dark_steel: Material) -> Dictionary:
 		cl.position = Vector3(0.0, 5.2, lz)
 		airlock_root.add_child(cl)
 
-	var bl := OmniLight3D.new()
-	bl.light_color = Color(1.0, 0.32, 0.12)
-	bl.light_energy = 16.0
-	bl.omni_range = 55.0 * U
-	bl.position = Vector3(0.0, 3.4, -14.5)
-	airlock_root.add_child(bl)
+	airlock_root.add_child(PanopticonAirlock.make_exit_beacon())
 
 	return {
 		"airlock": airlock,
-		"corridor_start": airlock_root.position + Vector3(0.0, 1.65, 27.0),
-		"airlock_exit": airlock_root.position + Vector3(0.0, 2.25, -15.5),
+		"corridor_start": airlock_root.position + PanopticonAirlock.EJECT_CORRIDOR_START,
+		"airlock_exit": airlock_root.position + PanopticonAirlock.EJECT_CORRIDOR_EXIT,
 		"airlock_mouth": airlock_root.position + Vector3(0.0, 2.2, -13.0),
 	}
 

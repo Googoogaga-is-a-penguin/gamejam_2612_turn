@@ -83,13 +83,16 @@ func fp_transform() -> Transform3D:
 	if rig == null:
 		return Transform3D.IDENTITY
 	if zero_g_mode:
-		var b := zero_g_basis.orthonormalized()
-		var eye_z := rig.global_position + b.y * P.getf("cam.first_height") + b.z * 0.22
-		return Transform3D(b, eye_z)
+		return zero_g_eye_transform(rig.global_position, zero_g_basis)
 	var anchor: Vector3 = rig.head_camera.global_position
 	anchor.y = rig.global_position.y + P.getf("cam.first_height")
 	var eye := anchor - flat_forward() * 0.22
 	return Transform3D(Basis.looking_at(forward(), Vector3.UP), eye)
+
+
+func zero_g_eye_transform(at: Vector3, aim: Basis) -> Transform3D:
+	var b := aim.orthonormalized()
+	return Transform3D(b, at + b.y * P.getf("cam.first_height") + b.z * 0.22)
 
 
 ## 第一人称相机的投影：first_fov（竖直）+ 当前视口宽高比 + 与主相机相同的近远裁剪面

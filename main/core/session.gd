@@ -315,7 +315,7 @@ func advance_level() -> void:
 		if id == "panopticon":
 			if progress.panopticon_story == "airlock":
 				_update_save_status(progress.set_panopticon_story(""))
-				open_level(Catalog.index_for_id("space_hull"))
+				open_level(Catalog.index_for_id("space_hull"), PackedStringArray(["--continue-airlock-ejection"]))
 				return
 			_update_save_status(progress.set_panopticon_story("flashback"))
 		elif id == "antenna_plaza":
@@ -672,6 +672,8 @@ func _antenna_landing_snapshot(scene: Node, level: Node) -> Dictionary:
 func _switch(index: int, extra_arguments := PackedStringArray()) -> void:
 	var from_id := Catalog.level_id(_active) if _active >= 0 else ""
 	var to_id := Catalog.level_id(index) if index >= 0 else ""
+	var airlock_cut := from_id == "panopticon" and to_id == "space_hull" and (
+		"--continue-airlock-ejection" in extra_arguments)
 	var earth_seam: bool = {"warehouse": "city_street", "city_street": "roof_entry",
 		"roof_entry": "rooftop_parkour", "rooftop_parkour": "antenna_plaza"}.get(from_id) == to_id
 	var scene_path := MENU
@@ -716,7 +718,7 @@ func _switch(index: int, extra_arguments := PackedStringArray()) -> void:
 			_loading.level_title = entry[0]
 			var recall_exit := from_id == "panopticon" and to_id == "warehouse" and progress.panopticon_story == "flashback"
 			var recall_return := from_id == "antenna_plaza" and to_id == "panopticon" and progress.panopticon_story == "airlock"
-			_loading.recall_fade = (recall_exit or recall_return) and (
+			_loading.recall_fade = (recall_exit or recall_return or airlock_cut) and (
 				previous_level != null and previous_level.get("state") == "finished")
 			add_child(_loading)
 			_loading.set_stage("正在载入关卡场景", 0.08)
@@ -821,7 +823,10 @@ func _switch(index: int, extra_arguments := PackedStringArray()) -> void:
 				await get_tree().process_frame
 			if snd_node.has_method("finish_prewarm"):
 				snd_node.call("finish_prewarm")
-		await _warmup_shaders_sliced(current)
+		# For the matched ejection shot, draw the actual scene under the veil.
+		# A separate material showcase would hold the middle of the shot in black.
+		if not airlock_cut:
+			await _warmup_shaders_sliced(current)
 		_loading.set_stage("准备就绪", 1.0)
 		await RenderingServer.frame_post_draw
 		_end_loading()

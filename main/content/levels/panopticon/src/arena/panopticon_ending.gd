@@ -12,7 +12,13 @@ const RETURN_HOLD := 2.8
 const RETURN_MOVE_DURATION := 5.65
 const RETURN_DURATION := RETURN_HOLD + RETURN_MOVE_DURATION
 const PRESS_TIME := 3.20
-const AIRLOCK_DURATION := 7.45
+const PULL_START := 2.96
+const LIFT_START := 3.11
+const AIR_TURN_START := 3.46
+const AIR_TURN_END := 4.03
+const CORRIDOR_JOIN := 4.24
+const CORRIDOR_START_CUE := 0.78
+const AIRLOCK_DURATION := CORRIDOR_JOIN + Airlock.EJECT_HANDOFF - CORRIDOR_START_CUE
 const DARK := Style.RECALL_DARK
 
 var running := false
@@ -27,6 +33,7 @@ var _hud: CanvasLayer
 var _hud_visible := false
 var _departure_view := Transform3D.IDENTITY
 var _departure_fov := 58.0
+var _departure_heading := 0.0
 var _initial_feet := Vector3.ZERO
 var _last_feet := Vector3.ZERO
 var _button_y := 0.0
@@ -35,6 +42,9 @@ var _recall_sound := false
 var _pulse_sound := false
 var _override := false
 var _gust := false
+var _flight_first_person := false
+var _idle_joints: Array[Transform3D] = []
+var _letterbox_strips: Array[ColorRect] = []
 var _shot: Camera3D
 var _overlay: CanvasLayer
 var _fade: ColorRect
@@ -43,6 +53,7 @@ var _echo_visor: CommVisor
 var _echo_line := ""
 var _memory_tone: AudioStreamPlayer
 var _wind: AudioStreamPlayer3D
+var _exit_warning: OmniLight3D
 
 
 func reset(arena: Dictionary) -> void:
@@ -50,6 +61,8 @@ func reset(arena: Dictionary) -> void:
 		_wind.stop()
 	if _memory_tone != null:
 		_memory_tone.stop()
+	if is_instance_valid(_exit_warning):
+		_exit_warning.hide()
 	if running:
 		if is_instance_valid(_play_camera):
 			_play_camera.make_current()
@@ -84,6 +97,7 @@ func reset(arena: Dictionary) -> void:
 	_pulse_sound = false
 	_override = false
 	_gust = false
+	_flight_first_person = false
 
 
 func start_recall(first_person: Transform3D, camera: Camera3D, hud: CanvasLayer, rig: Node3D) -> void:
@@ -97,8 +111,13 @@ func start_after_flashback(level: Node, first_person: Transform3D, camera: Camer
 		hud: CanvasLayer, rig: Node3D) -> void:
 	_enter(first_person, camera, hud, rig)
 	_level = level
+	_idle_joints.clear()
+	for joint: Node3D in _rig.replay_nodes().slice(1):
+		_idle_joints.append(joint.transform)
 	_sequence = Shot.RETURN
-	_wind.global_position = _arena["airlock"].global_position + Vector3(0, 2.0, -8.0)
+	var airlock: Node3D = _arena["airlock"]
+	_wind.global_position = airlock.to_global(Vector3(0, 2.0, -8.0))
+	_exit_warning.global_position = airlock.to_global(Airlock.EXIT_BEACON_POSITION)
 	_fade.color = DARK
 
 
@@ -120,6 +139,10 @@ func _enter(first_person: Transform3D, camera: Camera3D, hud: CanvasLayer, rig: 
 	_time = 0.0
 	running = true
 	_shot.global_transform = first_person
+	_shot.near = 0.11
+	_shot.cull_mask = 0xFFFFF
+	for strip in _letterbox_strips:
+		strip.modulate.a = 1.0
 	_shot.fov = clampf(camera.fov, 56.0, 82.0)
 	_shot.make_current()
 	_fade.color = Color(DARK, 0.0)
@@ -140,6 +163,7 @@ func step(dt: float) -> bool:
 			_step_return(dt)
 			if _time >= RETURN_DURATION:
 				_initial_feet = _rig.global_position
+				_departure_heading = _rig.heading
 				_departure_view = _shot.global_transform
 				_departure_fov = _shot.fov
 				_sequence = Shot.AIRLOCK
@@ -297,37 +321,71 @@ func _step_pressure_loss(dt: float) -> void:
 		_gust = true
 		_wind.play()
 		Snd.play_at("slam", inner_aim, {"gain": 0.91, "rate": 0.56})
-	var flow := smoothstep(2.30, 5.96, _time)
-	airlock.pressure_stream(flow)
+	var cue := clampf(CORRIDOR_START_CUE + _time - CORRIDOR_JOIN, CORRIDOR_START_CUE, Airlock.EJECT_HANDOFF)
+	var pressure := Airlock.ejection_pressure(cue)
+	if _time < CORRIDOR_JOIN:
+		pressure *= smoothstep(2.30, CORRIDOR_JOIN, _time)
+	airlock.pressure_stream(pressure)
 	if _gust:
-		var wind_gain := smoothstep(2.35, 2.90, _time) * (1.0 - smoothstep(5.35, 6.33, _time))
-		_wind.volume_db = linear_to_db(maxf(0.0001, wind_gain * 0.78 * P.getf("audio.master")))
-	var lateral := smoothstep(2.43, 3.29, _time)
-	var align := airlock_at + Vector3(0.19, 0.0, 2.13)
-	var hall_turn := Vector3(align.x, 0.0, -54.0)
-	var contracted := _initial_feet.lerp(hall_turn, lateral).lerp(align, smoothstep(2.87, 3.92, _time))
-	var out := smoothstep(3.53, 6.73, _time)
-	var through := airlock_at + Vector3(0.0, 1.83 * smoothstep(5.48, 6.99, _time), 2.13 - out * 22.7)
-	var feet := contracted.lerp(through, smoothstep(3.67, 4.38, _time))
-	var lift := smoothstep(5.49, 6.97, _time)
-	var brace := smoothstep(2.22, 3.12, _time) * (1.0 - smoothstep(3.66, 4.82, _time))
-	var turn := smoothstep(1.82, 2.91, _time)
-	var heading := lerp_angle(_room["facing_yaw"], -0.72, turn)
-	_pose_body(feet, lerp_angle(heading, 0.0, smoothstep(3.15, 5.22, _time)), dt, brace, lift)
-	var phase := smoothstep(0.38, 2.86, _time)
-	var travel := 0.80 * _time + 0.66 * _time * _time
-	var camera := _departure_view.origin
-	camera.x = lerpf(camera.x, airlock_at.x - 1.34, smoothstep(0.05, 2.65, _time)) - lift * 1.33
-	camera.y = lerpf(camera.y, 3.52, smoothstep(1.19, 3.10, _time)) + lift * 1.67
-	camera.z -= travel
-	var shock := maxf(0.0, _time - 2.35)
-	camera.y += sin(shock * 23.0) * exp(-shock * 8.0) * 0.067
-	var look := (inner_aim + Vector3.FORWARD * out * 24.0).lerp(airlock_at + Vector3(-1.34, 1.38, -34.8), lift)
-	var exit_view := Transform3D(Basis.IDENTITY, camera).looking_at(look, Vector3.UP)
-	_shot.global_transform = Transform3D(_departure_view.basis.slerp(exit_view.basis, phase), camera)
-	_shot.rotate_object_local(Vector3.BACK, -0.11 * brace + 0.25 * lift)
-	_shot.fov = lerpf(_departure_fov, 77.0, out)
-	_fade.color = Color(DARK, smoothstep(7.08, AIRLOCK_DURATION, _time))
+		var volume := smoothstep(2.35, 2.90, _time) * (1.0 - smoothstep(AIRLOCK_DURATION - 0.32, AIRLOCK_DURATION, _time))
+		_wind.volume_db = linear_to_db(maxf(0.0001, volume * 0.78 * P.getf("audio.master")))
+	_step_airlock_flight(airlock, cue, dt)
+
+
+func _step_airlock_flight(airlock: Node3D, cue: float, dt: float) -> void:
+	var entry := airlock.to_global(Airlock.EJECT_CORRIDOR_START)
+	var exit := airlock.to_global(Airlock.EJECT_CORRIDOR_EXIT)
+	var motion := Airlock.ejection_corridor_pose(cue, entry, exit)
+	# The lab shot enters underneath the lintel sign before it joins the hull shot.
+	var eye_height := _level.cam.zero_g_eye_transform(motion.origin, motion.basis).origin.y as float
+	var lintel_z := airlock.to_local(motion.origin).z
+	var under_sign := (1.0 - smoothstep(0.65, 5.6, lintel_z)) * smoothstep(-2.72, -0.65, lintel_z)
+	motion.origin.y -= maxf(0.0, eye_height - airlock.global_position.y - Airlock.SIGN_CLEARANCE) * under_sign
+	var feet := motion.origin
+	var brace := smoothstep(2.22, 3.02, _time) * (1.0 - smoothstep(3.13, 3.87, _time))
+	if _time < CORRIDOR_JOIN:
+		# Ease into the exact trajectory and velocity used by the hull opening.
+		var elapsed := clampf((_time - PULL_START) / (CORRIDOR_JOIN - PULL_START), 0.0, 1.0)
+		var next := Airlock.ejection_corridor_pose(cue + 0.01, entry, exit).origin
+		var tangent := (next - motion.origin) * ((CORRIDOR_JOIN - PULL_START) / 0.03)
+		feet = _initial_feet.bezier_interpolate(_initial_feet, motion.origin - tangent, motion.origin, elapsed)
+		# Pressure first drags the planted stance backwards, then lifts it.
+		feet.y = lerpf(_initial_feet.y, feet.y, smoothstep(LIFT_START, AIR_TURN_START, _time))
+	var air_turn := smoothstep(AIR_TURN_START, AIR_TURN_END, _time)
+	var heading := lerp_angle(_departure_heading, 0.0, air_turn)
+	var tumble := smoothstep(LIFT_START, AIR_TURN_START, _time) * (1.0 - air_turn)
+	var flight := smoothstep(AIR_TURN_END, CORRIDOR_JOIN, _time)
+	_pose_body(feet, heading, dt, brace, tumble * 0.62, false)
+	_rig.global_basis = _rig.global_basis.orthonormalized().slerp(motion.basis, flight) * Basis.from_scale(_rig.scale)
+	if flight > 0.0:
+		var joints: Array = _rig.replay_nodes()
+		for i in _idle_joints.size():
+			var joint: Node3D = joints[i + 1]
+			joint.transform = joint.transform.interpolate_with(_idle_joints[i], flight)
+	_rig.sync_replay_pose()
+
+	# Keep the feet in shot until the audience has seen the lift.
+	var show_lift := smoothstep(2.35, PULL_START, _time) * (1.0 - smoothstep(3.72, 4.10, _time))
+	var follow_at := feet + Vector3(-1.20, 2.95, 3.85 + 1.55 * show_lift)
+	var door_aim := airlock.to_global(Vector3(0.0, 2.9, -3.2))
+	var aim := door_aim.lerp(feet + Vector3(0.0, 1.65, -2.45), 0.78 * show_lift)
+	var follow := Transform3D(Basis.IDENTITY, follow_at).looking_at(aim, Vector3.UP)
+	var swing := _departure_view.interpolate_with(follow, smoothstep(0.30, 3.12, _time))
+	var eye := _level.cam.zero_g_eye_transform(feet, motion.basis) as Transform3D
+	var blend := smoothstep(3.88, CORRIDOR_JOIN + 0.12, _time)
+	_shot.global_transform = swing.interpolate_with(eye, blend)
+	_shot.fov = lerpf(_departure_fov, P.getf("cam.first_fov"), blend)
+	_shot.near = lerpf(0.11, _play_camera.near, blend)
+	_exit_warning.visible = blend > 0.0
+	_exit_warning.light_energy = Airlock.EXIT_BEACON_ENERGY * blend
+	for strip in _letterbox_strips:
+		strip.modulate.a = 1.0 - blend
+	if not _flight_first_person and blend >= 0.67:
+		_flight_first_person = true
+		_shot.cull_mask = _play_camera.cull_mask
+		_rig.set_first_person_view(true)
+		_rig.weapon_root.show()
+	_fade.color = Color(DARK, smoothstep(AIRLOCK_DURATION - 0.14, AIRLOCK_DURATION, _time))
 
 
 func _play_recording(cue: String, at: Vector3, gain: float) -> void:
@@ -336,8 +394,11 @@ func _play_recording(cue: String, at: Vector3, gain: float) -> void:
 		recordings.play_level_at(_level, cue, at, Snd, gain)
 
 
-func _pose_body(feet: Vector3, heading: float, dt: float, brace: float, drift: float) -> void:
-	_rig.move_command = ((feet - _last_feet) / maxf(dt, 0.001)).slide(Vector3.UP).limit_length(9.0)
+func _pose_body(feet: Vector3, heading: float, dt: float, brace: float, drift: float,
+		animate_gait := true) -> void:
+	_rig.move_command = Vector3.ZERO
+	if animate_gait:
+		_rig.move_command = ((feet - _last_feet) / maxf(dt, 0.001)).slide(Vector3.UP).limit_length(9.0)
 	_rig.facing_override = true
 	_rig.facing_heading = heading
 	_rig.rotation.x = 0.0
@@ -363,6 +424,9 @@ func _create_view() -> void:
 	_wind.max_distance = 52.0
 	_wind.volume_db = -80.0
 	add_child(_wind)
+	_exit_warning = Airlock.make_exit_beacon()
+	_exit_warning.hide()
+	add_child(_exit_warning)
 	_overlay = CanvasLayer.new()
 	_overlay.layer = 58
 	add_child(_overlay)
@@ -370,8 +434,7 @@ func _create_view() -> void:
 	bars.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	bars.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	_overlay.add_child(bars)
-	_letterbox(bars, 0.0, 0.072)
-	_letterbox(bars, 0.928, 1.0)
+	_letterbox_strips = [_letterbox(bars, 0.0, 0.072), _letterbox(bars, 0.928, 1.0)]
 	_fade = ColorRect.new()
 	_fade.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_fade.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
@@ -452,7 +515,7 @@ func _wind_loop() -> AudioStreamWAV:
 	return stream
 
 
-func _letterbox(parent: Control, top: float, bottom: float) -> void:
+func _letterbox(parent: Control, top: float, bottom: float) -> ColorRect:
 	var strip := ColorRect.new()
 	strip.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	strip.color = Color(0.016, 0.023, 0.030)
@@ -460,6 +523,7 @@ func _letterbox(parent: Control, top: float, bottom: float) -> void:
 	strip.anchor_right = 1.0
 	strip.anchor_top = top
 	strip.anchor_bottom = bottom
+	return strip
 
 
 func _card_text(caption: String, size: int, tint: Color) -> Label:
