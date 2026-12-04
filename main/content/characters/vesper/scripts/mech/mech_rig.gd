@@ -28,6 +28,7 @@ const FX = preload("res://scripts/world/fx.gd")
 
 signal footstep(world_pos: Vector3, strength: float)
 signal impact(world_pos: Vector3, strength: float)
+signal landed(world_pos: Vector3, strength: float)
 signal attack_started(label: String, heavy: bool)
 
 # ---------------------------------------------------------------- proportions
@@ -344,6 +345,7 @@ func _advance_jump(dt: float) -> void:
 				if vfx_enabled:
 					_fx.land(global_position, 1.0)
 				impact.emit(global_position + Vector3(0, 0.12, 0), 0.75)
+				landed.emit(global_position, 1.0)
 		"LANDING":
 			jump_t += dt
 			if jump_t >= land_time:

@@ -2,6 +2,7 @@ extends LevelUnit
 
 signal opening_reset
 signal radio_line(text: String, duration: float, emergency: bool)
+signal radio_sequence(entries: Array, emergency: bool)
 signal instruction_changed(text: String)
 signal interaction_changed(text: String)
 
@@ -42,12 +43,81 @@ var _lift_reserved_dock := -1
 var _recorded_audio: Node
 var _crane_motor: AudioStreamPlayer3D
 var _interaction_prompt := ""
+var _preloaded_ready := false
+var _preloaded_arena: Dictionary = {}
+var _preloaded_nav: RefCounted
+var _preloaded_geometry: RefCounted
+
+
+func prepare_arena_async(loading: Node = null) -> void:
+	if arena_node != null and is_instance_valid(arena_node):
+		return
+	if is_instance_valid(loading):
+		loading.call("set_stage", "正在后台构建场景、导航与碰撞", 0.69)
+		await get_tree().process_frame
+	var bg_out := [{}, null, null]
+	var task_id := WorkerThreadPool.add_task(func() -> void:
+		var built: Dictionary = CargoArena.build()
+		var spec := CargoArena.nav_spec()
+		bg_out[0] = built
+		bg_out[1] = NavField.build(built, spec)
+		bg_out[2] = LevelGeometry.build(built)
+	)
+	while not WorkerThreadPool.is_task_completed(task_id):
+		await get_tree().process_frame
+	WorkerThreadPool.wait_for_task_completion(task_id)
+	_preloaded_arena = bg_out[0]
+	_preloaded_nav = bg_out[1]
+	_preloaded_geometry = bg_out[2]
+	_preloaded_ready = true
+
+
+func start_level_async(loading: Node = null) -> void:
+	if arena_node != null:
+		start_level(0)
+		return
+	var tree := get_tree()
+	index = 0
+	if _preloaded_ready:
+		arena = _preloaded_arena
+		nav = _preloaded_nav
+		geometry = _preloaded_geometry
+		_preloaded_ready = false
+		_preloaded_arena = {}
+		_preloaded_nav = null
+		_preloaded_geometry = null
+	else:
+		arena = CargoArena.build()
+	arena_node = arena["node"]
+	add_child(arena_node)
+	if tree != null:
+		await tree.process_frame
+	_recorded_audio = get_node_or_null("/root/TurnEnemyAudio")
+	if _recorded_audio != null:
+		_crane_motor = _recorded_audio.make_level_loop(arena["crane"]["bridge"], "crane_motor_loop")
+		if _crane_motor != null:
+			_crane_motor.position = Vector3(CargoArena.LIFT_CENTER.x, 13.5, 0.0)
+	_spawn_encounters()
+	if tree != null:
+		await tree.process_frame
+	_reset_cargo_state_pre_death()
+	await LevelDeathField.install_async(self, loading)
+	_reset_cargo_state_post_death()
 
 
 func start_level(_idx: int) -> void:
 	index = 0
 	if arena_node == null:
-		arena = CargoArena.build()
+		if _preloaded_ready:
+			arena = _preloaded_arena
+			nav = _preloaded_nav
+			geometry = _preloaded_geometry
+			_preloaded_ready = false
+			_preloaded_arena = {}
+			_preloaded_nav = null
+			_preloaded_geometry = null
+		else:
+			arena = CargoArena.build()
 		arena_node = arena["node"]
 		add_child(arena_node)
 		_recorded_audio = get_node_or_null("/root/TurnEnemyAudio")
@@ -58,6 +128,12 @@ func start_level(_idx: int) -> void:
 		_spawn_encounters()
 	else:
 		enemies[0].respawn()
+	_reset_cargo_state_pre_death()
+	LevelDeathField.install(self)
+	_reset_cargo_state_post_death()
+
+
+func _reset_cargo_state_pre_death() -> void:
 	enemies[0].hide()
 	if projectiles != null:
 		projectiles.clear_all()
@@ -82,7 +158,9 @@ func start_level(_idx: int) -> void:
 		_crane_motor.stop()
 	if _recorded_audio != null:
 		_recorded_audio.stop_one_shots(self)
-	LevelDeathField.install(self)
+
+
+func _reset_cargo_state_post_death() -> void:
 	var lift_was_blocked := _lift_reserved_dock >= 0
 	_lift_phase = LiftPhase.IDLE
 	_lift_destination = 0
@@ -108,6 +186,22 @@ func start_level(_idx: int) -> void:
 	if on_level_changed.is_valid():
 		on_level_changed.call(0, String(arena["name_cn"]), String(arena["hint"]))
 	opening_reset.emit()
+
+
+func is_in_cinematic() -> bool:
+	return opening != null and opening.active
+
+
+func skip_cinematic() -> void:
+	if opening == null or not opening.active:
+		return
+	opening.step(Opening.DURATION)
+	step_cinematic(0.0)
+	var p := get_parent()
+	if p != null:
+		var h = p.get("hud")
+		if h != null:
+			h.show()
 
 
 func _spawn_encounters() -> void:
@@ -171,7 +265,12 @@ func _step_opening() -> void:
 	if not _radio_opened:
 		_radio_opened = true
 		Snd.play_at("cargo_radio", player.rig.global_position, {"gain": 0.62, "prio": 3})
-		radio_line.emit("Sivi?\n咦 你已经都不记得了吗, 我是Nova\n记忆没有上传完整呢...如果数据完整的话应该还可以上载?\n你先重新习惯一下自己的义体吧", 7.8, false)
+		radio_sequence.emit([
+			{"text": "Sivi?", "voice": "01_warehouse/nova_01", "dur": 1.2},
+			{"text": "咦 你已经都不记得了吗, 我是Nova", "voice": "01_warehouse/nova_02", "dur": 2.4},
+			{"text": "记忆没有上传完整呢...如果数据完整的话应该还可以上载?", "voice": "01_warehouse/nova_03", "dur": 3.0},
+			{"text": "你先重新习惯一下自己的义体吧", "voice": "01_warehouse/nova_04", "dur": 2.2},
+		], false)
 		arena["approach_guide"].show()
 	var pos: Vector3 = player.rig.global_position
 	if pos.z < 9.0:
@@ -181,7 +280,9 @@ func _step_opening() -> void:
 		enemies[0].show()
 		var warning: OmniLight3D = arena["security"]["warning"]
 		Snd.play_at("cargo_alarm", warning.global_position, {"gain": 0.64, "prio": 4})
-		radio_line.emit("这么老旧的型号 看来他们觉得这里很安全?", 4.1, false)
+		radio_sequence.emit([
+			{"text": "这么老旧的型号 看来他们觉得这里很安全?", "voice": "01_warehouse/nova_05", "dur": 4.1},
+		], false)
 		instruction_changed.emit("击倒 MX-01")
 
 
@@ -209,7 +310,9 @@ func on_guard_contact() -> void:
 	if _guard_tip or state != "fight":
 		return
 	_guard_tip = true
-	radio_line.emit("记住转过头去不要看他 那是过去的你研发的麦克斯韦之瞳. 只有你完全看不到他时他才挡不住你的攻击", 5.0, false)
+	radio_sequence.emit([
+		{"text": "记住转过头去不要看他 那是过去的你研发的麦克斯韦之瞳. 只有你完全看不到他时他才挡不住你的攻击", "voice": "01_warehouse/nova_06", "dur": 5.0},
+	], false)
 	var prompt := "移开视线  ·  侧斩哨兵"
 	if not cam.first_person:
 		prompt = "%s  ·  切换第一人称  /  试着侧斩" % B.event_text("cam_mode")
@@ -243,7 +346,9 @@ func _step_evacuation(dt: float, ctx: Dictionary) -> void:
 		_route_sent = true
 		arena["guide"].show()
 		instruction_changed.emit("")
-		radio_line.emit("快走 路线发给你了 去实验室,那里有...", 3.1, false)
+		radio_sequence.emit([
+			{"text": "快走 路线发给你了 去实验室,那里有...", "voice": "01_warehouse/nova_07", "dur": 3.1},
+		], false)
 	if state_t >= 4.6 and not _radio_cut:
 		_radio_cut = true
 		Snd.play_at("cargo_radio", player.rig.global_position, {"gain": 0.76, "prio": 4})

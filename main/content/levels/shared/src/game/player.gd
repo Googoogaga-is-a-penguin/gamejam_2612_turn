@@ -16,7 +16,10 @@ const Units = preload("res://src/core/units.gd")
 const InterceptS = preload("res://src/game/intercept.gd")
 const ActiveParry = preload("res://core/active_parry.gd")
 const PlayerBladeTerrain = preload("res://core/player_blade_terrain.gd")
+const IMPACT_SLIDE_TIME := 0.52
+const IMPACT_BRACE_TIME := 0.28
 
+var rig_script: Script = Rig
 var rig
 var cam: GameCam
 var alive := true
@@ -32,6 +35,7 @@ var hurt_serial := -1
 var hurt_serials := {}
 var measured_velocity := Vector3.ZERO
 var _prev_rig_pos := Vector3.ZERO
+var _has_prev_rig_pos := false
 var _plan_vel := Vector3.ZERO
 var last_cause := ""
 var hp := 100.0
@@ -74,12 +78,16 @@ var _lock_hilt := Vector3.ZERO
 var _lock_axis_w := Vector3.ZERO
 var _parry_committed := false
 var _parry_hold := 0.0
+var _shot_target_id := 0
+var _plan_body_basis := Basis.IDENTITY
 
 # 迎击/格挡统计（parry bench + HUD 诊断）：swings=敌人挥刀数、blocks=挡下、
 # hits=被打中、strikes=规划出的主动迎击、fallback=退回「架住等它来」次数
 var parry_stats := {"swings": 0, "blocks": 0, "hits": 0, "strikes": 0, "fallback": 0}
 var _swing_seen := {}
 var _last_strike := {}      # 最近一次迎击方案 {P, e, enemy, plan_ms, eta}
+var _impact_slide := Vector3.ZERO
+var _impact_elapsed := IMPACT_SLIDE_TIME
 var parry_contact := {}     # on_block 接触帧数值（play_bench 定格截图用）
 
 var _last_swing_before := Transform3D.IDENTITY
@@ -88,7 +96,7 @@ var _swing_cur_xf := Transform3D.IDENTITY
 
 
 func _ready() -> void:
-	rig = Rig.new()
+	rig = (rig_script if rig_script != null else Rig).new()
 	rig.name = "Mech"
 	rig.auto_step = false
 	rig.terrain_blade_enabled = true
@@ -97,6 +105,7 @@ func _ready() -> void:
 	rig.scale = Vector3.ONE * Units.to_units(1.0)
 	add_child(rig)
 	rig.footstep.connect(_on_footstep)
+	rig.landed.connect(_on_landed)
 	_sync_params()
 	rig.facing_override = true
 
@@ -135,11 +144,12 @@ func step(dt: float, arena: Dictionary, p_enemies: Array = []) -> void:
 	if not alive:
 		measured_velocity = Vector3.ZERO
 		return
-	if dt > 0.0001 and _prev_rig_pos != Vector3.ZERO:
+	if dt > 0.0001 and _has_prev_rig_pos:
 		measured_velocity = (rig.global_position - _prev_rig_pos) / dt
 	else:
 		measured_velocity = Vector3.ZERO
 	_prev_rig_pos = rig.global_position
+	_has_prev_rig_pos = true
 	blade_terrain.begin_player_step(rig)
 	parry_timer = maxf(0.0, parry_timer - dt)
 	parry_cd = maxf(0.0, parry_cd - dt)
@@ -156,9 +166,10 @@ func step(dt: float, arena: Dictionary, p_enemies: Array = []) -> void:
 	var right := Vector3(cos(cam_yaw), 0, -sin(cam_yaw))
 	var dir := right * mv.x + fwd * (-mv.y)
 
+	var impact_control := smoothstep(IMPACT_BRACE_TIME, IMPACT_SLIDE_TIME, _impact_elapsed)
 	# 单一移动速度：没有走/跑/冲刺分层，也没有持续移动自动提速。
 	if dir.length() > 0.15:
-		rig.move_command = dir.normalized() * P.getf("move.speed")
+		rig.move_command = dir.normalized() * P.getf("move.speed") * impact_control
 	else:
 		rig.move_command = Vector3.ZERO
 
@@ -184,21 +195,25 @@ func step(dt: float, arena: Dictionary, p_enemies: Array = []) -> void:
 			rig.vertical_velocity = P.jump_velocity()
 			rig.jump_state = "AIR"
 			rig.jump_t = 0.0
+			Snd.play_at("jump", rig.global_position, {"gain": 0.9, "rate": 1.12, "prio": 3})
 			jump_buffer_dt = 0.0
 	if jump_buffer_dt > 0.0 and (rig.jump_state == "GROUND"
 			or (rig.jump_state == "LANDING" and rig.jump_t <= coyote_left)):
 		rig.jump_vel = P.jump_velocity()
 		rig.request_jump()
+		Snd.play_at("jump", rig.global_position, {"gain": 0.8, "prio": 3})
 		jump_buffer_dt = 0.0
-	if B.just("dash"):
+	if B.just("dash") and _impact_elapsed >= IMPACT_BRACE_TIME:
 		# Shift = 沿当前移动输入方向冲刺（含前/后/左/右）；无输入默认朝前
 		# 滞空冲刺次数受限（dash.air_max，默认 1 次），落地或重开清零
 		var airborne: bool = rig.jump_state == "AIR" or rig.jump_state == "TAKEOFF"
 		if not airborne or air_dashes < P.geti("dash.air_max"):
 			var dash_before: float = rig.dash_time
 			rig.request_dash(rig.global_transform.basis.inverse() * dir)
-			if airborne and rig.dash_time > dash_before:
-				air_dashes += 1
+			if rig.dash_time > dash_before:
+				Snd.play_at("dash", rig.global_position, {"gain": 0.8, "prio": 3})
+				if airborne:
+					air_dashes += 1
 	if B.just("parry"):
 		_begin_parry()
 	if B.just("attack_light"):
@@ -214,20 +229,28 @@ func step(dt: float, arena: Dictionary, p_enemies: Array = []) -> void:
 		else:
 			_attack("spin")
 
-	# 举刀 / 架招：单次格挡仅规划一次轨迹、挥出一次刀，不中途反复重算抽搐。
+	# 举刀 / 架招：点按一次仅拦截当前锁定目标；期间可按最新轨迹微调，但成功或超时即收刀结束。
 	if _parry_committed:
 		rig.guard = 0.0
+		if _intercept_kind == "shot":
+			_refresh_shot_intercept(dt)
 		var still_running := false
 		if rig.strike_active():
 			still_running = not rig._swing_path.done
 		elif rig.blade_path_active():
 			if not rig._blade_path.done:
 				still_running = true
-			elif _parry_hold > 0.0:
-				_parry_hold -= dt
-				still_running = true
+			else:
+				if _parry_hold > 0.0:
+					_parry_hold = maxf(0.0, _parry_hold - dt)
+				still_running = _parry_hold > 0.0
 		if not still_running:
+			_intercept_on = false
+			_intercept_kind = ""
 			_parry_committed = false
+			_parry_hold = 0.0
+			parry_timer = 0.0
+			_shot_target_id = 0
 			_return_left = maxf(P.getf("parry.pose_time"), 0.12)
 			rig.plan_blade_return(_return_left)
 	elif _return_left > 0.0:
@@ -267,20 +290,23 @@ func step(dt: float, arena: Dictionary, p_enemies: Array = []) -> void:
 	var best_car: Node3D = best_plat.get("car", null)
 	var abyss_r: float = float(arena.get("abyss_platform_r", 0.0))
 	var over_abyss := abyss_r > 0.1 and Vector2(rig.position.x, rig.position.z).length() > abyss_r + 0.55
-	if ph > 0.01:
-		_last_platform = ph
-		_platform_grace = 0.06 if best_car != null else 0.16
-		rig.ground_height = ph
-	elif _platform_grace > 0.0 and rig.jump_state == "GROUND" and not over_abyss:
-		# 刚走出箱沿：给缓冲，避免“一只脚还在台沿”就被判掉下去
-		_platform_grace = maxf(0.0, _platform_grace - dt)
-		rig.ground_height = _last_platform
-	elif over_abyss:
-		_platform_grace = 0.0
-		rig.ground_height = float(arena.get("abyss_floor_y", -80.0))
-	else:
-		_platform_grace = 0.0
-		rig.ground_height = 0.0
+	var plats_v: Variant = arena.get("platforms", [])
+	var has_platforms := (plats_v is Array and not (plats_v as Array).is_empty()) or abyss_r > 0.1
+	if has_platforms:
+		if ph > 0.01:
+			_last_platform = ph
+			_platform_grace = 0.06 if best_car != null else 0.16
+			rig.ground_height = ph
+		elif _platform_grace > 0.0 and rig.jump_state == "GROUND" and not over_abyss:
+			# 刚走出箱沿：给缓冲，避免“一只脚还在台沿”就被判掉下去
+			_platform_grace = maxf(0.0, _platform_grace - dt)
+			rig.ground_height = _last_platform
+		elif over_abyss:
+			_platform_grace = 0.0
+			rig.ground_height = float(arena.get("abyss_floor_y", -80.0))
+		else:
+			_platform_grace = 0.0
+			rig.ground_height = 0.0
 	var prev_pos: Vector3 = rig.position
 	rig.advance(dt)
 	# Swept / forgiving deck catch if descending clipped just below top on this step.
@@ -309,6 +335,7 @@ func step(dt: float, arena: Dictionary, p_enemies: Array = []) -> void:
 		block_push *= exp(-7.0 * dt)
 		if block_push.length() < 0.05:
 			block_push = Vector3.ZERO
+	step_impact(dt, arena)
 	_swing_prev_xf = _last_swing_before
 	_swing_cur_xf = rig.weapon_xf
 
@@ -351,16 +378,17 @@ func _plan_intercept(dt: float, enemies: Array) -> void:
 				continue
 			if best.is_empty() or float(t["eta"]) < float(best["eta"]) - 0.02:
 				best = t
-	# ---- 远程：箭 / 刀气
+	# ---- 远程：箭 / 刀气 / 手里剑 / 哨卫光束
+	var shot_lead := maxf(lead, 0.95)
 	if projectiles != null:
 		for it in projectiles.items:
 			if not bool(it["alive"]) or String(it["owner"]) != "enemy" or bool(it["spent"]):
 				continue
 			var t2: Dictionary = InterceptS.projectile_threat(self, it,
-				P.getf("parry.radius"), P.getf("parry.plan_speed"), P.getf("parry.arc_deg"))
+				P.getf("parry.radius"), P.getf("parry.plan_speed"), P.getf("parry.arc_deg"), shot_lead)
 			if not bool(t2.get("ok", false)):
 				continue
-			if float(t2["eta"]) > lead:
+			if float(t2["eta"]) > shot_lead:
 				continue
 			if best.is_empty() or float(t2["eta"]) < float(best["eta"]) - 0.02:
 				best = t2
@@ -485,17 +513,38 @@ func _plan_intercept(dt: float, enemies: Array) -> void:
 	# 而敌刀轨迹（predict 采样表）在整刀内不变，一个解可以一直用到刀走完。
 	var plan_point := point
 	var plan_axis: Vector3 = best["axis"]
+	var plan_normal: Vector3 = best["normal"]
 	var plan_eta := eta
-	if String(best["kind"]) == "shot":
-		var tt: float = P.getf("parry.torso_turn")
-		var nrm: Vector3 = best["normal"]
-		var best_m := 1e9
-		for ang in [0.0, 0.785398, -0.785398]:
-			var cand_ax: Vector3 = best["axis"] if ang == 0.0 else (best["axis"] as Vector3).rotated(nrm, ang)
-			var m2: float = rig.blade_reach_miss(plan_point, cand_ax, nrm, tt)
-			if m2 < best_m:
-				best_m = m2
-				plan_axis = cand_ax
+	var is_shot := String(best["kind"]) == "shot"
+	if is_shot:
+		var shot_pose := _solve_best_shot_pose(best)
+		plan_point = shot_pose["point"]
+		plan_axis = shot_pose["axis"]
+		plan_normal = shot_pose["normal"]
+		plan_eta = float(shot_pose["eta"])
+		var dur_shot := clampf(plan_eta * 0.45, 0.02, 0.085)
+		var _ps := Time.get_ticks_usec()
+		var res_shot: Dictionary = rig.plan_blade_intercept(plan_point, plan_axis, plan_normal,
+			1.0, dur_shot, P.getf("parry.plan_speed"), Vector3.ZERO, PI, true)
+		parry_stats["ms_planb"] = maxf(float(parry_stats.get("ms_planb", 0.0)),
+			(Time.get_ticks_usec() - _ps) / 1000.0)
+		if res_shot.is_empty():
+			_plan_left = 0.0
+			return
+		_intercept_on = true
+		_intercept_kind = "shot"
+		_parry_committed = true
+		_parry_hold = clampf(plan_eta + 0.26, 0.24, 1.05)
+		parry_timer = 0.0
+		_shot_target_id = int(best.get("shot_id", 0))
+		_lock_axis_w = plan_axis.normalized()
+		_plan_point = plan_point
+		_plan_body_yaw = rig.heading
+		_plan_body_basis = rig.global_basis.orthonormalized()
+		_plan_vel = zero_g_velocity if zero_g_mode else measured_velocity
+		_plan_left = float(res_shot.get("dur", dur_shot))
+		parry_stats["_plan_stamp"] = Time.get_ticks_msec()
+		return
 	# 整条格挡路径墙钟预算：_find_reachable_intercept（8段×件×gap）+
 	# plan_blade_intercept（IK）实测可达 140ms，是格挡卡顿主犯。
 	var _r0 := Time.get_ticks_usec()
@@ -801,15 +850,196 @@ static func _seg_seg_dist(p1: Vector3, q1: Vector3, p2: Vector3, q2: Vector3) ->
 	return ((p1 + d1 * s) - (p2 + d2 * t)).length()
 
 
+func _solve_best_shot_pose(best: Dictionary) -> Dictionary:
+	var ray_pos: Vector3 = best.get("ray_pos", best["point"])
+	var ray_vel: Vector3 = best.get("ray_vel", Vector3.ZERO)
+	var sp := ray_vel.length()
+	if sp < 0.2 or not rig.has_method("intercept_blade_segment"):
+		return {
+			"point": best["point"], "axis": best["axis"],
+			"normal": best["normal"], "eta": float(best["eta"]), "ray_dist": 0.0,
+		}
+	var vdir := ray_vel / sp
+	var body_up: Vector3 = best.get("body_up", Vector3.UP)
+	var chest: Vector3 = best.get("chest", rig.global_position + body_up * 2.15)
+	var r0 := ray_pos - chest
+	var dist := r0.length()
+	var s_cpa := maxf(-r0.dot(vdir), 0.0)
+	var clear_r := 1.50 if dist > 1.65 else maxf(dist - 0.35, 0.4)
+	var ray_start := ray_pos
+	var ray_end := ray_pos + vdir * maxf(s_cpa - clear_r, 0.0)
+	var best_score := 1e9
+	var best_out := {
+		"point": best["point"], "axis": best["axis"],
+		"normal": best["normal"], "eta": float(best["eta"]), "ray_dist": 1e9,
+	}
+	for d_raw in [1.95, 1.65, 1.40]:
+		var d_target := clampf(float(d_raw), 0.65, maxf(dist, 0.65))
+		var bq := r0.dot(vdir)
+		var cq := dist * dist - d_target * d_target
+		var disc := bq * bq - cq
+		var s := 0.0
+		if dist <= d_target:
+			s = clampf(-bq, 0.0, 2.0 * sp)
+		elif disc >= 0.0:
+			s = maxf(-bq - sqrt(disc), 0.0)
+		else:
+			s = maxf(-bq, 0.0)
+		var cand_pt := ray_pos + vdir * s
+		var cand_eta := s / sp
+		var od := cand_pt - chest
+		var cand_nrm := od.normalized() if od.length_squared() > 1e-4 else -vdir
+		var base_ax := ray_vel.cross(cand_nrm)
+		if base_ax.length_squared() < 0.05:
+			base_ax = cand_nrm.cross(body_up)
+			if base_ax.length_squared() < 0.05:
+				base_ax = cand_nrm.cross(Vector3.RIGHT)
+			if base_ax.length_squared() < 0.05:
+				base_ax = Vector3.RIGHT
+		base_ax = base_ax.normalized()
+		var perp_ax := cand_nrm.cross(base_ax)
+		if perp_ax.length_squared() < 0.01:
+			perp_ax = base_ax.rotated(cand_nrm, PI * 0.5)
+		perp_ax = perp_ax.normalized()
+		var cand_axes: Array[Vector3] = [
+			base_ax,
+			(base_ax + perp_ax).normalized(),
+			(base_ax - perp_ax).normalized(),
+			perp_ax,
+			(base_ax + cand_nrm * 0.85).normalized(),
+			(-base_ax + cand_nrm * 0.85).normalized(),
+			(perp_ax + cand_nrm * 0.85).normalized(),
+			(-perp_ax + cand_nrm * 0.85).normalized(),
+		]
+		for ai in cand_axes.size():
+			if ai == 4 and float(best_out["ray_dist"]) <= 0.04:
+				break
+			var cand_ax: Vector3 = cand_axes[ai]
+			var seg: Array = rig.intercept_blade_segment(cand_pt, cand_ax, cand_nrm, 1.0, PI)
+			if seg.is_empty():
+				continue
+			var ray_d := _seg_seg_dist(seg[0], seg[1], ray_start, ray_end)
+			var miss: float = rig.blade_reach_miss(cand_pt, cand_ax, cand_nrm, 1.0, PI)
+			var score := ray_d * 4.0 + miss * 0.25 + (0.04 if ai >= 4 else 0.0)
+			if score < best_score:
+				best_score = score
+				best_out = {
+					"point": cand_pt, "axis": cand_ax, "normal": cand_nrm,
+					"eta": cand_eta, "ray_dist": ray_d,
+				}
+		if float(best_out["ray_dist"]) <= 0.02 and best_score <= 0.12:
+			break
+	return best_out
+
+
+func _refresh_shot_intercept(_dt: float) -> void:
+	if projectiles == null or not P.getb("parry.auto_aim"):
+		return
+	var shot_lead := maxf(P.getf("parry.plan_lead"), 0.95)
+	var reach := P.getf("parry.radius")
+	var blade_sp := P.getf("parry.plan_speed")
+	var arc_deg := P.getf("parry.arc_deg")
+	if _shot_target_id <= 0:
+		return
+	var found := false
+	var target_it: Dictionary = {}
+	var t := {}
+	for it in projectiles.items:
+		if int(it.get("id", 0)) == _shot_target_id and bool(it["alive"]) \
+				and String(it["owner"]) == "enemy" and not bool(it["spent"]):
+			found = true
+			target_it = it
+			t = InterceptS.projectile_threat(self, it, reach, blade_sp, arc_deg, shot_lead)
+			break
+	if not found:
+		_shot_target_id = 0
+		_parry_hold = minf(_parry_hold, 0.04)
+		return
+	if not bool(t.get("ok", false)) or float(t.get("eta", 1e9)) > shot_lead:
+		var p_pos: Vector3 = target_it["pos"]
+		var p_vel: Vector3 = target_it["vel"]
+		var cur_v: Vector3 = zero_g_velocity if zero_g_mode else measured_velocity
+		var chest_p: Vector3 = rig.global_position + Vector3.UP * 2.15
+		if (p_vel - cur_v).dot(chest_p - p_pos) <= 0.0:
+			_shot_target_id = 0
+			_parry_hold = minf(_parry_hold, 0.08)
+		else:
+			_parry_hold = minf(_parry_hold, 0.26)
+		return
+	var point: Vector3 = t["point"]
+	var eta: float = float(t["eta"])
+	_parry_hold = clampf(eta + 0.26, 0.24, 1.05)
+	var body_yaw: float = rig.heading
+	var cur_vel: Vector3 = zero_g_velocity if zero_g_mode else measured_velocity
+	var cur_basis: Basis = (rig.global_basis as Basis).orthonormalized()
+	var basis_turned: bool = cur_basis.z.dot(_plan_body_basis.z) < 0.990 or cur_basis.y.dot(_plan_body_basis.y) < 0.990
+	var hard_replan: bool = absf(wrapf(body_yaw - _plan_body_yaw, -PI, PI)) > 0.16 \
+		or basis_turned
+	var need_replan := hard_replan
+	var live_ray_d := -1.0
+	if not need_replan and rig._blade_path.done and rig.weapon_xf != Transform3D.IDENTITY:
+		var ray_pos: Vector3 = t.get("ray_pos", point)
+		var ray_vel: Vector3 = t.get("ray_vel", Vector3.ZERO)
+		var sp := ray_vel.length()
+		if sp > 0.2:
+			var span: Vector2 = rig.blade_span()
+			var s0: Vector3 = rig.weapon_xf * Vector3(0.0, span.x, 0.0)
+			var s1: Vector3 = rig.weapon_xf * Vector3(0.0, span.y, 0.0)
+			var vdir := ray_vel / sp
+			var chest: Vector3 = t.get("chest", rig.global_position + Vector3.UP * 2.15)
+			var r0 := ray_pos - chest
+			var dist := r0.length()
+			var s_cpa := maxf(-r0.dot(vdir), 0.0)
+			var clear_r := 1.50 if dist > 1.65 else maxf(dist - 0.35, 0.4)
+			var ray_end := ray_pos + vdir * maxf(s_cpa - clear_r, 0.0)
+			live_ray_d = _seg_seg_dist(s0, s1, ray_pos, ray_end)
+			if live_ray_d > 0.10:
+				need_replan = true
+	if not need_replan:
+		return
+	var shot_pose := _solve_best_shot_pose(t)
+	if not hard_replan and live_ray_d >= 0.0 and float(shot_pose.get("ray_dist", 1e9)) >= live_ray_d - 0.03:
+		return
+	var plan_point: Vector3 = shot_pose["point"]
+	var plan_axis: Vector3 = shot_pose["axis"]
+	var plan_normal: Vector3 = shot_pose["normal"]
+	var plan_eta := float(shot_pose["eta"])
+	var dur2 := clampf(plan_eta * 0.40, 0.02, 0.055)
+	var res: Dictionary = rig.plan_blade_intercept(plan_point, plan_axis, plan_normal,
+		1.0, dur2, blade_sp, Vector3.ZERO, PI, true)
+	if not res.is_empty():
+		_plan_point = plan_point
+		_plan_body_yaw = body_yaw
+		_plan_body_basis = cur_basis
+		_plan_vel = cur_vel
+		_plan_left = float(res.get("dur", dur2))
+		_parry_hold = clampf(plan_eta + 0.24, 0.22, 1.05)
+
+
 func _end_intercept() -> void:
 	_intercept_on = false
 	_intercept_kind = ""
 	_parry_committed = false
 	_parry_hold = 0.0
+	_shot_target_id = 0
 	_plan_left = 0.0
 	_plan_idle = 999.0
 	_return_left = 0.0
 	rig.clear_blade_path()
+
+
+func _finish_parry_on_success() -> void:
+	_intercept_on = false
+	_intercept_kind = ""
+	_parry_committed = false
+	_parry_hold = 0.0
+	parry_timer = 0.0
+	_shot_target_id = 0
+	_plan_left = 0.0
+	rig.guard = 0.0
+	if rig.strike_active() or rig.blade_path_active():
+		_return_left = maxf(P.getf("parry.pose_time"), 0.12)
+		rig.plan_blade_return(_return_left)
 
 
 ## 格挡成功：免伤，但被这一刀推开
@@ -817,14 +1047,67 @@ func on_block(push_dir: Vector3, speed: float) -> void:
 	if not alive:
 		return
 	parry_stats["blocks"] += 1
-	if _parry_committed:
-		_parry_hold = minf(_parry_hold, 0.06)
 	_capture_parry_contact()
+	_finish_parry_on_success()
 	var d := push_dir
 	d.y = 0.0
 	if d.length_squared() < 0.0001:
 		d = -rig.global_transform.basis.z
 	block_push = d.normalized() * maxf(speed, 0.0)
+
+
+func on_projectile_parried(_it: Dictionary) -> void:
+	if not alive:
+		return
+	parry_stats["blocks"] += 1
+	_finish_parry_on_success()
+
+
+func launch_impact(push_dir: Vector3, distance_meters: float) -> void:
+	_impact_slide = push_dir.slide(Vector3.UP).normalized() * Units.to_units(distance_meters)
+	_impact_elapsed = 0.0
+	block_push = Vector3.ZERO
+	rig.speed = 0.0
+	rig.dash_time = 0.0
+
+
+func step_impact(dt: float, arena: Dictionary) -> void:
+	if _impact_elapsed >= IMPACT_SLIDE_TIME:
+		return
+	var previous := 1.0 - _impact_elapsed / IMPACT_SLIDE_TIME
+	_impact_elapsed = minf(_impact_elapsed + dt, IMPACT_SLIDE_TIME)
+	var remaining := 1.0 - _impact_elapsed / IMPACT_SLIDE_TIME
+	var from: Vector3 = rig.global_position
+	rig.global_position += _impact_slide * (previous * previous * previous - remaining * remaining * remaining)
+	_clamp_to_arena(arena)
+	rig.weapon_xf = rig.weapon_xf.translated(rig.global_position - from)
+
+
+func begin_service_climb() -> void:
+	_end_intercept()
+	parry_timer = 0.0
+	jump_buffer_dt = 0.0
+	block_push = Vector3.ZERO
+	blade_terrain.reset()
+	if rig.has_method("begin_ladder_pose"):
+		rig.begin_ladder_pose()
+
+
+func step_service_climb(dt: float, at: Vector3, yaw: float, weight: float, attached: bool) -> void:
+	invuln = maxf(0.0, invuln - dt)
+	hurt_flash = maxf(0.0, hurt_flash - dt)
+	parry_cd = maxf(0.0, parry_cd - dt)
+	measured_velocity = (at - _prev_rig_pos) / maxf(dt, 0.0001)
+	if rig.has_method("step_ladder_pose"):
+		rig.step_ladder_pose(dt, at, yaw, weight, attached)
+	_prev_rig_pos = at
+
+
+func sync_opening_handoff() -> void:
+	_prev_rig_pos = rig.global_position
+	_has_prev_rig_pos = true
+	measured_velocity = Vector3.ZERO
+	rig.weapon_prev_xf = rig.weapon_xf
 
 
 ## 接触帧数值：我方刀轴 a、敌刀轴 b、出刃向 e、速度 v、以及和预测接触
@@ -936,6 +1219,11 @@ func _on_footstep(pos: Vector3, strength: float) -> void:
 	Snd.play_at("step", pos, {"gain": 0.30 + 0.25 * clampf(strength, 0.0, 1.5)})
 
 
+func _on_landed(pos: Vector3, strength: float) -> void:
+	# 落地冲击：区别于常规脚步（mech_rig 只在 AIR->LANDING 时发 landed）
+	Snd.play_at("land", pos, {"gain": 0.55 + 0.30 * clampf(strength, 0.0, 1.0), "prio": 3})
+
+
 func _sample_platform(arena: Dictionary, prev_y: float) -> Dictionary:
 	var best_h := 0.0
 	var best_plat := {}
@@ -944,7 +1232,10 @@ func _sample_platform(arena: Dictionary, prev_y: float) -> Dictionary:
 	const CAR_MARGIN := 0.95
 	var descending: bool = rig.vertical_velocity <= 0.8
 	var is_air: bool = String(rig.jump_state) == "AIR"
-	for p in arena.get("platforms", []):
+	var plats_v: Variant = arena.get("platforms", [])
+	if not (plats_v is Array):
+		return {"h": best_h, "plat": best_plat}
+	for p in (plats_v as Array):
 		var c: Vector3 = p["c"]
 		var top: float = float(p["h"])
 		var is_car: bool = p.has("car") and p["car"] != null
@@ -986,39 +1277,41 @@ func _catch_swept_car(arena: Dictionary, prev_pos: Vector3, cur_pos: Vector3) ->
 	var best_car: Node3D = null
 	var mid_pos: Vector3 = (prev_pos + cur_pos) * 0.5
 	const SWEPT_MARGIN := 1.05
-	for p in arena.get("platforms", []):
-		if not p.has("car") or p["car"] == null:
-			continue
-		var c: Vector3 = p["c"]
-		var top: float = float(p["h"])
-		if top < best_h:
-			continue
-		var inv_xf_v = p.get("inv_xf", null)
-		var hit_xz := false
-		if inv_xf_v is Transform3D:
-			var inv_xf: Transform3D = inv_xf_v
-			var lhx: float = float(p.get("support_hx", p.get("local_hx", p["hx"]))) + SWEPT_MARGIN
-			var lhz: float = float(p.get("support_hz", p.get("local_hz", p["hz"]))) + SWEPT_MARGIN
-			for sp in [prev_pos, mid_pos, cur_pos]:
-				var lp: Vector3 = inv_xf * Vector3(sp.x, c.y, sp.z)
-				if absf(lp.x) <= lhx and absf(lp.z) <= lhz:
-					hit_xz = true
-					break
-		else:
-			var hx: float = float(p["hx"]) + SWEPT_MARGIN
-			var hz: float = float(p["hz"]) + SWEPT_MARGIN
-			for sp in [prev_pos, mid_pos, cur_pos]:
-				if absf(sp.x - c.x) <= hx and absf(sp.z - c.z) <= hz:
-					hit_xz = true
-					break
-		if not hit_xz:
-			continue
-		var crossed := (prev_pos.y >= top - 0.65 and cur_pos.y <= top + 0.45)
-		var embedded := (cur_pos.y >= top - 1.60 and cur_pos.y <= top + 0.30)
-		if crossed or embedded:
-			best_h = top
-			best_plat = p
-			best_car = p["car"]
+	var plats_v: Variant = arena.get("platforms", [])
+	if plats_v is Array:
+		for p in (plats_v as Array):
+			if not p.has("car") or p["car"] == null:
+				continue
+			var c: Vector3 = p["c"]
+			var top: float = float(p["h"])
+			if top < best_h:
+				continue
+			var inv_xf_v = p.get("inv_xf", null)
+			var hit_xz := false
+			if inv_xf_v is Transform3D:
+				var inv_xf: Transform3D = inv_xf_v
+				var lhx: float = float(p.get("support_hx", p.get("local_hx", p["hx"]))) + SWEPT_MARGIN
+				var lhz: float = float(p.get("support_hz", p.get("local_hz", p["hz"]))) + SWEPT_MARGIN
+				for sp in [prev_pos, mid_pos, cur_pos]:
+					var lp: Vector3 = inv_xf * Vector3(sp.x, c.y, sp.z)
+					if absf(lp.x) <= lhx and absf(lp.z) <= lhz:
+						hit_xz = true
+						break
+			else:
+				var hx: float = float(p["hx"]) + SWEPT_MARGIN
+				var hz: float = float(p["hz"]) + SWEPT_MARGIN
+				for sp in [prev_pos, mid_pos, cur_pos]:
+					if absf(sp.x - c.x) <= hx and absf(sp.z - c.z) <= hz:
+						hit_xz = true
+						break
+			if not hit_xz:
+				continue
+			var crossed := (prev_pos.y >= top - 0.65 and cur_pos.y <= top + 0.45)
+			var embedded := (cur_pos.y >= top - 1.60 and cur_pos.y <= top + 0.30)
+			if crossed or embedded:
+				best_h = top
+				best_plat = p
+				best_car = p["car"]
 	if best_car == null:
 		return {}
 	return {"h": best_h, "plat": best_plat, "car": best_car}
@@ -1116,7 +1409,10 @@ func _apply_galilean_frame(dt: float, carried_pre: bool, ph: float, best_plat: D
 func _resolve_car_sides(arena: Dictionary) -> void:
 	const PLAYER_HEIGHT := 3.2
 	var y: float = rig.position.y
-	for p in arena.get("platforms", []):
+	var plats_v: Variant = arena.get("platforms", [])
+	if not (plats_v is Array):
+		return
+	for p in (plats_v as Array):
 		if not p.has("car") or p["car"] == null:
 			continue
 		if p["car"] == riding_car:
@@ -1171,7 +1467,7 @@ func _resolve_car_sides(arena: Dictionary) -> void:
 
 
 func _clamp_to_arena(arena: Dictionary) -> void:
-	if arena.is_empty():
+	if arena.is_empty() or arena.get("player_bounds_managed_by_level", false):
 		return
 	# 圆形场地：按半径夹紧（AABB 的四个角会跑到圆外）
 	var rc: float = float(arena.get("bounds_circle", 0.0))
@@ -1256,10 +1552,14 @@ func _resolve_building_boxes(arena: Dictionary, prev_pos: Vector3) -> void:
 func _begin_parry() -> void:
 	if parry_cd > 0.0 or rig.is_attacking or blade_terrain.recovering:
 		return
+	Snd.play_at("parry_ready", rig.global_position + Vector3(0, 1.2, 0), {"gain": 0.8, "prio": 3})
 	parry_timer = P.getf("parry.window")
 	parry_cd = P.getf("parry.cooldown") + P.getf("parry.window")
+	_intercept_on = false
+	_intercept_kind = ""
 	_parry_committed = false
 	_parry_hold = 0.0
+	_shot_target_id = 0
 	_lock_key.clear()
 	_plan_left = 0.0
 	_return_left = 0.0
@@ -1380,6 +1680,15 @@ func dash_fill() -> float:
 ## ⚠ Sólo cápsula de contorno para queries gruesas (cámara/distancia).
 ## Prohibido usarla para daño o bloqueo: eso va por rig.hit_parts()
 ## (multi-cilindro, requirement #2).
+func apply_body_collision(position_after_collision: Vector3) -> void:
+	var correction: Vector3 = position_after_collision - rig.global_position
+	if correction.is_zero_approx():
+		return
+	rig.global_position = position_after_collision
+	rig.weapon_xf = rig.weapon_xf.translated(correction)
+	_swing_cur_xf = rig.weapon_xf
+
+
 func capsule() -> Dictionary:
 	return rig.combat_capsule()
 
@@ -1426,6 +1735,7 @@ func reset(pos: Transform3D) -> void:
 	hurt_serials = {}
 	measured_velocity = Vector3.ZERO
 	_prev_rig_pos = pos.origin
+	_has_prev_rig_pos = true
 	_plan_vel = Vector3.ZERO
 	swing_serial = 0
 	parry_stats = {"swings": 0, "blocks": 0, "hits": 0, "strikes": 0, "fallback": 0}
@@ -1439,6 +1749,8 @@ func reset(pos: Transform3D) -> void:
 	_last_carried_xf = Transform3D.IDENTITY
 	_prev_step_y = pos.origin.y
 	zero_g_velocity = Vector3.ZERO
+	_impact_slide = Vector3.ZERO
+	_impact_elapsed = IMPACT_SLIDE_TIME
 	last_cause = ""
 	_end_intercept()
 	rig.ground_height = pos.origin.y
@@ -1503,7 +1815,7 @@ func _step_zero_g(dt: float, _arena: Dictionary) -> void:
 			zero_g_velocity = zero_g_velocity.normalized() * zero_g_max_speed
 		rig.dash_time = rig.dash_duration
 		rig._dash_cooldown = rig.dash_cd
-		Snd.play_at("swing_light", rig.global_position, {"gain": 0.55, "rate": 0.62})
+		Snd.play_at("dash", rig.global_position, {"gain": 0.9, "rate": 0.72, "prio": 3})
 		if Fx != null:
 			Fx.shake(0.16)
 
@@ -1523,20 +1835,31 @@ func _step_zero_g(dt: float, _arena: Dictionary) -> void:
 		else:
 			_attack("spin")
 
+	# 同步当前帧 6-DOF 机体朝向，确保 _plan_intercept 与 _refresh_shot_intercept 使用本帧基
+	rig.global_transform = Transform3D(b * Basis.from_scale(rig.scale), rig.global_position)
+
 	# 弹反与架招状态机（复用原逻辑）
 	if _parry_committed:
 		rig.guard = 0.0
+		if _intercept_kind == "shot":
+			_refresh_shot_intercept(dt)
 		var still_running := false
 		if rig.strike_active():
 			still_running = not rig._swing_path.done
 		elif rig.blade_path_active():
 			if not rig._blade_path.done:
 				still_running = true
-			elif _parry_hold > 0.0:
-				_parry_hold -= dt
-				still_running = true
+			else:
+				if _parry_hold > 0.0:
+					_parry_hold = maxf(0.0, _parry_hold - dt)
+				still_running = _parry_hold > 0.0
 		if not still_running:
+			_intercept_on = false
+			_intercept_kind = ""
 			_parry_committed = false
+			_parry_hold = 0.0
+			parry_timer = 0.0
+			_shot_target_id = 0
 			_return_left = maxf(P.getf("parry.pose_time"), 0.12)
 			rig.plan_blade_return(_return_left)
 	elif _return_left > 0.0:

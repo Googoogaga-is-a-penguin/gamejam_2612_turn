@@ -47,6 +47,14 @@ ENEMY_PACKAGES = {
     "enemy_boss.gd": "bosses",
 }
 PLAYER_FILES = {"camera.gd", "player.gd"}
+SHARED_LEVEL_ROOT = REPO / "main/content/levels/shared"
+SHARED_PLAYER_FILES = (
+    "src/game/player.gd",
+    "src/game/intercept.gd",
+    "src/game/camera.gd",
+    "src/core/params.gd",
+    "src/core/binds.gd",
+)
 RESOURCE_PATH = re.compile(r'''(?<=["'])res://([^"'\s]+)(?=["'])''')
 CLASS = re.compile(r"(?m)^class_name\s+(\w+)")
 AUTOLOADS = re.compile(r'(?m)^(\w+)="\*res://([^"]+)"')
@@ -466,6 +474,8 @@ def build():
             entry = re.search(r'(?m)^run/main_scene="res://([^"]+)"', project)[1]
             autoloads = dict(AUTOLOADS.findall(project))
             sources = {path.relative_to(root): path for path in source_files(root, entry)}
+            for rel in SHARED_PLAYER_FILES:
+                sources[Path(rel)] = SHARED_LEVEL_ROOT / rel
         supplied = adapters(episode, ENEMIES)
         sources.update((Path(path), root / path) for path in supplied)
         assert set(autoloads) == {"P", "B", "Fx", "Snd"}, (episode, autoloads)

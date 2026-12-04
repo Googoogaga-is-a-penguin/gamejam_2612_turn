@@ -54,9 +54,12 @@ func run_async_init(loading: Node = null) -> void:
 		await level.call("prepare_arena_async", loading)
 	if level != null:
 		if is_instance_valid(loading):
-			loading.call("set_stage", "正在挂载场景与敌方单位", 0.75)
+			loading.call("set_stage", "正在挂载场景与敌方单位", 0.74)
 			await get_tree().process_frame
-		level.start_level()
+		if level.has_method("start_level_async"):
+			await level.call("start_level_async", loading)
+		else:
+			level.start_level()
 	_init_phase_finalize()
 
 
@@ -185,6 +188,7 @@ func _open_pause() -> void:
 
 func _process(delta: float) -> void:
 	var frames := Engine.get_process_frames()
+	var in_cinematic := level != null and level.has_method("is_in_cinematic") and bool(level.call("is_in_cinematic"))
 	if not _menus_open() and frames != _open_frame:
 		if B.just("tuning"):
 			tuning.open()
@@ -192,14 +196,26 @@ func _process(delta: float) -> void:
 			_open_frame = frames + 1
 		if B.just("pause"):
 			_open_pause()
-		if B.just("cam_mode"):
-			cam.toggle_mode()
-		if B.just("fp_mask"):
-			_fp_mask_on = not _fp_mask_on
-			if cam.first_person and _fp_mask_on:
-				hud.show_banner("第一人称视野黑幕", "你已经就在第一人称画面里 —— 按 V 切第三人称再看", 1.8)
-		if B.just("restart"):
-			restart_level()
+		if not in_cinematic:
+			if B.just("cam_mode"):
+				cam.toggle_mode()
+			if B.just("fp_mask") and not TurnSession.was_cg_just_skipped():
+				_fp_mask_on = not _fp_mask_on
+				if cam.first_person and _fp_mask_on:
+					hud.show_banner("第一人称视野黑幕", "你已经就在第一人称画面里 —— 按 V 切第三人称再看", 1.8)
+			if B.just("restart"):
+				if level != null and level.state == "dead":
+					restart_level()
+				elif player != null and player.alive and level != null and level.state not in ["dead", "clear", "finished"]:
+					if not P.getb("rules.god_mode"):
+						player.invuln = 0.0
+						player.hp = 0.0
+					player.hurt(99999.0, Vector3.ZERO, "死于高维力量介入失控混乱死")
+					if not player.alive and level.state != "dead" and level.state != "finished":
+						level.on_player_died()
+						hud.flash_death(player.last_cause if player.last_cause != "" else "你死了")
+						hud.show_banner("", "", 0.01)
+						_last_state = level.state
 		if B.just("hud_toggle"):
 			hud.set_hud_visible(not hud.visible)
 
@@ -290,6 +306,7 @@ func _process(delta: float) -> void:
 		hud.flash_death(player.last_cause if player.last_cause != "" else "你死了")
 		hud.show_banner("", "", 0.01)
 	elif level.state == "clear" and _last_state != "clear":
+		Snd.play_2d("victory", {"gain": 1.0, "prio": 5})
 		hud.show_banner("本关通过", "下一关即将开始…", 1.4)
 	elif level.state == "finished" and _last_state != "finished":
 		if advance_on_finish:

@@ -9,6 +9,7 @@ var camera: Camera3D
 var yaw := 0.0
 var pitch := -0.16
 var first_person := false
+var first_height_offset := 0.0
 var zero_g_mode := false
 var zero_g_basis := Basis.IDENTITY
 var zero_g_roll_speed := 1.9
@@ -82,12 +83,13 @@ func look(delta_mouse: Vector2) -> void:
 func fp_transform() -> Transform3D:
 	if rig == null:
 		return Transform3D.IDENTITY
+	var height := P.getf("cam.first_height") + first_height_offset
 	if zero_g_mode:
 		var b := zero_g_basis.orthonormalized()
-		var eye_z := rig.global_position + b.y * P.getf("cam.first_height") + b.z * 0.22
+		var eye_z := rig.global_position + b.y * height + b.z * 0.22
 		return Transform3D(b, eye_z)
 	var anchor: Vector3 = rig.head_camera.global_position
-	anchor.y = rig.global_position.y + P.getf("cam.first_height")
+	anchor.y = rig.global_position.y + height
 	var eye := anchor - flat_forward() * 0.22
 	return Transform3D(Basis.looking_at(forward(), Vector3.UP), eye)
 
@@ -285,15 +287,13 @@ func _circle_hit(a: Vector2, b: Vector2, c: Vector2, r: float) -> float:
 
 
 func _step_zero_g(dt: float) -> void:
-	if B.pressed("cam_left"):
-		zero_g_basis = zero_g_basis.rotated(zero_g_basis.y.normalized(), 1.8 * dt)
-	if B.pressed("cam_right"):
-		zero_g_basis = zero_g_basis.rotated(zero_g_basis.y.normalized(), -1.8 * dt)
+	# 外层空间零重力：方向键不再旋转视角，仅保留鼠标转向与 Z/X 滚转
+	# Z 左滚（绕前向轴逆时针，左翼下沉）/ X 右滚（顺时针，右翼下沉）
 	var roll_in := 0.0
 	if B.pressed("roll_left") or Input.is_key_pressed(KEY_Z):
-		roll_in += 1.0
-	if B.pressed("roll_right") or Input.is_key_pressed(KEY_X):
 		roll_in -= 1.0
+	if B.pressed("roll_right") or Input.is_key_pressed(KEY_X):
+		roll_in += 1.0
 	if absf(roll_in) > 0.01:
 		zero_g_basis = zero_g_basis.rotated((-zero_g_basis.z).normalized(), roll_in * zero_g_roll_speed * dt)
 	zero_g_basis = zero_g_basis.orthonormalized()

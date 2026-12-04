@@ -339,6 +339,8 @@ func _reflect(it: Dictionary, player: PlayerUnit, events: Array, pending_counter
 				set_meta(&"_proj_materials", cache)
 			mi.material_override = am
 	events.append({"kind": "parry", "pos": it["pos"], "it": it})
+	if player != null and player.has_method("on_projectile_parried"):
+		player.on_projectile_parried(it)
 	if Fx != null:
 		Fx.clang(it["pos"], -v.normalized())
 		# 同一帧/极短时间内连续弹反时，全屏闪白只保留第一次，避免叠加尖峰。

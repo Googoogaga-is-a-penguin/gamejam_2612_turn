@@ -47,6 +47,81 @@ var on_level_changed: Callable = Callable()
 var phase_demo := false
 var antenna_variant := false
 var _antenna_story: Node
+var _preloaded_ready := false
+var _preloaded_kind := ""
+var _preloaded_arena: Dictionary = {}
+var _preloaded_nav: RefCounted
+var _preloaded_geometry: RefCounted
+
+
+func prepare_arena_async(loading: Node = null) -> void:
+	if _can_reuse():
+		return
+	var target_kind := "antenna" if antenna_variant else String(LEVELS[index]["kind"])
+	if is_instance_valid(loading):
+		loading.call("set_stage", "正在后台构建场景、导航与碰撞", 0.69)
+		await get_tree().process_frame
+	var bg_out := [{}, null, null]
+	var task_id := WorkerThreadPool.add_task(func() -> void:
+		var built: Dictionary = ArenaKit.build(target_kind, Vector3.ZERO)
+		bg_out[0] = built
+		bg_out[1] = NavField.build(built, ArenaKit.nav_spec(built))
+		bg_out[2] = LevelGeometry.build(built)
+		var bnode: Variant = built.get("node")
+		if bnode is Node3D and not (bnode as Node3D).has_meta(&"turn_already_batched"):
+			var protected := {}
+			if target_kind == "antenna":
+				Cooked.collect_referenced_nodes(built, bnode as Node, protected)
+			StaticBatch.apply(bnode as Node3D, false, protected, true)
+	)
+	while not WorkerThreadPool.is_task_completed(task_id):
+		await get_tree().process_frame
+	WorkerThreadPool.wait_for_task_completion(task_id)
+	_preloaded_kind = target_kind
+	_preloaded_arena = bg_out[0]
+	_preloaded_nav = bg_out[1]
+	_preloaded_geometry = bg_out[2]
+	_preloaded_ready = true
+
+
+func start_level_async(loading: Node = null) -> void:
+	if _can_reuse():
+		start_level(index)
+		return
+	var tree := get_tree()
+	index = clampi(index, 0, LEVELS.size() - 1)
+	var target_kind := "antenna" if antenna_variant else String(LEVELS[index]["kind"])
+	_clear_arena()
+	_clear_enemies()
+	if _preloaded_ready and _preloaded_kind == target_kind:
+		arena = _preloaded_arena
+		nav = _preloaded_nav
+		geometry = _preloaded_geometry
+		_preloaded_ready = false
+		_preloaded_arena = {}
+		_preloaded_nav = null
+		_preloaded_geometry = null
+	else:
+		arena = ArenaKit.build(target_kind, Vector3.ZERO)
+		nav = NavField.build(arena, ArenaKit.nav_spec(arena))
+		geometry = LevelGeometry.build(arena)
+	arena_node = arena["node"]
+	add_child(arena_node)
+	if tree != null:
+		await tree.process_frame
+	if not arena_node.has_meta(&"turn_already_batched"):
+		var protected := {}
+		if antenna_variant:
+			Cooked.collect_referenced_nodes(arena, arena_node, protected)
+		StaticBatch.apply(arena_node, false, protected)
+		if tree != null:
+			await tree.process_frame
+	_finalize_arena_setup(false)
+	_spawn_enemies()
+	if tree != null:
+		await tree.process_frame
+	await LevelDeath.install_async(self, loading)
+	_finalize_level_state()
 
 
 func setup(p_player: PlayerUnit, p_proj: Projectiles, p_cam: GameCam) -> void:
@@ -61,9 +136,19 @@ func start_level(idx: int) -> void:
 	if not reuse:
 		_clear_arena()
 		_clear_enemies()
-		arena = ArenaKit.build("antenna" if antenna_variant else String(LEVELS[index]["kind"]), Vector3.ZERO)
-		nav = NavField.build(arena, ArenaKit.nav_spec(arena))
-		geometry = LevelGeometry.build(arena)
+		var target_kind := "antenna" if antenna_variant else String(LEVELS[index]["kind"])
+		if _preloaded_ready and _preloaded_kind == target_kind:
+			arena = _preloaded_arena
+			nav = _preloaded_nav
+			geometry = _preloaded_geometry
+			_preloaded_ready = false
+			_preloaded_arena = {}
+			_preloaded_nav = null
+			_preloaded_geometry = null
+		else:
+			arena = ArenaKit.build(target_kind, Vector3.ZERO)
+			nav = NavField.build(arena, ArenaKit.nav_spec(arena))
+			geometry = LevelGeometry.build(arena)
 		arena_node = arena["node"]
 		add_child(arena_node)
 		if not arena_node.has_meta(&"turn_already_batched"):
@@ -71,6 +156,15 @@ func start_level(idx: int) -> void:
 			if antenna_variant:
 				Cooked.collect_referenced_nodes(arena, arena_node, protected)
 			StaticBatch.apply(arena_node, false, protected)
+	_finalize_arena_setup(reuse)
+	if not reuse:
+		_spawn_enemies()
+	LevelDeath.install(self)
+	_finalize_level_state()
+
+
+func _finalize_arena_setup(reuse: bool) -> void:
+	if not reuse:
 		if shadow != null and is_instance_valid(shadow):
 			shadow.queue_free()
 		shadow = null
@@ -83,7 +177,6 @@ func start_level(idx: int) -> void:
 			arena["player_spawn"] = spawn.looking_at(target)
 	player.reset(arena["player_spawn"])
 	player.rig.arena_bounds = Vector2.ZERO
-	# 相机立刻对位：切关的第一帧敌人就开始思考，相机不能还停在上一关
 	if cam != null:
 		cam.first_height_offset = FOLD_EYE_RISE if phase_demo else 0.0
 		cam.snap(arena)
@@ -92,9 +185,9 @@ func start_level(idx: int) -> void:
 			e.respawn()
 		if projectiles != null:
 			projectiles.clear_all()
-	else:
-		_spawn_enemies()
-	LevelDeath.install(self)
+
+
+func _finalize_level_state() -> void:
 	total_enemies = enemies.size()
 	state = "antenna_arrival" if antenna_variant else "intro"
 	state_t = 0.0
@@ -315,6 +408,19 @@ func player_can_act() -> bool:
 
 func can_advance() -> bool:
 	return not antenna_variant or state == "finished"
+
+
+func is_in_cinematic() -> bool:
+	return antenna_variant and state in ["antenna_greeting", "antenna_upload"]
+
+
+func skip_cinematic() -> void:
+	if _antenna_story == null:
+		return
+	if state == "antenna_greeting" and _antenna_story.has_method("skip_greeting"):
+		_antenna_story.call("skip_greeting")
+	elif state == "antenna_upload" and _antenna_story.has_method("skip_upload"):
+		_antenna_story.call("skip_upload")
 
 
 func step_antenna_cinematic(dt: float) -> bool:

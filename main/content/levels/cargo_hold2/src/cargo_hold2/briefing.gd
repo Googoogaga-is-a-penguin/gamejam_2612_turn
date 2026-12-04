@@ -11,6 +11,7 @@ var _fade_age := 0.0
 var _line_left := 0.0
 var _queued_lines: Array[String] = []
 var _queued_times: Array[float] = []
+var _queued_voices: Array[String] = []
 var _speaker_name := "NOVA"
 var _is_emergency := false
 var _active_text := ""
@@ -68,6 +69,7 @@ func _fit_dialogue() -> void:
 
 
 func reset() -> void:
+	TurnEnemyAudio.stop_voice()
 	_fade_age = 0.0
 	_fade.color = Color(0.035, 0.045, 0.085, 0.60)
 	_fade.show()
@@ -77,6 +79,7 @@ func reset() -> void:
 		hud.clear_message()
 	_queued_lines.clear()
 	_queued_times.clear()
+	_queued_voices.clear()
 	_line_left = 0.0
 	_active_text = ""
 	set_instruction("")
@@ -88,6 +91,7 @@ func speak(text: String, duration: float, emergency := false) -> void:
 	_is_emergency = emergency
 	_queued_lines.clear()
 	_queued_times.clear()
+	_queued_voices.clear()
 	var sentences := text.replace(". ", ".\n").split("\n", false)
 	var weight := 0.0
 	for sentence in sentences:
@@ -95,6 +99,21 @@ func speak(text: String, duration: float, emergency := false) -> void:
 	for sentence in sentences:
 		_queued_lines.append(sentence)
 		_queued_times.append(duration * float(maxi(sentence.length(), 10)) / weight)
+		_queued_voices.append("")
+	_show_next_line()
+
+
+func speak_lines(entries: Array, emergency := false) -> void:
+	_speaker_name = "舰内警报" if emergency else "NOVA"
+	_is_emergency = emergency
+	_queued_lines.clear()
+	_queued_times.clear()
+	_queued_voices.clear()
+	for entry in entries:
+		if entry is Dictionary:
+			_queued_lines.append(String(entry.get("text", "")))
+			_queued_times.append(float(entry.get("dur", 3.0)))
+			_queued_voices.append(String(entry.get("voice", "")))
 	_show_next_line()
 
 
@@ -112,7 +131,10 @@ func _show_next_line() -> void:
 			hud.clear_message()
 		return
 	var next_text: String = _queued_lines.pop_front()
-	_line_left = _queued_times.pop_front()
+	var base_dur: float = _queued_times.pop_front()
+	var voice_cue: String = _queued_voices.pop_front() if not _queued_voices.is_empty() else ""
+	var vlen := TurnEnemyAudio.play_voice(voice_cue) if not voice_cue.is_empty() else 0.0
+	_line_left = maxf(base_dur, vlen + 0.25)
 	_active_text = next_text
 	var hud = _hud()
 	if hud != null and hud.visible and hud.has_method("show_message"):

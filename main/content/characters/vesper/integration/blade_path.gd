@@ -45,7 +45,7 @@ func plan(from_pos: Vector3, from_basis: Basis, to_pos: Vector3, to_basis: Basis
 	_ctl = mid + out.normalized() * 0.06
 	_ctl.z = minf(_ctl.z, -0.30)
 	_from_yaw = from_yaw
-	_to_yaw = to_yaw
+	_to_yaw = _from_yaw + angle_difference(_from_yaw, to_yaw)
 	_dur = maxf(dur, 0.001)
 	_t = 0.0
 	done = false

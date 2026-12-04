@@ -191,9 +191,10 @@ func step(dt: float, ctx: Dictionary) -> Array:
 		# 飞行物的必经之路上），所以这里只认真实刀身几何：刀真的在，才弹得回去。
 		# 先做刀身扫掠粗筛：远离刀身的子弹不再进入毫秒级的 blade_blocks。
 		if String(it["owner"]) == "enemy" and not bool(it["spent"]) and player != null and player.alive:
-			if guard_up and not blade_broad.is_empty() and _segment_hits_blade(prev, pos, bolt_r, blade_broad) \
+			if guard_up and player.is_guard_up() and not blade_broad.is_empty() and _segment_hits_blade(prev, pos, bolt_r, blade_broad) \
 					and Combat.blade_blocks(player.rig, prev, pos, bolt_r):  # 格挡姿态下刀才弹反
 				_reflect(it, player, events, pending_counters)
+				guard_up = player.is_guard_up()
 				continue
 
 		# ---------------- 命中玩家
@@ -242,7 +243,8 @@ func step(dt: float, ctx: Dictionary) -> Array:
 				continue
 
 		# ---------------- 撞墙 / 落地
-		if pos.y < 0.04 or _hits_wall(prev, pos, wall_segs):
+		var floor_y: float = float(arena.get("floor_y", 0.0))
+		if pos.y < floor_y + 0.04 or _hits_wall(prev, pos, wall_segs):
 			events.append({"kind": "wall", "pos": pos, "it": it})
 			_kill(it)
 			continue
@@ -541,6 +543,8 @@ func _reflect(it: Dictionary, player: PlayerUnit, events: Array, pending_counter
 				set_meta(&"_proj_materials", cache)
 			mi.material_override = am
 	events.append({"kind": "parry", "pos": it["pos"], "it": it})
+	if player != null and player.has_method("on_projectile_parried"):
+		player.on_projectile_parried(it)
 	if Fx != null:
 		Fx.clang(it["pos"], -v.normalized())
 		# 同一帧/极短时间内连续弹反时，全屏闪白只保留第一次，避免叠加尖峰。

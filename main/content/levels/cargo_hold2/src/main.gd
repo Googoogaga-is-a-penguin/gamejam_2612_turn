@@ -5,6 +5,7 @@ extends Node3D
 
 const GameHudScene = preload("res://src/game/hud.gd")
 const CargoLevel = preload("res://src/cargo_hold2/level.gd")
+const OpeningRig = preload("res://src/cargo_hold2/opening_rig.gd")
 const Briefing = preload("res://src/cargo_hold2/briefing.gd")
 const FpMaskScene = preload("res://src/game/fp_mask.gd")
 const ReplayScene = preload("res://src/game/replay.gd")
@@ -44,6 +45,7 @@ func _ready() -> void:
 	add_child(cam)
 
 	player = PlayerUnit.new()
+	player.rig_script = OpeningRig
 	player.name = "Player"
 	add_child(player)
 	player.set_camera(cam)
@@ -65,6 +67,7 @@ func _ready() -> void:
 	add_child(briefing)
 	level.opening_reset.connect(briefing.reset)
 	level.radio_line.connect(briefing.speak)
+	level.radio_sequence.connect(briefing.speak_lines)
 	level.instruction_changed.connect(briefing.set_instruction)
 	level.interaction_changed.connect(briefing.set_interaction)
 
@@ -91,7 +94,30 @@ func _ready() -> void:
 	add_child(replay)
 	replay.setup(player, level, proj)
 
+	if has_meta(&"defer_start_level"):
+		return
 	level.start_level(0)
+	hud.hide()
+	set_process(true)
+	Snd.set_arena(level.arena)
+	get_window().focus_exited.connect(_release_mouse)
+	if _mouse_capture_enabled:
+		hud.set_hint("")
+
+
+func run_async_init(loading: Node = null) -> void:
+	if is_instance_valid(loading):
+		await get_tree().process_frame
+	if level != null and level.has_method("prepare_arena_async"):
+		await level.call("prepare_arena_async", loading)
+	if level != null:
+		if is_instance_valid(loading):
+			loading.call("set_stage", "正在挂载场景与敌方单位", 0.74)
+			await get_tree().process_frame
+		if level.has_method("start_level_async"):
+			await level.call("start_level_async", loading)
+		else:
+			level.start_level(0)
 	hud.hide()
 	set_process(true)
 	Snd.set_arena(level.arena)
@@ -178,7 +204,7 @@ func _process(delta: float) -> void:
 			_open_pause()
 		if B.just("cam_mode"):
 			cam.toggle_mode()
-		if B.just("fp_mask"):
+		if B.just("fp_mask") and not TurnSession.was_cg_just_skipped():
 			_fp_mask_on = not _fp_mask_on
 			if cam.first_person and _fp_mask_on:
 				hud.show_banner("第一人称视野黑幕", "你已经就在第一人称画面里 —— 按 V 切第三人称再看", 1.8)
@@ -261,6 +287,7 @@ func _process(delta: float) -> void:
 		hud.flash_death(player.last_cause if player.last_cause != "" else "你死了")
 		hud.show_banner("", "", 0.01)
 	elif level.state == "clear" and _last_state != "clear":
+		Snd.play_2d("victory", {"gain": 1.0, "prio": 5})
 		hud.show_banner("本关通过", "下一关即将开始…", 1.4)
 	elif level.state == "finished" and _last_state != "finished":
 		hud.show_banner("全部通关", "按 R 重开本关", 6.0)

@@ -300,8 +300,8 @@ func _parry_min_time(dist: float, v_max: float, a_max: float) -> float:
 
 func plan_blade_intercept(point: Vector3, axis: Vector3, face: Vector3,
 		torso_turn: float, deadline: float, speed := 26.0,
-		prefer_axis := Vector3.ZERO) -> Dictionary:
-	var res := _solve_intercept(point, axis, face, torso_turn, -1.0, prefer_axis)
+		prefer_axis := Vector3.ZERO, max_yaw := 2.8, fast_turn := false) -> Dictionary:
+	var res := _solve_intercept(point, axis, face, torso_turn, -1.0, prefer_axis, max_yaw)
 	if res.is_empty():
 		return {}
 	var hilt: Vector3 = res["hilt"]
@@ -311,14 +311,22 @@ func plan_blade_intercept(point: Vector3, axis: Vector3, face: Vector3,
 	var cur_q: Quaternion = weapon_root.basis.orthonormalized().get_rotation_quaternion()
 	var tgt_q: Quaternion = (res["basis"] as Basis).orthonormalized().get_rotation_quaternion()
 	var d_ang: float = cur_q.angle_to(tgt_q)
-	var d_yaw: float = absf(angle_difference(torso.rotation.y, yaw))
-	var t_kin := maxf(_parry_min_time(d_lin, 18.0, 320.0),
-		maxf(_parry_min_time(d_ang, 18.0, 320.0), _parry_min_time(d_yaw, 14.0, 200.0)))
-	var duration := clampf(maxf(travel / maxf(speed, 1.0), t_kin), 0.025, maxf(deadline, 0.025))
+	var cur_yaw := wrapf(torso.rotation.y, -PI, PI)
+	var d_yaw: float = absf(angle_difference(cur_yaw, yaw))
+	var t_kin: float
+	var duration: float
+	if fast_turn:
+		t_kin = maxf(_parry_min_time(d_lin, 32.0, 600.0),
+			maxf(_parry_min_time(d_ang, 32.0, 600.0), _parry_min_time(d_yaw, 36.0, 700.0)))
+		duration = clampf(maxf(travel / maxf(speed, 1.0), t_kin), 0.02, maxf(deadline, 0.02))
+	else:
+		t_kin = maxf(_parry_min_time(d_lin, 18.0, 320.0),
+			maxf(_parry_min_time(d_ang, 18.0, 320.0), _parry_min_time(d_yaw, 14.0, 200.0)))
+		duration = clampf(maxf(travel / maxf(speed, 1.0), t_kin), 0.025, maxf(deadline, 0.025))
 	last_intercept_miss = res["miss"]
 	_swing_path.cancel()
 	_blade_path.plan(weapon_root.position, weapon_root.basis, hilt, res["basis"], duration,
-		torso.rotation.y, yaw)
+		cur_yaw, yaw)
 	return {"hilt": hilt, "yaw": yaw, "t": res["t"], "dur": duration, "travel": travel,
 		"miss": res["miss"]}
 
@@ -400,8 +408,9 @@ func solve_intercept_debug(point: Vector3, axis: Vector3, face: Vector3,
 
 ## 落点可达性探针：返回「按这套落点+刀轴规划后，刀身到落点的剩余距离」。
 ## > 0 说明点在机械臂可达域外，调用方应在敌刀路径上换可达拦截点。
-func blade_reach_miss(point: Vector3, axis: Vector3, face: Vector3, torso_turn: float) -> float:
-	var res := _solve_intercept(point, axis, face, torso_turn)
+func blade_reach_miss(point: Vector3, axis: Vector3, face: Vector3, torso_turn: float,
+		max_yaw := 2.8) -> float:
+	var res := _solve_intercept(point, axis, face, torso_turn, -1.0, Vector3.ZERO, max_yaw)
 	if res.is_empty():
 		return 1e9
 	return float(res["miss"])
@@ -409,8 +418,8 @@ func blade_reach_miss(point: Vector3, axis: Vector3, face: Vector3, torso_turn: 
 
 ## 规划完成后我方刀的 weapon_spin 世界变换（凸体代理的判定位姿）。
 func intercept_blade_xf(point: Vector3, axis: Vector3, face: Vector3,
-		torso_turn: float) -> Dictionary:
-	var res := _solve_intercept(point, axis, face, torso_turn)
+		torso_turn: float, max_yaw := 2.8) -> Dictionary:
+	var res := _solve_intercept(point, axis, face, torso_turn, -1.0, Vector3.ZERO, max_yaw)
 	if res.is_empty():
 		return {}
 	var target_torso := _torso_transform(
@@ -423,8 +432,8 @@ func intercept_blade_xf(point: Vector3, axis: Vector3, face: Vector3,
 ## 规划完成后我方刀身在世界里的线段端点 [p0, p1]。
 ## 用于直接度量「架好这把刀之后，敌刀扫过来时两把刀的真实间隙」。
 func intercept_blade_segment(point: Vector3, axis: Vector3, face: Vector3,
-		torso_turn: float) -> Array:
-	var res := intercept_blade_xf(point, axis, face, torso_turn)
+		torso_turn: float, max_yaw := 2.8) -> Array:
+	var res := intercept_blade_xf(point, axis, face, torso_turn, max_yaw)
 	if res.is_empty():
 		return []
 	var wx: Transform3D = res["xf"]
@@ -435,11 +444,12 @@ func intercept_blade_segment(point: Vector3, axis: Vector3, face: Vector3,
 ## 纯几何求解：挑刀轴正/反两种握法里「刀身最贴近落点」的一种。
 ## 返回 hilt(躯干局部) / basis(weapon_root 局部基) / yaw / t / miss / torso_scale。
 func _solve_intercept(point: Vector3, axis: Vector3, face: Vector3,
-		torso_turn: float, u_lock := -1.0, prefer_axis := Vector3.ZERO) -> Dictionary:
+		torso_turn: float, u_lock := -1.0, prefer_axis := Vector3.ZERO,
+		max_yaw := 2.8) -> Dictionary:
 	if axis.length_squared() < 0.000001:
 		return {}
 	var from_body := body.to_local(point)
-	var yaw := clampf(atan2(-from_body.x, -from_body.z) * clampf(torso_turn, 0.0, 1.0), -2.8, 2.8)
+	var yaw := clampf(atan2(-from_body.x, -from_body.z) * clampf(torso_turn, 0.0, 1.0), -max_yaw, max_yaw)
 	var target_torso := _torso_transform(Vector3(torso.rotation.x, yaw, torso.rotation.z))
 	var to_torso := target_torso.affine_inverse()
 	var point_local := to_torso * point
@@ -522,7 +532,8 @@ func plan_blade_return(duration: float) -> void:
 	var rest := Vector3(BASE_POSE["wpx"], BASE_POSE["wpy"], BASE_POSE["wpz"])
 	var basis := Basis.from_euler(Vector3(BASE_POSE["wrx"], BASE_POSE["wry"], BASE_POSE["wrz"]))
 	_swing_path.cancel()
-	_blade_path.plan(weapon_root.position, weapon_root.basis, rest, basis, duration, torso.rotation.y, 0.0)
+	var cur_yaw := wrapf(torso.rotation.y, -PI, PI)
+	_blade_path.plan(weapon_root.position, weapon_root.basis, rest, basis, duration, cur_yaw, 0.0)
 
 
 func clear_blade_path() -> void:
@@ -570,14 +581,14 @@ func _current_pose(dt: float) -> Dictionary:
 		_has_parry_basis = true
 		pose.merge({
 			"wpx": hilt.x, "wpy": hilt.y, "wpz": hilt.z,
-			"ty": yaw,
+			"ty": yaw - _torso_turn_offset,
 		}, true)
 		if _blade_path.done and not _smooth_pose.is_empty():
 			var angles := basis.get_euler()
 			_smooth_pose.merge({
 				"wpx": hilt.x, "wpy": hilt.y, "wpz": hilt.z,
 				"wrx": angles.x, "wry": angles.y, "wrz": angles.z,
-				"ty": yaw,
+				"ty": yaw - _torso_turn_offset,
 			}, true)
 	else:
 		_has_parry_basis = false

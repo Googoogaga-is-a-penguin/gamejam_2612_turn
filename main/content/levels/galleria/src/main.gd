@@ -88,7 +88,29 @@ func _ready() -> void:
 	add_child(replay)
 	replay.setup(player, level, proj)
 
+	if has_meta(&"defer_start_level"):
+		return
 	level.start_level(0)
+	set_process(true)
+	Snd.set_arena(level.arena)
+	get_window().focus_exited.connect(_release_mouse)
+	if _mouse_capture_enabled:
+		hud.set_hint("")
+
+
+func run_async_init(loading: Node = null) -> void:
+	if is_instance_valid(loading):
+		await get_tree().process_frame
+	if level != null and level.has_method("prepare_arena_async"):
+		await level.call("prepare_arena_async", loading)
+	if level != null:
+		if is_instance_valid(loading):
+			loading.call("set_stage", "正在挂载场景与敌方单位", 0.74)
+			await get_tree().process_frame
+		if level.has_method("start_level_async"):
+			await level.call("start_level_async", loading)
+		else:
+			level.start_level(0)
 	set_process(true)
 	Snd.set_arena(level.arena)
 	get_window().focus_exited.connect(_release_mouse)
@@ -273,6 +295,7 @@ func _process(delta: float) -> void:
 		hud.flash_death(player.last_cause if player.last_cause != "" else "你死了")
 		hud.show_banner("", "", 0.01)
 	elif level.state == "clear" and _last_state != "clear":
+		Snd.play_2d("victory", {"gain": 1.0, "prio": 5})
 		if level.arena.get("height_test", false):
 			hud.show_banner("本关通过", "区域已肃清", 1.4)
 	elif level.state == "finished" and _last_state != "finished":

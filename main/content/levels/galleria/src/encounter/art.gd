@@ -183,7 +183,7 @@ func finish(title: String, hint: String, half: Vector2, spawn: Vector3, encounte
 	marker.name = "PlayerSpawn"
 	marker.position = spawn
 	root.add_child(marker)
-	return {"node":root,"kind":"chamber","name_cn":title,"hint":hint,"floor_y":0.0,
+	return {"node":root,"kind":"chamber","name_cn":title,"hint":hint,"floor_y":0.0,"camera_open":true,
 		"bounds":AABB(Vector3(-half.x,0,-half.y),Vector3(half.x*2,32,half.y*2)),
 		"walls":walls,"solids":solids,"walkables":walkables,"cover":[],"anchors":anchors,
 		"player_spawn":Transform3D(Basis.IDENTITY,spawn),"encounters":encounters,"spawns":[],"lamps":[],"wall_slots":[]}

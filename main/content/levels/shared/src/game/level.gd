@@ -90,6 +90,54 @@ func start_level() -> void:
 		on_level_changed.call(index, String(arena.get("name_cn", "")), String(arena.get("hint", "")))
 
 
+func start_level_async(loading: Node = null) -> void:
+	if arena_node != null and is_instance_valid(arena_node):
+		start_level()
+		return
+	var tree := get_tree()
+	_clear_arena()
+	_clear_enemies()
+	if _preloaded_ready:
+		arena = _preloaded_arena
+		nav = _preloaded_nav
+		geometry = _preloaded_geometry
+		_preloaded_ready = false
+		_preloaded_arena = {}
+		_preloaded_nav = null
+		_preloaded_geometry = null
+	else:
+		arena = _arena_builder.build(Vector3.ZERO)
+		nav = NavField.build(arena, _nav_spec_for(arena))
+		geometry = LevelGeometry.build(arena)
+	arena_node = arena["node"]
+	add_child(arena_node)
+	if tree != null:
+		await tree.process_frame
+	if not arena_node.has_meta(&"turn_already_batched"):
+		var protected := {}
+		Cooked.collect_referenced_nodes(arena, arena_node, protected)
+		StaticBatch.apply(arena_node, false, protected)
+		if tree != null:
+			await tree.process_frame
+	await _spawn_enemies_async(loading)
+	if shadow != null and is_instance_valid(shadow):
+		shadow.queue_free()
+	shadow = null
+	player.reset(arena["player_spawn"])
+	player.rig.arena_bounds = Vector2.ZERO
+	if cam != null:
+		cam.snap(arena)
+	if tree != null:
+		await tree.process_frame
+	await LevelDeath.install_async(self, loading)
+	total_enemies = enemies.size()
+	state = "intro"
+	state_t = 0.0
+	Snd.set_arena(arena)
+	if on_level_changed.is_valid():
+		on_level_changed.call(index, String(arena.get("name_cn", "")), String(arena.get("hint", "")))
+
+
 func prepare_arena_async(loading: Node = null) -> void:
 	if arena_node != null and is_instance_valid(arena_node):
 		return
@@ -106,6 +154,11 @@ func prepare_arena_async(loading: Node = null) -> void:
 		bg_out[0] = built
 		bg_out[1] = NavField.build(built, spec)
 		bg_out[2] = LevelGeometry.build(built)
+		var bnode: Variant = built.get("node")
+		if bnode is Node3D and not (bnode as Node3D).has_meta(&"turn_already_batched"):
+			var protected := {}
+			Cooked.collect_referenced_nodes(built, bnode as Node, protected)
+			StaticBatch.apply(bnode as Node3D, false, protected, true)
 	)
 	while not WorkerThreadPool.is_task_completed(task_id):
 		await get_tree().process_frame
@@ -136,6 +189,14 @@ func step_cinematic(_real_dt: float) -> bool:
 	return false
 
 
+func is_in_cinematic() -> bool:
+	return false
+
+
+func skip_cinematic() -> void:
+	pass
+
+
 func constrain_player(_previous: Vector3) -> void:
 	pass
 
@@ -146,6 +207,13 @@ func can_advance() -> bool:
 
 func _spawn_enemies() -> void:
 	pass
+
+
+func _spawn_enemies_async(_loading: Node = null) -> void:
+	_spawn_enemies()
+	var tree := get_tree()
+	if tree != null:
+		await tree.process_frame
 
 
 func _setup_shadows() -> void:

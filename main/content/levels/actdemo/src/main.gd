@@ -248,6 +248,7 @@ func _process(delta: float) -> void:
 		hud.flash_death(player.last_cause if player.last_cause != "" else "你死了")
 		hud.show_banner("", "", 0.01)
 	elif level.state == "clear" and _last_state != "clear":
+		Snd.play_2d("victory", {"gain": 1.0, "prio": 5})
 		hud.show_banner("本关通过", "下一关即将开始…", 1.4)
 	elif level.state == "finished" and _last_state != "finished":
 		hud.show_banner("全部通关", "按 R 重开本关", 6.0)

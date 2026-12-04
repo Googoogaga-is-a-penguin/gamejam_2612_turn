@@ -84,6 +84,7 @@ func _ready() -> void:
 	rig.scale = Vector3.ONE * Units.to_units(1.0)
 	add_child(rig)
 	rig.footstep.connect(_on_footstep)
+	rig.landed.connect(_on_landed)
 	_sync_params()
 	rig.facing_override = true
 
@@ -167,15 +168,20 @@ func step(dt: float, arena: Dictionary, p_enemies: Array = []) -> void:
 			rig.vertical_velocity = P.jump_velocity()
 			rig.jump_state = "AIR"
 			rig.jump_t = 0.0
+			Snd.play_at("jump", rig.global_position, {"gain": 0.9, "rate": 1.12, "prio": 3})
 			jump_buffer_dt = 0.0
 	if jump_buffer_dt > 0.0 and (rig.jump_state == "GROUND"
 			or (rig.jump_state == "LANDING" and rig.jump_t <= coyote_left)):
 		rig.jump_vel = P.jump_velocity()
 		rig.request_jump()
+		Snd.play_at("jump", rig.global_position, {"gain": 0.8, "prio": 3})
 		jump_buffer_dt = 0.0
 	if B.just("dash"):
 		# Shift = 沿当前移动输入方向冲刺（含前/后/左/右）；无输入默认朝前
+		var dash_before: float = rig.dash_time
 		rig.request_dash(rig.global_transform.basis.inverse() * dir)
+		if rig.dash_time > dash_before:
+			Snd.play_at("dash", rig.global_position, {"gain": 0.8, "prio": 3})
 	if B.just("parry"):
 		_begin_parry()
 	if B.just("attack_light"):
@@ -191,20 +197,22 @@ func step(dt: float, arena: Dictionary, p_enemies: Array = []) -> void:
 		else:
 			_attack("spin")
 
-	# 举刀 / 架招：单次格挡仅规划一次轨迹、挥出一次刀，不中途反复重算抽搐。
+	# 举刀 / 架招：点按一次仅拦截当前锁定目标；成功后立刻结束格挡。
 	if _parry_committed:
 		rig.guard = 0.0
 		var still_running := false
 		if rig.strike_active():
 			still_running = not rig._swing_path.done
 		elif rig.blade_path_active():
-			if not rig._blade_path.done:
-				still_running = true
-			elif _parry_hold > 0.0:
-				_parry_hold -= dt
-				still_running = true
+			if _parry_hold > 0.0:
+				_parry_hold = maxf(0.0, _parry_hold - dt)
+			still_running = _parry_hold > 0.0
 		if not still_running:
+			_intercept_on = false
+			_intercept_kind = ""
 			_parry_committed = false
+			_parry_hold = 0.0
+			parry_timer = 0.0
 			_return_left = maxf(P.getf("parry.pose_time"), 0.12)
 			rig.plan_blade_return(_return_left)
 	elif _return_left > 0.0:
@@ -735,19 +743,38 @@ func _end_intercept() -> void:
 	rig.clear_blade_path()
 
 
+func _finish_parry_on_success() -> void:
+	_intercept_on = false
+	_intercept_kind = ""
+	_parry_committed = false
+	_parry_hold = 0.0
+	parry_timer = 0.0
+	_plan_left = 0.0
+	rig.guard = 0.0
+	if rig.strike_active() or rig.blade_path_active():
+		_return_left = maxf(P.getf("parry.pose_time"), 0.12)
+		rig.plan_blade_return(_return_left)
+
+
 ## 格挡成功：免伤，但被这一刀推开
 func on_block(push_dir: Vector3, speed: float) -> void:
 	if not alive:
 		return
 	parry_stats["blocks"] += 1
-	if _parry_committed:
-		_parry_hold = minf(_parry_hold, 0.06)
 	_capture_parry_contact()
+	_finish_parry_on_success()
 	var d := push_dir
 	d.y = 0.0
 	if d.length_squared() < 0.0001:
 		d = -rig.global_transform.basis.z
 	block_push = d.normalized() * maxf(speed, 0.0)
+
+
+func on_projectile_parried(_it: Dictionary) -> void:
+	if not alive:
+		return
+	parry_stats["blocks"] += 1
+	_finish_parry_on_success()
 
 
 ## 接触帧数值：我方刀轴 a、敌刀轴 b、出刃向 e、速度 v、以及和预测接触
@@ -859,6 +886,11 @@ func _on_footstep(pos: Vector3, strength: float) -> void:
 	Snd.play_at("step", pos, {"gain": 0.30 + 0.25 * clampf(strength, 0.0, 1.5)})
 
 
+func _on_landed(pos: Vector3, strength: float) -> void:
+	# 落地冲击：区别于常规脚步（mech_rig 只在 AIR->LANDING 时发 landed）
+	Snd.play_at("land", pos, {"gain": 0.55 + 0.30 * clampf(strength, 0.0, 1.0), "prio": 3})
+
+
 func _clamp_to_arena(arena: Dictionary) -> void:
 	if arena.is_empty():
 		return
@@ -874,6 +906,7 @@ func _clamp_to_arena(arena: Dictionary) -> void:
 func _begin_parry() -> void:
 	if parry_cd > 0.0 or rig.is_attacking or blade_terrain.recovering:
 		return
+	Snd.play_at("parry_ready", rig.global_position + Vector3(0, 1.2, 0), {"gain": 0.8, "prio": 3})
 	parry_timer = P.getf("parry.window")
 	parry_cd = P.getf("parry.cooldown") + P.getf("parry.window")
 	_parry_committed = false

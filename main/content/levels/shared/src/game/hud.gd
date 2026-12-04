@@ -329,7 +329,7 @@ func _draw_death(vp: Vector2) -> void:
 	_canvas.draw_rect(Rect2(0, vp.y * 0.5 + 82.0, vp.x, 2), Color(1.0, 0.25, 0.2, 0.8 * a))
 	_glow(Vector2(vp.x * 0.5, vp.y * 0.5), _death, HORIZONTAL_ALIGNMENT_CENTER, 0.0, 56,
 		Color(1.0, 0.42, 0.36, a * pulse), 4.0)
-	_canvas.draw_string(_font, Vector2(vp.x * 0.5, vp.y * 0.5 + 56), "按 R 立刻重开本关",
+	_canvas.draw_string(_font, Vector2(vp.x * 0.5, vp.y * 0.5 + 56), "按R重生到新的时间线",
 		HORIZONTAL_ALIGNMENT_CENTER, 0.0, 20, Color(1.0, 0.96, 0.94, a))
 
 

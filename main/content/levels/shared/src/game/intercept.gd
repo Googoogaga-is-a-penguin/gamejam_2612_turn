@@ -170,22 +170,30 @@ static func melee_threat(player, enemy, margin: float) -> Dictionary:
 
 ## 远程：飞行物下一步会飞到哪 → 拦截点/刀轴（计入玩家 3D 速度）
 static func projectile_threat(player, it: Dictionary, reach: float, blade_speed: float,
-		arc_deg := 160.0) -> Dictionary:
+		arc_deg := 160.0, max_lead := 0.95) -> Dictionary:
 	if player == null or not player.alive:
 		return {"ok": false}
 	var pos: Vector3 = it["pos"]
 	var vel: Vector3 = it["vel"]
 	var v_p := Vector3.ZERO
-	if player.get("measured_velocity") is Vector3:
+	var zg: Variant = player.get("zero_g_mode")
+	if zg is bool and zg and player.get("zero_g_velocity") is Vector3:
+		v_p = player.get("zero_g_velocity") as Vector3
+	elif player.get("measured_velocity") is Vector3:
 		v_p = player.get("measured_velocity")
 	var v_rel: Vector3 = vel - v_p
 	var sp_rel := v_rel.length()
 	if sp_rel < 0.2:
 		return {"ok": false}
-	var chest: Vector3 = player.rig.global_position + Vector3(0, 2.2, 0)
+	var body_up := Vector3.UP
+	if player.rig != null:
+		var bu: Vector3 = player.rig.global_basis.y
+		if bu.length_squared() > 0.001:
+			body_up = bu.normalized()
+	var chest: Vector3 = player.rig.global_position + body_up * 2.15
 	var r0 := pos - chest
 	var dist := r0.length()
-	if dist < 0.2 or dist > maxf(reach, sp_rel * 0.45):
+	if dist < 0.2 or dist > maxf(reach, sp_rel * maxf(max_lead + 0.10, 0.95)):
 		return {"ok": false}
 	var vdir := v_rel / sp_rel
 	var closing := -vdir.dot(r0.normalized())
@@ -193,9 +201,9 @@ static func projectile_threat(player, it: Dictionary, reach: float, blade_speed:
 		return {"ok": false}
 	var t_cpa := clampf(-r0.dot(v_rel) / (sp_rel * sp_rel), 0.0, 2.0)
 	var miss_cpa := (r0 + v_rel * t_cpa).length()
-	if miss_cpa > 2.4:
+	if miss_cpa > 2.6:
 		return {"ok": false}
-	var d_target := clampf(dist - 0.9, 1.35, minf(reach, 2.4))
+	var d_target := clampf(dist - 0.5, 1.15, minf(reach, 1.55))
 	var bq := r0.dot(vdir)
 	var cq := dist * dist - d_target * d_target
 	var disc := bq * bq - cq
@@ -216,7 +224,13 @@ static func projectile_threat(player, it: Dictionary, reach: float, blade_speed:
 		ip = chest + od
 		t_hit = maxf((ip - pos).dot(vdir) / sp_rel, 0.0)
 	var out_dir: Vector3 = od.normalized() if od.length_squared() > 0.0001 else r0.normalized()
-	return _finish(ip, v_rel, out_dir, t_hit, "shot", null)
+	var res := _finish(ip, v_rel, out_dir, t_hit, "shot", null, body_up)
+	res["shot_id"] = int(it.get("id", 0))
+	res["ray_pos"] = pos
+	res["ray_vel"] = v_rel
+	res["chest"] = chest
+	res["body_up"] = body_up
+	return res
 
 
 ## 机体多段胶囊（parts: [{a,b,r,...}]）离敌人刀身最近的那一对点（凸体代理版）
@@ -253,11 +267,13 @@ static func nearest_on_blade(xf: Transform3D, rig, parts: Array, prune := 1e9, s
 
 ## 收尾：由威胁的运动方向 + 来向决定刀轴与刀面
 static func _finish(point: Vector3, motion: Vector3, out_dir: Vector3, eta: float,
-		kind: String, enemy) -> Dictionary:
+		kind: String, enemy, up_ref := Vector3.UP) -> Dictionary:
 	var axis: Vector3 = motion.cross(out_dir)
 	if axis.length_squared() < 0.05:
 		# 直刺/刀气正对着来：刀轴横向展开即可（垂直威胁来向）
-		axis = out_dir.cross(Vector3.UP)
+		axis = out_dir.cross(up_ref)
+		if axis.length_squared() < 0.05:
+			axis = out_dir.cross(Vector3.RIGHT)
 		if axis.length_squared() < 0.05:
 			axis = Vector3.RIGHT
 	return {"ok": true, "point": point, "axis": axis.normalized(), "normal": out_dir.normalized(),

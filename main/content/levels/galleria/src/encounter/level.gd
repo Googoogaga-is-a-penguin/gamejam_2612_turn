@@ -39,6 +39,100 @@ const SOLID_CELL := 2.0
 var _solid_grid: Dictionary = {}
 var _solid_seen: PackedInt32Array = PackedInt32Array()
 var _solid_stamp := 0
+var _preloaded_ready := false
+var _preloaded_arena: Dictionary = {}
+var _preloaded_nav: RefCounted
+var _preloaded_geometry: RefCounted
+
+
+func prepare_arena_async(loading: Node = null) -> void:
+	if arena_node != null and is_instance_valid(arena_node):
+		return
+	if is_instance_valid(loading):
+		loading.call("set_stage", "正在后台构建场景、导航与碰撞", 0.69)
+		await get_tree().process_frame
+	var height_test := "--galleria-height-test" in TurnSession.level_arguments()
+	var bg_out := [{}, null, null]
+	var task_id := WorkerThreadPool.add_task(func() -> void:
+		var built: Dictionary = SceneArena.build(height_test)
+		bg_out[0] = built
+		bg_out[1] = NavField.build(built, SceneArena.nav_spec(built))
+		bg_out[2] = LevelGeometry.build(built)
+	)
+	while not WorkerThreadPool.is_task_completed(task_id):
+		await get_tree().process_frame
+	WorkerThreadPool.wait_for_task_completion(task_id)
+	_preloaded_arena = bg_out[0]
+	_preloaded_nav = bg_out[1]
+	_preloaded_geometry = bg_out[2]
+	_preloaded_ready = true
+
+
+func start_level_async(loading: Node = null) -> void:
+	if arena_node != null:
+		start_level(0)
+		return
+	var tree := get_tree()
+	finishing_enemy = null
+	index = 0
+	if _preloaded_ready:
+		arena = _preloaded_arena
+		nav = _preloaded_nav
+		geometry = _preloaded_geometry
+		_preloaded_ready = false
+		_preloaded_arena = {}
+		_preloaded_nav = null
+		_preloaded_geometry = null
+	else:
+		arena = SceneArena.build("--galleria-height-test" in TurnSession.level_arguments())
+	arena["camera_open"] = true
+	arena_node = arena["node"]
+	add_child(arena_node)
+	if arena["height_test"]:
+		preload("res://src/encounter/neon_gi.gd").install(arena_node, false)
+	if tree != null:
+		await tree.process_frame
+	_plunge_demonstrated = false
+	_rebuild_collision_cache()
+	if projectiles != null:
+		projectiles.clear_all()
+	player.rig.ground_height = arena["player_spawn"].origin.y
+	player.reset(arena["player_spawn"])
+	plunge_armed = false
+	drop_start_height = player.rig.global_position.y
+	if nav == null:
+		nav = NavField.build(arena, SceneArena.nav_spec(arena))
+		geometry = LevelGeometry.build(arena)
+	nav.phys_clear = _nav_phys_clear
+	nav.clear_graphs()
+	if bool(arena.get("height_test", false)):
+		nav.prewarm_graph(ACTOR_RADIUS, DUELIST_STEP_HEIGHT, DUELIST_UPPER)
+	else:
+		nav.prewarm_graph(GALLERIA_SENTINEL_RADIUS, NAV_SENTINEL_STEP)
+	if tree != null:
+		await tree.process_frame
+	player.rig.arena_bounds = Vector2.ZERO
+	player_previous = player.rig.global_position
+	cam.yaw = 0
+	cam.pitch = -0.12
+	cam.snap(arena)
+	rng.randomize()
+	await _spawn_encounters_async()
+	await LevelDeathField.install_async(self, loading)
+	total_enemies = enemies.size()
+	state = "fight"
+	state_t = 0
+	Snd.set_arena(arena)
+	if on_level_changed.is_valid():
+		on_level_changed.call(0, arena["name_cn"], arena["hint"])
+
+
+func _spawn_encounters_async() -> void:
+	var tree := get_tree()
+	for entry in arena["encounters"]:
+		_spawn_one_encounter(entry)
+		if tree != null:
+			await tree.process_frame
 
 func start_level(_idx: int) -> void:
 	finishing_enemy = null
@@ -46,6 +140,7 @@ func start_level(_idx: int) -> void:
 	var first_start := arena_node == null
 	if first_start:
 		arena = SceneArena.build("--galleria-height-test" in TurnSession.level_arguments())
+		arena["camera_open"] = true
 		arena_node = arena["node"]
 		add_child(arena_node)
 		if arena["height_test"]:
@@ -101,38 +196,42 @@ func start_level(_idx: int) -> void:
 
 func _spawn_encounters() -> void:
 	for entry in arena["encounters"]:
-		var enemy
-		match entry["kind"]:
-			"archer":
-				enemy = Sentry.new()
-			"duelist":
-				enemy = Duelist.new()
-			_:
-				enemy = Sentinel.new()
-		add_child(enemy)
-		enemy.level = self
-		match entry["kind"]:
-			"duelist":
-				enemy.setup_duelist(player, _duelist_cover(), arena["bounds"], entry["pos"], entry["health"])
-				var blade := BladeTerrain.new()
-				enemy.terrain_blade_step = _constrain_duelist_blade.bind(blade)
-				enemy.terrain_blade_reset = blade.reset
-				enemy.rig.blade_effect_endpoint = _terrain_blade_endpoint
-			"archer":
-				enemy.global_position = entry["pos"]
-				enemy.setup_sentry(PI, 0.95 + float(archers.size()) * 0.35)
-				if not arena["height_test"]:
-					enemy.use_ground_pose(_wheel_stair_pose)
-				archers.append(enemy)
-			_:
-				enemy.global_position = arena["anchors"][entry["pad"]] if entry["kind"] == "phase" else entry["pos"]
-				enemy.use_ground_routes(sentinel_ground_move, sentinel_support_floor, sentinel_waypoint)
-				if not arena["height_test"]:
-					enemy.use_ground_pose(_tracked_stair_pose)
-		enemy.spawn_xf = enemy.global_transform
-		if enemy.rig != null:
-			enemy.spawn_rig_xf = enemy.rig.transform
-		enemies.append(enemy)
+		_spawn_one_encounter(entry)
+
+
+func _spawn_one_encounter(entry: Dictionary) -> void:
+	var enemy
+	match entry["kind"]:
+		"archer":
+			enemy = Sentry.new()
+		"duelist":
+			enemy = Duelist.new()
+		_:
+			enemy = Sentinel.new()
+	add_child(enemy)
+	enemy.level = self
+	match entry["kind"]:
+		"duelist":
+			enemy.setup_duelist(player, _duelist_cover(), arena["bounds"], entry["pos"], entry["health"])
+			var blade := BladeTerrain.new()
+			enemy.terrain_blade_step = _constrain_duelist_blade.bind(blade)
+			enemy.terrain_blade_reset = blade.reset
+			enemy.rig.blade_effect_endpoint = _terrain_blade_endpoint
+		"archer":
+			enemy.global_position = entry["pos"]
+			enemy.setup_sentry(PI, 0.95 + float(archers.size()) * 0.35)
+			if not arena["height_test"]:
+				enemy.use_ground_pose(_wheel_stair_pose)
+			archers.append(enemy)
+		_:
+			enemy.global_position = arena["anchors"][entry["pad"]] if entry["kind"] == "phase" else entry["pos"]
+			enemy.use_ground_routes(sentinel_ground_move, sentinel_support_floor, sentinel_waypoint)
+			if not arena["height_test"]:
+				enemy.use_ground_pose(_tracked_stair_pose)
+	enemy.spawn_xf = enemy.global_transform
+	if enemy.rig != null:
+		enemy.spawn_rig_xf = enemy.rig.transform
+	enemies.append(enemy)
 
 func step(dt: float, ctx: Dictionary) -> void:
 	state_t += dt

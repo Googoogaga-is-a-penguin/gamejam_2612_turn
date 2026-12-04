@@ -433,14 +433,28 @@ func _clear_roll(travel: Vector3) -> float:
 	return safe
 
 
+func _light_bolt_speed() -> float:
+	return maxf(P.getf("archer.arrow_speed"), 76.0) if zero_g_mode else P.getf("archer.arrow_speed")
+
+
+func _max_gun_pitch() -> float:
+	return deg_to_rad(82.0) if zero_g_mode else MAX_GUN_PITCH
+
+
 func _target_point() -> Vector3:
-	return player.rig.global_position + Vector3(0, 2.30, 0)
+	var up_axis := Vector3.UP
+	if zero_g_mode and player != null and player.rig != null:
+		var bu: Vector3 = player.rig.global_basis.y
+		if bu.length_squared() > 0.001:
+			up_axis = bu.normalized()
+	return player.rig.global_position + up_axis * 2.15
 
 
 func _aim_at(point: Vector3, weight: float) -> void:
 	var aim := _gun_angles(point)
+	var max_p := _max_gun_pitch()
 	rig.set_aim(lerp_angle(rig.turret.rotation.y, aim.y, weight),
-		lerpf(rig.turret.rotation.x, clampf(aim.x, -MAX_GUN_PITCH, MAX_GUN_PITCH), weight))
+		lerpf(rig.turret.rotation.x, clampf(aim.x, -max_p, max_p), weight))
 
 
 func _gun_angles(point: Vector3) -> Vector2:
@@ -459,7 +473,7 @@ func _gun_angles(point: Vector3) -> Vector2:
 
 func _has_shot(point: Vector3) -> bool:
 	var aim := _gun_angles(point)
-	if absf(aim.x) > MAX_GUN_PITCH:
+	if absf(aim.x) > _max_gun_pitch():
 		return false
 	var local_axes := Basis.from_euler(Vector3(aim.x, aim.y, 0.0))
 	var muzzle: Vector3 = rig.to_global(Vector3.UP * rig.gun_height(aim.x) + local_axes * rig.shot_origin.position)
@@ -475,8 +489,8 @@ func _charge_light(dt: float) -> void:
 		_enter(Phase.PATROL)
 		return
 	var origin := fire_origin()
-	var speed := P.getf("archer.arrow_speed")
-	var target := _predict_player_intercept(origin, speed)
+	var speed := _light_bolt_speed()
+	var target := _predict_player_intercept(origin, speed, dt)
 	_aim_at(target, 1.0 - exp(-12.0 * dt))
 	var progress := clampf(phase_age / _light_duration, 0.0, 1.0)
 	rig.set_attack_charge(progress, false)
@@ -484,21 +498,31 @@ func _charge_light(dt: float) -> void:
 		_update_charge_sound(progress, false)
 		return
 	stop_charge_sound()
-	if projectiles != null and not _has_shot(target):
-		target = _target_point()
-	if projectiles != null and _has_shot(target):
-		_aim_at(target, 1.0)
-		fire_light_bolt()
+	if projectiles != null:
+		if zero_g_mode:
+			_aim_at(target, 1.0)
+			target = _predict_player_intercept(fire_origin(), speed, dt)
+			_aim_at(target, 1.0)
+			fire_light_bolt(target)
+		else:
+			if not _has_shot(target):
+				target = _target_point()
+			if _has_shot(target):
+				_aim_at(target, 1.0)
+				fire_light_bolt()
 	rig.set_attack_charge(0.0, false)
 	# 零重力太空关：0.14s 前摇 + 0.193s 间隔 ≈ 0.333s（1 秒 3 发）
 	_fire_cd = 0.193 if zero_g_mode else P.getf("archer.fire_interval")
 	_enter(Phase.PATROL)
 
 
-func fire_light_bolt() -> void:
+func fire_light_bolt(aim_target := Vector3.INF) -> void:
 	var origin := fire_origin()
+	var speed := _light_bolt_speed()
 	var direction: Vector3 = -rig.turret.global_basis.z.normalized()
-	var shot: Dictionary = projectiles.spawn_arrow(origin, direction, P.getf("archer.arrow_speed"),
+	if zero_g_mode and aim_target.is_finite() and (aim_target - origin).length_squared() > 0.01:
+		direction = (aim_target - origin).normalized()
+	var shot: Dictionary = projectiles.spawn_arrow(origin, direction, speed,
 		P.getf("archer.arrow_damage"), "enemy", Color("b27dff"), true)
 	var car_vel := _deck_velocity()
 	if car_vel.length_squared() > 0.01:
@@ -823,10 +847,34 @@ func _navigate_zero_g(dt: float) -> float:
 	return dist
 
 
+func _solve_intercept_time(origin: Vector3, target_pos: Vector3, rel_vel: Vector3, bullet_speed: float, max_t := 8.0) -> float:
+	var d := target_pos - origin
+	var a := rel_vel.dot(rel_vel) - bullet_speed * bullet_speed
+	var b := 2.0 * d.dot(rel_vel)
+	var c := d.dot(d)
+	var best_t := -1.0
+	if absf(a) < 1e-4:
+		if absf(b) > 1e-4:
+			var t0_lin := -c / b
+			if t0_lin > 0.001 and t0_lin <= max_t:
+				best_t = t0_lin
+	else:
+		var disc := b * b - 4.0 * a * c
+		if disc >= 0.0:
+			var sq := sqrt(disc)
+			var t1 := (-b - sq) / (2.0 * a)
+			var t2 := (-b + sq) / (2.0 * a)
+			if t1 > 0.001 and t1 <= max_t:
+				best_t = t1
+			if t2 > 0.001 and t2 <= max_t and (best_t < 0.0 or t2 < best_t):
+				best_t = t2
+	return best_t
+
+
 ## 迭代法精确求解弹道交点（耦合炮口旋转偏移与目标匀速直线运动，全关卡通用）：
-## 每轮按当前预测落点反算炮塔俯仰/偏航后的真实炮口位置，再更新飞行时间 t = |T(t) - muzzle| / v_bullet，
+## 每轮求解精确二次拦截方程得到命中时间 t，再反算炮塔俯仰/偏航后的真实炮口位置，
 ## 迭代收敛至炮口射出的弹道与目标匀速轨迹精确重合。
-func _predict_player_intercept(origin: Vector3, bullet_speed: float) -> Vector3:
+func _predict_player_intercept(origin: Vector3, bullet_speed: float, frame_dt := 0.0) -> Vector3:
 	var t0 := _target_point()
 	if player == null or bullet_speed <= 0.1:
 		return t0
@@ -839,18 +887,21 @@ func _predict_player_intercept(origin: Vector3, bullet_speed: float) -> Vector3:
 	var rel_vel := pvel - car_vel
 	if rel_vel.length_squared() < 1e-5:
 		return t0
+	var t0_eff := t0 - rel_vel * (0.5 * frame_dt)
 	var muzzle := origin
 	var t := clampf(muzzle.distance_to(t0) / bullet_speed, 0.0, 4.0)
 	var predicted := t0
-	for _iter in 8:
-		predicted = t0 + rel_vel * t
+	var max_p := _max_gun_pitch()
+	for _iter in 4:
+		var t_sol := _solve_intercept_time(muzzle, t0_eff, rel_vel, bullet_speed, 8.0)
+		var t_next := t_sol if t_sol >= 0.0 else clampf(muzzle.distance_to(t0) / bullet_speed, 0.0, 2.0)
+		predicted = t0_eff + rel_vel * t_next
 		var aim := _gun_angles(predicted)
-		var pitch := clampf(aim.x, -MAX_GUN_PITCH, MAX_GUN_PITCH)
+		var pitch := clampf(aim.x, -max_p, max_p)
 		var local_axes := Basis.from_euler(Vector3(pitch, aim.y, 0.0))
 		muzzle = rig.to_global(Vector3.UP * rig.gun_height(pitch) + local_axes * rig.shot_origin.position)
-		var t_next := clampf(muzzle.distance_to(predicted) / bullet_speed, 0.0, 4.0)
-		if absf(t_next - t) < 0.0005:
+		if absf(t_next - t) < 0.0002:
 			t = t_next
 			break
 		t = t_next
-	return t0 + rel_vel * t
+	return t0_eff + rel_vel * t

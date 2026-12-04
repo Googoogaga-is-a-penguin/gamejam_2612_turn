@@ -240,6 +240,8 @@ func _reflect(it: Dictionary, player: PlayerUnit, events: Array) -> void:
 			mat.emission = Color(1.0, 0.75, 0.2)
 			mat.albedo_color = Color(1.0, 0.6, 0.15, 1.0)
 	events.append({"kind": "parry", "pos": it["pos"], "it": it})
+	if player != null and player.has_method("on_projectile_parried"):
+		player.on_projectile_parried(it)
 	if Fx != null:
 		Fx.clang(it["pos"], -v.normalized())
 		Fx.screen_flash(0.10, Color(0.6, 0.95, 1.0))
