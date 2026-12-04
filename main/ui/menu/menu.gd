@@ -22,7 +22,6 @@ var _enter: Button
 var _sector_cards: Array[_SectorCard] = []
 var _carousel: _CarouselRail
 var _bg_shards: _BackdropShardTransition
-var _current_tex: Texture2D
 var _selected := 0
 
 # Home single-slot shard command deck state
@@ -142,30 +141,18 @@ class _BackdropShardTransition extends Control:
 		rng.randomize()
 		var cols := 8
 		var rows := 5
-		var cw := size.x / float(cols)
-		var ch := size.y / float(rows)
 		var dir_f := float(direction if direction != 0 else 1)
 		for gy in rows:
 			for gx in cols:
-				var x0 := float(gx) * cw
-				var y0 := float(gy) * ch
-				var x1 := x0 + cw
-				var y1 := y0 + ch
-				var u0 := float(gx) / float(cols)
-				var v0 := float(gy) / float(rows)
-				var u1 := float(gx + 1) / float(cols)
-				var v1 := float(gy + 1) / float(rows)
-				# Split each cell into 2 diagonal triangles
+				var lo := Vector2(float(gx) / cols, float(gy) / rows)
+				var hi := Vector2(float(gx + 1) / cols, float(gy + 1) / rows)
+				var top_right := Vector2(hi.x, lo.y)
+				var bottom_left := Vector2(lo.x, hi.y)
 				var tris := [
-					[PackedVector2Array([Vector2(x0, y0), Vector2(x1, y0), Vector2(x1, y1)]),
-					 PackedVector2Array([Vector2(u0, v0), Vector2(u1, v0), Vector2(u1, v1)])],
-					[PackedVector2Array([Vector2(x0, y0), Vector2(x1, y1), Vector2(x0, y1)]),
-					 PackedVector2Array([Vector2(u0, v0), Vector2(u1, v1), Vector2(u0, v1)])],
+					PackedVector2Array([lo, top_right, hi]),
+					PackedVector2Array([lo, hi, bottom_left]),
 				]
-				for tri in tris:
-					var pts: PackedVector2Array = tri[0]
-					var uvs: PackedVector2Array = tri[1]
-					var center := (pts[0] + pts[1] + pts[2]) / 3.0
+				for tri: PackedVector2Array in tris:
 					var delay := rng.randf_range(0.0, 0.14)
 					var out_vel := Vector2(
 						-dir_f * rng.randf_range(120.0, 320.0) + rng.randf_range(-90.0, 90.0),
@@ -176,9 +163,7 @@ class _BackdropShardTransition extends Control:
 						rng.randf_range(-130.0, 130.0)
 					)
 					_shards.append({
-						"pts": pts,
-						"uvs": uvs,
-						"center": center,
+						"uvs": tri,
 						"delay": delay,
 						"out_vel": out_vel,
 						"out_rot": rng.randf_range(-1.4, 1.4),
@@ -204,6 +189,20 @@ class _BackdropShardTransition extends Control:
 			return
 		queue_redraw()
 
+	func _cover_uv_scale(texture: Texture2D) -> Vector2:
+		if texture == null or texture.get_size().x == 0.0 or texture.get_size().y == 0.0:
+			return Vector2.ONE
+		var image_size := texture.get_size()
+		var cover := maxf(size.x / image_size.x, size.y / image_size.y)
+		return size / (image_size * cover)
+
+	func _crop_uvs(vertices: PackedVector2Array, uv_scale: Vector2) -> PackedVector2Array:
+		var center := Vector2(0.5, 0.5)
+		var cropped := PackedVector2Array()
+		for uv: Vector2 in vertices:
+			cropped.append(center + (uv - center) * uv_scale)
+		return cropped
+
 	func _transform_tri(pts: PackedVector2Array, center: Vector2, offset: Vector2, rot: float, sc: float) -> PackedVector2Array:
 		var c := cos(rot)
 		var sn := sin(rot)
@@ -219,11 +218,13 @@ class _BackdropShardTransition extends Control:
 			return
 		# Dark veil behind fracturing shards so shatter gaps glow cleanly
 		draw_rect(Rect2(Vector2.ZERO, size), Color(0.025, 0.040, 0.085, 0.88))
+		var old_uv_scale := _cover_uv_scale(_old_tex)
+		var new_uv_scale := _cover_uv_scale(_new_tex)
 		for s in _shards:
 			var t := clampf((_elapsed - float(s["delay"])) / (_duration - 0.14), 0.0, 1.0)
-			var pts: PackedVector2Array = s["pts"]
 			var uvs: PackedVector2Array = s["uvs"]
-			var center: Vector2 = s["center"]
+			var pts := PackedVector2Array([uvs[0] * size, uvs[1] * size, uvs[2] * size])
+			var center := (pts[0] + pts[1] + pts[2]) / 3.0
 			var edge_col: Color = s["edge_col"]
 			# Outgoing old image shards shatter and dissolve (0.0 -> 0.58)
 			if _old_tex != null and t < 0.62:
@@ -231,7 +232,8 @@ class _BackdropShardTransition extends Control:
 				var ease_out := ot * ot
 				var t_pts := _transform_tri(pts, center, s["out_vel"] * ease_out, float(s["out_rot"]) * ease_out, 1.0 - ease_out * 0.25)
 				var alpha := 1.0 - ot
-				draw_polygon(t_pts, PackedColorArray([Color(1, 1, 1, alpha), Color(1, 1, 1, alpha), Color(1, 1, 1, alpha)]), uvs, _old_tex)
+				var cropped := _crop_uvs(uvs, old_uv_scale)
+				draw_polygon(t_pts, PackedColorArray([Color(1, 1, 1, alpha), Color(1, 1, 1, alpha), Color(1, 1, 1, alpha)]), cropped, _old_tex)
 				draw_polyline(PackedVector2Array([t_pts[0], t_pts[1], t_pts[2], t_pts[0]]), Color(edge_col, alpha * 0.65), 1.4, true)
 			# Incoming new image shards fly in and assemble (0.18 -> 1.0)
 			if _new_tex != null and t > 0.16:
@@ -240,7 +242,8 @@ class _BackdropShardTransition extends Control:
 				var inv := 1.0 - ease_in
 				var t_pts := _transform_tri(pts, center, s["in_offset"] * inv, float(s["in_rot"]) * inv, 0.78 + ease_in * 0.22)
 				var alpha := clampf(it * 1.4, 0.0, 1.0)
-				draw_polygon(t_pts, PackedColorArray([Color(1, 1, 1, alpha), Color(1, 1, 1, alpha), Color(1, 1, 1, alpha)]), uvs, _new_tex)
+				var cropped := _crop_uvs(uvs, new_uv_scale)
+				draw_polygon(t_pts, PackedColorArray([Color(1, 1, 1, alpha), Color(1, 1, 1, alpha), Color(1, 1, 1, alpha)]), cropped, _new_tex)
 				if inv > 0.03:
 					draw_polyline(PackedVector2Array([t_pts[0], t_pts[1], t_pts[2], t_pts[0]]), Color(edge_col, inv * 0.85), 1.6, true)
 		# Luminous horizontal optical scan sweep near completion
@@ -515,16 +518,6 @@ func _ready() -> void:
 
 func _process(delta: float) -> void:
 	_wheel_cooldown = maxf(0.0, _wheel_cooldown - delta)
-	if is_instance_valid(_picture) and size.x > 10.0 and size.y > 10.0:
-		var cursor := Vector2(0.5, 0.5)
-		if get_window().has_focus():
-			cursor = (get_viewport().get_mouse_position() / size).clamp(Vector2.ZERO, Vector2.ONE)
-		var ox := (cursor.x - 0.5) * -18.0
-		var oy := (cursor.y - 0.5) * -12.0
-		_picture.offset_left = lerpf(_picture.offset_left, -24.0 + ox, minf(1.0, delta * 8.0))
-		_picture.offset_top = lerpf(_picture.offset_top, -18.0 + oy, minf(1.0, delta * 8.0))
-		_picture.offset_right = _picture.offset_left + 48.0
-		_picture.offset_bottom = _picture.offset_top + 36.0
 
 
 func _signal_startup_ready() -> void:
@@ -604,7 +597,6 @@ func _show_page() -> void:
 	_picture = null
 	_carousel = null
 	_bg_shards = null
-	_current_tex = null
 	_sector_cards.clear()
 	_cmd_ticks.clear()
 	_cmd_transitioning = false
@@ -773,7 +765,7 @@ func _execute_home_command() -> void:
 
 
 func _show_catalog() -> void:
-	_picture = _make_picture(COVER)
+	_picture = _make_picture(COVER, Vector2.ZERO)
 	_page.add_child(_picture)
 	_bg_shards = _BackdropShardTransition.new()
 	_page.add_child(_bg_shards)
@@ -918,6 +910,8 @@ func _step_level(direction: int) -> void:
 
 
 func _select(index: int, animate := true, direction := 0) -> void:
+	if animate and index == _selected:
+		return
 	var prev_index := _selected
 	var entry := Catalog.get_entry(index)
 	_selected = index
@@ -933,16 +927,12 @@ func _select(index: int, animate := true, direction := 0) -> void:
 	_description.text = Catalog.play_hint(index)
 	_cleared_badge.visible = TurnSession.progress.is_cleared(index)
 	var next_tex := load("res://assets/ui/level_previews/%s.webp" % Catalog.preview_id(index)) as Texture2D
-	if animate and _bg_shards != null and _current_tex != null and prev_index != index:
+	if animate and _bg_shards != null and _picture.texture != null:
 		var dir := direction if direction != 0 else (1 if index > prev_index else -1)
-		var old_tex := _current_tex
-		_current_tex = next_tex
-		_bg_shards.play(old_tex, next_tex, dir, func() -> void:
-			if is_instance_valid(_picture):
-				_picture.texture = _current_tex
+		_bg_shards.play(_picture.texture, next_tex, dir, func() -> void:
+			_picture.texture = next_tex
 		)
 	else:
-		_current_tex = next_tex
 		_picture.texture = next_tex
 	for i in _sector_cards.size():
 		_sector_cards[i].set_active(i == index)
@@ -1000,17 +990,17 @@ func _play_home_reel(reel: VideoStreamPlayer, footage: TextureRect) -> void:
 		reel.stop()
 
 
-func _make_picture(texture: Texture2D) -> TextureRect:
+func _make_picture(texture: Texture2D, overscan := Vector2(24.0, 18.0)) -> TextureRect:
 	var picture := TextureRect.new()
 	picture.texture = texture
 	picture.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 	picture.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
 	picture.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	picture.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	picture.offset_left = -24.0
-	picture.offset_top = -18.0
-	picture.offset_right = 24.0
-	picture.offset_bottom = 18.0
+	picture.offset_left = -overscan.x
+	picture.offset_top = -overscan.y
+	picture.offset_right = overscan.x
+	picture.offset_bottom = overscan.y
 	return picture
 
 
