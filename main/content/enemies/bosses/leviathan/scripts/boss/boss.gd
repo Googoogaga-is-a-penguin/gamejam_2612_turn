@@ -788,6 +788,31 @@ func _support_min() -> int:
 	return mini(smin, smax)
 
 
+func set_cinematic_pose(active: bool) -> void:
+	_pending_attacks.clear()
+	role_timer = 0.0
+	since_attack = 0.0
+	if active:
+		auto_roles = false
+		_next_role_t = 999.0
+		laser_state = "idle"
+		laser_charge = 0.0
+		for i in N_TENT:
+			var tn = tents[i]
+			if not tn.alive:
+				continue
+			if i % 2 == 0:
+				if tn.role != "support":
+					tn.set_support(body_center, 7.4)
+					tn.role = "support"
+			else:
+				if tn.role != "idle":
+					tn.set_idle()
+					tn.role = "idle"
+	else:
+		_next_role_t = 1.0
+
+
 func _enforce_roles(_dt: float) -> void:
 	# Below 3 limbs (or body grounded): ALL remaining live legs attack with staggered timings
 	if live < 3 or _fallen:
