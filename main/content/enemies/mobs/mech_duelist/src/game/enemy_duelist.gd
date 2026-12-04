@@ -53,6 +53,7 @@ var space_thruster: Node3D = null
 var _blink_state := "idle"
 var _blink_t := 0.0
 var _blink_cd := 0.55
+var _blink_stable_t := 0.0
 var _blink_start := Vector3.ZERO
 var _blink_dir := Vector3.FORWARD
 var _blink_saved_ground_move: Callable
@@ -120,6 +121,7 @@ func _on_respawn() -> void:
 	_blink_state = "idle"
 	_blink_t = 0.0
 	_blink_cd = 0.55
+	_blink_stable_t = 0.0
 	_blink_start = Vector3.ZERO
 	_blink_dir = Vector3.FORWARD
 	_blink_hover_vel = Vector3.ZERO
@@ -727,6 +729,31 @@ func _rebind_to_car(car: Node3D) -> void:
 	sequence.patrol.reset()
 
 
+func _is_cross_car_jump_ready(my_car: Node3D, p_car: Node3D, dist_u: float) -> bool:
+	if my_car == null or not is_instance_valid(my_car):
+		return false
+	if p_car == null or not is_instance_valid(p_car) or p_car == my_car:
+		return false
+	if not bool(my_car.get_meta("docked", false)):
+		return false
+	if bool(my_car.get_meta("retiring_escort", false)) or bool(my_car.get_meta("retiring_wave", false)):
+		return false
+	if dist_u > 26.0 / Units.M_PER_UNIT:
+		return false
+	var my_xf: Transform3D = my_car.curr_transform if "curr_transform" in my_car else my_car.global_transform
+	var p_xf: Transform3D = p_car.curr_transform if "curr_transform" in p_car else p_car.global_transform
+	if absf(my_xf.origin.y - p_xf.origin.y) * Units.M_PER_UNIT > 3.2:
+		return false
+	var my_v: Vector3 = my_car.world_velocity if "world_velocity" in my_car else Vector3.ZERO
+	var p_v: Vector3 = p_car.world_velocity if "world_velocity" in p_car else Vector3.ZERO
+	var rel_v_m := (my_v - p_v) * Units.M_PER_UNIT
+	if Vector2(rel_v_m.x, rel_v_m.z).length() > 4.5 or absf(rel_v_m.y) > 2.0:
+		return false
+	if "yaw_delta" in my_car and absf(float(my_car.yaw_delta)) > 0.04:
+		return false
+	return true
+
+
 func _step_deck_cross_car(dt: float, frame_xf := Transform3D.IDENTITY) -> bool:
 	var my_car: Node3D = get_meta(&"deck", null)
 	if my_car == null or not is_instance_valid(my_car):
@@ -738,6 +765,7 @@ func _step_deck_cross_car(dt: float, frame_xf := Transform3D.IDENTITY) -> bool:
 
 	if _blink_state == "idle":
 		if same_car:
+			_blink_stable_t = 0.0
 			set_meta(&"deck_blink_active", false)
 			if not sequence.patrol.active and sequence.normal_pose.is_empty():
 				sequence.patrol.begin(rig, 0.06)
@@ -750,7 +778,12 @@ func _step_deck_cross_car(dt: float, frame_xf := Transform3D.IDENTITY) -> bool:
 		sequence.advance_guard(dt, _focus())
 		_blink_cd = maxf(0.0, _blink_cd - dt)
 		var dist: float = (p_pos - (rig.global_position as Vector3)).length()
-		if fighting and dist <= 105.0 and _blink_cd <= 0.0:
+		if fighting and _is_cross_car_jump_ready(my_car, p_car, dist):
+			_blink_stable_t += dt
+		else:
+			_blink_stable_t = maxf(0.0, _blink_stable_t - dt * 2.0)
+		if fighting and _blink_stable_t >= 0.75 and _blink_cd <= 0.0:
+			_blink_stable_t = 0.0
 			_blink_state = "charge"
 			_blink_t = 0.0
 			rig.cancel_strike()
@@ -762,12 +795,24 @@ func _step_deck_cross_car(dt: float, frame_xf := Transform3D.IDENTITY) -> bool:
 	const CHARGE_DUR := 0.72
 	const DASH_DUR := 0.16
 	if _blink_state == "charge":
-		if same_car:
+		var charge_dist: float = (p_pos - (rig.global_position as Vector3)).length()
+		var charge_rel_v_h := 0.0
+		if p_car != null and is_instance_valid(p_car):
+			var my_v_c: Vector3 = my_car.world_velocity if "world_velocity" in my_car else Vector3.ZERO
+			var p_v_c: Vector3 = p_car.world_velocity if "world_velocity" in p_car else Vector3.ZERO
+			var rv_c := (my_v_c - p_v_c) * Units.M_PER_UNIT
+			charge_rel_v_h = Vector2(rv_c.x, rv_c.z).length()
+		var lost_dock: bool = not bool(my_car.get_meta("docked", false)) \
+			or p_car == null or not is_instance_valid(p_car) \
+			or charge_dist > 34.0 / Units.M_PER_UNIT \
+			or charge_rel_v_h > 12.0
+		if same_car or lost_dock:
 			_blink_state = "idle"
+			_blink_stable_t = 0.0
 			rig.set_charge_state(-1.0)
 			if rig.body != null:
 				rig.body.position.y = float(rig.HIP_HEIGHT)
-			return false
+			return not same_car
 		_blink_t += dt
 		rig.global_position.y = rig.floor_height(rig.global_position, rig.global_position.y + 4.0)
 		_face_world_xz(p_pos - rig.global_position, 1.0 - exp(-12.0 * dt))
