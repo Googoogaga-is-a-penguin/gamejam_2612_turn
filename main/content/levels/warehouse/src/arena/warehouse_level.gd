@@ -39,6 +39,18 @@ var _exit_was_first := true
 
 func start_level() -> void:
 	super.start_level()
+	_post_start_level()
+
+
+func start_level_async(loading: Node = null) -> void:
+	if arena_node != null and is_instance_valid(arena_node):
+		start_level()
+		return
+	await super.start_level_async(loading)
+	_post_start_level()
+
+
+func _post_start_level() -> void:
 	for actor in _exit_cast:
 		actor.queue_free()
 	_exit_cast.clear()
@@ -68,6 +80,21 @@ func start_level() -> void:
 		enemies[i].global_position = GATE_STAGING[i] * Market.U
 		enemies[i].show()
 		_stage_arrival(i, _opening.time, 0.0)
+
+
+func is_in_cinematic() -> bool:
+	return state in ["intro", "egress_reveal"]
+
+
+func skip_cinematic() -> void:
+	if state == "intro":
+		_move_gate(0.0)
+		for lamp: MeshInstance3D in arena["gate_lamps"]:
+			lamp.hide()
+		_begin_combat()
+	elif state == "egress_reveal":
+		state = "finished"
+		state_t = 0.0
 
 
 func step_cinematic(dt: float) -> bool:
@@ -122,6 +149,22 @@ func _spawn_enemies() -> void:
 	var phantom := Phantom.new()
 	add_child(phantom)
 	_register_enemy(phantom, arena["anchors"][0])
+
+
+func _spawn_enemies_async(_loading: Node = null) -> void:
+	var tree := get_tree()
+	for finish in [Vector3(-2.8, 0, -4.7), Vector3(2.5, 0, -6.2)]:
+		var enemy := Sentinel.new()
+		add_child(enemy)
+		enemy.use_ground_routes(sentinel_ground_move, sentinel_support_floor, sentinel_waypoint)
+		_register_enemy(enemy, finish * Market.U)
+		if tree != null:
+			await tree.process_frame
+	var phantom := Phantom.new()
+	add_child(phantom)
+	_register_enemy(phantom, arena["anchors"][0])
+	if tree != null:
+		await tree.process_frame
 
 
 func _register_enemy(enemy, at: Vector3) -> void:

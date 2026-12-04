@@ -12,10 +12,10 @@ const HangarCG := preload("res://hangar/src/arena/hangar_cg.gd")
 const U := 1.0 / 0.547
 
 const INTRO_LINES := [
-	{"speaker": "AETHEL 董事局 · 逃生舰广播", "text": "Sivi，这艘飞船真的要爆炸了。", "dur": 2.6},
-	{"speaker": "AETHEL 董事局 · 逃生舰广播", "text": "拜你所赐，明年人类的单休取消了，额外的 52 天工作日会补偿我们损失的资产。", "dur": 4.0},
-	{"speaker": "AETHEL 董事局 · 逃生舰广播", "text": "你会死在这里，在爆炸的飞船上，而我们安全撤离，在下个月登上新飞船。", "dur": 3.8},
-	{"speaker": "AETHEL 董事局 · 逃生舰广播", "text": "而在此之前，你可以和你的心上人告别——或者更准确地说，Nova-05 型战斗机器人。", "dur": 4.2},
+	{"speaker": "AETHEL 董事局 · 逃生舰广播", "text": "Sivi，这艘飞船真的要爆炸了。", "dur": 2.6, "voice": "04_dock/executive_01"},
+	{"speaker": "AETHEL 董事局 · 逃生舰广播", "text": "拜你所赐，明年人类的单休取消了，额外的 52 天工作日会补偿我们损失的资产。", "dur": 4.0, "voice": "04_dock/executive_02"},
+	{"speaker": "AETHEL 董事局 · 逃生舰广播", "text": "你会死在这里，在爆炸的飞船上，而我们安全撤离，在下个月登上新飞船。", "dur": 3.8, "voice": "04_dock/executive_03"},
+	{"speaker": "AETHEL 董事局 · 逃生舰广播", "text": "而在此之前，你可以和你的心上人告别——或者更准确地说，Nova-05 型战斗机器人。", "dur": 4.2, "voice": "04_dock/executive_04"},
 ]
 
 var _boss
@@ -25,10 +25,34 @@ var _alarm_t := 0.0
 var _drone_t := 0.0
 var _broadcast_idx := -1
 var _broadcast_t := 0.0
+var _broadcast_dur := 0.0
 
 
 func start_level() -> void:
 	super.start_level()
+	_reset_hangar_state()
+
+
+func start_level_async(loading: Node = null) -> void:
+	if arena_node != null and is_instance_valid(arena_node):
+		start_level()
+		return
+	await super.start_level_async(loading)
+	var tree := get_tree()
+	if tree != null:
+		await tree.process_frame
+	_reset_hangar_state(true)
+	if tree != null:
+		await tree.process_frame
+	if "--skip-cg" not in TurnSession.level_arguments():
+		var hud = get_parent().get("hud") if get_parent() != null else null
+		_cg.start_intro(self, player, _boss, cam.camera if cam != null else null, hud, arena)
+	else:
+		on_intro_cg_finished()
+
+
+func _reset_hangar_state(defer_cg := false) -> void:
+	TurnEnemyAudio.stop_voice()
 	if _cg == null or not is_instance_valid(_cg):
 		_cg = HangarCG.new()
 		_cg.name = "HangarCG"
@@ -47,16 +71,18 @@ func start_level() -> void:
 	_drone_t = 0.0
 	_broadcast_idx = -1
 	_broadcast_t = 0.0
+	_broadcast_dur = 0.0
 	_apply_phase_lighting(false)
 	_reset_scene_rigs()
 	_hide_sub()
 
 	# 开场播外太空飞入插剑刹车 CG（可通过 --skip-cg 跳过以便快速调参）
-	if "--skip-cg" not in TurnSession.level_arguments():
-		var hud = get_parent().get("hud") if get_parent() != null else null
-		_cg.start_intro(self, player, _boss, cam.camera if cam != null else null, hud, arena)
-	else:
-		on_intro_cg_finished()
+	if not defer_cg:
+		if "--skip-cg" not in TurnSession.level_arguments():
+			var hud = get_parent().get("hud") if get_parent() != null else null
+			_cg.start_intro(self, player, _boss, cam.camera if cam != null else null, hud, arena)
+		else:
+			on_intro_cg_finished()
 
 
 func _spawn_enemies() -> void:
@@ -67,6 +93,13 @@ func _spawn_enemies() -> void:
 	_boss.global_position = Vector3.ZERO
 	_boss.spawn_xf = _boss.global_transform
 	enemies.append(_boss)
+
+
+func _spawn_enemies_async(_loading: Node = null) -> void:
+	_spawn_enemies()
+	var tree := get_tree()
+	if tree != null:
+		await tree.process_frame
 
 
 func _clamp_enemy(_enemy) -> void:
@@ -97,6 +130,15 @@ func _setup_shadows() -> void:
 			shadow.add_caster(e.rig)
 
 
+func is_in_cinematic() -> bool:
+	return _cg != null and _cg.running
+
+
+func skip_cinematic() -> void:
+	if _cg != null and _cg.running and _cg.has_method("skip"):
+		_cg.call("skip")
+
+
 func step_cinematic(real_dt: float) -> bool:
 	_animate_drones(real_dt)
 	if _cg != null and _cg.running:
@@ -119,7 +161,15 @@ func on_intro_cg_finished() -> void:
 	state_t = 0.0
 	_broadcast_idx = 0
 	_broadcast_t = 0.0
-	_show_line(INTRO_LINES[0]["speaker"], INTRO_LINES[0]["text"], float(INTRO_LINES[0]["dur"]))
+	_play_broadcast_line(0)
+
+
+func _play_broadcast_line(idx: int) -> void:
+	var line: Dictionary = INTRO_LINES[idx]
+	var voice_cue := String(line.get("voice", ""))
+	var vlen := TurnEnemyAudio.play_voice(voice_cue) if not voice_cue.is_empty() else 0.0
+	_broadcast_dur = maxf(float(line["dur"]), vlen + 0.30)
+	_show_line(String(line["speaker"]), String(line["text"]), _broadcast_dur)
 
 
 func on_boss_phase2() -> void:
@@ -135,6 +185,8 @@ func on_boss_phase2() -> void:
 
 func on_enemy_died(_e) -> void:
 	if alive_count() == 0 and state in ["intro", "fight"]:
+		TurnEnemyAudio.stop_voice()
+		_broadcast_idx = -1
 		state = "finale_cg"
 		state_t = 0.0
 		_hide_sub()
@@ -180,16 +232,16 @@ func step(dt: float, ctx: Dictionary) -> void:
 	# 开场广播字幕（不阻塞战斗）
 	if _broadcast_idx >= 0 and _broadcast_idx < INTRO_LINES.size():
 		if not player.alive:
+			TurnEnemyAudio.stop_voice()
 			_hide_sub()
 			_broadcast_idx = -1
 		else:
 			_broadcast_t += dt
-			if _broadcast_t >= float(INTRO_LINES[_broadcast_idx]["dur"]):
+			if _broadcast_t >= _broadcast_dur:
 				_broadcast_t = 0.0
 				_broadcast_idx += 1
 				if _broadcast_idx < INTRO_LINES.size():
-					_show_line(INTRO_LINES[_broadcast_idx]["speaker"], INTRO_LINES[_broadcast_idx]["text"],
-						float(INTRO_LINES[_broadcast_idx]["dur"]))
+					_play_broadcast_line(_broadcast_idx)
 				else:
 					_hide_sub()
 					_broadcast_idx = -1
@@ -252,7 +304,8 @@ func _find_rig(node_name: String) -> Node:
 func _show_line(speaker: String, txt: String, duration := 6.0) -> void:
 	var hud = get_parent().get("hud") if get_parent() != null else null
 	if hud != null and hud.has_method("show_message"):
-		hud.show_message(speaker, txt, false, duration)
+		# 船坞广播用自己的广播提示音，避免和通用弹窗 ui_ping 重叠
+		hud.show_message(speaker, txt, false, duration, "broadcast_ping")
 
 
 func _hide_sub() -> void:

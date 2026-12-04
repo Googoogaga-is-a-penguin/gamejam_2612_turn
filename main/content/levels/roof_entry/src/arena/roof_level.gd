@@ -1,8 +1,6 @@
 extends "res://src/game/level.gd"
 
 const BladeTerrain := preload("res://core/blade_terrain.gd")
-const CommVisor := preload("res://ui/comm_visor.gd")
-const Style := preload("res://ui/turn_style.gd")
 const Roof := preload("res://roof_entry/src/arena/roof_arena.gd")
 const EarthSet := preload("res://city_street/src/arena/street_set.gd")
 const Lift := preload("res://city_street/src/arena/street_lift.gd")
@@ -26,10 +24,15 @@ const DUELIST_TEXT := [
 	"只有这点实力吗?太慢,太慢",
 	"新人往往运气很好",
 ]
+const DUELIST_VOICE := [
+	"02_rooftop/swordsman_01",
+	"02_rooftop/swordsman_02",
+	"02_rooftop/swordsman_03",
+	"02_rooftop/swordsman_04",
+]
 
 var _duelist: Node3D
 var _dialogue_step := 0
-var _speech: CommVisor
 var _speech_for := 0.0
 var _interaction := false
 var _arrival_time := 0.0
@@ -46,6 +49,19 @@ var _departure_was_first := true
 
 func start_level() -> void:
 	super.start_level()
+	_reset_roof_state()
+
+
+func start_level_async(loading: Node = null) -> void:
+	if arena_node != null and is_instance_valid(arena_node):
+		start_level()
+		return
+	await super.start_level_async(loading)
+	_reset_roof_state()
+
+
+func _reset_roof_state() -> void:
+	TurnEnemyAudio.stop_voice()
 	projectiles.clear_all()
 	player.rig.follow_platform_height = false
 	arena["camera_geometry"] = geometry
@@ -53,14 +69,15 @@ func start_level() -> void:
 	cam.yaw = player.rig.heading
 	cam.pitch = -0.06
 	cam.snap(arena)
-	get_parent().get("hud").show()
+	var hud = get_parent().get("hud")
+	if hud != null:
+		hud.show()
+		if hud.has_method("clear_message"):
+			hud.clear_message()
 	_move_lift(0.0)
 	_dialogue_step = 0
 	_speech_for = 0.0
 	_interaction = false
-	if _speech == null:
-		_build_speech_panel()
-	_speech.hide_immediate()
 	for f: Dictionary in arena.fixtures:
 		f.on = false
 		f.hint.hide()
@@ -71,28 +88,6 @@ func start_level() -> void:
 	state = "fight"
 	if not _arrival_started:
 		arrive_from_street()
-
-
-func _build_speech_panel() -> void:
-	var footer := VBoxContainer.new()
-	footer.name = "RoofDialogue"
-	footer.theme = Style.theme()
-	footer.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	footer.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_WIDE)
-	footer.offset_left = 37
-	footer.offset_right = -37
-	footer.offset_top = -250
-	footer.offset_bottom = -70
-	footer.alignment = BoxContainer.ALIGNMENT_END
-	get_parent().get("hud").add_child(footer)
-	_speech = CommVisor.new()
-	footer.add_child(_speech)
-	_fit_speech_panel()
-	get_viewport().size_changed.connect(_fit_speech_panel)
-
-
-func _fit_speech_panel() -> void:
-	_speech.custom_minimum_size.x = clampf(get_viewport().get_visible_rect().size.x * 0.56, 480.0, 1020.0)
 
 
 func arrive_from_street() -> void:
@@ -108,6 +103,42 @@ func arrive_from_street() -> void:
 	cam.set_first_person(false)
 	_frame_arrival(player.rig.global_position)
 	get_parent().get("hud").hide()
+
+
+func is_in_cinematic() -> bool:
+	return state in ["lift_arrival", "roof_egress", "roof_departure"]
+
+
+func skip_cinematic() -> void:
+	if state == "lift_arrival":
+		_arrival_time = ARRIVAL_END
+		_move_lift(0.0)
+		var rig = player.rig
+		rig.facing_override = false
+		rig.move_command = Vector3.ZERO
+		rig.global_position = _arrival_feet(ARRIVAL_END)
+		rig.heading = ROOF_YAW
+		rig.rotation.y = ROOF_YAW
+		P.set_value("cam.mode", "first")
+		cam.set_first_person(true)
+		cam.yaw = ROOF_YAW
+		cam.pitch = 0.0
+		cam.snap(arena)
+		state = "fight"
+		state_t = 0.0
+		var hud = get_parent().get("hud")
+		if hud != null:
+			hud.show()
+	elif state in ["roof_egress", "roof_departure"]:
+		TurnEnemyAudio.stop_voice()
+		_speech_for = 0.0
+		var hud = get_parent().get("hud")
+		if hud != null and hud.has_method("clear_message"):
+			hud.clear_message()
+		P.set_value("cam.mode", "first")
+		cam.set_first_person(true)
+		cam.camera.fov = P.getf("cam.first_fov")
+		state = "finished"
 
 
 func step_cinematic(dt: float) -> bool:
@@ -272,6 +303,23 @@ func _spawn_enemies() -> void:
 		var unit := Sentinel.new()
 		_register(unit, p * U)
 		unit.use_ground_routes(sentinel_ground_move, sentinel_support_floor, sentinel_waypoint)
+	_spawn_duelist()
+
+
+func _spawn_enemies_async(_loading: Node = null) -> void:
+	var tree := get_tree()
+	for p: Vector3 in [Vector3(-4.0, 0, -7.0), Vector3(6.0, 0, 4.8)]:
+		var unit := Sentinel.new()
+		_register(unit, p * U)
+		unit.use_ground_routes(sentinel_ground_move, sentinel_support_floor, sentinel_waypoint)
+		if tree != null:
+			await tree.process_frame
+	_spawn_duelist()
+	if tree != null:
+		await tree.process_frame
+
+
+func _spawn_duelist() -> void:
 	var duelist := Duelist.new()
 	duelist.level = self
 	add_child(duelist)
@@ -330,14 +378,17 @@ func step(dt: float, ctx: Dictionary) -> void:
 func _tick_speech(dt: float) -> void:
 	if _speech_for > 0.0:
 		_speech_for = maxf(0.0, _speech_for - dt)
-		if _speech_for <= 0.0:
-			_speech.hide_animated()
 
 
 func _say(line: int, time: float) -> void:
 	_dialogue_step = line + 1
-	_speech.show_message(_duelist.display_name, DUELIST_TEXT[line])
-	_speech_for = time
+	var voice_cue := String(DUELIST_VOICE[line]) if line >= 0 and line < DUELIST_VOICE.size() else ""
+	var vlen := TurnEnemyAudio.play_voice(voice_cue) if not voice_cue.is_empty() else 0.0
+	var dur := maxf(time, vlen + 0.25)
+	_speech_for = dur
+	var hud = get_parent().get("hud")
+	if hud != null and hud.has_method("show_message"):
+		hud.show_message(_duelist.display_name, DUELIST_TEXT[line], false, dur)
 
 
 func context() -> Dictionary:

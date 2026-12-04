@@ -24,6 +24,21 @@ func start_level() -> void:
 		var hud: CanvasLayer = get_parent().get("hud")
 		hud.visible = _reader_hud_visible
 	super.start_level()
+	_post_start_level()
+
+
+func start_level_async(loading: Node = null) -> void:
+	if arena_node != null and is_instance_valid(arena_node):
+		start_level()
+		return
+	if _reader.visible and _reader.get_parent() != null:
+		var hud: CanvasLayer = get_parent().get("hud")
+		hud.visible = _reader_hud_visible
+	await super.start_level_async(loading)
+	_post_start_level()
+
+
+func _post_start_level() -> void:
 	# The room resolves ledges against solids after the shared controller advances.
 	player.rig.follow_platform_height = false
 	projectiles.clear_all()
@@ -77,14 +92,26 @@ func set_airlock_doors(inner: float, outer: float) -> void:
 
 func _spawn_enemies() -> void:
 	for i in 3:
-		var enemy := Phantom.new()
-		enemy.level = self
-		enemy.anchor_index = i
-		add_child(enemy)
-		enemy.global_position = arena["anchors"][i]
-		enemy.spawn_xf = enemy.global_transform
-		enemy.spawn_rig_xf = enemy.rig.transform
-		enemies.append(enemy)
+		_spawn_phantom_at(i)
+
+
+func _spawn_enemies_async(_loading: Node = null) -> void:
+	var tree := get_tree()
+	for i in 3:
+		_spawn_phantom_at(i)
+		if tree != null:
+			await tree.process_frame
+
+
+func _spawn_phantom_at(i: int) -> void:
+	var enemy := Phantom.new()
+	enemy.level = self
+	enemy.anchor_index = i
+	add_child(enemy)
+	enemy.global_position = arena["anchors"][i]
+	enemy.spawn_xf = enemy.global_transform
+	enemy.spawn_rig_xf = enemy.rig.transform
+	enemies.append(enemy)
 
 
 func _clamp_enemy(_enemy) -> void:
@@ -194,6 +221,17 @@ func step(dt: float, ctx: Dictionary) -> void:
 	_reader_hud_visible = hud.visible
 	hud.hide()
 	_reader.open()
+
+
+func is_in_cinematic() -> bool:
+	return _ending != null and _ending.running
+
+
+func skip_cinematic() -> void:
+	if _ending != null and _ending.running:
+		if _ending.has_method("skip"):
+			_ending.call("skip")
+		state = "finished"
 
 
 func step_cinematic(real_dt: float) -> bool:

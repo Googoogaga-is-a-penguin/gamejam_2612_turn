@@ -14,24 +14,25 @@ extends Node
 ##     7. (31.5..42.0s) 警报骤停 + Nova0 终章对话 + 母舰白光引爆。
 
 const CommVisor := preload("res://ui/comm_visor.gd")
+const Style := preload("res://ui/turn_style.gd")
 const U := 1.0 / 0.547
 
 enum Mode { NONE, INTRO, FINALE }
 
 const INTRO_DUR := 5.4
-const FINALE_DUR := 42.0
+const FINALE_DUR := 64.8
 
 const FINALE_DIALOGUE := [
-	{"t": 2.4,  "dur": 2.3, "speaker": "AETHEL 董事局 · 逃生舰桥", "text": "Nova-05 失效了！主引擎紧急点火——强行起飞！"},
-	{"t": 17.8, "dur": 2.4, "speaker": "AETHEL 董事局 · 逃生舰桥", "text": "那是什么飞过来了？！规避——来不及了！！"},
-	{"t": 22.8, "dur": 2.6, "speaker": "AETHEL 董事局 · 逃生舰桥", "text": "发动机舱被劈穿了！推进器失控！！"},
-	{"t": 31.5, "dur": 2.0, "speaker": "自由号 · 舰载警报", "text": "警报：反应堆临界，飞船即将爆炸。", "alarm": true},
-	{"t": 33.5, "dur": 1.2, "speaker": "系统广播", "text": "（警报骤停）"},
-	{"t": 34.7, "dur": 1.8, "speaker": "电子音", "text": "其实我不想你来的。"},
-	{"t": 36.5, "dur": 1.1, "speaker": "Sivi", "text": "你是谁？"},
-	{"t": 37.6, "dur": 1.8, "speaker": "Nova0", "text": "我是 Nova0，也许你在实验室里看到过。"},
-	{"t": 39.4, "dur": 1.0, "speaker": "Sivi", "text": "你会死吗？"},
-	{"t": 40.4, "dur": 1.6, "speaker": "Nova0", "text": "会，但和你一起。"},
+	{"t": 2.4,  "dur": 6.9, "speaker": "AETHEL 董事局 · 逃生舰桥", "text": "飞船怎么还没启动？！主引擎紧急点火——强行起飞！", "voice": "04_dock/executive_05"},
+	{"t": 17.5, "dur": 5.3, "speaker": "AETHEL 董事局 · 逃生舰桥", "text": "那是什么飞过来了？！规避——来不及了！！", "voice": "04_dock/executive_06"},
+	{"t": 22.8, "dur": 2.6, "speaker": "AETHEL 董事局 · 逃生舰桥", "text": "发动机舱被劈穿了！推进器失控！！", "voice": ""},
+	{"t": 31.5, "dur": 4.5, "speaker": "自由号 · 舰载警报", "text": "警报：反应堆临界，飞船即将爆炸。", "alarm": true, "voice": "05_ending/system_01"},
+	{"t": 36.1, "dur": 1.2, "speaker": "系统广播", "text": "（警报骤停）", "voice": ""},
+	{"t": 37.4, "dur": 4.2, "speaker": "电子音", "text": "其实我不想你来的。", "voice": "05_ending/nova_01"},
+	{"t": 41.7, "dur": 2.9, "speaker": "Sivi", "text": "你是谁？", "voice": "05_ending/sivi_01"},
+	{"t": 44.7, "dur": 6.8, "speaker": "Nova0", "text": "我是 Nova0，也许你在实验室里看到过。", "voice": "05_ending/nova_02"},
+	{"t": 51.6, "dur": 8.1, "speaker": "Sivi", "text": "你会死吗？", "voice": "05_ending/sivi_02"},
+	{"t": 59.8, "dur": 3.4, "speaker": "Nova0", "text": "会，但和你一起。", "voice": "05_ending/nova_03"},
 ]
 
 # 270m 逃生飞船自斩断口(+28m)起爆 -> 向前后两半截双向扩散 -> 巨型连环火球完全吞没遮蔽整艘飞船！
@@ -93,6 +94,15 @@ var _blade_entries: Array = []
 var _saved_head_mats: Array = []
 var _ship_bursts: Array = []
 
+# 过场音效声部（全部 global：导演镜头离玩家很远，仍要听得见）
+var _cg_env_voice := 0          # 入场风切/插剑刮擦
+var _cg_env_kind := ""
+var _cg_charge_voice := 0       # 剑刃充能
+var _cg_low_energy_voice := 0   # 抽干核心的低能量警报
+var _cg_whistle_voice := 0      # 巨刃飞行的剑啸
+var _cg_reactor_voice := 0      # 反应堆临界警报
+var _ship_ignite_played := false
+
 
 func _ensure_nodes() -> void:
 	if _shot_cam == null or not is_instance_valid(_shot_cam):
@@ -126,6 +136,7 @@ func _ensure_nodes() -> void:
 		frame.offset_bottom = -70
 		frame.add_theme_constant_override("margin_left", 37)
 		frame.add_theme_constant_override("margin_right", 37)
+		frame.theme = Style.theme()
 		_sub_layer.add_child(frame)
 
 		var column := VBoxContainer.new()
@@ -251,10 +262,34 @@ func _build_cg_props() -> void:
 	_fx_root.add_child(_ship_flash_light)
 
 
+func skip() -> void:
+	if not running:
+		return
+	TurnEnemyAudio.stop_voice()
+	if mode == Mode.INTRO:
+		_finish_intro()
+	elif mode == Mode.FINALE:
+		running = false
+		mode = Mode.NONE
+		_stop_cg_audio()
+		_sub_line_key = ""
+		if _sub_visor != null and is_instance_valid(_sub_visor):
+			_sub_visor.hide_immediate()
+		if _fade_rect != null:
+			_fade_rect.color = Color(1.0, 0.94, 0.86, 0.0)
+		_restore_player_rig()
+		if _level != null:
+			_level.set("state", "finished")
+			_level.set("state_t", 0.0)
+
+
 func reset() -> void:
+	TurnEnemyAudio.stop_voice()
 	running = false
 	mode = Mode.NONE
 	t = 0.0
+	_stop_cg_audio()
+	_ship_ignite_played = false
 	_boss_boom_idx = 0
 	_ship_boom_idx = 0
 	_ship_hidden = false
@@ -313,6 +348,8 @@ func reset() -> void:
 
 func start_intro(level: Node, player: Node, boss: Node, play_cam: Camera3D, hud: CanvasLayer, arena: Dictionary) -> void:
 	_ensure_nodes()
+	_stop_cg_audio()
+	_ship_ignite_played = false
 	_level = level
 	_player = player
 	_boss = boss
@@ -341,6 +378,8 @@ func start_finale(level: Node, player: Node, boss: Node, play_cam: Camera3D, hud
 	mode = Mode.FINALE
 	running = true
 	t = 0.0
+	_stop_cg_audio()
+	_ship_ignite_played = false
 	_boss_boom_idx = 0
 	_ship_boom_idx = 0
 	_ship_hidden = false
@@ -468,10 +507,101 @@ func step(dt: float) -> bool:
 		return false
 	t += dt
 	if mode == Mode.INTRO:
+		_step_audio_intro()
 		_step_intro(dt)
 	elif mode == Mode.FINALE:
+		_step_audio_finale()
 		_step_finale(dt)
 	return running
+
+
+# ================================================================== CG 音频
+func _audio_anchor() -> Node3D:
+	if _fx_root != null and is_instance_valid(_fx_root):
+		return _fx_root
+	if _shot_cam != null and is_instance_valid(_shot_cam):
+		return _shot_cam
+	return null
+
+
+func _stop_voice(id: int) -> int:
+	if id != 0:
+		Snd.stop(id)
+	return 0
+
+
+## 循环音：同一声部还在就调参，被抢占/结束后重新挂载
+func _cg_loop(kind: String, id: int, gain: float, rate := 1.0) -> int:
+	if id != 0 and Snd.is_playing(id):
+		Snd.set_gain(id, gain)
+		Snd.set_rate(id, rate)
+		return id
+	var anchor := _audio_anchor()
+	if anchor == null:
+		return 0
+	return Snd.loop_on(kind, anchor, {"global": true, "gain": gain, "prio": 3, "rate": rate})
+
+
+## 入场环境音换轨（wind_shear -> sword_scrape -> 静音）
+func _set_env_loop(kind: String, gain: float) -> void:
+	if _cg_env_kind == kind and kind != "" and _cg_env_voice != 0 and Snd.is_playing(_cg_env_voice):
+		Snd.set_gain(_cg_env_voice, gain)
+		return
+	_cg_env_voice = _stop_voice(_cg_env_voice)
+	_cg_env_kind = kind
+	if kind == "":
+		return
+	var anchor := _audio_anchor()
+	if anchor != null:
+		_cg_env_voice = Snd.loop_on(kind, anchor, {"global": true, "gain": gain, "prio": 3})
+
+
+func _stop_cg_audio() -> void:
+	_cg_env_kind = ""
+	_cg_env_voice = _stop_voice(_cg_env_voice)
+	_cg_charge_voice = _stop_voice(_cg_charge_voice)
+	_cg_low_energy_voice = _stop_voice(_cg_low_energy_voice)
+	_cg_whistle_voice = _stop_voice(_cg_whistle_voice)
+	_cg_reactor_voice = _stop_voice(_cg_reactor_voice)
+
+
+func _step_audio_intro() -> void:
+	if t < 1.35:
+		_set_env_loop("wind_shear", 0.9)
+	elif t < 3.85:
+		_set_env_loop("sword_scrape", 0.85)
+	else:
+		_set_env_loop("", 0.0)
+
+
+func _step_audio_finale() -> void:
+	# 21 推进器点火（2.2s 尾焰亮起 / 飞船开始前冲）
+	if not _ship_ignite_played and t >= 2.2:
+		_ship_ignite_played = true
+		Snd.play_2d("ship_ignite", {"gain": 1.0, "prio": 4})
+	# 22 剑刃充能（举剑到满充能）
+	if t >= 4.2 and t < 8.0:
+		var g := clampf((t - 4.2) / 3.8, 0.0, 1.0)
+		_cg_charge_voice = _cg_loop("blade_charge", _cg_charge_voice, 0.55 + 0.45 * g, 0.94 + 0.12 * g)
+	elif _cg_charge_voice != 0:
+		_cg_charge_voice = _stop_voice(_cg_charge_voice)
+	# 23 核心被抽干时的低能量警报
+	if t >= 8.0 and t < 11.2:
+		_cg_low_energy_voice = _cg_loop("low_energy_alarm", _cg_low_energy_voice, 0.8)
+	elif _cg_low_energy_voice != 0:
+		_cg_low_energy_voice = _stop_voice(_cg_low_energy_voice)
+	# 24 巨刃飞行剑啸：慢动作段音高随变速曲线下沉
+	if t >= 13.75 and t < 22.5:
+		var s := clampf((t - 13.75) / (22.5 - 13.75), 0.0, 1.0)
+		var warp := _flight_time_warp(s)
+		_cg_whistle_voice = _cg_loop("sword_whistle", _cg_whistle_voice, 0.95, lerpf(0.62, 1.10, warp))
+	elif _cg_whistle_voice != 0:
+		_cg_whistle_voice = _stop_voice(_cg_whistle_voice)
+	# 26 反应堆临界警报（31.5..36.0，36.0 干净收尾）
+	if t >= 31.5 and t < 36.0:
+		_cg_reactor_voice = _cg_loop("reactor_alarm", _cg_reactor_voice, 0.85)
+	elif _cg_reactor_voice != 0:
+		_cg_reactor_voice = _stop_voice(_cg_reactor_voice)
 
 
 ## 生成高速飞行/制动时掠过角色周身的纤细半透明风速线条（无实体锥体几何）
@@ -662,6 +792,7 @@ func _step_intro(dt: float) -> void:
 func _finish_intro() -> void:
 	running = false
 	mode = Mode.NONE
+	_set_env_loop("", 0.0)
 	_wind_mi.visible = false
 	if _spark_mi != null:
 		_spark_mi.visible = false
@@ -907,7 +1038,11 @@ func _step_finale(dt: float) -> void:
 			var bpos: Vector3 = host_half.to_global(loff) if (host_half != null and is_instance_valid(host_half)) else (cur_ship_pos + loff * 1.68)
 			var brad: float = float(stg["r"]) * 1.75
 			_spawn_ship_burst(bpos, brad, host_half, loff)
-			Snd.play_at(String(stg["snd"]), bpos, {"gain": 1.8, "prio": 4})
+			# 真实飞船爆炸采样只在大节点引爆（每 3 段一次），避免 11 段 12s 长采样叠成一团糊
+			if _ship_boom_idx % 3 == 0:
+				Snd.play_2d("ship_boom", {"gain": 1.5, "prio": 4, "rate": 1.0 + 0.05 * float(_ship_boom_idx)})
+			else:
+				Snd.play_2d("slam", {"gain": 0.55, "prio": 3, "rate": 0.9 + 0.04 * float(_ship_boom_idx)})
 			if _ship_flash_light != null:
 				_ship_flash_light.global_position = bpos
 				_ship_flash_light.light_energy = 52.0
@@ -933,13 +1068,14 @@ func _step_finale(dt: float) -> void:
 			_fade_rect.color = Color(1.0, 0.94, 0.86, wf)
 			if not _mothership_blown and wf > 0.35:
 				_mothership_blown = true
-				Snd.play_at("death", p_at2, {"gain": 1.8, "prio": 4})
+				Snd.play_2d("whiteout_boom", {"gain": 1.25, "prio": 5})
 				if Fx != null:
 					Fx.shake(2.0)
 
 	if t >= FINALE_DUR:
 		running = false
 		mode = Mode.NONE
+		_stop_cg_audio()
 		_sub_line_key = ""
 		if _sub_visor != null and is_instance_valid(_sub_visor):
 			_sub_visor.hide_animated()
@@ -1099,7 +1235,7 @@ func _dim_head_lights(amount: float, flicker := false) -> void:
 			(obj as ShaderMaterial).set_shader_parameter(pname, float(entry["base"]) * k)
 
 
-func _update_finale_dialogue(dt: float) -> void:
+func _update_finale_dialogue(_dt: float) -> void:
 	var active: Dictionary = {}
 	for line in FINALE_DIALOGUE:
 		var t0: float = float(line["t"])
@@ -1110,17 +1246,19 @@ func _update_finale_dialogue(dt: float) -> void:
 	var line_key := "" if active.is_empty() else String(active["speaker"]) + "\u0001" + String(active["text"])
 	if line_key != _sub_line_key:
 		_sub_line_key = line_key
-		if _sub_visor != null and is_instance_valid(_sub_visor):
-			if active.is_empty():
+		if active.is_empty():
+			if _sub_visor != null and is_instance_valid(_sub_visor):
 				_sub_visor.hide_animated()
-			else:
+		else:
+			var voice_cue := String(active.get("voice", ""))
+			if not voice_cue.is_empty():
+				TurnEnemyAudio.play_voice(voice_cue)
+			if _sub_visor != null and is_instance_valid(_sub_visor):
 				_sub_visor.show_message(String(active["speaker"]), String(active["text"]),
 					bool(active.get("alarm", false)))
-	if not active.is_empty() and bool(active.get("alarm", false)):
-		_alarm_cd -= dt
-		if _alarm_cd <= 0.0:
-			_alarm_cd = 0.72
-			Snd.play_at("gaze_alert", _shot_cam.global_position, {"gain": 1.35, "prio": 4})
+	# 反应堆警报由 _step_audio_finale 的 reactor_alarm 循环负责（31.5..33.5），
+	# 这里不再逐 0.72s 叠加 gaze_alert。
+	_alarm_cd = 0.0
 
 
 func _get_barrier_node() -> Node3D:

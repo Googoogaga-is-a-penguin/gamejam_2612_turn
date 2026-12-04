@@ -4,6 +4,21 @@ extends Node3D
 
 const U := 1.0 / 0.547
 
+# 常态太阳级亮度：核心自发光 + 大范围点光源，真正照亮周围舰体与空间
+const SUN_RANGE := 150.0 * U
+const SUN_COLORS := [
+	Color(1.00, 0.95, 0.82),  # 满血：暖白烈日
+	Color(1.00, 0.82, 0.50),
+	Color(1.00, 0.64, 0.26),
+	Color(1.00, 0.44, 0.13),
+	Color(1.00, 0.26, 0.08),  # 濒灭：暗红
+	Color(0.12, 0.12, 0.14),  # 熄灭
+]
+# 每中一刀掉一档：hits_taken 0..5
+const SUN_EMISSION := [16.0, 9.2, 4.2, 1.7, 0.7, 0.0]
+const SUN_LIGHT := [30.0, 16.5, 7.6, 2.9, 1.0, 0.0]
+const SUN_BAR_DIM := [1.0, 0.80, 0.62, 0.45, 0.30, 0.0]
+
 var hub_index := 0
 var kind := "hub"
 var enemy_id := "energy_hub"
@@ -33,6 +48,9 @@ var _shards: Array[Dictionary] = []
 var _shard_mat: StandardMaterial3D
 var _core_shard_mat: StandardMaterial3D
 var _on_destroyed: Callable = Callable()
+var _hum_voice := 0            # 核心嗡嗡声循环声部（随受损升高音高）
+var _sun_emission := 16.0      # 当前档位核心自发光基准（闪烁前）
+var _sun_light := 30.0         # 当前档位点光源基准（闪烁前）
 
 
 func setup(p_index: int, hub_pos: Vector3, hull_anchor: Vector3, p_level, on_destroyed: Callable) -> void:
@@ -57,10 +75,10 @@ func _build_geometry(anchor_local: Vector3) -> void:
 	armor_mat.roughness = 0.32
 
 	_core_mat = StandardMaterial3D.new()
-	_core_mat.albedo_color = Color(1.0, 0.55, 0.14)
+	_core_mat.albedo_color = SUN_COLORS[0]
 	_core_mat.emission_enabled = true
-	_core_mat.emission = Color(1.0, 0.46, 0.08)
-	_core_mat.emission_energy_multiplier = 4.2
+	_core_mat.emission = SUN_COLORS[0]
+	_core_mat.emission_energy_multiplier = SUN_EMISSION[0]
 
 	# 1. 长桁架臂（从飞船表面伸出到空间中）
 	var truss_len := anchor_local.length()
@@ -192,9 +210,11 @@ func _build_geometry(anchor_local: Vector3) -> void:
 	_core_shard_mat.emission_energy_multiplier = 6.0
 
 	_light = OmniLight3D.new()
-	_light.light_color = Color(1.0, 0.55, 0.18)
-	_light.light_energy = 8.0
-	_light.omni_range = 38.0 * U
+	_light.light_color = SUN_COLORS[0]
+	_light.light_energy = SUN_LIGHT[0]
+	_light.omni_range = SUN_RANGE
+	_light.omni_attenuation = 1.15
+	_light.shadow_enabled = false
 	add_child(_light)
 
 
@@ -282,9 +302,13 @@ func _spawn_hit_shards(origin: Vector3, normal: Vector3, count: int) -> void:
 
 func _destroy() -> void:
 	alive = false
+	if _hum_voice != 0:
+		Snd.stop(_hum_voice)
+		_hum_voice = 0
 	_core_mat.emission_energy_multiplier = 0.0
 	_core_mat.albedo_color = Color(0.10, 0.11, 0.13)
 	_light.light_energy = 0.0
+	_light.visible = false
 	for bm in _bar_mats:
 		bm.emission_energy_multiplier = 0.0
 		bm.albedo_color = Color(0.12, 0.12, 0.14)
@@ -300,6 +324,9 @@ func _destroy() -> void:
 func force_destroyed_state() -> void:
 	alive = false
 	hp = 0.0
+	if _hum_voice != 0:
+		Snd.stop(_hum_voice)
+		_hum_voice = 0
 	for pil in _pillars:
 		if is_instance_valid(pil):
 			pil.visible = false
@@ -312,6 +339,7 @@ func force_destroyed_state() -> void:
 		_core_mat.albedo_color = Color(0.10, 0.11, 0.13)
 	if _light != null:
 		_light.light_energy = 0.0
+		_light.visible = false
 	for bm in _bar_mats:
 		bm.emission_energy_multiplier = 0.0
 		bm.albedo_color = Color(0.12, 0.12, 0.14)
@@ -332,19 +360,42 @@ func respawn() -> void:
 	_update_visuals()
 
 
+func _stage() -> int:
+	return clampi(int(roundf(max_hp - hp)), 0, 5)
+
+
+## 濒灭闪烁：不规则多正弦叠加 + 随机熄断 + 偶发回光火花，一眼就看出快要熄灭
+func _flicker_factor(tt: float) -> float:
+	var w1 := sin(tt * 4.7 + 0.6) * 0.5 + sin(tt * 1.9 + 2.2) * 0.5
+	var dropout := smoothstep(0.38, 0.80, w1)
+	var notch := absf(sin(tt * 19.3 + 0.5)) * 0.62 + absf(sin(tt * 43.7 + 2.3)) * 0.38
+	var sputter := pow(maxf(0.0, sin(tt * 13.7) * sin(tt * 31.1 + 1.1) * sin(tt * 7.3 + 3.7)), 3.0)
+	var stutter := 0.35 if sin(tt * 57.0 + 1.4) < -0.72 else 1.0
+	return ((1.0 - dropout) * (0.28 + 0.72 * notch) + sputter * 2.5) * stutter
+
+
 func _update_visuals() -> void:
+	var stage := _stage() if alive else 5
 	var ratio := clampf(hp / maxf(max_hp, 0.001), 0.0, 1.0)
-	var unstable := 1.0 - ratio
-	var col := Color(1.0, 0.52, 0.10).lerp(Color(1.0, 0.12, 0.04), unstable)
+	var col: Color = SUN_COLORS[stage]
+	var base_em: float = float(SUN_EMISSION[stage])
+	var base_light: float = float(SUN_LIGHT[stage])
+	# 受击瞬间的爆亮火花（按档位缩放，满血时最刺眼）
+	_sun_emission = base_em + _hit_flash * (14.0 - 1.6 * float(stage))
+	_sun_light = base_light + _hit_flash * (9.0 - 1.4 * float(stage))
+	var flick := 1.0
+	if alive and stage == 4:
+		flick = _flicker_factor(_t)
 	_core_mat.albedo_color = col
 	_core_mat.emission = col
-	_core_mat.emission_energy_multiplier = 4.2 + unstable * 4.5 + _hit_flash * 10.0
+	_core_mat.emission_energy_multiplier = _sun_emission * flick
 	_light.light_color = col
-	_light.light_energy = (7.5 + unstable * 5.0) if alive else 0.0
+	_light.light_energy = _sun_light * flick if alive else 0.0
+	_light.visible = alive
 	var lit_bars := int(ceil(ratio * 5.0))
 	for i in _bar_mats.size():
 		var on := alive and i < lit_bars
-		_bar_mats[i].emission_energy_multiplier = 3.2 if on else 0.0
+		_bar_mats[i].emission_energy_multiplier = 3.4 * float(SUN_BAR_DIM[stage]) if on else 0.0
 		_bar_mats[i].albedo_color = col if on else Color(0.12, 0.13, 0.15)
 
 
@@ -373,11 +424,22 @@ func step(dt: float, _ctx: Dictionary) -> void:
 	else:
 		_core_mesh.position = Vector3.ZERO
 	var unstable := 1.0 - clampf(hp / maxf(max_hp, 0.001), 0.0, 1.0)
+	# 核心嗡鸣：越接近崩解，音高越高、音量越紧（循环音，距离衰减由总线处理）
+	if _hum_voice == 0 or not Snd.is_playing(_hum_voice):
+		_hum_voice = Snd.loop_on("hub_hum", self, {"gain": 0.55, "prio": 1})
+	Snd.set_rate(_hum_voice, 0.92 + 0.85 * unstable)
+	Snd.set_gain(_hum_voice, 0.55 * (0.55 + 0.45 * unstable))
 	var spin := 0.7 + unstable * 3.4
 	_ring_a.rotation.y += dt * spin
 	_ring_a.rotation.x += dt * spin * 0.45
 	_ring_b.rotation.z -= dt * spin * 0.85
 	_ring_b.rotation.x += dt * spin * 0.30
+	# 第 4 刀命中后（hp == 1）：核心与点光源剧烈、不规则地闪烁，随时熄灭
+	if _stage() == 4:
+		var flick := _flicker_factor(_t)
+		_core_mat.emission_energy_multiplier = _sun_emission * flick
+		_light.light_energy = _sun_light * flick
+		_light.visible = true
 	if _hit_flash > 0.0:
 		_hit_flash = maxf(0.0, _hit_flash - dt)
 		_update_visuals()

@@ -1,8 +1,9 @@
 extends "res://src/game/level.gd"
 ## 自由号星舰外侧零重力关卡控制器：
 ##   - 玩家从船头实验室被炸飞出舱，沿 3km 歼星舰外侧向船尾船坞推进
-##   - 无限外层空间（无边界空气墙）、无重力无阻力、Z/X 滚转教学提示
-##   - 3 波编队怪物（除 Shard Phantom 外均装配双自由度外挂推进器，刀客大一号）+ 3 座桁架外伸式能量枢纽（约 10s 连续打击摧毁）
+##   - 无限外层空间（无边界空气墙）、无重力无阻力、Z 左滚 / X 右滚 教学提示
+##   - 3 波编队怪物（第 1 波 2 Arc；第 2 波 3 Arc + 2 Wheel；第 3 波 2 刀客 + 4 Wheel；
+##     均装配双自由度外挂推进器，刀客大一号）+ 3 座桁架外伸式能量枢纽（约 10s 连续打击摧毁）
 ##   - 3 段防空激光覆盖区间（枢纽未摧毁前闯入即遭不可格挡致命激光击杀）
 ##   - 抵达船尾推进器旁的船坞入口即通关衔接船坞关
 
@@ -45,13 +46,40 @@ var _aa_lock_t := 0.0
 const AA_LOCK_DURATION := 0.32
 var _rng := RandomNumberGenerator.new()
 
+# ---- environmental SFX loop handles（显式停机，避免重生/退关后残留） ----
+var _airlock_wind_voice := 0
+var _aa_lock_voice := 0
+var _stern_rumble_voice := 0
+var _dock_beacon_voice := 0
+
 
 func start_level() -> void:
 	super.start_level()
+	_post_start_level()
+
+
+func start_level_async(loading: Node = null) -> void:
+	if arena_node != null and is_instance_valid(arena_node):
+		start_level()
+		return
+	await super.start_level_async(loading)
+	_post_start_level()
+
+
+func _checkpoint_specs() -> Array:
+	return [
+		{"z": 385.0 * U, "pos": Vector3(0.0, 96.0, 385.0) * U, "label": "第二交战区"},
+		{"z": -215.0 * U, "pos": Vector3(0.0, 122.0, -215.0) * U, "label": "第三交战区"},
+		{"z": -800.0 * U, "pos": Vector3(0.0, 136.0, -800.0) * U, "label": "船尾船坞航道"},
+	]
+
+
+func _post_start_level() -> void:
 	_dock_reached = false
 	_eject_active = true
 	_eject_t = 0.0
 	_eject_sfx_played = false
+	_stop_transient_sfx()
 	_hub1_dialogue_shown = false
 	_dock_dialogue_shown = false
 	_objective_main = ""
@@ -70,6 +98,9 @@ func start_level() -> void:
 		airlock.pressure_stream(0.0)
 	if _kill_beam != null and is_instance_valid(_kill_beam):
 		_kill_beam.visible = false
+	# 同步已触发存档点对应的枢纽进度：仅摧毁枢纽但尚未进入下一交战区时，重生会回到上一个存档点
+	for i in _destroyed_hubs.size():
+		_destroyed_hubs[i] = i <= _checkpoint_hub_idx
 	# 当前重生点之前的波次保持已清空/已激活状态；之后的波次重新武装。
 	_restore_waves_after_respawn()
 	# 恢复能量枢纽与防空激光状态：已摧毁的能量枢纽与熄灭的防空激光炮重生时不再恢复
@@ -91,12 +122,13 @@ func start_level() -> void:
 	if Fx != null:
 		Fx.shake_amount = 0.0
 	var hud = get_parent().get("hud")
-	if _checkpoint_hub_idx >= 0 and _checkpoint_hub_idx < _hubs.size() and is_instance_valid(_hubs[_checkpoint_hub_idx]):
-		# 从最近摧毁的能量枢纽存档点重生：跳过开场气闸弹出 CG，直接进入战斗
+	var cps := _checkpoint_specs()
+	if _checkpoint_hub_idx >= 0 and _checkpoint_hub_idx < cps.size():
+		# 从最近已进入的下一交战区存档点重生：跳过开场气闸弹出 CG，直接进入战斗
 		_eject_active = false
 		_hub1_dialogue_shown = true
-		var hub_pos: Vector3 = _hubs[_checkpoint_hub_idx].global_position
-		var cp_pos := Vector3(0.0, hub_pos.y, hub_pos.z)
+		var cp: Dictionary = cps[_checkpoint_hub_idx]
+		var cp_pos: Vector3 = cp["pos"]
 		var res_cp: Dictionary = SpaceArena.resolve_hull_collision(cp_pos, 3.5 * U, arena.get("hull_boxes", []))
 		if bool(res_cp["hit"]):
 			cp_pos = res_cp["pos"]
@@ -112,8 +144,8 @@ func start_level() -> void:
 		_tutorial_timer = 0.0
 		if hud != null:
 			hud.set_hint("")
-			hud.show_checkpoint("存档点 · 能量枢纽 #%d" % (_checkpoint_hub_idx + 1),
-				"已摧毁的能量枢纽与离线防空阵列保持关闭，继续向船尾推进", 3.0)
+			hud.show_checkpoint("存档点 · %s" % String(cp["label"]),
+				"已越过的防空阵列保持离线，继续向船尾推进", 3.0)
 	else:
 		# 启动玩家零重力 6-DOF 模式：起点严格位于实验室气闸前长廊道内部，沿 -Z 穿过气闸飞入外太空
 		var initial_vel := Vector3(0.0, 2.5, -24.0)
@@ -123,11 +155,11 @@ func start_level() -> void:
 		player.rig.weapon_xf = player.rig.weapon_spin.global_transform
 		player.rig.weapon_prev_xf = player.rig.weapon_xf
 		cam.snap(arena)
-		# 零重力与 Z/X Roll 教学提示
+		# 零重力与 Z 左滚 / X 右滚 教学提示
 		if hud != null:
 			hud.show_banner("零重力外层空间",
-				"鼠标转向 · Z/X 滚转(Roll) · WASD+Shift 推进 · 空格 向上推进 · 摧毁桁架能量枢纽关闭防空激光", 5.5)
-			hud.set_hint("Z / X 控制滚转(Roll) · WASD+Shift 推进器冲刺 · 空格 向上推进 · 左键攻击枢纽与敌机")
+				"鼠标转向 · Z 左滚 / X 右滚 · WASD+Shift 推进 · 空格 向上推进 · 摧毁桁架能量枢纽关闭防空激光", 5.5)
+			hud.set_hint("Z 左滚 / X 右滚 · WASD+Shift 推进器冲刺 · 空格 向上推进 · 左键攻击枢纽与敌机")
 	if hud != null and player != null and player.rig != null:
 		_update_hud_status(player.rig.global_position, 0.0)
 
@@ -146,6 +178,18 @@ func _restore_waves_after_respawn() -> void:
 					e.finish_death(1.0)
 		else:
 			_wave_activated[wi] = false
+
+
+func is_in_cinematic() -> bool:
+	return _eject_active
+
+
+func skip_cinematic() -> void:
+	if not _eject_active:
+		return
+	_stop_airlock_wind()
+	_eject_t = EJECT_DURATION
+	step_cinematic(0.0)
 
 
 ## 开场衔接演出：从第三关同款实验室长廊道起点被失压气流抛射穿过舷外气闸，平稳飞入自由号外层空间
@@ -168,7 +212,12 @@ func step_cinematic(real_dt: float) -> bool:
 
 	if not _eject_sfx_played and _eject_t >= 0.04:
 		_eject_sfx_played = true
-		Snd.play_at("slam", exit_pos, {"gain": 0.85, "rate": 0.62})
+		Snd.play_at("airlock_burst", exit_pos, {"gain": 1.0, "prio": 3})
+	# 失压气流：长廊道内持续轰鸣，冲出外门（EJECT_CORRIDOR_DUR）后迅速淡出收尾。
+	if _eject_t <= EJECT_CORRIDOR_DUR:
+		_update_airlock_wind(clampf(_eject_t / EJECT_CORRIDOR_DUR, 0.0, 1.0))
+	else:
+		_stop_airlock_wind()
 
 	var cur_pos := start_pos
 	var pitch := 0.0
@@ -211,24 +260,50 @@ func step_cinematic(real_dt: float) -> bool:
 	return true
 
 
+func _stop_airlock_wind() -> void:
+	if _airlock_wind_voice != 0:
+		Snd.stop(_airlock_wind_voice)
+		_airlock_wind_voice = 0
+
+
+func _update_airlock_wind(pressure: float) -> void:
+	if player == null or player.rig == null:
+		return
+	if _airlock_wind_voice == 0 or not Snd.is_playing(_airlock_wind_voice):
+		_airlock_wind_voice = Snd.loop_on("airlock_wind", player.rig, {"gain": 0.0, "prio": 1})
+	if _airlock_wind_voice != 0:
+		Snd.set_gain(_airlock_wind_voice, lerpf(0.95, 0.35, pressure))
+		Snd.set_rate(_airlock_wind_voice, lerpf(1.12, 0.92, pressure))
+
+
 func _spawn_enemies() -> void:
+	_init_space_anchors()
+	var hub_specs: Array = arena.get("hub_specs", [])
+	for i in hub_specs.size():
+		_spawn_hub(i, hub_specs[i])
+	for p in _wave1_arc_positions():
+		_wave_units[0].append(_spawn_arc(p))
+
+
+func _spawn_enemies_async(_loading: Node = null) -> void:
+	var tree := get_tree()
+	_init_space_anchors()
+	var hub_specs: Array = arena.get("hub_specs", [])
+	for i in hub_specs.size():
+		_spawn_hub(i, hub_specs[i])
+		if tree != null:
+			await tree.process_frame
+	for p in _wave1_arc_positions():
+		_wave_units[0].append(_spawn_arc(p))
+		if tree != null:
+			await tree.process_frame
+
+
+func _init_space_anchors() -> void:
 	_hubs.clear()
 	_wave_units = [[], [], []]
 	_space_anchors.clear()
 	_rng.seed = 20571130
-
-	# 1. 生成 3 座桁架外伸式能量枢纽（纳入 enemies 以便近战刀身扫掠命中）
-	var hub_specs: Array = arena.get("hub_specs", [])
-	for i in hub_specs.size():
-		var sp: Dictionary = hub_specs[i]
-		var hub := EnergyHub.new()
-		hub.name = "EnergyHub_%d" % i
-		add_child(hub)
-		hub.setup(i, sp["hub_pos"], sp["hull_anchor"], self, Callable(self, "_on_hub_destroyed"))
-		_hubs.append(hub)
-		enemies.append(hub)
-
-	# 2. 为 Shard Phantom 生成三维空间瞬移锚点云（覆盖第 2、3 波空域的 3D 体积）
 	for wave_z_m: float in [SpaceArena.WAVE2_Z_M, SpaceArena.WAVE3_Z_M]:
 		var base_y := SpaceArena.dorsal_y_at_z_m(wave_z_m) + 58.0
 		for ix in [-36.0, -14.0, 14.0, 36.0]:
@@ -237,45 +312,45 @@ func _spawn_enemies() -> void:
 					_space_anchors.append(Vector3(ix, base_y + iy, wave_z_m + iz) * U)
 	arena["anchors"] = _space_anchors
 
-	# 3. 第一波：3 Arc Sentinel（前三角形）+ 2 Wheel Sentry（后并排）= 瘦长轴对称五边形
-	var w1_c := Vector3(0.0, SpaceArena.dorsal_y_at_z_m(SpaceArena.WAVE1_Z_M) + 56.0, SpaceArena.WAVE1_Z_M) * U
-	var w1_arcs := [
-		w1_c + Vector3(0.0, 0.0, 26.0) * U,      # 顶点（最前）
-		w1_c + Vector3(-16.0, 4.0, 6.0) * U,     # 左前翼
-		w1_c + Vector3(16.0, 4.0, 6.0) * U,      # 右前翼
-	]
-	var w1_wheels := [
-		w1_c + Vector3(-13.0, -3.0, -24.0) * U,  # 后左并排
-		w1_c + Vector3(13.0, -3.0, -24.0) * U,   # 后右并排
-	]
-	for p in w1_arcs:
-		_wave_units[0].append(_spawn_arc(p))
-	for p in w1_wheels:
-		_wave_units[0].append(_spawn_wheel(p))
 
-	# 第 2、3 波在玩家接近对应空域时按需生成，避免首帧同时构建 18 台高精度机甲造成加载卡顿
+func _spawn_hub(i: int, sp: Dictionary) -> void:
+	var hub := EnergyHub.new()
+	hub.name = "EnergyHub_%d" % i
+	add_child(hub)
+	hub.setup(i, sp["hub_pos"], sp["hull_anchor"], self, Callable(self, "_on_hub_destroyed"))
+	_hubs.append(hub)
+	enemies.append(hub)
+
+
+func _wave1_arc_positions() -> Array:
+	var w1_c := Vector3(0.0, SpaceArena.dorsal_y_at_z_m(SpaceArena.WAVE1_Z_M) + 56.0, SpaceArena.WAVE1_Z_M) * U
+	return [
+		w1_c + Vector3(-16.0, 4.0, 6.0) * U,
+		w1_c + Vector3(16.0, 4.0, 6.0) * U,
+	]
 
 
 func _ensure_wave_spawned(wi: int) -> void:
 	if not _wave_units[wi].is_empty():
 		return
 	if wi == 1:
-		# 第二波：3 Arc Sentinel 在中间 + 2 Shard Phantom 与 2 Wheel Sentry（远程怪）围在四周
+		# 第二波：原第一波阵型 —— 3 Arc Sentinel（顶点 + 左右前翼）+ 2 Wheel Sentry（后并排）
 		var w2_c := Vector3(0.0, SpaceArena.dorsal_y_at_z_m(SpaceArena.WAVE2_Z_M) + 60.0, SpaceArena.WAVE2_Z_M) * U
-		for p in [w2_c + Vector3(0.0, 0.0, 8.0) * U, w2_c + Vector3(-11.0, -2.0, -6.0) * U, w2_c + Vector3(11.0, 2.0, -6.0) * U]:
+		for p in [w2_c + Vector3(0.0, 0.0, 26.0) * U,
+				w2_c + Vector3(-16.0, 4.0, 6.0) * U,
+				w2_c + Vector3(16.0, 4.0, 6.0) * U]:
 			_wave_units[1].append(_spawn_arc(p))
-		for p in [w2_c + Vector3(-34.0, 12.0, 16.0) * U, w2_c + Vector3(34.0, -10.0, -16.0) * U]:
+		for p in [w2_c + Vector3(-13.0, -3.0, -24.0) * U,
+				w2_c + Vector3(13.0, -3.0, -24.0) * U]:
 			_wave_units[1].append(_spawn_wheel(p))
-		for p in [w2_c + Vector3(34.0, 12.0, 16.0) * U, w2_c + Vector3(-34.0, -10.0, -16.0) * U]:
-			_wave_units[1].append(_spawn_phantom(p))
 	elif wi == 2:
-		# 第三波：2 刀客在中间 + 4 Shard Phantom 围在四周
+		# 第三波：2 刀客在中间 + 4 Wheel Sentry 围在四周
 		var w3_c := Vector3(0.0, SpaceArena.dorsal_y_at_z_m(SpaceArena.WAVE3_Z_M) + 64.0, SpaceArena.WAVE3_Z_M) * U
 		for p in [w3_c + Vector3(-9.0, 0.0, 0.0) * U, w3_c + Vector3(9.0, 0.0, 0.0) * U]:
 			_wave_units[2].append(_spawn_duelist(p))
 		for p in [w3_c + Vector3(-34.0, 14.0, 22.0) * U, w3_c + Vector3(34.0, 14.0, 22.0) * U,
 				w3_c + Vector3(-34.0, -12.0, -22.0) * U, w3_c + Vector3(34.0, -12.0, -22.0) * U]:
-			_wave_units[2].append(_spawn_phantom(p))
+			_wave_units[2].append(_spawn_wheel(p))
 
 
 func _spawn_arc(pos: Vector3) -> Node:
@@ -416,16 +491,34 @@ func choose_phase_point(enemy) -> int:
 func _on_hub_destroyed(hub_idx: int) -> void:
 	if hub_idx >= 0 and hub_idx < _destroyed_hubs.size():
 		_destroyed_hubs[hub_idx] = true
-		_checkpoint_hub_idx = hub_idx
 	var zones: Array = arena.get("aa_zones", [])
 	if hub_idx >= 0 and hub_idx < zones.size():
 		_set_aa_zone_active(zones[hub_idx], false)
+	var hub_pos: Vector3 = player.rig.global_position if player != null and player.rig != null else Vector3.ZERO
+	if hub_idx >= 0 and hub_idx < _hubs.size() and is_instance_valid(_hubs[hub_idx]):
+		hub_pos = _hubs[hub_idx].global_position
+	Snd.play_at("aa_offline", hub_pos, {"gain": 1.0, "prio": 3})
+	_set_aa_lock(false)
 	var hud = get_parent().get("hud")
 	if hud != null:
 		hud.show_checkpoint("防空阵列 #%d 已离线" % (hub_idx + 1),
-			"存档点已更新 · 重生时将保留此进度", 3.0)
+			"继续向船尾推进，越过防空激光区进入下一交战区以触发存档点", 3.0)
 	if hub_idx == 2:
 		_trigger_dock_dialogue()
+
+
+func _update_checkpoints(ppos: Vector3) -> void:
+	if player == null or not player.alive or state != "fight":
+		return
+	var cps := _checkpoint_specs()
+	for ci in cps.size():
+		var cp: Dictionary = cps[ci]
+		if ci > _checkpoint_hub_idx and ci < _destroyed_hubs.size() and _destroyed_hubs[ci] and ppos.z <= float(cp["z"]):
+			_checkpoint_hub_idx = ci
+			var hud = get_parent().get("hud")
+			if hud != null:
+				hud.show_checkpoint("存档点 · %s" % String(cp["label"]),
+					"已越过防空激光区进入下一交战区，重生时将从此处继续推进", 3.0)
 
 
 func _set_aa_zone_active(zone: Dictionary, active: bool) -> void:
@@ -486,6 +579,7 @@ func step(dt: float, ctx: Dictionary) -> void:
 	_update_stern_thrusters()
 	_update_dock_beacons()
 	_update_aa_zones(ppos, dt)
+	_update_checkpoints(ppos)
 	_update_dock_goal(ppos)
 	_update_dialogue(ppos)
 	_update_hud_status(ppos, dt)
@@ -511,13 +605,23 @@ func _update_searchlights(ppos: Vector3) -> void:
 
 func _update_stern_thrusters() -> void:
 	var flick := 0.94 + 0.08 * sin(_time * 21.0) + 0.04 * cos(_time * 37.0)
+	var anchor: Node3D = null
 	for pl: Dictionary in arena.get("stern_thrusters", []):
 		var outer: Node3D = pl["outer"]
 		var inner: Node3D = pl["inner"]
 		if is_instance_valid(outer):
 			outer.scale = Vector3(1.0, flick, 1.0)
+			if anchor == null:
+				anchor = outer
 		if is_instance_valid(inner):
 			inner.scale = Vector3(1.0, flick * 1.03, 1.0)
+	if anchor == null:
+		return
+	# 船尾主推进器低频轰鸣：挂在推进器上，靠混音器距离衰减随接近自然增强。
+	if _stern_rumble_voice == 0 or not Snd.is_playing(_stern_rumble_voice):
+		_stern_rumble_voice = Snd.loop_on("stern_rumble", anchor, {"gain": 0.85, "prio": 1})
+	if _stern_rumble_voice != 0:
+		Snd.set_gain(_stern_rumble_voice, clampf(0.78 + 0.22 * flick, 0.65, 1.05))
 
 
 func _sample_aa_delayed_pos(target_t: float, fallback: Vector3) -> Vector3:
@@ -546,6 +650,7 @@ func _update_aa_zones(ppos: Vector3, dt: float) -> void:
 		_aa_pos_history.pop_front()
 	var delayed_target := _sample_aa_delayed_pos(_time - AA_LAG_SECONDS, player_center)
 	var hit_radius := (1.35 + 1.15) * U # 激光束半径 + 机甲受击半径
+	var any_tracking := false
 
 	for z: Dictionary in arena.get("aa_zones", []):
 		if not bool(z["active"]):
@@ -556,6 +661,8 @@ func _update_aa_zones(ppos: Vector3, dt: float) -> void:
 		var rests: Array = z.get("barrel_rests", [])
 		var muzzles: Array = z.get("muzzles", [])
 		var in_zone := player != null and player.alive and state == "fight" and ppos.z <= z_max and ppos.z >= z_min
+		if in_zone:
+			any_tracking = true
 
 		for bi in barrels.size():
 			var br: Node3D = barrels[bi]
@@ -590,21 +697,35 @@ func _update_aa_zones(ppos: Vector3, dt: float) -> void:
 					var closest := beam_origin + beam_dir * along
 					if closest.distance_to(player_center) <= hit_radius:
 						Snd.play_at("laser", player_center, {"gain": 1.6, "rate": 0.72})
+						_set_aa_lock(false)
 						player.invuln = 0.0
 						player.hurt(9999.0, -beam_dir, "死于舰体防空激光阵列（未先摧毁对应能量枢纽）")
 						return
+	_set_aa_lock(any_tracking)
 
 
 func _update_dock_beacons() -> void:
+	var anchor: Node3D = null
+	var max_pulse := 0.0
 	for b: Dictionary in arena.get("dock_red_beacons", []):
 		var phase: float = float(b.get("phase", 0.0))
 		var pulse := pow(0.5 + 0.5 * sin(_time * 6.5 - phase), 3.0)
+		max_pulse = maxf(max_pulse, pulse)
 		var light: OmniLight3D = b.get("light")
 		if is_instance_valid(light):
 			light.light_energy = lerpf(2.0, 34.0, pulse)
+			if anchor == null:
+				anchor = light
 		var mat: StandardMaterial3D = b.get("mat")
 		if mat != null:
 			mat.emission_energy_multiplier = lerpf(1.2, 9.5, pulse)
+	if anchor == null:
+		return
+	# 船坞红色信标的同步脉冲：音高/音量跟随灯光脉冲，距离衰减交给混音器。
+	if _dock_beacon_voice == 0 or not Snd.is_playing(_dock_beacon_voice):
+		_dock_beacon_voice = Snd.loop_on("dock_beacon", anchor, {"gain": 0.6, "prio": 2})
+	if _dock_beacon_voice != 0:
+		Snd.set_gain(_dock_beacon_voice, 0.35 + 0.65 * max_pulse)
 
 
 func _update_dock_goal(ppos: Vector3) -> void:
@@ -630,9 +751,9 @@ func _update_dock_goal(ppos: Vector3) -> void:
 func _show_dialogue(text: String, duration := 8.0) -> void:
 	var hud = get_parent().get("hud")
 	if hud != null and hud.has_method("show_message"):
+		# 通讯弹窗音（ui_ping）已由 comm_visor.show_message() 全局统一播放，
+		# 这里不再额外补 ping，避免双重提示音。
 		hud.show_message("NOVA", text, false, duration)
-	if player != null and player.rig != null:
-		Snd.play_at("ping", player.rig.global_position, {"gain": 0.48, "rate": 0.86})
 
 
 func _trigger_dock_dialogue() -> void:
@@ -675,12 +796,54 @@ func _update_hud_status(ppos: Vector3, dt: float) -> void:
 		var pct := int(roundf(hub.hp / maxf(hub.max_hp, 0.001) * 100.0))
 		var dist_hub_m := int(roundf(ppos.distance_to(hub.global_position) * 0.547))
 		main_text = "摧毁防空能量枢纽 #%d" % (active_hub_idx + 1)
-		detail_text = "剩余 %d%% · 距离 %d m · 距船尾船坞 %d m · Z/X 滚转" % [pct, dist_hub_m, dist_dock_m]
+		detail_text = "剩余 %d%% · 距离 %d m · 距船尾船坞 %d m · Z 左滚 / X 右滚" % [pct, dist_hub_m, dist_dock_m]
 	else:
 		main_text = "沿船背飞向船尾推进器旁的船坞入口"
-		detail_text = "全部防空阵列已离线 · 距离 %d m · Z/X 滚转" % dist_dock_m
+		detail_text = "全部防空阵列已离线 · 距离 %d m · Z 左滚 / X 右滚" % dist_dock_m
 	# 仅在文本变化时提交，避免每帧重绘抖动
 	if main_text != _objective_main or detail_text != _objective_detail:
 		_objective_main = main_text
 		_objective_detail = detail_text
 		hud.set_objective(main_text, detail_text)
+
+
+# ================================================================== SFX 生命周期
+## 防空激光锁定告警：玩家进入任一激活覆盖区间时循环，离开/枢纽摧毁即停。
+func _set_aa_lock(active: bool) -> void:
+	if not active:
+		if _aa_lock_voice != 0:
+			Snd.stop(_aa_lock_voice)
+			_aa_lock_voice = 0
+		return
+	if player == null or player.rig == null:
+		return
+	if _aa_lock_voice == 0 or not Snd.is_playing(_aa_lock_voice):
+		_aa_lock_voice = Snd.loop_on("aa_lock", player.rig, {"gain": 0.6, "prio": 3, "global": true})
+	else:
+		Snd.set_gain(_aa_lock_voice, 0.6)
+
+
+## 重生/开场时清理只应存在于特定阶段的循环音。
+func _stop_transient_sfx() -> void:
+	if Snd == null:
+		_airlock_wind_voice = 0
+		_aa_lock_voice = 0
+		return
+	_stop_airlock_wind()
+	_set_aa_lock(false)
+
+
+func _stop_all_sfx() -> void:
+	if Snd == null:
+		return
+	_stop_transient_sfx()
+	if _stern_rumble_voice != 0:
+		Snd.stop(_stern_rumble_voice)
+		_stern_rumble_voice = 0
+	if _dock_beacon_voice != 0:
+		Snd.stop(_dock_beacon_voice)
+		_dock_beacon_voice = 0
+
+
+func _exit_tree() -> void:
+	_stop_all_sfx()

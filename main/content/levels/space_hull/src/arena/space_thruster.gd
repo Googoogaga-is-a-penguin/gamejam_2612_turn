@@ -11,6 +11,7 @@ var _unit_scale := 1.0
 var _t := 0.0
 var _smooth_dir := Vector3.BACK
 var _smooth_thrust := 0.55
+var _jet_voice := 0            # 尾焰循环声部（音量随 _smooth_thrust）
 
 
 static func attach_to(host: Node3D, mount_points: Array, unit_scale := 1.0) -> Node3D:
@@ -152,6 +153,12 @@ func update_thrust(accel_world: Vector3, dt: float) -> void:
 		_smooth_dir = Vector3.BACK
 
 	var flicker := 0.92 + 0.14 * sin(_t * 43.0) + 0.06 * cos(_t * 71.0)
+	# 尾焰循环音随推力平滑变化（距离衰减/听阈剔除由混音总线统一处理）
+	var thrust_amt := clampf((_smooth_thrust - 0.45) / 1.40, 0.0, 1.0)
+	if _jet_voice == 0 or not Snd.is_playing(_jet_voice):
+		_jet_voice = Snd.loop_on("thruster_jet", self, {"gain": 0.0, "prio": 1})
+	Snd.set_gain(_jet_voice, thrust_amt * 0.95)
+	Snd.set_rate(_jet_voice, 0.88 + 0.24 * thrust_amt)
 	for i in nozzles.size():
 		var gimbal := nozzles[i]
 		var parent_basis := (gimbal.get_parent() as Node3D).global_transform.basis.orthonormalized()

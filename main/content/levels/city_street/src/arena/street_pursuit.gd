@@ -23,27 +23,59 @@ var phantom: Phantom
 func reset(host: Node3D) -> void:
 	if actors.is_empty():
 		for i in COUNT:
-			var model := Arc.new()
-			model.name = "ResponseSentinel%d" % (i + 1)
-			model.scale = Vector3.ONE * U
-			model.process_mode = Node.PROCESS_MODE_DISABLED
-			host.add_child(model)
-			actors.append(model)
-		gunner = Sentry.new()
-		gunner.name = "ResponseWheelSentry"
-		gunner.process_mode = Node.PROCESS_MODE_DISABLED
-		gunner.level = host
-		host.add_child(gunner)
-		gunner.setup_sentry(-PI * 0.5)
-		# The lead gunner stays standing after one reflected bolt.
-		gunner.set_health(maxf(gunner.max_hp, P.getf("archer.arrow_damage") + 1.0))
-		phantom = Phantom.new()
-		phantom.name = "ResponseShardPhantom"
-		phantom.process_mode = Node.PROCESS_MODE_DISABLED
-		phantom.level = host
-		phantom.set_meta(&"death_fx_scale", 0.42)
-		host.add_child(phantom)
-		DeathFracture.prepare(phantom, phantom.rig)
+			_spawn_response_sentinel(host, i)
+		_spawn_response_gunner(host)
+		_spawn_response_phantom(host)
+	_apply_reset(host)
+
+
+func reset_async(host: Node3D) -> void:
+	var tree := host.get_tree()
+	if actors.is_empty():
+		for i in COUNT:
+			_spawn_response_sentinel(host, i)
+			if tree != null:
+				await tree.process_frame
+		_spawn_response_gunner(host)
+		if tree != null:
+			await tree.process_frame
+		_spawn_response_phantom(host)
+		if tree != null:
+			await tree.process_frame
+	_apply_reset(host)
+
+
+func _spawn_response_sentinel(host: Node3D, i: int) -> void:
+	var model := Arc.new()
+	model.name = "ResponseSentinel%d" % (i + 1)
+	model.scale = Vector3.ONE * U
+	model.process_mode = Node.PROCESS_MODE_DISABLED
+	host.add_child(model)
+	actors.append(model)
+
+
+func _spawn_response_gunner(host: Node3D) -> void:
+	gunner = Sentry.new()
+	gunner.name = "ResponseWheelSentry"
+	gunner.process_mode = Node.PROCESS_MODE_DISABLED
+	gunner.level = host
+	host.add_child(gunner)
+	gunner.setup_sentry(-PI * 0.5)
+	# The lead gunner stays standing after one reflected bolt.
+	gunner.set_health(maxf(gunner.max_hp, P.getf("archer.arrow_damage") + 1.0))
+
+
+func _spawn_response_phantom(host: Node3D) -> void:
+	phantom = Phantom.new()
+	phantom.name = "ResponseShardPhantom"
+	phantom.process_mode = Node.PROCESS_MODE_DISABLED
+	phantom.level = host
+	phantom.set_meta(&"death_fx_scale", 0.42)
+	host.add_child(phantom)
+	DeathFracture.prepare(phantom, phantom.rig)
+
+
+func _apply_reset(host: Node3D) -> void:
 	gunner.respawn()
 	gunner.projectiles = host.get("projectiles")
 	gunner.position = GUN_START * U

@@ -30,12 +30,40 @@ var _hud: CanvasLayer
 
 
 func start_level() -> void:
+	_reset_waiting_waves()
+	super.start_level()
+	_setup_street_state()
+	_stage_waves()
+	_pursuit.reset(self)
+	_finish_street_setup()
+
+
+func start_level_async(loading: Node = null) -> void:
+	if arena_node != null and is_instance_valid(arena_node):
+		start_level()
+		return
+	var tree := get_tree()
+	_reset_waiting_waves()
+	await super.start_level_async(loading)
+	_setup_street_state()
+	await _stage_waves_async(loading)
+	if is_instance_valid(loading):
+		loading.call("set_stage", "正在预置追逐单位", 0.78)
+	await _pursuit.reset_async(self)
+	_finish_street_setup()
+	if tree != null:
+		await tree.process_frame
+
+
+func _reset_waiting_waves() -> void:
 	_clear_enemies()
 	for wave in _waiting_waves:
 		for unit: Node in wave:
 			unit.queue_free()
 	_waiting_waves.clear()
-	super.start_level()
+
+
+func _setup_street_state() -> void:
 	player.rig.follow_platform_height = false
 	arena["camera_geometry"] = geometry
 	P.set_value("cam.mode", "first")
@@ -48,13 +76,14 @@ func start_level() -> void:
 	_hud.show()
 	state = "fight"
 	state_t = 0.0
-	_stage_waves()
+
+
+func _finish_street_setup() -> void:
 	_activation_wait = 0.0
 	_interaction = false
 	_move_gate(0.0)
 	_move_lift(0.0)
 	_slide_shutter(arena.response_gate, 0.0)
-	_pursuit.reset(self)
 	_lift_fight.reset(self)
 	arena.lift.indicator.text = "01"
 	for fixture: Dictionary in arena.fixtures:
@@ -97,6 +126,30 @@ func _stage_waves() -> void:
 	_waiting_waves.append([_stage_enemy(Sentinel.new(), Vector3(104, 0, -4.64) * U, -PI * 0.5)])
 	_waiting_waves.append([_stage_enemy(Phantom.new(), arena.anchors[0])])
 	_waiting_waves.append([_stage_enemy(Sentinel.new(), Vector3(123, 0, 3.45) * U, -PI * 0.5)])
+
+
+func _stage_waves_async(loading: Node = null) -> void:
+	var tree := get_tree()
+	var early: Array[Node3D] = []
+	for at: Vector3 in StreetAccess.FIRST_WAVE:
+		early.append(_stage_enemy(Sentinel.new(), at * U, StreetAccess.opening_sentinel_yaw(at)))
+		if tree != null:
+			await tree.process_frame
+	_waiting_waves.append(early)
+	var specs := [
+		func() -> Node3D: return _stage_enemy(Sentry.new(), Vector3(48.6, 0, 5.6) * U, -PI * 0.5),
+		func() -> Node3D: return _stage_enemy(Sentinel.new(), Vector3(60.5, 0, -2.15) * U, -PI * 0.5),
+		func() -> Node3D: return _stage_enemy(Sentry.new(), Vector3(78.7, 0, 4.55) * U, -PI * 0.5),
+		func() -> Node3D: return _stage_enemy(Sentinel.new(), Vector3(104, 0, -4.64) * U, -PI * 0.5),
+		func() -> Node3D: return _stage_enemy(Phantom.new(), arena.anchors[0]),
+		func() -> Node3D: return _stage_enemy(Sentinel.new(), Vector3(123, 0, 3.45) * U, -PI * 0.5),
+	]
+	for i in specs.size():
+		if is_instance_valid(loading):
+			loading.call("set_stage", "正在装配街道敌方单位 %d/%d" % [i + 1, specs.size()], 0.74 + 0.03 * float(i + 1) / float(specs.size()))
+		_waiting_waves.append([specs[i].call()])
+		if tree != null:
+			await tree.process_frame
 
 
 func _activate_waves(dt: float, at: Vector3) -> void:
@@ -252,6 +305,15 @@ func _start_chase() -> void:
 	cam.camera.make_current()
 	Snd.play_at("slam", arena.response_gate.body.global_position, {"gain": 0.76, "rate": 1.22})
 	_pose_chase(0.0, 0.0)
+
+
+func is_in_cinematic() -> bool:
+	return state == "street_chase"
+
+
+func skip_cinematic() -> void:
+	if state == "street_chase":
+		state = "finished"
 
 
 func step_cinematic(dt: float) -> bool:

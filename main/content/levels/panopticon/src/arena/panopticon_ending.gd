@@ -83,6 +83,27 @@ func reset(arena: Dictionary) -> void:
 	_gust = false
 
 
+func skip() -> void:
+	if not running:
+		return
+	if _wind != null:
+		_wind.stop()
+	if _memory_tone != null:
+		_memory_tone.stop()
+	if _echo_visor != null and is_instance_valid(_echo_visor):
+		_echo_visor.hide_immediate()
+	if _overlay != null:
+		_overlay.hide()
+	if is_instance_valid(_play_camera):
+		_play_camera.make_current()
+	if _hud_visible and is_instance_valid(_hud):
+		_hud.show()
+	if is_instance_valid(_rig):
+		_rig.weapon_root.show()
+		_rig.set_first_person_view(P.gets("cam.mode") == "first")
+	running = false
+
+
 func start_recall(first_person: Transform3D, camera: Camera3D, hud: CanvasLayer, rig: Node3D) -> void:
 	_enter(first_person, camera, hud, rig)
 	_sequence = Shot.RECALL
