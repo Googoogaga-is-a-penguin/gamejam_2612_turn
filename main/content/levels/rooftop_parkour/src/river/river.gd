@@ -635,11 +635,14 @@ func _update_reflection(delta: float) -> void:
 	if _sv.size != target:
 		_sv.size = target
 	var xf := cam.global_transform
+	var cp_m := xf.origin / U
+	if cp_m.z > 3280.0 or cp_m.y > 165.0:
+		return
 	var moved := not _cam_valid or _last_cam_xf.origin.distance_to(xf.origin) > 0.05 \
 		or _last_cam_xf.basis.z.dot(xf.basis.z) < 0.99995
+	var interval := maxi(2, reflection_every_n_frames)
 	_refl_frame += 1
-	var due := _refl_frame % maxi(1, reflection_every_n_frames) == 0
-	if not (moved or due):
+	if _cam_valid and ((_refl_frame % interval) != 0 or not moved):
 		return
 	_last_cam_xf = xf
 	_cam_valid = true
