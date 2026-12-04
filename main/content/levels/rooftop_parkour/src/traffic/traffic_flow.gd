@@ -1588,7 +1588,10 @@ func _step_local_avoidance(feeder_len: float, loop_len: float, focus_pos_m: Vect
 			continue
 		var active_dodge := float(car_a.dodge_hold_t) > 0.0 or absf(float(car_a.dodge_lat_m)) > 0.05 or absf(float(car_a.dodge_y_m)) > 0.05
 		var is_f := String(car_a.route_kind) == "feeder"
-		if not active_dodge:
+		if active_dodge:
+			if (i & 3) != near_bucket:
+				continue
+		else:
 			var near_or_view := false
 			if has_focus:
 				var fdx := _car_px[i] - focus_pos_m.x
@@ -1671,9 +1674,14 @@ func _is_current_pose_clear_flat(car_idx: int, px: float, py: float, pz: float,
 
 
 func _resolve_residual_overlaps(_dt: float, is_init := false) -> bool:
+	if not is_init and (_step_tick & 1) != 0:
+		return false
 	_rebuild_flat_hash(24.0)
 	var moved_any := false
+	var resolved_cnt := 0
 	for i in cars.size():
+		if not is_init and resolved_cnt >= 8:
+			break
 		var pay := _car_py[i]
 		if pay < -1e8:
 			continue
@@ -1752,6 +1760,7 @@ func _resolve_residual_overlaps(_dt: float, is_init := false) -> bool:
 				_sync_one_car_soa(m_idx, mover)
 				moved_any = true
 				resolved = true
+				resolved_cnt += 1
 				break
 		if not resolved and not is_init:
 			mover.dodge_y_m = FlowCar.MAX_DODGE_Y_M

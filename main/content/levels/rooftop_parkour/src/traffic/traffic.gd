@@ -185,6 +185,7 @@ var _target_nav_wps: Array = []
 var _target_nav_idx := 1
 var _target_nav_last_plan_t := -1000.0
 var _target_nav_last_chk_t := -1000.0
+var _target_nav_car_plan_fail_t := -99.0
 var _target_nav_replan_req := false
 var _target_nav_stall_ref := INF
 var _target_nav_stall_t := 0.0
@@ -265,6 +266,8 @@ var _route_solids_max_x := -INF
 var _route_solids_min_z := INF
 var _route_solids_max_z := -INF
 var _pilot_plans := {} # car instance_id -> 3D A* plan state Dictionary
+var _astar_calls_this_frame := 0
+const MAX_ASTAR_CALLS_PER_FRAME := 1
 var _car_cache_serial := -1
 var _car_cache_center := Vector3.INF
 var _car_cache_radius := 265.0
@@ -362,6 +365,34 @@ func set_phase(phase: String) -> void:
 	on_phase(phase)
 
 
+const TRAFFIC_SFX_CUES: Array[String] = [
+	"hover_engine",
+	"police_siren",
+	"car_horn",
+	"target_beacon",
+	"target_ascent",
+	"board_cue",
+]
+
+
+func _prewarm_traffic_sfx() -> void:
+	var ea: Node = get_node_or_null("/root/TurnEnemyAudio")
+	if ea != null and ea.has_method("wave"):
+		for cue in TRAFFIC_SFX_CUES:
+			ea.call("wave", cue, 12000)
+
+
+func _prewarm_traffic_sfx_async() -> void:
+	var ea: Node = get_node_or_null("/root/TurnEnemyAudio")
+	if ea == null or not ea.has_method("wave"):
+		return
+	var tree := get_tree()
+	for cue in TRAFFIC_SFX_CUES:
+		ea.call("wave", cue, 12000)
+		if tree != null:
+			await tree.process_frame
+
+
 # ================================================================== build
 func build() -> void:
 	if _built:
@@ -371,6 +402,7 @@ func build() -> void:
 	_build_flow()
 	_build_ambient()
 	_build_police_pool()
+	_prewarm_traffic_sfx()
 	_finalize_build()
 
 
@@ -391,6 +423,7 @@ func build_async(loading: Node = null) -> void:
 	if tree != null:
 		await tree.process_frame
 	await _build_police_pool_async()
+	await _prewarm_traffic_sfx_async()
 	_finalize_build()
 
 
@@ -656,6 +689,7 @@ func advance(seconds: float) -> void:
 func _step(dt: float) -> void:
 	_step_dt = maxf(dt, 0.0001)
 	_step_serial += 1
+	_astar_calls_this_frame = 0
 	_time += dt
 	_convoy_time += dt
 	_update_player_state()
@@ -1838,7 +1872,7 @@ func _push_clear_of_cars_m(car: Node3D, pos_m: Vector3, fwd: Vector3, boxes: Arr
 				continue
 			var lift_target_y := float(ob["y_max"]) + my_h + 0.35
 			var lift_need := lift_target_y - p.y
-			var capped_lift_y := minf(lift_target_y, p.y + maxf(PILOT_MAX_VSPEED_MPS * _step_dt * 1.8, 0.35))
+			var capped_lift_y := minf(lift_target_y, p.y + minf(PILOT_MAX_VSPEED_MPS * _step_dt * 1.1, 0.32))
 			var cand_xz := p + push_vec
 			var xz_clear := _is_spot_clear_m(cand_xz, my_r, boxes, my_h)
 			if allow_lift and lift_need > 0.0 and (not xz_clear or (pen > 2.2 and lift_need < pen * 1.15)):
@@ -2202,8 +2236,12 @@ func _step_pursuer_car(car: Node3D, comp: Dictionary, pcar: Node3D, avoid_list: 
 			else:
 				need_replan = true
 
-	# 5. Execute 3D A* + string-pulling replan when needed.
+	# 5. Execute 3D A* + string-pulling replan when needed (budgeted per frame to avoid spikes).
+	if need_replan and _astar_calls_this_frame >= MAX_ASTAR_CALLS_PER_FRAME and cur_wps.size() >= 2:
+		state["replan_req"] = true
+		need_replan = false
 	if need_replan:
+		_astar_calls_this_frame += 1
 		var plan_mid := (car_pos + pcar_pos) * 0.5
 		var plan_r := clampf(car_pos.distance_to(pcar_pos) * 0.5 + 72.0, 95.0, 210.0)
 		var static_boxes := _get_static_obstacles_m(plan_mid, plan_r)
@@ -2232,7 +2270,7 @@ func _step_pursuer_car(car: Node3D, comp: Dictionary, pcar: Node3D, avoid_list: 
 				var res: Dictionary = planner.plan_path_local(start_loc, goal_loc, paf["pos"], paf["right"], paf["fwd"],
 						car_half, car_h, static_boxes, nearby_car_boxes, macro_exp, 110.0)
 				if not bool(res["reachable"]) and (car == _target_car or _escorts.has(car)):
-					var w_res: Dictionary = planner.plan_path_world(car_pos, sm_m, car_half, car_h, static_boxes, [], 1600, 180.0, 45.0)
+					var w_res: Dictionary = planner.plan_path_world(car_pos, sm_m, car_half, car_h, static_boxes, [], 1100, 180.0, 45.0, 0)
 					if bool(w_res.get("reachable", false)):
 						var wps_w: Array = []
 						for wpt in (w_res["waypoints_world"] as Array):
@@ -2321,7 +2359,7 @@ func _step_pursuer_car(car: Node3D, comp: Dictionary, pcar: Node3D, avoid_list: 
 				var rec_wp: Vector3 = rec_wps[1] if rec_wps.size() >= 2 else (paf2["pos"] + Vector3(0.0, 14.0, 0.0))
 				var rec_dir: Vector3 = (rec_wp - car_pos)
 				var rec_fwd: Vector3 = Vector3(rec_dir.x, 0.0, rec_dir.z).normalized() if Vector2(rec_dir.x, rec_dir.z).length_squared() > 1e-4 else (paf2["fwd"] as Vector3)
-				_step_aerial_car(car, rec_wp, paf2["vel"] * 0.4, rec_fwd, dt, false, rec_wps.size() <= 2, pcar_pos)
+				_step_aerial_car(car, rec_wp, paf2["vel"], rec_fwd, dt, false, rec_wps.size() <= 2, pcar_pos)
 				return
 			# Genuinely unreachable (2 consecutive failed 3D A* ticks ~0.42s) -> calm stationary hold!
 			if uc >= 2:
@@ -2853,14 +2891,18 @@ func _convoy_end_z() -> float:
 	return z
 
 
-func _wave_slot_rel_m(stage: int) -> Vector3:
+func _wave_slot_rel_m(stage: int, wcar: Node3D = null) -> Vector3:
+	var th := _car_half_m(_target_car) if (_target_car != null and is_instance_valid(_target_car)) else Vector2(4.73, 7.74)
+	var wh := _car_half_m(wcar) if (wcar != null and is_instance_valid(wcar)) else Vector2(4.45, 9.60)
+	var side_x := th.x + wh.x + CAR_SEP_MARGIN_M + 0.45
+	var rear_z := th.y + wh.y + CAR_SEP_MARGIN_M + 0.65
 	if stage == 3:
-		return Vector3(11.2, 0.0, 4.0)
+		return Vector3(side_x + 0.30, 0.0, 4.0)
 	if stage % 3 == 0:
-		return Vector3(-10.9, 0.0, -4.0)
+		return Vector3(-side_x, 0.0, -4.0)
 	if stage % 3 == 1:
-		return Vector3(10.9, 0.0, -4.0)
-	return Vector3(0.0, 0.0, -17.1)
+		return Vector3(side_x, 0.0, -4.0)
+	return Vector3(0.0, 0.0, -rear_z)
 
 
 func _is_wave_car_empty(car: Node3D) -> bool:
@@ -3004,7 +3046,17 @@ func _push_wave_car_clear_of_target(car: Node3D, pos_m: Vector3, fwd: Vector3, b
 				CAR_SEP_MARGIN_M + extra_sep
 			)
 			if bool(ov_after["hit"]):
-				pushed = _push_clear_of_buildings_m(cand + Vector3(0.0, my_h + 2.0, 0.0), my_r, boxes, my_h)
+				var back_cand := _push_clear_of_buildings_m(p - f * (float(ov_after["pen"]) + 0.5), my_r, boxes, my_h)
+				var ov_back := _obb_overlap_xz(
+					back_cand, r, f, my_half.x, my_half.y,
+					tb["pos"], tb["rx"], tb["rz"], float(tb["hx"]), float(tb["hz"]),
+					CAR_SEP_MARGIN_M + extra_sep
+				)
+				if not bool(ov_back["hit"]):
+					pushed = back_cand
+				else:
+					var gentle_lift := minf(14.0 * maxf(_dt, 0.016), 0.35)
+					pushed = _push_clear_of_buildings_m(Vector3(pushed.x, maxf(pushed.y, pos_m.y) + gentle_lift, pushed.z), my_r, boxes, my_h)
 			p = pushed
 	return p
 
@@ -3104,7 +3156,7 @@ func _update_target_group(dt: float) -> void:
 			if _handle_wave_car_retire(wcar, ppos_m, air_now, dt):
 				continue
 			var stage := int(wcar.get_meta("wave_stage", i))
-			var slot_rel := _wave_slot_rel_m(stage)
+			var slot_rel := _wave_slot_rel_m(stage, wcar)
 			var goal_m: Vector3 = tpos_m + tright * slot_rel.x + Vector3(0.0, slot_rel.y, 0.0) + tfwd * slot_rel.z
 			if _target_state == "high":
 				goal_m.y = maxf(goal_m.y, TARGET_LOOP_Y_M)
@@ -3113,13 +3165,21 @@ func _update_target_group(dt: float) -> void:
 			_step_separated_wave_car(wcar, goal_m, tvel_m, tfwd, dt)
 			if not bool(wcar.get_meta("docked", false)):
 				var wpos_m: Vector3 = wcar.curr_transform.origin / U
-				if wpos_m.distance_to(goal_m) <= 3.5:
+				if wpos_m.distance_to(goal_m) <= 4.2 and absf(wpos_m.y - goal_m.y) <= 2.2:
 					if not comp_built:
 						comp_sep = _build_component_from(_target_car)
 						local_static = _get_static_obstacles_m(tpos_m, 75.0)
 						comp_built = true
 					var w_car_boxes := _collect_nearby_car_boxes(wpos_m, 35.0, wcar)
-					if _is_car_connected_to_component(wcar, comp_sep, local_static, w_car_boxes):
+					var w_half := _car_half_m(wcar)
+					var w_h := _car_height_m(wcar)
+					var w_sr := Planner3D.static_radius_for_car(w_half)
+					var slot_ok := _is_car_connected_to_component(wcar, comp_sep, local_static, w_car_boxes) \
+						or (wpos_m.distance_to(goal_m) <= 3.8 \
+							and absf(wpos_m.y - goal_m.y) <= 2.2 \
+							and Planner3D.is_point_clear_static(wpos_m, w_sr, w_h, local_static) \
+							and _is_clear_of_other_cars_m(wpos_m, w_half, [], wcar, tfwd, w_h))
+					if slot_ok:
 						var host := _nearest_component_car(wcar, comp_sep)
 						if host == null:
 							host = _target_car
@@ -3174,7 +3234,7 @@ func _update_target_group(dt: float) -> void:
 			if _handle_wave_car_retire(wcar2, ppos_m, air_now, dt):
 				continue
 			var stage2 := int(wcar2.get_meta("wave_stage", i))
-			var slot2 := _wave_slot_rel_m(stage2)
+			var slot2 := _wave_slot_rel_m(stage2, wcar2)
 			var tpos2 := _target_frame_curr.origin / U
 			var tright2 := Vector3(-tfwd.z, 0.0, tfwd.x).normalized()
 			var wgoal2 := tpos2 + tright2 * slot2.x + tfwd * slot2.z
@@ -3191,13 +3251,13 @@ func _step_separated_wave_car(car: Node3D, goal_m: Vector3, goal_vel_m: Vector3,
 	var dy := to_goal.y
 	var fast_climb := (_target_state == "ascent") or goal_vel_m.length() > 50.0 or vel_m.length() > 42.0
 	var docked_now := bool(car.get_meta("docked", false))
-	var max_ch := 60.0 if fast_climb else (60.0 if hdist > 10.0 else 28.0)
-	var max_cy := 48.0
+	var max_ch := 68.0 if fast_climb else (68.0 if hdist > 10.0 else 36.0)
+	var max_cy := 48.0 if fast_climb else 36.0
 	var ha := 220.0 if fast_climb else (120.0 if docked_now else 85.0)
 	var va := 180.0 if fast_climb else 140.0
 	var corr_h := Vector3.ZERO
 	if hdist > 0.02:
-		var ch_spd := minf(max_ch, minf(hdist * 4.0, sqrt(2.0 * (48.0 if fast_climb else 32.0) * hdist)))
+		var ch_spd := minf(max_ch, minf(hdist * 4.5, sqrt(2.0 * (48.0 if fast_climb else 32.0) * hdist)))
 		corr_h = (h_err / hdist) * ch_spd
 	var corr_y := 0.0
 	if absf(dy) > 0.02:
@@ -3265,6 +3325,7 @@ func _clear_target_nav() -> void:
 	_target_nav_idx = 1
 	_target_nav_last_plan_t = -1000.0
 	_target_nav_last_chk_t = -1000.0
+	_target_nav_car_plan_fail_t = -99.0
 	_target_nav_replan_req = false
 	_target_nav_stall_ref = INF
 	_target_nav_stall_t = 0.0
@@ -3314,32 +3375,32 @@ func _plan_target_leg_3d(start_m: Vector3, raw_goal_m: Vector3, include_cars := 
 	var query_r := clampf(start_m.distance_to(raw_goal_m) * 0.5 + 180.0, 160.0, 460.0)
 	var static_boxes := _get_static_obstacles_m(mid, query_r)
 	var goal_m := _ensure_target_point_clear_m(raw_goal_m, static_boxes)
-	var car_boxes: Array = _target_avoid_car_boxes(mid, query_r) if include_cars else []
+	var car_boxes: Array = _target_avoid_car_boxes(start_m, 85.0) if include_cars else []
 	var planner := _get_planner()
-	var res: Dictionary = planner.plan_path_world(start_m, goal_m, plan_half, car_h, static_boxes, car_boxes, 1800, max_climb_m, 45.0)
+	var t_plan0 := Time.get_ticks_usec()
+	var res: Dictionary = planner.plan_path_world(start_m, goal_m, plan_half, car_h, static_boxes, car_boxes, 520, max_climb_m, 45.0, 11000)
 	if bool(res.get("reachable", false)):
 		var ww_m: Array = res.get("waypoints_world", [])
 		if ww_m.size() >= 2:
 			return ww_m
-	if extra_margin_m > 0.0:
-		res = planner.plan_path_world(start_m, goal_m, car_half, car_h, static_boxes, car_boxes, 1800, max_climb_m, 45.0)
-		if bool(res.get("reachable", false)):
-			var ww: Array = res.get("waypoints_world", [])
-			if ww.size() >= 2:
-				return ww
-	# Fallback 1: static obstacles only with expanded climb budget and 2800 expansions.
-	res = planner.plan_path_world(start_m, goal_m, car_half, car_h, static_boxes, [], 2800, maxf(max_climb_m, 280.0), 60.0)
-	if bool(res.get("reachable", false)):
-		var ww1: Array = res.get("waypoints_world", [])
-		if ww1.size() >= 2:
-			return ww1
+	if not car_boxes.is_empty():
+		_target_nav_car_plan_fail_t = _time
+	# Fallback 1: static obstacles only with expanded climb budget (within total 18ms plan budget).
+	if not car_boxes.is_empty() or extra_margin_m > 0.0:
+		var rem_u := 18000 - (Time.get_ticks_usec() - t_plan0)
+		if rem_u >= 2000:
+			res = planner.plan_path_world(start_m, goal_m, car_half, car_h, static_boxes, [], 560, maxf(max_climb_m, 280.0), 60.0, mini(8000, rem_u))
+			if bool(res.get("reachable", false)):
+				var ww1: Array = res.get("waypoints_world", [])
+				if ww1.size() >= 2:
+					return ww1
 	# Fallback 2a: try horizontal lateral bypass midpoints around intervening buildings first.
 	var h_span := Vector3(goal_m.x - start_m.x, 0.0, goal_m.z - start_m.z)
 	if h_span.length_squared() > 4.0:
 		var h_perp := Vector3(-h_span.z, 0.0, h_span.x).normalized()
 		var mid_y := lerpf(start_m.y, goal_m.y, 0.5)
 		var mid_h := Vector3(mid.x, mid_y, mid.z)
-		for lat_off in [48.0, -48.0, 96.0, -96.0, 145.0, -145.0]:
+		for lat_off in [36.0, -36.0, 72.0, -72.0, 110.0, -110.0, 155.0, -155.0]:
 			var cand_mid := mid_h + h_perp * float(lat_off)
 			if Planner3D.is_point_clear_static(cand_mid, car_r, car_h, static_boxes) \
 					and Planner3D.is_segment_clear_static(start_m, cand_mid, car_r, car_h, static_boxes) \
@@ -3454,8 +3515,8 @@ func _step_target_nav(dt: float, max_hspeed: float, max_vspeed: float, final_fwd
 
 	# Check whether the current polyline needs (re)planning or predictive braking.
 	var age := _time - _target_nav_last_plan_t
-	var min_replan_age := 0.06 if high_speed_mode else 0.25
-	var chk_interval := 0.05 if high_speed_mode else 0.12
+	var min_replan_age := 0.55 if high_speed_mode else 0.80
+	var chk_interval := 0.22 if high_speed_mode else 0.30
 	var forward_blocked := false
 	var need_replan := _target_nav_wps.size() < 2
 	if not need_replan and _target_nav_replan_req and age >= min_replan_age:
@@ -3468,16 +3529,30 @@ func _step_target_nav(dt: float, max_hspeed: float, max_vspeed: float, final_fwd
 			var seg_mid := (pos_m + next_wp) * 0.5
 			var seg_r := pos_m.distance_to(next_wp) * 0.5 + 32.0
 			var seg_static := _get_static_obstacles_m(seg_mid, seg_r)
-			var seg_cars := _target_avoid_car_boxes(seg_mid, seg_r) if allow_car_avoid else []
-			if not Planner3D.is_segment_clear_3d(pos_m, next_wp, Vector3.RIGHT, Vector3.BACK, car_half, car_h, seg_static, seg_cars):
-				need_replan = true
-			elif high_speed_mode and idx_chk + 1 < _target_nav_wps.size():
+			var static_bad := not Planner3D.is_segment_clear_static(pos_m, next_wp, car_r, car_h, seg_static)
+			var dyn_bad := false
+			if not static_bad and allow_car_avoid and (_time - _target_nav_car_plan_fail_t) >= 1.2:
+				var seg_len := pos_m.distance_to(next_wp)
+				var near_end := next_wp if seg_len <= 45.0 else pos_m.lerp(next_wp, 45.0 / maxf(seg_len, 0.001))
+				var near_mid := (pos_m + near_end) * 0.5
+				var near_r := pos_m.distance_to(near_end) * 0.5 + 24.0
+				var seg_cars := _target_avoid_car_boxes(near_mid, near_r)
+				if not seg_cars.is_empty():
+					dyn_bad = not Planner3D.is_segment_clear_3d(pos_m, near_end, Vector3.RIGHT, Vector3.BACK, car_half, car_h, [], seg_cars)
+			var wp2_bad := false
+			if not static_bad and not dyn_bad and high_speed_mode and idx_chk + 1 < _target_nav_wps.size():
 				var next_wp2: Vector3 = _target_nav_wps[idx_chk + 1]
 				var seg_mid2 := (next_wp + next_wp2) * 0.5
 				var seg_r2 := next_wp.distance_to(next_wp2) * 0.5 + 32.0
 				var seg_static2 := _get_static_obstacles_m(seg_mid2, seg_r2)
 				if not Planner3D.is_segment_clear_static(next_wp, next_wp2, plan_r, car_h, seg_static2):
+					wp2_bad = true
+			if static_bad or dyn_bad or wp2_bad:
+				var allow_now := (age >= min_replan_age) or (static_bad and pos_m.distance_to(next_wp) < 40.0 and age >= 0.35)
+				if allow_now:
 					need_replan = true
+				else:
+					_target_nav_replan_req = true
 		if high_speed_mode and cur_hspd > 18.0:
 			var vel_h_dir := vel_h / cur_hspd
 			var probe_d := clampf(cur_hspd * 0.85, 32.0, 115.0)
@@ -3486,14 +3561,15 @@ func _step_target_nav(dt: float, max_hspeed: float, max_vspeed: float, final_fwd
 			var p_boxes := _get_static_obstacles_m(p_mid, probe_d * 0.5 + 24.0)
 			if not Planner3D.is_segment_clear_static(pos_m, probe_end, car_r + 1.5, car_h, p_boxes):
 				forward_blocked = true
-				if age >= min_replan_age:
-					need_replan = true
 
-	if need_replan:
+	if need_replan and (_target_nav_wps.size() < 2 or _astar_calls_this_frame < MAX_ASTAR_CALLS_PER_FRAME):
+		_astar_calls_this_frame += 1
 		_target_nav_last_plan_t = _time
 		_target_nav_replan_req = false
 		_target_nav_wps = _plan_target_leg_3d(pos_m, leg_goal, allow_car_avoid, max_climb_m, plan_margin)
 		_target_nav_idx = 1
+	elif need_replan:
+		_target_nav_replan_req = true
 
 	var lk_dist := clampf(cur_hspd * 0.38, 24.0, 48.0) if high_speed_mode else 26.0
 	var wp_idx := clampi(_target_nav_idx, 1, maxi(_target_nav_wps.size() - 1, 1))
@@ -3575,7 +3651,8 @@ func _step_target_nav(dt: float, max_hspeed: float, max_vspeed: float, final_fwd
 		_target_nav_stall_t = 0.0
 	else:
 		_target_nav_stall_t += dt
-		if _target_nav_stall_t >= 1.6:
+		if _target_nav_stall_t >= 1.6 and _astar_calls_this_frame < MAX_ASTAR_CALLS_PER_FRAME:
+			_astar_calls_this_frame += 1
 			_target_nav_stall_t = 0.0
 			_target_nav_stall_ref = rem_leg
 			_target_nav_last_plan_t = _time
@@ -4441,7 +4518,12 @@ func _update_target_high(dt: float) -> void:
 		return
 	if _target_nav_goals.is_empty():
 		_target_high_wp_idx = clampi(_target_high_wp_idx, 0, TARGET_POINTS.size() - 1)
-		_target_nav_goals = [TARGET_POINTS[_target_high_wp_idx]]
+		var pos_h0: Vector3 = _target_car.curr_transform.origin / U
+		var first_tp: Vector3 = TARGET_POINTS[_target_high_wp_idx]
+		if pos_h0.distance_to(first_tp) > 230.0:
+			_target_nav_goals = [(pos_h0 + first_tp) * 0.5, first_tp]
+		else:
+			_target_nav_goals = [first_tp]
 		_target_nav_goal_idx = 0
 		_target_nav_wps.clear()
 		_target_nav_idx = 1
@@ -4455,7 +4537,11 @@ func _update_target_high(dt: float) -> void:
 	var pos_m: Vector3 = _target_car.curr_transform.origin / U
 	if reached or pos_m.distance_to(cur_goal) <= 28.0:
 		_target_high_wp_idx = next_idx
-		_target_nav_goals = [TARGET_POINTS[_target_high_wp_idx]]
+		var next_tp: Vector3 = TARGET_POINTS[_target_high_wp_idx]
+		if pos_m.distance_to(next_tp) > 230.0:
+			_target_nav_goals = [(pos_m + next_tp) * 0.5, next_tp]
+		else:
+			_target_nav_goals = [next_tp]
 		_target_nav_goal_idx = 0
 		_target_nav_wps.clear()
 		_target_nav_idx = 1
@@ -4871,7 +4957,7 @@ func spawn_final_wave_car(stage_idx: int, enemy_plan: String) -> Node3D:
 	var car_r := car_half.length() + 2.5
 	var side := -1.0 if stage_idx % 3 == 0 else (1.0 if stage_idx % 3 == 1 else 0.0)
 	var separated_now := (_target_state in ["transition", "high", "ascent"])
-	var back_dist_m := 185.0 + float(stage_idx) * 32.0
+	var back_dist_m := 185.0 + float(stage_idx) * 18.0
 	var sp_m: Vector3
 	if separated_now and _routes.has("target") and _target_state == "high":
 		var trt: RefCounted = _routes["target"]
@@ -5050,20 +5136,25 @@ func begin_target_high_loop() -> void:
 	_clear_pilot_state(_target_car)
 	var start_m: Vector3 = _target_car.curr_transform.origin / U
 	_target_lane_m = 0.0
+	_target_nav_goals.clear()
+	var ref_pt: Vector3 = start_m
+	if start_m.z < 3950.0 and _routes.has("loop"):
+		var exit_m := Vector3(420.0, 112.0, 3980.0) if start_m.x >= -150.0 else Vector3(-460.0, 112.0, 3980.0)
+		_target_nav_goals.append_array(_build_corridor_arc_goals(_routes["loop"], start_m, exit_m, start_m.y, 112.0, 190.0, 92.0))
+		ref_pt = _target_nav_goals[_target_nav_goals.size() - 1] if not _target_nav_goals.is_empty() else exit_m
 	var best_idx := 0
 	var best_d2 := INF
 	for i in range(TARGET_POINTS.size()):
 		var tp: Vector3 = TARGET_POINTS[i]
-		var d2 := start_m.distance_squared_to(tp)
+		var d2 := ref_pt.distance_squared_to(tp)
 		if d2 < best_d2:
 			best_d2 = d2
 			best_idx = i
 	_target_high_wp_idx = best_idx
 	var entry_pt: Vector3 = TARGET_POINTS[best_idx]
-	_target_nav_goals.clear()
-	if start_m.z < 3300.0 and _routes.has("loop"):
-		var exit_m := Vector3(400.0, 92.0, 3410.0) if start_m.x >= -150.0 else Vector3(-420.0, 92.0, 3410.0)
-		_target_nav_goals.append_array(_build_corridor_arc_goals(_routes["loop"], start_m, exit_m, start_m.y, 92.0, 190.0, 92.0))
+	var last_pt: Vector3 = _target_nav_goals[_target_nav_goals.size() - 1] if not _target_nav_goals.is_empty() else start_m
+	if last_pt.distance_to(entry_pt) > 220.0:
+		_target_nav_goals.append((last_pt + entry_pt) * 0.5)
 	_target_nav_goals.append(entry_pt)
 	_target_nav_goal_idx = 0
 	_target_transition = _make_path([start_m] + _target_nav_goals, false)

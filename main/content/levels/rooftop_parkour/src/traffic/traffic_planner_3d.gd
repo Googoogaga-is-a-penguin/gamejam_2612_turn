@@ -691,14 +691,21 @@ func _packed_segment_clear(ax: float, ay: float, az: float, bx: float, by: float
 		var ohz := _cb_hz[i]
 		var symin := _cb_slab_ymin[i]
 		var symax := _cb_slab_ymax[i]
-		for t_val: float in [tm, t0, t1]:
-			var py := lerpf(ay, by, t_val)
-			if py > symin and py < symax:
-				var px := lerpf(ax, bx, t_val)
-				var pz := lerpf(az, bz, t_val)
-				if _obb_overlaps_fast(px, pz, rxx, rxz, rzx, rzz, hx, hz,
-						cpx, cpz, orxx, orxz, orzx, orzz, ohx, ohz, CAR_SEP_MARGIN_M):
-					return false
+		var py := lerpf(ay, by, tm)
+		if py > symin and py < symax:
+			if _obb_overlaps_fast(lerpf(ax, bx, tm), lerpf(az, bz, tm), rxx, rxz, rzx, rzz, hx, hz,
+					cpx, cpz, orxx, orxz, orzx, orzz, ohx, ohz, CAR_SEP_MARGIN_M):
+				return false
+		py = lerpf(ay, by, t0)
+		if py > symin and py < symax:
+			if _obb_overlaps_fast(lerpf(ax, bx, t0), lerpf(az, bz, t0), rxx, rxz, rzx, rzz, hx, hz,
+					cpx, cpz, orxx, orxz, orzx, orzz, ohx, ohz, CAR_SEP_MARGIN_M):
+				return false
+		py = lerpf(ay, by, t1)
+		if py > symin and py < symax:
+			if _obb_overlaps_fast(lerpf(ax, bx, t1), lerpf(az, bz, t1), rxx, rxz, rzx, rzz, hx, hz,
+					cpx, cpz, orxx, orxz, orzx, orzz, ohx, ohz, CAR_SEP_MARGIN_M):
+				return false
 	return true
 
 
@@ -775,7 +782,9 @@ func plan_path_local(start_local: Vector3, goal_local: Vector3,
 		max_dip_below_m := MAX_DIP_BELOW_GOAL_M,
 		max_step_xz_m := 16.0,
 		step_y_m := GRID_STEP_Y_M,
-		horizontal_first := false) -> Dictionary:
+		horizontal_first := false,
+		max_usec: int = 0) -> Dictionary:
+	var t_start_usec := Time.get_ticks_usec()
 	_ensure_buffers()
 	var sr := static_radius_for_car(car_half_m)
 	var start_w := local_to_world(start_local, anchor_pos_m, anchor_right, anchor_fwd)
@@ -793,7 +802,8 @@ func plan_path_local(start_local: Vector3, goal_local: Vector3,
 
 	# 3. Goal-anchored 3D grid so goal is ALWAYS exact cell (0, 0, 0) on the horizontal plane.
 	var hdist := Vector2(start_local.x - goal_local.x, start_local.z - goal_local.z).length()
-	var step_xz := 5.5 if hdist < 45.0 else (6.5 if hdist < 105.0 else (8.0 if hdist < 200.0 else 11.0))
+	var step_xz := (7.0 if hdist < 60.0 else (9.0 if hdist < 130.0 else (12.0 if hdist < 220.0 else 15.0))) if horizontal_first \
+			else (5.5 if hdist < 45.0 else (6.5 if hdist < 105.0 else (8.0 if hdist < 200.0 else 11.0)))
 	var step_y := maxf(step_y_m, 2.0)
 	var pad_xz_m := (maxf(96.0, minf(180.0, hdist * 0.45)) if horizontal_first else maxf(56.0, minf(120.0, hdist * 0.25))) if max_step_xz_m > 16.0 else (84.0 if horizontal_first else 56.0)
 	var goal_world_y := goal_w.y
@@ -991,6 +1001,8 @@ func plan_path_local(start_local: Vector3, goal_local: Vector3,
 	var expansions := 0
 	var found := false
 	while _heap_size > 0 and expansions < max_expansions:
+		if max_usec > 0 and (expansions & 15) == 0 and (Time.get_ticks_usec() - t_start_usec) >= max_usec:
+			break
 		var u := _heap_pop()
 		if _closed_gen[u] == gen:
 			continue
@@ -1027,19 +1039,6 @@ func plan_path_local(start_local: Vector3, goal_local: Vector3,
 			var vwy := gwy + float(viy) * step_y
 			var vwz := gwz + float(vix) * step_rx_z + float(viz) * step_rz_z
 
-			if _clear_gen[v] != gen:
-				_clear_gen[v] = gen
-				_clear_val[v] = 1 if _packed_point_clear(vwx, vwy, vwz, rxx, rxz, rzx, rzz, hx, hz) else 0
-			if _clear_val[v] == 0:
-				continue
-
-			if n_diag[ni] == 1:
-				if not _packed_segment_clear(uwx, uwy, uwz, vwx, vwy, vwz, rxx, rxz, rzx, rzz, hx, hz):
-					continue
-			else:
-				if not _packed_segment_clear_static(uwx, uwy, uwz, vwx, vwy, vwz):
-					continue
-
 			var alt_pen := 0.0
 			if horizontal_first:
 				if vwy > y_band_hi:
@@ -1057,17 +1056,32 @@ func plan_path_local(start_local: Vector3, goal_local: Vector3,
 					if n_dy[ni] != 0:
 						alt_pen += step_y * DOWN_BELOW_PLANE_PENALTY
 			var tent_g := u_g + n_costs[ni] + alt_pen
-			if _g_gen[v] != gen or tent_g < _g_score[v]:
-				_g_gen[v] = gen
-				_g_score[v] = tent_g
-				_parent[v] = u
-				var dx_t := float(esc_ix - vix) * step_xz
-				var dy_t := float(esc_iy - viy) * step_y
-				var dz_t := float(esc_iz - viz) * step_xz
-				var h_v := sqrt(dx_t * dx_t + dy_t * dy_t + dz_t * dz_t)
-				if horizontal_first:
-					h_v += absf(dy_t) * v_move_pen
-				_heap_push(v, tent_g + HEURISTIC_WEIGHT * h_v)
+			if _g_gen[v] == gen and tent_g >= _g_score[v]:
+				continue
+
+			if _clear_gen[v] != gen:
+				_clear_gen[v] = gen
+				_clear_val[v] = 1 if _packed_point_clear(vwx, vwy, vwz, rxx, rxz, rzx, rzz, hx, hz) else 0
+			if _clear_val[v] == 0:
+				continue
+
+			if n_diag[ni] == 1:
+				if not _packed_segment_clear(uwx, uwy, uwz, vwx, vwy, vwz, rxx, rxz, rzx, rzz, hx, hz):
+					continue
+			else:
+				if not _packed_segment_clear_static(uwx, uwy, uwz, vwx, vwy, vwz):
+					continue
+
+			_g_gen[v] = gen
+			_g_score[v] = tent_g
+			_parent[v] = u
+			var dx_t := float(esc_ix - vix) * step_xz
+			var dy_t := float(esc_iy - viy) * step_y
+			var dz_t := float(esc_iz - viz) * step_xz
+			var h_v := sqrt(dx_t * dx_t + dy_t * dy_t + dz_t * dz_t)
+			if horizontal_first:
+				h_v += absf(dy_t) * v_move_pen
+			_heap_push(v, tent_g + HEURISTIC_WEIGHT * h_v)
 
 	if not found:
 		return {"reachable": false, "waypoints_local": [], "expansions": expansions, "escaped_start": escaped_start}
@@ -1136,7 +1150,9 @@ func plan_path_to_component_local(start_local: Vector3,
 		anchor_pos_m: Vector3, anchor_right: Vector3, anchor_fwd: Vector3,
 		car_half_m: Vector2, car_deck_half_m: Vector2, car_height_m: float,
 		comp_boxes: Array, static_boxes: Array, car_boxes: Array,
-		reserved_goals: Array = [], max_expansions := MAX_EXPANSIONS) -> Dictionary:
+		reserved_goals: Array = [], max_expansions := MAX_EXPANSIONS,
+		max_usec: int = 0) -> Dictionary:
+	var t_start_usec := Time.get_ticks_usec()
 	_ensure_buffers()
 	var fail := {
 		"reachable": false,
@@ -1447,6 +1463,8 @@ func plan_path_to_component_local(start_local: Vector3,
 	var host_idx := -1
 	var snapped := false
 	while _heap_size > 0 and expansions < max_expansions:
+		if max_usec > 0 and (expansions & 15) == 0 and (Time.get_ticks_usec() - t_start_usec) >= max_usec:
+			break
 		var u := _heap_pop()
 		if _closed_gen[u] == gen:
 			continue
@@ -1508,6 +1526,16 @@ func plan_path_to_component_local(start_local: Vector3,
 			var vwx := cent.x + float(vix) * step_rx_x + float(viz) * step_rz_x
 			var vwy := cent.y + float(viy) * step_y
 			var vwz := cent.z + float(vix) * step_rx_z + float(viz) * step_rz_z
+			var alt_pen := 0.0
+			if viy > 0:
+				alt_pen = float(viy) * step_y * ALTITUDE_DEV_PENALTY
+			elif viy < 0:
+				alt_pen = float(-viy) * step_y * BELOW_PLANE_DEV_PENALTY
+				if n_dy[ni] != 0:
+					alt_pen += step_y * DOWN_BELOW_PLANE_PENALTY
+			var tent_g := u_g + n_costs[ni] + alt_pen
+			if _g_gen[v] == gen and tent_g >= _g_score[v]:
+				continue
 			if _clear_gen[v] != gen:
 				_clear_gen[v] = gen
 				_clear_val[v] = 1 if _packed_point_clear(vwx, vwy, vwz, rxx, rxz, rzx, rzz, hx, hz) else 0
@@ -1519,20 +1547,11 @@ func plan_path_to_component_local(start_local: Vector3,
 			else:
 				if not _packed_segment_clear_static(uwx, uwy, uwz, vwx, vwy, vwz):
 					continue
-			var alt_pen := 0.0
-			if viy > 0:
-				alt_pen = float(viy) * step_y * ALTITUDE_DEV_PENALTY
-			elif viy < 0:
-				alt_pen = float(-viy) * step_y * BELOW_PLANE_DEV_PENALTY
-				if n_dy[ni] != 0:
-					alt_pen += step_y * DOWN_BELOW_PLANE_PENALTY
-			var tent_g := u_g + n_costs[ni] + alt_pen
-			if _g_gen[v] != gen or tent_g < _g_score[v]:
-				_g_gen[v] = gen
-				_g_score[v] = tent_g
-				_parent[v] = u
-				var h_v := _component_heuristic_at(vwx, vwy, vwz, c_pos, c_rx, c_rz, c_dhx, c_dhz, self_radius)
-				_heap_push(v, tent_g + HEURISTIC_WEIGHT * h_v)
+			_g_gen[v] = gen
+			_g_score[v] = tent_g
+			_parent[v] = u
+			var h_v := _component_heuristic_at(vwx, vwy, vwz, c_pos, c_rx, c_rz, c_dhx, c_dhz, self_radius)
+			_heap_push(v, tent_g + HEURISTIC_WEIGHT * h_v)
 
 	if not found:
 		var fail2 := fail.duplicate()
@@ -1781,24 +1800,28 @@ func plan_path_world(start_w: Vector3, goal_w: Vector3,
 		car_half_m: Vector2, car_height_m: float,
 		static_boxes: Array, car_boxes: Array = [],
 		max_expansions := 1600, max_climb_above_m := 120.0,
-		max_dip_below_m := 40.0) -> Dictionary:
+		max_dip_below_m := 40.0, max_usec: int = 9000) -> Dictionary:
+	var t0 := Time.get_ticks_usec()
 	var dy := absf(goal_w.y - start_w.y)
 	var step_y_m := 5.0 if dy < 55.0 else (8.0 if dy < 140.0 else 12.0)
 	var band_climb := minf(max_climb_above_m, maxf(start_w.y - goal_w.y, 0.0) + 18.0)
 	var band_dip := minf(max_dip_below_m, maxf(goal_w.y - start_w.y, 0.0) + 18.0)
+	var first_usec := int(max_usec * 0.70) if max_usec > 0 else 0
 	var res := plan_path_local(
 		start_w, goal_w,
 		Vector3.ZERO, Vector3.RIGHT, Vector3.BACK,
 		car_half_m, car_height_m,
 		static_boxes, car_boxes,
-		max_expansions, band_climb, band_dip, 20.0, step_y_m, true)
+		max_expansions, band_climb, band_dip, 20.0, step_y_m, true, first_usec)
 	if not bool(res.get("reachable", false)) and (max_climb_above_m > band_climb + 2.0 or max_dip_below_m > band_dip + 2.0):
-		res = plan_path_local(
-			start_w, goal_w,
-			Vector3.ZERO, Vector3.RIGHT, Vector3.BACK,
-			car_half_m, car_height_m,
-			static_boxes, car_boxes,
-			max_expansions, max_climb_above_m, max_dip_below_m, 24.0, step_y_m, true)
+		var rem_usec := (max_usec - (Time.get_ticks_usec() - t0)) if max_usec > 0 else 0
+		if max_usec <= 0 or rem_usec >= 1500:
+			res = plan_path_local(
+				start_w, goal_w,
+				Vector3.ZERO, Vector3.RIGHT, Vector3.BACK,
+				car_half_m, car_height_m,
+				static_boxes, car_boxes,
+				max_expansions, max_climb_above_m, max_dip_below_m, 24.0, step_y_m, true, rem_usec)
 	return {
 		"reachable": bool(res.get("reachable", false)),
 		"waypoints_world": res.get("waypoints_local", []),
