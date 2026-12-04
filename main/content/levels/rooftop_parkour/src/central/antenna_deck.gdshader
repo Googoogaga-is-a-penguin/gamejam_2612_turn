@@ -189,14 +189,14 @@ void fragment() {
 	float final_spec = mix(0.56, 0.95, puddle);
 
 	// 7. Recessed Optical Resonance Channels ONLY (all surrounding deck has EMISSION = 0!)
-	float pulse = 0.86 + 0.14 * sin(TIME * 2.2 - r * 0.18);
 	vec3 col_cyan = vec3(0.12, 0.84, 1.0);
 	vec3 col_champagne_glow = vec3(1.0, 0.72, 0.34);
 	vec3 col_magenta = vec3(1.0, 0.22, 0.62);
 
 	float cyan_emit = ring_outer_core * 1.55 + guide_inner_core * 1.25 + fold_ring_core * 1.15 + perim_core * 0.95;
 	float gold_emit = crest_core * 1.30 + ring_inner_core * 0.95 + diag_core * 0.72 + perim_ticks * 0.42;
-	float mag_emit = stripe(abs(r_fold - 13.8), 0.035) * step(0.82, fract(ang_fold * 4.0 / 6.2831853 - TIME * 0.18)) * 1.15;
+	float mag_trail = pow(0.5 + 0.5 * sin(ang_fold * 4.0 - TIME * 1.13), 6.0);
+	float mag_emit = stripe(abs(r_fold - 13.8), 0.035) * (0.18 + mag_trail * 0.66);
 
 	float hgt = (brush_dir - 0.5) * 0.004 * is_titanium * detail_fade
 		+ (conc_agg - 0.5) * 0.010 * (1.0 - is_titanium) * detail_fade
@@ -216,5 +216,5 @@ void fragment() {
 	SPECULAR = final_spec;
 	AO = clamp(1.0 - main_seam * 0.42 - drain_trench * 0.35 - grate_slot * 0.45 - rivet * 0.25, 0.35, 1.0);
 	AO_LIGHT_AFFECT = 0.55;
-	EMISSION = (col_cyan * cyan_emit + col_champagne_glow * gold_emit + col_magenta * mag_emit) * pulse;
+	EMISSION = (col_cyan * cyan_emit + col_champagne_glow * gold_emit) * 0.86 + col_magenta * mag_emit;
 }

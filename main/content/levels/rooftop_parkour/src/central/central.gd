@@ -236,6 +236,8 @@ func _build_materials() -> void:
 	})
 	_mats["neon"] = _make_mat("neon.gdshader", {"u_intensity": 1.12})
 	_mats["neon_soft"] = _make_mat("neon.gdshader", {"u_intensity": 0.46})
+	_mats["neon_flow"] = _make_mat("neon.gdshader", {"u_intensity": 1.12, "u_flow": true})
+	_mats["neon_flow_soft"] = _make_mat("neon.gdshader", {"u_intensity": 0.46, "u_flow": true})
 	_mats["holo"] = _make_mat("holo.gdshader", {"u_bright": 1.65})
 	_mats["beacon"] = _make_mat("beacon.gdshader", {})
 	_mats["pad"] = _make_mat("pad.gdshader", {"u_normal": _normal_fine, "u_seed": 0.0})
@@ -625,9 +627,9 @@ func _build_double_helix_exoskeleton(b: Builder, segs: int, rich: bool, min_y :=
 
 			# Dynamic Flowing Ice-Cyan & Cyber-Magenta Neon Energy Rails (+ Champagne-Gold Inner Filament)
 			var flow_phase := t0 * 5.0 + float(strand) * 0.5
-			b.beam("neon", p0_mid, p1_mid, 0.46, 0.52, _with_phase(rail_col, flow_phase))
+			b.beam("neon_flow", p0_mid, p1_mid, 0.46, 0.52, _with_phase(rail_col, flow_phase))
 			if rich:
-				b.beam("neon_soft", p0_high + dir0 * 0.58, p1_high + dir1 * 0.58, 0.16, 0.16,
+				b.beam("neon_flow_soft", p0_high + dir0 * 0.58, p1_high + dir1 * 0.58, 0.16, 0.16,
 					_with_phase(C_AMBER, flow_phase + 0.25))
 
 			# Radial Champagne-Titanium Outrigger Tie-Struts anchoring the Double Helix into the Sapphire Shaft!

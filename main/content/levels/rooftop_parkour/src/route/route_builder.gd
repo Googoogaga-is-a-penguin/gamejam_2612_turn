@@ -345,8 +345,8 @@ static func _build_a(kit, ctx: Dictionary) -> void:
 
 	# Spawn ring + 3 forward yellow chevrons (z = 1795.0, 1796.15, 1797.3).
 	kit.ring("paint_white", 2.02, 2.45, Vector3(0.0, A_ROOF + 0.010, 1792.0), 56, C_PAINT_W)
-	kit.ring("neon", 2.44, 2.49, Vector3(0.0, A_ROOF + 0.014, 1792.0), 56, Color(0.35, 0.82, 1.0, 0.65))
-	kit.ring("neon", 2.74, 2.79, Vector3(0.0, A_ROOF + 0.014, 1792.0), 56, Color(1.0, 0.56, 0.18, 0.55))
+	kit.ring("neon", 2.47, 2.55, Vector3(0.0, A_ROOF + 0.014, 1792.0), 56, Color(0.35, 0.82, 1.0, 0.65))
+	kit.ring("neon", 2.72, 2.80, Vector3(0.0, A_ROOF + 0.014, 1792.0), 56, Color(1.0, 0.56, 0.18, 0.55))
 	for i in 3:
 		var z := 1795.0 + float(i) * 1.15
 		for sx in [-1.0, 1.0]:
@@ -968,8 +968,8 @@ static func _furnace_louver(kit, center: Vector3, size: Vector2, out_n: Vector3)
 	var basis := Basis(waxis, Vector3.UP, n)
 	# Heavy cast-iron outer frame
 	kit.box("metal_dark", Vector3(w, h, 0.16), center, basis, C_DARK)
-	# Recessed glowing molten-orange furnace plenum behind angled iron slats
-	kit.box("furnace", Vector3(w - 0.22, h - 0.22, 0.05), center + n * 0.05, basis,
+	# Raise the diffuser clear of the backing while keeping it behind the slats.
+	kit.box("furnace", Vector3(w - 0.22, h - 0.22, 0.05), center + n * 0.077, basis,
 		Color(1.0, 0.46, 0.12, 0.90))
 	var slats := maxi(4, int(round(h / 0.18)))
 	for i in slats:
@@ -1182,11 +1182,11 @@ static func _hvac(kit, ctx: Dictionary, base: Vector3, count: int, phase: float)
 		kit.flanged_pipe("copper", "metal_dark",
 			Vector3(x0 + 0.25, base.y + h * 0.65, z1 - 0.02),
 			Vector3(x1 - 0.25, base.y + h * 0.65, z1 - 0.02), 0.065, 0.85, 8, Color.WHITE, C_DARK)
-		# Recessed warm furnace exchanger glow behind -X louver slats
-		kit.box("furnace", Vector3(0.02, 0.72, d - 0.45), Vector3(x0 + 0.01, base.y + 0.82, cz),
+		# Leave a depth gap on both sides of the glowing exchanger face.
+		kit.box("furnace", Vector3(0.02, 0.72, d - 0.45), Vector3(x0 - 0.017, base.y + 0.82, cz),
 			Basis.IDENTITY, Color(1.0, 0.45, 0.12, 0.65))
 		for j in 6:
-			_fbox(kit, "metal_dark", x0 - 0.03, x0 + 0.02, base.y + 0.42 + float(j) * 0.14,
+			_fbox(kit, "metal_dark", x0 - 0.055, x0 + 0.02, base.y + 0.42 + float(j) * 0.14,
 				base.y + 0.48 + float(j) * 0.14, z0 + 0.18, z1 - 0.18, C_DARK)
 		kit.box("paint_yellow", Vector3(0.48, 0.16, 0.02), Vector3(x1 - 0.48, base.y + h - 0.30, z1 + 0.02),
 			Basis.IDENTITY, C_PAINT_Y)
@@ -1761,14 +1761,14 @@ static func _c_roof_detail(kit, ctx: Dictionary) -> void:
 	_fbox(kit, "concrete_dark", 18.17, 18.23, C_TOP + 1.85, C_TOP + 5.95, 1972.35, 1979.65, Color(0.12, 0.13, 0.16))
 	_fbox(kit, "lamp", 18.14, 18.18, C_TOP + 1.85, C_TOP + 1.98, 1972.3, 1979.7, Color(1.0, 0.76, 0.12, 0.96))
 	_fbox(kit, "lamp", 18.14, 18.18, C_TOP + 5.82, C_TOP + 5.95, 1972.3, 1979.7, Color(1.0, 0.76, 0.12, 0.96))
-	_fbox(kit, "lamp", 18.14, 18.18, C_TOP + 1.92, C_TOP + 5.88, 1972.3, 1972.44, Color(1.0, 0.56, 0.12, 0.90))
-	_fbox(kit, "lamp", 18.14, 18.18, C_TOP + 1.92, C_TOP + 5.88, 1979.56, 1979.7, Color(1.0, 0.56, 0.12, 0.90))
+	_fbox(kit, "lamp", 18.14, 18.18, C_TOP + 1.98, C_TOP + 5.82, 1972.3, 1972.44, Color(1.0, 0.56, 0.12, 0.90))
+	_fbox(kit, "lamp", 18.14, 18.18, C_TOP + 1.98, C_TOP + 5.82, 1979.56, 1979.7, Color(1.0, 0.56, 0.12, 0.90))
 	var arr_col := Color(1.0, 0.82, 0.10, 1.0)
 	kit.box_rot("lamp", Vector3(0.06, 0.38, 3.85), Vector3(18.13, C_TOP + 3.05, 1976.3),
 		Vector3(0.42, 0.0, 0.0), arr_col)
-	kit.box_rot("lamp", Vector3(0.06, 0.36, 1.58), Vector3(18.13, C_TOP + 2.82, 1977.85),
+	kit.box_rot("lamp", Vector3(0.06, 0.36, 1.58), Vector3(18.105, C_TOP + 2.82, 1977.85),
 		Vector3(1.12, 0.0, 0.0), arr_col)
-	kit.box_rot("lamp", Vector3(0.06, 0.36, 1.58), Vector3(18.13, C_TOP + 2.30, 1977.35),
+	kit.box_rot("lamp", Vector3(0.06, 0.36, 1.58), Vector3(18.08, C_TOP + 2.30, 1977.35),
 		Vector3(-0.28, 0.0, 0.0), arr_col)
 	_fbox(kit, "metal_dark", 18.0, 18.32, C_TOP + 1.56, C_TOP + 1.86, 1972.0, 1980.0, C_DARK)
 
@@ -1829,7 +1829,7 @@ static func _c_roof_detail(kit, ctx: Dictionary) -> void:
 	for sx in [-1.0, 1.0]:
 		kit.box("neon", Vector3(0.08, 0.02, 5.0), Vector3(10.0 + sx * 1.2, C_TOP + 0.022, 1971.0),
 			Basis.IDENTITY, Color(1.0, 0.65, 0.25, 0.35))
-	kit.box("neon", Vector3(2.4, 0.02, 0.08), Vector3(10.0, C_TOP + 0.022, 1971.0), Basis.IDENTITY,
+	kit.box("neon", Vector3(2.32, 0.02, 0.08), Vector3(10.0, C_TOP + 0.022, 1971.0), Basis.IDENTITY,
 		Color(1.0, 0.65, 0.25, 0.35))
 	_fbox(kit, "metal_dark", 4.2, 5.6, C_TOP + 0.01, C_TOP + 0.18, 1986.2, 1987.1, C_DARK)
 	_fbox(kit, "paint_yellow", 3.9, 5.9, C_TOP + 0.005, C_TOP + 0.012, 1985.9, 1987.3, C_PAINT_Y)
@@ -1887,7 +1887,7 @@ static func _a_roof_detail(kit, ctx: Dictionary) -> void:
 		Color(0.38, 0.85, 1.0, 0.72))
 	kit.box("neon", Vector3(0.09, 0.02, 1.45), Vector3(0.6, A_ROOF + 0.022, 1792.0), Basis.IDENTITY,
 		Color(0.38, 0.85, 1.0, 0.72))
-	kit.box("neon", Vector3(1.25, 0.02, 0.09), Vector3(0.0, A_ROOF + 0.022, 1791.5), Basis.IDENTITY,
+	kit.box("neon", Vector3(1.11, 0.02, 0.09), Vector3(0.0, A_ROOF + 0.022, 1791.5), Basis.IDENTITY,
 		Color(0.38, 0.85, 1.0, 0.72))
 
 

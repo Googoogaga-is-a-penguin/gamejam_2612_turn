@@ -265,10 +265,10 @@ static func build() -> Dictionary:
 	})
 
 	# True emissive fixtures (lamps, warning beacons, recessed furnace throats, graffiti lamps)
-	m["neon"] = _neon({"energy": 1.55, "flicker": 0.08, "pattern": 0, "seed": 1.3})
-	m["lamp"] = _neon({"energy": 1.15, "flicker": 0.04, "pattern": 1, "seed": 3.6})
-	m["sign"] = _neon({"energy": 1.30, "flicker": 0.10, "pattern": 2, "scan_speed": 1.0, "seed": 6.9})
-	m["furnace"] = _neon({"energy": 2.15, "flicker": 0.14, "pattern": 1, "seed": 4.8})
+	m["neon"] = _neon({"energy": 1.49, "pattern": 0, "seed": 1.3})
+	m["lamp"] = _neon({"energy": 1.06, "pattern": 1, "seed": 3.6})
+	m["sign"] = _neon({"energy": 1.24, "pattern": 2, "scan_speed": 1.0, "seed": 6.9})
+	m["furnace"] = _neon({"energy": 1.88, "pattern": 1, "seed": 4.8})
 
 	# Non-emissive photovoltaic/capacitor panels & Fresnel rainwater puddles + matte AO decal
 	m["solar"] = _solar({"cells_x": 6.0, "cells_y": 10.0, "rough_base": 0.13, "wetness": 0.86, "seed": 3.3})
