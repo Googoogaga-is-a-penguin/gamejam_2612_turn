@@ -66,6 +66,17 @@ func snap(arena: Dictionary) -> void:
 	step(0.0, arena)
 
 
+## Carry camera smoothing state with the riding platform so high-speed decks do not lag or judder.
+func shift_smooth_origin(delta: Vector3) -> void:
+	if delta.length_squared() <= 1e-10:
+		return
+	if _initialized:
+		_pos_smooth += delta
+		_focus_smooth += delta
+	if _landing_blend > 0.0:
+		_landing_feet += delta
+
+
 func toggle_mode() -> void:
 	var next := "first" if P.gets("cam.mode") != "first" else "third"
 	P.set_value("cam.mode", next)

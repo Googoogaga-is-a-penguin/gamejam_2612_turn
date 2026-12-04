@@ -1322,6 +1322,7 @@ func _pre_carry_on_car(car: Node3D) -> void:
 	var prev_xf: Transform3D = _last_carried_xf if (_last_carried_car == car and _last_carried_xf != Transform3D.IDENTITY) else (car.prev_transform if "prev_transform" in car else curr_xf)
 	if prev_xf.is_equal_approx(curr_xf):
 		return
+	var pos_before_carry: Vector3 = rig.position
 	var sd: Vector3 = Vector3(curr_xf.origin.x - prev_xf.origin.x, 0.0, curr_xf.origin.z - prev_xf.origin.z)
 	var prev_yaw := atan2(-prev_xf.basis.z.x, -prev_xf.basis.z.z)
 	var curr_yaw := atan2(-curr_xf.basis.z.x, -curr_xf.basis.z.z)
@@ -1343,6 +1344,8 @@ func _pre_carry_on_car(car: Node3D) -> void:
 	if String(rig.jump_state) != "TAKEOFF" or rig.position.y < curr_xf.origin.y:
 		rig.position.y = curr_xf.origin.y
 	rig.ground_height = curr_xf.origin.y
+	if cam != null and cam.has_method("shift_smooth_origin"):
+		cam.shift_smooth_origin(rig.position - pos_before_carry)
 	# 同步将上一帧刀位姿变换到当前车体伽利略参考系，避免 30~50 u/s 车速导致扫掠格挡漏判
 	var car_frame_xf: Transform3D = curr_xf * prev_xf.affine_inverse()
 	if rig.get("weapon_xf") is Transform3D and not rig.weapon_xf.is_equal_approx(Transform3D.IDENTITY):
@@ -1367,6 +1370,8 @@ func _apply_galilean_frame(dt: float, carried_pre: bool, ph: float, best_plat: D
 				shift_v = Vector3(frame_velocity.x * safe_dt, 0.0, frame_velocity.z * safe_dt)
 			if shift_v.length_squared() > 0.000001:
 				rig.position += shift_v
+				if cam != null and cam.has_method("shift_smooth_origin"):
+					cam.shift_smooth_origin(shift_v)
 				if rig.get("weapon_xf") is Transform3D and not rig.weapon_xf.is_equal_approx(Transform3D.IDENTITY):
 					rig.weapon_xf.origin += shift_v
 				if rig.get("weapon_prev_xf") is Transform3D and not rig.weapon_prev_xf.is_equal_approx(Transform3D.IDENTITY):
