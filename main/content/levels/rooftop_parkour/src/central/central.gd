@@ -102,6 +102,7 @@ func setup(ctx: Dictionary) -> void:
 	_build_materials()
 	_build_world()
 	_register_arena_platform()
+	_ensure_sleeping_fold()
 	set_process(true)
 
 
@@ -150,6 +151,9 @@ func setup_async(ctx: Dictionary, _loading: Node = null) -> void:
 	_build_overlay()
 	_build_collision()
 	_register_arena_platform()
+	if tree != null:
+		await tree.process_frame
+	_ensure_sleeping_fold()
 	set_process(true)
 
 
@@ -174,18 +178,25 @@ func _process(delta: float) -> void:
 		_sleep_motion.apply(_sleep_motion.sample("wake_intro", 0.0, _sleep_breath))
 
 
+func _ensure_sleeping_fold() -> void:
+	if is_instance_valid(_sleeping_fold):
+		return
+	_sleeping_fold = FoldModel.instantiate()
+	_sleeping_fold.name = "SleepingFold"
+	_sleeping_fold.position = get_platform_center() + Deck.FOLD_START * U
+	_sleeping_fold.scale = Vector3.ONE * FoldMotion.ARENA_SCALE
+	_sleeping_fold.visible = false
+	add_child(_sleeping_fold)
+	_sleep_motion = FoldMotion.new(_sleeping_fold)
+	var rest := _sleep_motion.sample("wake_intro", 0.0)
+	_sleep_motion.apply(rest)
+	_sleeping_fold.set_motion_lights(0.0, 0.0, 0.0, 0.0, 0.0, rest.lamp_power)
+
+
 func on_phase(phase: String) -> void:
 	var approaching := phase in ["ascent", "finish"]
-	if approaching and not is_instance_valid(_sleeping_fold):
-		_sleeping_fold = FoldModel.instantiate()
-		_sleeping_fold.name = "SleepingFold"
-		_sleeping_fold.position = get_platform_center() + Deck.FOLD_START * U
-		_sleeping_fold.scale = Vector3.ONE * FoldMotion.ARENA_SCALE
-		add_child(_sleeping_fold)
-		_sleep_motion = FoldMotion.new(_sleeping_fold)
-		var rest := _sleep_motion.sample("wake_intro", 0.0)
-		_sleep_motion.apply(rest)
-		_sleeping_fold.set_motion_lights(0.0, 0.0, 0.0, 0.0, 0.0, rest.lamp_power)
+	if approaching:
+		_ensure_sleeping_fold()
 	if is_instance_valid(_sleeping_fold):
 		_sleeping_fold.visible = approaching
 
