@@ -291,7 +291,6 @@ func flash_death(cause: String) -> void:
 	var prefix := "在又一条时间线上 Sivi" if cause.begins_with("死于") else "在又一条时间线上 Sivi "
 	column.add_child(Style.label(prefix + cause, 23, Style.MUTED))
 	column.add_child(Style.label("按R重生到新的时间线", 20, Style.TEXT))
-	column.add_child(Style.button("返回关卡选择", TurnSession.return_to_menu))
 
 
 func clear_death() -> void:
