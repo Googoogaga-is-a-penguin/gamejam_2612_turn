@@ -350,7 +350,8 @@ def inject_cooked_hooks(text, episode, relative):
         if module in ("city_street", "roof_entry", "antenna_plaza"):
             marker = {"city_street": "response_gate", "roof_entry": "stable_rooftop_lights",
                       "antenna_plaza": "stable_rooftop_surface"}[module]
-            accept_cooked = f'if _cooked.has("{marker}"):'
+            fixture_buttons = ' and _cooked.get("fixture_buttons", false)' if module != "antenna_plaza" else ""
+            accept_cooked = f'if _cooked.has("{marker}"){fixture_buttons}:'
             discard_old = (indent + 'if not _cooked.is_empty():', indent * 2 + '_cooked["node"].free()')
         arena_hooks[owner, script] = (
             signature + line_end,

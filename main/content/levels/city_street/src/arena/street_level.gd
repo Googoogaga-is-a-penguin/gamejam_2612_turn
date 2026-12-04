@@ -8,6 +8,7 @@ const LiftFight := preload("res://city_street/src/arena/street_lift_fight.gd")
 const Sentinel := preload("res://src/game/arc_encounter.gd")
 const Sentry := preload("res://src/game/wheel_encounter.gd")
 const Phantom := preload("res://src/game/shard_encounter.gd")
+const KeycapPrompt = preload("res://ui/interaction/keycap_prompt.gd")
 const U := Street.U
 const WAVE_STARTS := [11.5, 30.0, 43.0, 59.0, 84.5, 95.0, 106.0]
 const ACTIVATION_GRACE := 0.70
@@ -257,15 +258,16 @@ func _step_fixtures(dt: float) -> void:
 	for f: Dictionary in arena.fixtures:
 		var hit: Vector3 = f.marker.global_position
 		var nearby: bool = player.rig.global_position.distance_to(hit) < 3.4 * U and cam.camera.is_position_in_frustum(hit)
-		f.marker.visible = nearby and melee_clear(cam.camera.global_position, hit)
-		if f.marker.visible:
-			f.marker.text = B.event_text("interact")
+		if nearby and melee_clear(cam.camera.global_position, hit):
+			KeycapPrompt.present(f.marker, B.event_text("interact"))
 			if used:
 				f.open = not f.open
 				used = false
 				if is_instance_valid(f.lamp):
 					f.lamp.visible = f.open
 				Snd.play_at("ping", hit, {"pos": hit, "gain": 0.38})
+		else:
+			f.marker.hide()
 		var goal: float = f.closed_y + (1.48 * U if f.open else 0.0)
 		f.hatch.position.y = move_toward(f.hatch.position.y, goal, dt * 2.75 * U)
 

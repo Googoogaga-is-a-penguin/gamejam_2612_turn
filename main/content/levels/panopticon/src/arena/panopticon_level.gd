@@ -5,6 +5,7 @@ const Ending = preload("res://panopticon/src/arena/panopticon_ending.gd")
 const Archive = preload("res://panopticon/src/arena/panopticon_archive.gd")
 const SceneArena = preload("res://panopticon/src/arena/panopticon_arena.gd")
 const MoveSolver = preload("res://core/move_solver.gd")
+const KeycapPrompt = preload("res://ui/interaction/keycap_prompt.gd")
 const BODY_RADIUS := 1.10
 const BODY_HEIGHT := 3.80
 
@@ -205,8 +206,7 @@ func step(dt: float, ctx: Dictionary) -> void:
 	if nearest.is_empty():
 		return
 	var prompt: Label3D = nearest["prompt_label"]
-	prompt.text = B.event_text("interact")
-	prompt.show()
+	KeycapPrompt.present(prompt, B.event_text("interact"))
 	if not B.just("interact"):
 		return
 	if nearest.has("experiment"):

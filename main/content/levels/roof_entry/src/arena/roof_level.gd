@@ -6,6 +6,7 @@ const EarthSet := preload("res://city_street/src/arena/street_set.gd")
 const Lift := preload("res://city_street/src/arena/street_lift.gd")
 const Sentinel := preload("res://src/game/arc_encounter.gd")
 const Duelist := preload("res://src/game/duelist_encounter.gd")
+const KeycapPrompt = preload("res://ui/interaction/keycap_prompt.gd")
 const U := Roof.U
 const DOOR_OPEN := 1.36
 const WALK_START := 0.92
@@ -483,10 +484,11 @@ func _step_interactions() -> void:
 	for i in arena.fixtures.size():
 		var f: Dictionary = arena.fixtures[i]
 		var at: Vector3 = f.hint.global_position
-		f.hint.visible = player.rig.global_position.distance_to(at) < 3.1 * U and cam.camera.is_position_in_frustum(at) and melee_clear(cam.camera.global_position, at)
-		if not f.hint.visible:
+		var nearby: bool = player.rig.global_position.distance_to(at) < 3.1 * U
+		if not nearby or not cam.camera.is_position_in_frustum(at) or not melee_clear(cam.camera.global_position, at):
+			f.hint.hide()
 			continue
-		f.hint.text = B.event_text("interact")
+		KeycapPrompt.present(f.hint, B.event_text("interact"))
 		if not used:
 			continue
 		used = false

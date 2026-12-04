@@ -2,6 +2,7 @@ extends Node
 
 const CommVisor := preload("res://ui/comm_visor.gd")
 const Style := preload("res://ui/turn_style.gd")
+const KeycapPrompt = preload("res://ui/interaction/keycap_prompt.gd")
 const TAKEOFF_END := 3.75
 const FLIGHT_END := 8.5
 const U := 1.0 / 0.547
@@ -191,14 +192,16 @@ func _inspect_panels() -> void:
 	_interaction = false
 	for f: Dictionary in fixtures:
 		var at: Vector3 = f.marker.global_position
-		f.marker.visible = _host.player.rig.global_position.distance_to(at) < 3.2 * U and _host.cam.camera.is_position_in_frustum(at) and _host.geometry.segment_clear(_host.cam.camera.global_position, at)
-		if f.marker.visible:
-			f.marker.text = B.event_text("interact")
-			if used:
-				used = false
-				f.lamp.visible = not f.lamp.visible
-				f.screen.material_override.emission_energy_multiplier = 3.20 if f.lamp.visible else 1.76
-				Snd.play_at("ping", at, {"pos": at, "gain": 0.39})
+		var nearby: bool = _host.player.rig.global_position.distance_to(at) < 3.2 * U
+		if not nearby or not _host.cam.camera.is_position_in_frustum(at) or not _host.geometry.segment_clear(_host.cam.camera.global_position, at):
+			f.marker.hide()
+			continue
+		KeycapPrompt.present(f.marker, B.event_text("interact"))
+		if used:
+			used = false
+			f.lamp.visible = not f.lamp.visible
+			f.screen.material_override.emission_energy_multiplier = 3.20 if f.lamp.visible else 1.76
+			Snd.play_at("ping", at, {"pos": at, "gain": 0.39})
 
 
 func begin_dock_departure(vehicle: Node3D) -> void:

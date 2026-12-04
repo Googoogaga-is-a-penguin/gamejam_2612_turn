@@ -71,7 +71,7 @@ func _build() -> Dictionary:
 		"anchors": [Vector3(114, 0, 4.7) * U, Vector3(107, 0, -6.2) * U,
 			Vector3(120, 0, -4.8) * U, Vector3(125, 0, 6.0) * U],
 		"gate": gate.body, "gate_origin": gate.body.position, "gate_index": gate.index,
-		"gate_closed": gate.closed, "response_gate": response_gate, "fixtures": fixtures,
+		"gate_closed": gate.closed, "response_gate": response_gate, "fixtures": fixtures, "fixture_buttons": true,
 	}
 
 
@@ -553,7 +553,7 @@ func _fixture(at: Vector3, angle: float, caption: String, lights: bool) -> void:
 		a.box("cool" if j < 3 else "furnace_amber", Vector3(0.14, 0.09, 0.045), Vector3(j * 0.29 - 0.43, 0.14, 0.29), false, rack)
 		a.box("crimson" if j == 0 else "dim_window", Vector3(0.11, 0.05, 0.04), Vector3(j * 0.29 - 0.43, -0.26, 0.285), false, rack)
 
-	# Exact sliding `hatch` & `marker` ("F") nodes preserved + riveted handle & hazard trim on hatch
+	# Sliding hatch with a riveted handle and hazard trim.
 	var hatch := a.box("cladding", Vector3(1.33, 1.38, 0.13), Vector3(0, 0, 0.30), false, rack)
 	a.box("iron_armor", Vector3(1.36, 0.09, 0.145), Vector3(0.0, 0.64, 0.0), false, hatch)
 	a.box("yellow", Vector3(1.35, 0.075, 0.145), Vector3(0.0, -0.63, 0.0), false, hatch)
@@ -561,12 +561,12 @@ func _fixture(at: Vector3, angle: float, caption: String, lights: bool) -> void:
 	a.box("furnace_amber", Vector3(0.20, 0.045, 0.03), Vector3(-0.38, 0.42, 0.075), false, hatch)
 
 	a.plaque(at + Vector3.UP * 0.99, angle, caption, 1.65)
+	var control := Vector3(0.80, -0.24, 0.32)
+	a.box("iron_armor", Vector3(0.21, 0.36, 0.14), control, false, rack)
+	a.box("steel", Vector3(0.14, 0.15, 0.08), control + Vector3(0, 0, 0.081), false, rack)
+	a.box("cool", Vector3(0.08, 0.026, 0.022), control + Vector3(0, 0.022, 0.13), false, rack)
 	var marker := Label3D.new()
-	marker.text = "F"
-	marker.font_size = 58
-	marker.pixel_size = 0.0045 * U
-	marker.billboard = BaseMaterial3D.BILLBOARD_ENABLED
-	marker.position = Vector3(0.48, -0.23, 0.56) * U
+	marker.position = (control + Vector3(0, 0.22, 0.19)) * U
 	rack.add_child(marker)
 	marker.hide()
 

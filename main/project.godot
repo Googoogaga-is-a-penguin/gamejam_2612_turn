@@ -1,8 +1,11 @@
-; TURN unified game.
+; Game project.
 config_version=5
 
 [application]
-config/name="TURN"
+config/name="How Much of the World Can You Turn Your Back On"
+config/use_custom_user_dir=true
+config/custom_user_dir_name="Godot/app_userdata/TURN"
+config/custom_user_dir_name.linux="godot/app_userdata/TURN"
 run/main_scene="res://ui/menu/menu.tscn"
 config/features=PackedStringArray("4.7", "Forward Plus")
 boot_splash/show_image=false

@@ -1,6 +1,7 @@
 extends RefCounted
 
 const Geometry = preload("res://core/level_geometry.gd")
+const KeycapPrompt = preload("res://ui/interaction/keycap_prompt.gd")
 const USE_REACH := 5.6
 const SCAN_TIME := 0.78
 const MAP_SCALE := 0.039
@@ -22,12 +23,6 @@ var _door_open := false
 func attach(root: Node3D) -> void:
 	_prompt = Label3D.new()
 	_prompt.name = "WorldInteractHint"
-	_prompt.font_size = 44
-	_prompt.pixel_size = 0.0047
-	_prompt.modulate = Color("dedfe3")
-	_prompt.outline_size = 7
-	_prompt.outline_modulate = Color("24272d")
-	_prompt.billboard = BaseMaterial3D.BILLBOARD_ENABLED
 	root.add_child(_prompt)
 	reset()
 
@@ -57,8 +52,7 @@ func step(dt: float, eye: Transform3D, geometry: Geometry, enabled: bool,
 		_update_deck_contacts(enemies)
 	_update_interlock(enemies)
 	_update_actuator(door_travel)
-	var key := B.event_text("interact")
-	if not enabled or key == "—":
+	if not enabled:
 		_prompt.hide()
 		return
 	var selected: Dictionary = {}
@@ -80,9 +74,8 @@ func step(dt: float, eye: Transform3D, geometry: Geometry, enabled: bool,
 	if B.just("interact"):
 		_activate(selected["id"], owner)
 		Snd.play_at("chime", selected["at"], {"gain": 0.22})
-	_prompt.text = key
 	_prompt.position = selected["at"] + Vector3.UP * 0.34
-	_prompt.show()
+	KeycapPrompt.present(_prompt, B.event_text("interact"))
 
 
 func _activate(id: String, owner: Node3D) -> void:

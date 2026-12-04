@@ -1,4 +1,4 @@
-# TURN
+# How Much of the World Can You Turn Your Back On
 
 团队交付统一放在 `main/content/`，按关卡、敌人、主角、武器、地图和模板归档。每份交付和它的模型、动作、材质、说明及验证场景放在一起。未接入正式关卡的敌人也收在敌人分类下。
 
@@ -121,7 +121,7 @@
 ```powershell
 python main/tools/run_turn.py --import-only
 New-Item -ItemType Directory -Force main/build
-godot --headless --path main --export-release Windows build/Turn.exe
+godot --headless --path main --export-release Windows "build/How Much of the World Can You Turn Your Back On.exe"
 ```
 
-`main/runtime/`、`main/build/` 和 Godot 缓存都是本地生成目录。分享 Windows 试玩版时发送 `Turn.exe` 即可。
+`main/runtime/`、`main/build/` 和 Godot 缓存都是本地生成目录。分享 Windows 试玩版时发送 `How Much of the World Can You Turn Your Back On.exe` 即可。

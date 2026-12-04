@@ -882,7 +882,9 @@ func _switch(index: int, extra_arguments := PackedStringArray()) -> void:
 		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 		if shader_prewarmer != null:
 			shader_prewarmer.resume_startup()
-	tree.root.title = "TURN" if index < 0 else "TURN · " + String(Catalog.get_entry(index)[0])
+	tree.root.title = Style.game_title()
+	if index >= 0:
+		tree.root.title += " · " + String(Catalog.get_entry(index)[0])
 	if is_instance_valid(_loading):
 		var snd_node: Node = _services.get("snd") if _services != null else null
 		if snd_node != null and snd_node.has_method("is_prewarming"):

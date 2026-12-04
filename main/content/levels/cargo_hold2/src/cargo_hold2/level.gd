@@ -13,6 +13,7 @@ const Inspection = preload("res://src/cargo_hold2/inspection_crate.gd")
 const Sentinel = preload("res://src/game/arc_encounter.gd")
 const LevelDeathField = preload("res://core/death_field.gd")
 const MoveSolver = preload("res://core/move_solver.gd")
+const KeycapPrompt = preload("res://ui/interaction/keycap_prompt.gd")
 const PLAYER_RADIUS := 0.85
 const PLAYER_HEIGHT := 3.8
 const CONTACT_EPS := 0.015
@@ -591,10 +592,11 @@ func _step_inspection_crates(dt: float) -> Variant:
 
 func _place_world_prompt(anchor: Variant) -> void:
 	var hint: Label3D = arena["interact_hint"]
-	hint.visible = anchor != null
-	if hint.visible:
-		hint.global_position = anchor
-		hint.text = B.event_text("interact")
+	if anchor == null or not geometry.segment_clear(cam.fp_transform().origin, anchor):
+		hint.hide()
+		return
+	hint.global_position = anchor
+	KeycapPrompt.present(hint, B.event_text("interact"))
 
 
 func _update_inspection_collision(before: AABB, current: AABB) -> void:

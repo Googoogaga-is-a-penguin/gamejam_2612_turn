@@ -114,6 +114,10 @@ static func add_metal_light(parent: Control, show_grid := false, strength := 0.3
 	return overlay
 
 
+static func game_title() -> String:
+	return String(ProjectSettings.get_setting("application/config/name"))
+
+
 static func theme() -> Theme:
 	var skin := Theme.new()
 	skin.default_font = load("res://runtime/fonts/act/ui_font.tres") as Font

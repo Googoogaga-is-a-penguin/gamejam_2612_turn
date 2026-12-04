@@ -6,6 +6,7 @@ const Freight := preload("res://warehouse/src/arena/warehouse_freight.gd")
 const Sentinel := preload("res://src/game/arc_encounter.gd")
 const Phantom := preload("res://src/game/shard_encounter.gd")
 const MoveSolver := preload("res://core/move_solver.gd")
+const KeycapPrompt = preload("res://ui/interaction/keycap_prompt.gd")
 const Fixtures := preload("res://warehouse/src/arena/warehouse_fixtures.gd")
 const Wall := preload("res://warehouse/src/arena/warehouse_wall.gd")
 const Opening := preload("res://warehouse/src/arena/warehouse_intro.gd")
@@ -533,9 +534,8 @@ func _step_interactions(dt: float) -> void:
 		chosen["target"] = not chosen["target"]
 		Snd.play_at("ping", control.global_position, {"gain": 0.36, "rate": 0.79 if chosen["target"] else 0.64})
 	else:
-		hint.global_position = control.global_position
-		hint.text = B.event_text("interact")
-		hint.show()
+		hint.global_position = control.global_position + Vector3.UP * 0.23
+		KeycapPrompt.present(hint, B.event_text("interact"))
 
 
 func _apply_freight_hit(hit: Dictionary, direction: Vector3) -> bool:

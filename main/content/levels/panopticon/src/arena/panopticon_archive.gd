@@ -1,5 +1,6 @@
 extends CanvasLayer
 
+const KeycapPrompt = preload("res://ui/interaction/keycap_prompt.gd")
 const RECORDS := preload("res://panopticon/assets/archive/lab_records.json")
 const PLATES: Array[Texture2D] = [
 	preload("res://panopticon/assets/archive/reconstruction.svg"),
@@ -70,7 +71,7 @@ func _ready() -> void:
 	browse.text = "滚轮 / Page Up / Page Down"
 	browse.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_action = _label(20, Color("b6eef6"), bottom)
-	_action.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	KeycapPrompt.style_label(_action)
 	hide()
 
 
@@ -110,8 +111,7 @@ func _show_page() -> void:
 	_body.scroll_to_line(0)
 	_picture.texture = PLATES[page]
 	_number.text = "%02d  /  %02d" % [page + 1, PLATES.size()]
-	var action := "关闭档案" if page == PLATES.size() - 1 else "下一篇"
-	_action.text = "%s  %s" % [B.event_text("interact"), action]
+	_action.text = B.event_text("interact")
 	_transition = 0.0
 	_panel.modulate.a = 0.40
 

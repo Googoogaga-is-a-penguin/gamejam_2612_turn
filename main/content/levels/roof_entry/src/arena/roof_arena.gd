@@ -58,7 +58,7 @@ func _build() -> Dictionary:
 		"bounds": bounds, "walls": [], "cover": [], "solids": a.solids, "lamps": roof_lamps,
 		# These source meshes already batch by material and keep their own LODs.
 		"presentation_nodes": [route_view, city_view], "stable_rooftop_lights": true,
-		"fixtures": fixtures, "relay_lamp": a.light(Vector3(8.8, 1.7, 16.0), Color("7acaff"), 1.2, 8), "lift": lift,
+		"fixtures": fixtures, "fixture_buttons": true, "relay_lamp": a.light(Vector3(8.8, 1.7, 16.0), Color("7acaff"), 1.2, 8), "lift": lift,
 		"player_spawn": Transform3D(Basis(Vector3.UP, -1.84), ARRIVAL * U),
 	}
 
@@ -74,11 +74,11 @@ func _controls(at: Vector3) -> Dictionary:
 	a.box("steel", Vector3(0.53, 0.40, 0.08), at + Vector3(0.0, 0.16, 0.22))
 	var view := a.box("cool", Vector3(0.27, 0.065, 0.026), at + Vector3(0.02, 0.12, 0.272))
 	view.material_override = view.material_override.duplicate()
+	var control := at + Vector3(0.17, 0.015, 0.28)
+	a.box("graphite", Vector3(0.145, 0.13, 0.078), control)
+	a.box("steel", Vector3(0.108, 0.090, 0.035), control + Vector3.BACK * 0.052)
 	var hint := Label3D.new()
-	hint.font_size = 58
-	hint.pixel_size = 0.004 * U
-	hint.billboard = BaseMaterial3D.BILLBOARD_ENABLED
-	hint.position = (at + Vector3(0, 0.04, 0.40)) * U
+	hint.position = (control + Vector3(0, 0.19, 0.14)) * U
 	a.root.add_child(hint)
 	hint.hide()
 	return {"screen": view, "hint": hint, "on": false}

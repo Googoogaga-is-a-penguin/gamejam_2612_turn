@@ -5,6 +5,7 @@ const Style = preload("res://ui/turn_style.gd")
 const Wordmark = preload("res://ui/menu/wordmark.gd")
 const IntroSplash = preload("res://ui/menu/intro_splash.gd")
 const COVER = preload("res://assets/ui/level_previews/city_street.webp")
+const HOME_REEL_PATH := "res://assets/ui/menu/level_highlights.ogv"
 const ORBIT_IDS := ["cargo_hold_02", "galleria", "panopticon", "space_hull", "hangar"]
 
 var _page: Control
@@ -34,53 +35,6 @@ var _cmd_ticks: Array[ColorRect] = []
 var _shard_fx: _ShardEffect
 var _cmd_transitioning := false
 var _wheel_cooldown := 0.0
-
-
-class _RainLayer extends Control:
-	var _drops: Array[Dictionary] = []
-	var _inited := false
-
-	func _init() -> void:
-		mouse_filter = Control.MOUSE_FILTER_IGNORE
-		set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-
-	func _ensure_drops() -> void:
-		if _inited or size.x < 10.0 or size.y < 10.0:
-			return
-		_inited = true
-		var rng := RandomNumberGenerator.new()
-		rng.randomize()
-		for i in 90:
-			_drops.append({
-				"x": rng.randf() * size.x,
-				"y": rng.randf() * size.y,
-				"len": rng.randf_range(22.0, 52.0),
-				"spd": rng.randf_range(520.0, 1080.0),
-				"alpha": rng.randf_range(0.12, 0.34),
-				"alt": i % 3 == 0,
-			})
-
-	func _process(delta: float) -> void:
-		_ensure_drops()
-		if not _inited:
-			return
-		var dt := minf(delta, 0.05)
-		var rng := RandomNumberGenerator.new()
-		for d in _drops:
-			d["y"] += float(d["spd"]) * dt
-			d["x"] -= float(d["spd"]) * 0.11 * dt
-			if float(d["y"]) > size.y + float(d["len"]):
-				d["y"] = -float(d["len"]) - rng.randf_range(0.0, 40.0)
-				d["x"] = rng.randf() * (size.x + 160.0)
-		queue_redraw()
-
-	func _draw() -> void:
-		for d in _drops:
-			var x := float(d["x"])
-			var y := float(d["y"])
-			var l := float(d["len"])
-			var base_col := Style.ACCENT_ALT if bool(d["alt"]) else Style.FOCUS
-			draw_line(Vector2(x, y), Vector2(x - l * 0.11, y + l), Color(base_col, float(d["alpha"])), 1.3, true)
 
 
 class _SectorCard extends Control:
@@ -562,9 +516,11 @@ func _ready() -> void:
 func _process(delta: float) -> void:
 	_wheel_cooldown = maxf(0.0, _wheel_cooldown - delta)
 	if is_instance_valid(_picture) and size.x > 10.0 and size.y > 10.0:
-		var mp := get_viewport().get_mouse_position()
-		var ox := ((mp.x / size.x) - 0.5) * -18.0
-		var oy := ((mp.y / size.y) - 0.5) * -12.0
+		var cursor := Vector2(0.5, 0.5)
+		if get_window().has_focus():
+			cursor = (get_viewport().get_mouse_position() / size).clamp(Vector2.ZERO, Vector2.ONE)
+		var ox := (cursor.x - 0.5) * -18.0
+		var oy := (cursor.y - 0.5) * -12.0
 		_picture.offset_left = lerpf(_picture.offset_left, -24.0 + ox, minf(1.0, delta * 8.0))
 		_picture.offset_top = lerpf(_picture.offset_top, -18.0 + oy, minf(1.0, delta * 8.0))
 		_picture.offset_right = _picture.offset_left + 48.0
@@ -659,8 +615,7 @@ func _show_page() -> void:
 
 
 func _show_home() -> void:
-	_add_backdrop(true)
-	_page.add_child(_RainLayer.new())
+	var play_reel := _add_home_backdrop()
 	Style.add_metal_light(_page, false, 0.38, true)
 
 	_commands.clear()
@@ -770,8 +725,12 @@ func _show_home() -> void:
 		splash.completed.connect(func() -> void:
 			if is_instance_valid(_cmd_button):
 				_cmd_button.grab_focus()
+			if play_reel.is_valid():
+				play_reel.call()
 		)
 		_page.add_child(splash)
+	elif play_reel.is_valid():
+		play_reel.call()
 
 
 func _refresh_home_command() -> void:
@@ -995,17 +954,50 @@ func _enter_level() -> void:
 	TurnSession.open_level(_selected)
 
 
-func _add_backdrop(home: bool) -> void:
-	_picture = _make_picture(COVER)
-	_page.add_child(_picture)
+func _add_home_backdrop() -> Callable:
+	_page.add_child(_make_picture(COVER))
+
+	var play_reel := Callable()
+	if DisplayServer.get_name() != "headless" and ResourceLoader.exists(HOME_REEL_PATH, "VideoStream"):
+		var stream := load(HOME_REEL_PATH) as VideoStream
+		if stream != null:
+			var reel := VideoStreamPlayer.new()
+			reel.name = "LevelHighlights"
+			reel.stream = stream
+			reel.loop = true
+			reel.volume_db = -80.0
+			reel.hide()
+			_page.add_child(reel)
+
+			var footage := _make_picture(reel.get_video_texture())
+			footage.name = "LevelHighlightsPicture"
+			footage.modulate.a = 0.0
+			_page.add_child(footage)
+			play_reel = _play_home_reel.bind(reel, footage)
+
 	var colors := PackedColorArray([
-		Color(0.031, 0.047, 0.094, 0.44) if home else Color(0.028, 0.042, 0.086, 0.62),
-		Color(0.031, 0.047, 0.094, 0.18) if home else Color(0.028, 0.042, 0.086, 0.48),
-		Color(0.027, 0.039, 0.078, 0.78) if home else Color(0.027, 0.039, 0.078, 0.80),
+		Color(0.031, 0.047, 0.094, 0.44),
+		Color(0.031, 0.047, 0.094, 0.18),
+		Color(0.027, 0.039, 0.078, 0.78),
 	])
 	var overlay := Style.shade(colors, PackedFloat32Array([0.0, 0.44, 1.0]), Vector2.DOWN)
 	overlay.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	_page.add_child(overlay)
+	return play_reel
+
+
+func _play_home_reel(reel: VideoStreamPlayer, footage: TextureRect) -> void:
+	reel.play()
+	# Give the decoder render frames even if shader warmup delays the first ones.
+	for _frame in 90:
+		if not is_instance_valid(reel) or not reel.is_inside_tree() or not reel.is_playing():
+			return
+		if reel.stream_position > 0.08:
+			footage.create_tween().tween_property(footage, "modulate:a", 1.0, 0.38)
+			return
+		await get_tree().process_frame
+	if is_instance_valid(reel):
+		reel.stop()
 
 
 func _make_picture(texture: Texture2D) -> TextureRect:

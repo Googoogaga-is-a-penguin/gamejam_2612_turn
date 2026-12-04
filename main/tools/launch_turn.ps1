@@ -73,7 +73,7 @@ $window.Add_ContentRendered({
         }
         $finder = Join-Path $root 'main\tools\run_turn.py'
         $selection = & $python.Source @prefix $finder '--find-godot'
-        if ($LASTEXITCODE -ne 0) { throw 'Python could not run the TURN launcher.' }
+        if ($LASTEXITCODE -ne 0) { throw ("Python could not launch " + $window.Title + ".") }
         $engine = if ($selection) { ($selection | ConvertFrom-Json).path } else { $null }
         if (-not $engine) {
             $dialog = New-Object Microsoft.Win32.OpenFileDialog
@@ -147,7 +147,7 @@ $timer.Add_Tick({
         $script:gameDeadline = [DateTime]::UtcNow.AddSeconds(45)
     } catch {
         Set-Content -LiteralPath (Join-Path $work 'startup.err') -Value $_.ToString() -Encoding UTF8
-        Show-StartupError 'TURN 启动失败'
+        Show-StartupError ($window.Title + " 启动失败")
     }
 })
 
