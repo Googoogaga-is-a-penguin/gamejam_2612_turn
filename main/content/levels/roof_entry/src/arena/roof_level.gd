@@ -118,8 +118,10 @@ func skip_cinematic() -> void:
 		rig.facing_override = false
 		rig.move_command = Vector3.ZERO
 		rig.global_position = _arrival_feet(ARRIVAL_END)
+		rig.ground_height = rig.global_position.y
 		rig.heading = ROOF_YAW
 		rig.rotation.y = ROOF_YAW
+		rig.weapon_xf = rig.weapon_spin.global_transform
 		P.set_value("cam.mode", "first")
 		cam.set_first_person(true)
 		cam.yaw = ROOF_YAW
@@ -133,13 +135,19 @@ func skip_cinematic() -> void:
 	elif state in ["roof_egress", "roof_departure"]:
 		TurnEnemyAudio.stop_voice()
 		_speech_for = 0.0
+		if player != null and player.rig != null:
+			player.rig.facing_override = false
+			player.rig.move_command = Vector3.ZERO
 		var hud = get_parent().get("hud")
-		if hud != null and hud.has_method("clear_message"):
-			hud.clear_message()
+		if hud != null:
+			if hud.has_method("clear_message"):
+				hud.clear_message()
+			hud.show()
 		P.set_value("cam.mode", "first")
 		cam.set_first_person(true)
 		cam.camera.fov = P.getf("cam.first_fov")
 		state = "finished"
+		state_t = 0.0
 
 
 func step_cinematic(dt: float) -> bool:

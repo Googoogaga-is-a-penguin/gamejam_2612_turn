@@ -59,6 +59,57 @@ func begin(player: PlayerUnit, cam: GameCam, arena: Dictionary) -> void:
 	_apply_frame(0.0)
 
 
+func skip() -> void:
+	if _printer_voice >= 0:
+		Snd.stop(_printer_voice)
+		_printer_voice = -1
+	if _voice >= 0:
+		Snd.stop(_voice)
+		_voice = -1
+	var walk_dist := 0.0
+	var steps := 60
+	var step_dt := OpeningRig.WALK_LENGTH / float(steps)
+	for i in steps:
+		var age := (float(i) + 0.5) * step_dt
+		walk_dist += OpeningRig.walk_speed_at(age) * step_dt
+	time = DURATION
+	active = false
+	if _player != null and _player.rig != null:
+		var rig = _player.rig
+		rig.opening_pose = false
+		rig.opening_time = DURATION
+		rig.opening_iris = -1.0
+		rig.suspension_rest = 0.0
+		rig.boot_light = 1.0
+		rig.blade_power = 1.0
+		rig.wake_shift = 0.0
+		rig.wake_gaze = 0.0
+		rig.facing_override = false
+		rig.move_command = Vector3.ZERO
+		rig.heading = 0.0
+		rig.rotation.y = 0.0
+		rig.global_position = Vector3(CargoArena.PLAYER_SPAWN.x, 0.0, CargoArena.PLAYER_SPAWN.z - walk_dist)
+		rig.ground_height = 0.0
+		rig.advance(0.0)
+	if _fx != null:
+		_fx.finish_print()
+	_printing = false
+	_pose_printer(0.0)
+	_pose_birth_door()
+	if not _printer.is_empty() and _printer.has("exit_body"):
+		var body: StaticBody3D = _printer["exit_body"]
+		if is_instance_valid(body) and body.get_child_count() > 0:
+			var col := body.get_child(0) as CollisionShape3D
+			if col != null:
+				col.disabled = true
+	if _cam != null:
+		_cam.set_first_person(true)
+		_cam.pitch = -0.16
+		_cam.yaw = 0.0
+		if _cam.camera != null:
+			_cam.camera.fov = P.getf("cam.first_fov")
+
+
 func step(dt: float) -> void:
 	time = minf(time + dt, DURATION)
 	_apply_frame(dt)

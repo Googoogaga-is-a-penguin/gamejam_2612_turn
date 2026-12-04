@@ -196,8 +196,18 @@ func is_in_cinematic() -> bool:
 func skip_cinematic() -> void:
 	if opening == null or not opening.active:
 		return
-	opening.step(Opening.DURATION)
-	step_cinematic(0.0)
+	opening.skip()
+	P.set_value("cam.mode", "first")
+	if cam != null:
+		cam.set_first_person(true)
+		if cam.camera != null:
+			cam.camera.make_current()
+		cam.snap(arena)
+	player.sync_opening_handoff()
+	player_previous = player.rig.global_position
+	state = "intro"
+	state_t = 0.0
+	_step_opening()
 	var p := get_parent()
 	if p != null:
 		var h = p.get("hud")

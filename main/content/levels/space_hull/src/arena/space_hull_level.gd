@@ -203,6 +203,7 @@ func is_in_cinematic() -> bool:
 func skip_cinematic() -> void:
 	if not _eject_active:
 		return
+	_eject_sfx_played = true
 	_stop_airlock_wind()
 	_eject_t = EJECT_DURATION
 	step_cinematic(0.0)

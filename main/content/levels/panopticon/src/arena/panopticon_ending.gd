@@ -103,6 +103,7 @@ func reset(arena: Dictionary) -> void:
 func skip() -> void:
 	if not running:
 		return
+	TurnEnemyAudio.stop_voice()
 	if _wind != null:
 		_wind.stop()
 	if _memory_tone != null:

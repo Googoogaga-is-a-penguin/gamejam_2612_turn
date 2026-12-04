@@ -317,7 +317,13 @@ func is_in_cinematic() -> bool:
 
 func skip_cinematic() -> void:
 	if state == "street_chase":
+		if player != null and player.rig != null:
+			player.rig.facing_override = false
+			player.rig.move_command = Vector3.ZERO
+		if is_instance_valid(_hud):
+			_hud.show()
 		state = "finished"
+		state_t = 0.0
 
 
 func step_cinematic(dt: float) -> bool:
