@@ -2896,8 +2896,6 @@ func _wave_slot_rel_m(stage: int, wcar: Node3D = null) -> Vector3:
 	var wh := _car_half_m(wcar) if (wcar != null and is_instance_valid(wcar)) else Vector2(4.45, 9.60)
 	var side_x := th.x + wh.x + CAR_SEP_MARGIN_M + 0.45
 	var rear_z := th.y + wh.y + CAR_SEP_MARGIN_M + 0.65
-	if stage == 3:
-		return Vector3(side_x + 0.30, 0.0, 4.0)
 	if stage % 3 == 0:
 		return Vector3(-side_x, 0.0, -4.0)
 	if stage % 3 == 1:
@@ -2909,7 +2907,7 @@ func _is_wave_car_empty(car: Node3D) -> bool:
 	if _escort_has_living_enemies(car):
 		car.set_meta("had_enemies", true)
 		return false
-	return bool(car.get_meta("had_enemies", false)) or (_target_state == "ascent" and int(car.get_meta("wave_stage", 0)) < 3)
+	return bool(car.get_meta("had_enemies", false)) or (_target_state == "ascent")
 
 
 func _begin_wave_car_retire(car: Node3D) -> void:
@@ -5013,58 +5011,6 @@ func spawn_final_wave_car(stage_idx: int, enemy_plan: String) -> Node3D:
 	return car
 
 
-## Spawns an extra combat car carrying a single arc_sentry halfway through the tower ascent.
-func spawn_mid_ascent_arc_car() -> Node3D:
-	if not _built or _target_car == null or not is_instance_valid(_target_car):
-		return null
-	for w in _target_wave:
-		if is_instance_valid(w) and int(w.get_meta("wave_stage", -1)) == 3:
-			return w
-	var car = _spawn_car("truck", "target")
-	if car == null or not is_instance_valid(car):
-		return null
-	car.car_id = "wave_ascent_arc"
-	car.apply_marker_palette()
-	car.enemy_plan = "1arc"
-	car.set_meta("enemy_plan", "1arc")
-	car.set_meta("wave_stage", 3)
-	car.set_meta("docked", false)
-	car.set_meta("ever_docked", false)
-	car.set_engine(1.0)
-	var txf: Transform3D = _target_car.curr_transform
-	var tpos_m := txf.origin / U
-	var tfwd := Vector3(-txf.basis.z.x, 0.0, -txf.basis.z.z).normalized()
-	if tfwd.length_squared() < 1e-4:
-		tfwd = Vector3.BACK
-	var tright := Vector3(-tfwd.z, 0.0, tfwd.x).normalized()
-	var car_half := _car_half_m(car)
-	var car_h := _car_height_m(car)
-	var car_r := Planner3D.static_radius_for_car(car_half)
-	var sp_m := tpos_m + tright * 26.0 + tfwd * 16.0 + Vector3(0.0, 1.5, 0.0)
-	var boxes := _get_static_obstacles_m(sp_m, 120.0)
-	sp_m = _push_clear_of_buildings_m(sp_m, car_r, boxes, car_h)
-	for off in [Vector3.ZERO, tright * 16.0, -tright * 24.0, tfwd * 24.0, Vector3(0.0, 16.0, 0.0)]:
-		var cand: Vector3 = _push_clear_of_buildings_m(sp_m + off, car_r, boxes, car_h)
-		if Planner3D.is_point_clear_cars(cand, tright, tfwd, car_half.x, car_half.y, car_h,
-				_collect_nearby_car_boxes(cand, 42.0, car)) \
-				and _is_spot_clear_m(cand, car_r * 0.9, boxes, car_h):
-			sp_m = cand
-			break
-	var sp_xf := Transform3D(Basis.looking_at(tfwd, Vector3.UP), sp_m * U)
-	car.set_motion(sp_xf, sp_xf, 1.0 / 60.0)
-	var tvel_m: Vector3 = _target_prev_vel_m if _target_has_prev_vel else tfwd * 100.0
-	car.set_meta("pilot_vel_m", tvel_m)
-	car.remove_meta("dock_anchor")
-	car.remove_meta("dock_rel_m")
-	car.remove_meta("stationary_hold")
-	car.remove_meta("hold_lock")
-	_clear_pursuit_state(car)
-	car.visible = true
-	if not _target_wave.has(car):
-		_target_wave.append(car)
-	return car
-
-
 ## Safely removes every staged final-wave car (free + bookkeeping + component cache).
 func clear_final_wave_cars() -> void:
 	for car in _target_wave:
@@ -5218,7 +5164,7 @@ func begin_target_ascent() -> void:
 	_target_car.set_engine(1.0)
 	for car in _target_wave:
 		if is_instance_valid(car) and car.visible:
-			if int(car.get_meta("wave_stage", 0)) < 3 and not _escort_has_living_enemies(car) and _player_car != car:
+			if not _escort_has_living_enemies(car) and _player_car != car:
 				_begin_wave_car_retire(car)
 			else:
 				car.set_engine(1.0)

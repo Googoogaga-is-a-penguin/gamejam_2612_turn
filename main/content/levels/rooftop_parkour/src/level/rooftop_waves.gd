@@ -89,8 +89,6 @@ var _final_stage := 0               # 0 = 10s 延迟, 1/2/3 = 已刷出第 N 段
 var _final_delay_t := 0.0
 var _final_stage_cars: Array = []   # 每段一辆波车
 var _final_stage_enemies: Array = []  # 每段一个 Array[Node]
-var _ascent_arc_spawned := false
-var _ascent_car = null
 ## A 顶预加载的 parking 波：已建好但隐藏，不进 enemies/HUD；进 B 坪再激活。
 var _parking_prewarmed := false
 var _parking_active := false
@@ -816,12 +814,8 @@ func begin_final_encounter() -> void:
 	_final_delay_t = 0.0
 	_final_stage_cars.clear()
 	_final_stage_enemies.clear()
-	_ascent_arc_spawned = false
-	_ascent_car = null
 	_groups.erase("final")
-	_groups.erase("ascent")
 	_cleared["final"] = false
-	_cleared.erase("ascent")
 	_current = "final"
 	if _level != null:
 		_level.set("total_enemies", 0)
@@ -841,20 +835,12 @@ func _wipe_final_wave() -> void:
 		if sarr is Array:
 			for e in sarr:
 				_cleanup_final_enemy(e, seen)
-	var ascent_arr = _groups.get("ascent", [])
-	if ascent_arr is Array:
-		for e in ascent_arr:
-			_cleanup_final_enemy(e, seen)
 	var traffic = _get_traffic()
 	if traffic != null and traffic.has_method("clear_final_wave_cars"):
 		traffic.clear_final_wave_cars()
 	_groups.erase("final")
-	_groups.erase("ascent")
 	_cleared.erase("final")
-	_cleared.erase("ascent")
-	_ascent_arc_spawned = false
-	_ascent_car = null
-	if _current == "final" or _current == "ascent":
+	if _current == "final":
 		_current = ""
 	_final_stage_cars.clear()
 	_final_stage_enemies.clear()
@@ -1241,44 +1227,6 @@ func carry(dt: float) -> void:
 	_carry_player(dt)
 	_carry_deck_enemies()
 	_tick_final_wave(dt)
-	_tick_ascent_wave(dt)
-
-
-func _tick_ascent_wave(_dt: float) -> void:
-	if _ascent_arc_spawned or _level == null:
-		return
-	if String(_level.get("phase")) != "ascent":
-		return
-	var traffic = _get_traffic()
-	if traffic == null:
-		return
-	var st: Dictionary = traffic.get_target_state() if traffic.has_method("get_target_state") else {}
-	if String(st.get("state", "")) != "ascent":
-		return
-	var prog: float = float(traffic.get_target_ascent_progress()) if traffic.has_method("get_target_ascent_progress") else float(st.get("progress", 0.0))
-	if prog < 0.5:
-		return
-	_spawn_mid_ascent_arc()
-
-
-func _spawn_mid_ascent_arc() -> void:
-	if _ascent_arc_spawned:
-		return
-	var traffic = _get_traffic()
-	if traffic == null or not traffic.has_method("spawn_mid_ascent_arc_car"):
-		return
-	var car = traffic.spawn_mid_ascent_arc_car()
-	if car == null or not is_instance_valid(car):
-		return
-	var enemies := _layout_1arc(car)
-	if enemies.is_empty():
-		return
-	_ascent_arc_spawned = true
-	_ascent_car = car
-	_register("ascent", enemies)
-	if _level != null and _level.has_method("_sync_enemy_counts"):
-		_level.call("_sync_enemy_counts")
-	print("[waves] mid-ascent arc_sentry car spawned at progress>=0.5 (car=%s)" % [str(car.name)])
 
 
 func _tick_river_gate() -> void:
@@ -1464,8 +1412,6 @@ func _on_phase_changed(phase: String) -> void:
 		"ascent", "finish":
 			clear_previous_waves([])
 			if phase == "ascent":
-				_ascent_arc_spawned = false
-				_ascent_car = null
 				_begin_ascent()
 
 
@@ -1663,8 +1609,6 @@ func after_respawn() -> void:
 	_last_phase = ""
 	_river_timer_active = false
 	_river_delay_t = 0.0
-	_ascent_arc_spawned = false
-	_ascent_car = null
 	# super.start_level() 已经 respawn 了 enemies 里的所有节点；把已清波次重新压掉，
 	# 并复苏当前未清波次，让重新靠拢的警车带完整波次进来。
 	var level_cp := String(_level.get("checkpoint_phase")) if _level != null else ""
@@ -1914,15 +1858,6 @@ func _layout_duelist(car) -> Array:
 	var group: Array = []
 	_add(group, _spawn_duelist_deck(car, half, Vector3.ZERO, 0.0))
 	print("[waves][debug] _layout_duelist n=%d" % group.size())
-	return group
-
-
-## 攀爬中段追加波：单辆战斗车搭载 1 名 Arc Sentry 居中站立。
-func _layout_1arc(car) -> Array:
-	var half := _car_half(car)
-	var group: Array = []
-	_add(group, _spawn_arc_deck(car, half, Vector3.ZERO, PI))
-	print("[waves][debug] _layout_1arc n=%d" % group.size())
 	return group
 
 
