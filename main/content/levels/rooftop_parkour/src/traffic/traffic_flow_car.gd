@@ -42,6 +42,9 @@ var engine_power := 0.7
 const MAX_AVOIDS_PER_CAR := 3
 const MAX_AVOID_LAT_M := 3.2
 const MAX_AVOID_Y_M := 3.0
+const MAX_DODGE_LAT_M := 4.5
+const MIN_DODGE_Y_M := -2.5
+const MAX_DODGE_Y_M := 12.5
 
 var lane := 0
 var lane_z := 2016.0
@@ -71,6 +74,14 @@ var avoid_dur := 2.8
 var avoid_lat_amp := 0.0
 var avoid_y_amp := 0.0
 var avoid_cooldown := 0.0
+var dodge_lat_m := 0.0
+var dodge_y_m := 0.0
+var dodge_lat_target := 0.0
+var dodge_y_target := 0.0
+var dodge_lat_vel := 0.0
+var dodge_y_vel := 0.0
+var dodge_hold_t := 0.0
+var dodge_used := false
 var just_teleported := false
 
 var prev_transform := Transform3D.IDENTITY
@@ -119,6 +130,14 @@ func setup(kind: String, lane_index: int, lat_m: float, y_off_m: float, s_m: flo
 	avoid_lat_amp = 0.0
 	avoid_y_amp = 0.0
 	avoid_cooldown = 0.0
+	dodge_lat_m = 0.0
+	dodge_y_m = 0.0
+	dodge_lat_target = 0.0
+	dodge_y_target = 0.0
+	dodge_lat_vel = 0.0
+	dodge_y_vel = 0.0
+	dodge_hold_t = 0.0
+	dodge_used = false
 	just_teleported = true
 	car_id = "flow_%d_%d" % [lane, serial]
 	name = "FlowCar_%d_%d" % [lane, serial]
@@ -171,6 +190,20 @@ func advance(dt: float, _x_min: float, _x_max: float, time: float) -> void:
 	advance_opt(dt, time, true, true)
 
 
+static func _step_dodge_axis(val: float, vel: float, target: float, max_v: float, accel: float, dt: float) -> Vector2:
+	var err := target - val
+	if absf(err) < 0.002 and absf(vel) < 0.05:
+		return Vector2(target, 0.0)
+	var stop_spd := sqrt(2.0 * accel * absf(err))
+	var des_v := signf(err) * minf(max_v, minf(stop_spd, absf(err) / maxf(dt, 0.001)))
+	var next_vel := move_toward(vel, des_v, accel * dt)
+	var next_val := val + next_vel * dt
+	if (err > 0.0 and next_val > target) or (err < 0.0 and next_val < target):
+		next_val = target
+		next_vel = 0.0
+	return Vector2(next_val, next_vel)
+
+
 func advance_s_only(dt: float) -> void:
 	var total_len: float = _path.total_length if (_path != null and _path.has_method("is_ready") and _path.is_ready()) else 0.0
 	flow_s += direction * current_speed_mps * dt
@@ -179,6 +212,16 @@ func advance_s_only(dt: float) -> void:
 			flow_s = fposmod(flow_s, total_len)
 			_on_wrap()
 	lane_offset = move_toward(lane_offset, lane_offset_target, 0.55 * dt)
+	dodge_hold_t = maxf(0.0, dodge_hold_t - dt)
+	if dodge_hold_t <= 0.0:
+		dodge_lat_target = move_toward(dodge_lat_target, 0.0, 4.0 * dt)
+		dodge_y_target = move_toward(dodge_y_target, 0.0, 4.0 * dt)
+	var lat_st := _step_dodge_axis(dodge_lat_m, dodge_lat_vel, clampf(dodge_lat_target, -MAX_DODGE_LAT_M, MAX_DODGE_LAT_M), 5.5, 24.0, dt)
+	dodge_lat_m = clampf(lat_st.x, -MAX_DODGE_LAT_M, MAX_DODGE_LAT_M)
+	dodge_lat_vel = lat_st.y
+	var y_st := _step_dodge_axis(dodge_y_m, dodge_y_vel, clampf(dodge_y_target, MIN_DODGE_Y_M, MAX_DODGE_Y_M), 9.0, 28.0, dt)
+	dodge_y_m = clampf(y_st.x, MIN_DODGE_Y_M, MAX_DODGE_Y_M)
+	dodge_y_vel = y_st.y
 	if avoid_cooldown > 0.0:
 		avoid_cooldown = maxf(0.0, avoid_cooldown - dt)
 	if avoid_active:
@@ -256,11 +299,11 @@ func refresh_position(time: float, sync_node_xf := true) -> void:
 		if right.length_squared() < 1e-6:
 			right = Vector3.RIGHT
 		right = right.normalized()
-		pos_m = pt + right * (lateral_m + lane_offset + avoid_off.x) + Vector3(0.0, y_offset + bob + avoid_off.y, 0.0)
+		pos_m = pt + right * (lateral_m + lane_offset + avoid_off.x + dodge_lat_m) + Vector3(0.0, y_offset + bob + avoid_off.y + dodge_y_m, 0.0)
 		fwd = (tan * direction).normalized()
 		curv = float(sm.get("curvature", 0.0)) * direction
 	else:
-		pos_m = Vector3(flow_x, base_y + bob + avoid_off.y, lane_z + lane_offset + avoid_off.x)
+		pos_m = Vector3(flow_x, base_y + bob + avoid_off.y + dodge_y_m, lane_z + lane_offset + avoid_off.x + dodge_lat_m)
 		fwd = Vector3(direction, 0.0, 0.0)
 	var basis := Basis.looking_at(fwd, Vector3.UP)
 	var bank := clampf(-curv * current_speed_mps * current_speed_mps * 0.008, -0.055, 0.055)
