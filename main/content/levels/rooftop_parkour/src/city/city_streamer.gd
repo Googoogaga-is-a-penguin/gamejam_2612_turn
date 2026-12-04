@@ -77,7 +77,7 @@ var _frame_hooked := false
 func _ready() -> void:
 	process_mode = Node.PROCESS_MODE_ALWAYS
 	_verbose = "--city-stats" in OS.get_cmdline_user_args()
-	if not _started:
+	if not _started and not has_meta(&"async_managed"):
 		_start.call_deferred()
 
 
@@ -97,6 +97,184 @@ func setup(ctx: Dictionary) -> void:
 		_start()
 	else:
 		_refresh_queue()
+
+
+func setup_async(ctx: Dictionary, loading: Node = null) -> void:
+	_ctx = ctx
+	_player = ctx.get("player", null)
+	_cam = ctx.get("cam", null)
+	if _started:
+		_refresh_queue()
+		return
+	_started = true
+	var tree := get_tree()
+	var t_setup := Time.get_ticks_usec()
+	if is_instance_valid(loading):
+		loading.call("set_stage", "正在后台生成城市材质与地平线", 0.78)
+	var bg_out := [{}, null, null, null, null, null, null, {}, null, null, {}]
+	var no_lm := "--city-no-landmarks" in OS.get_cmdline_user_args()
+	var no_sky := "--city-no-farskyline" in OS.get_cmdline_user_args()
+	var no_bd := "--city-no-backdrop" in OS.get_cmdline_user_args()
+	var task_id := WorkerThreadPool.add_task(func() -> void:
+		bg_out[0] = Materials.build()
+		bg_out[1] = Materials.shared_material(false)
+		bg_out[2] = Materials.far_chunk_material()
+		bg_out[3] = Materials.upper_material(false)
+		bg_out[4] = Materials.upper_material(true)
+		bg_out[5] = Builder.archetype_status()
+		if not no_lm:
+			bg_out[6] = Landmarks.build(Backdrop.make_material(true))
+		if not no_sky:
+			bg_out[7] = FarSkyline.build()
+		if not no_bd:
+			bg_out[8] = Backdrop.build(Backdrop.make_material(true), Backdrop.make_material(false))
+	)
+	while not WorkerThreadPool.is_task_completed(task_id):
+		if tree != null:
+			await tree.process_frame
+	WorkerThreadPool.wait_for_task_completion(task_id)
+	_mats = bg_out[0]
+	_mat = bg_out[1]
+	_mat_far = bg_out[2]
+	_mat_upper = bg_out[3]
+	_mat_far_upper = bg_out[4]
+	_world = Node3D.new()
+	_world.name = "CityChunks"
+	add_child(_world)
+	if bg_out[6] != null:
+		add_child(bg_out[6])
+	if bg_out[7] != null:
+		_far = bg_out[7]
+		add_child(_far)
+	if no_bd:
+		var empty_upper := Node3D.new()
+		empty_upper.name = "UpperBackdrop"
+		var empty_lower := Node3D.new()
+		empty_lower.name = "LowerBackdrop"
+		_bd_upper = empty_upper
+		_bd_lower = empty_lower
+		_bd_upper_bands = []
+		_bd_lower_bands = []
+	else:
+		var bd: Dictionary = bg_out[8]
+		_bd_upper = bd["upper_root"]
+		_bd_lower = bd["lower_root"]
+		_bd_upper_bands = bd["upper_bands"]
+		_bd_lower_bands = bd["lower_bands"]
+	add_child(_bd_upper)
+	add_child(_bd_lower)
+	set_process(false)
+	if not _frame_hooked and tree != null:
+		tree.process_frame.connect(Callable(self, "_on_frame"))
+		_frame_hooked = true
+	_last_tick_ms = Time.get_ticks_msec()
+	_focus = _resolve_focus()
+	_refresh_queue()
+	_stats_t = -2.0
+	if tree != null:
+		await tree.process_frame
+	await _initial_two_async()
+	print("[city] async setup total %.0f ms" % [float(Time.get_ticks_usec() - t_setup) / 1000.0])
+	_print_stats("startup")
+
+
+func _initial_two_async() -> Dictionary:
+	var tree := get_tree()
+	var t0 := Time.get_ticks_msec()
+	var near_best := Vector2i(-999, -999)
+	var near_d := 1e20
+	var far_best := Vector2i(-999, -999)
+	var far_d := 1e20
+	for cz in range(0, Lots.CZ_COUNT):
+		for cx in range(0, Lots.CX_COUNT):
+			if not Lots.is_active(cx, cz):
+				continue
+			var d := _rect_dist(cx, cz, _focus)
+			if d <= DETAIL_R and d < near_d:
+				near_d = d
+				near_best = Vector2i(cx, cz)
+			elif d > DETAIL_R and d <= FAR_R and d < far_d:
+				far_d = d
+				far_best = Vector2i(cx, cz)
+	var built := 0
+	if near_best.x >= 0 and not _chunks.has(near_best):
+		await _generate_async({"cx": near_best.x, "cz": near_best.y, "detail": 1, "dist": near_d})
+		built += 1
+		if tree != null:
+			await tree.process_frame
+	if far_best.x >= 0 and not _chunks.has(far_best):
+		await _generate_async({"cx": far_best.x, "cz": far_best.y, "detail": 0, "dist": far_d})
+		built += 1
+		if tree != null:
+			await tree.process_frame
+	return {"built": built, "ms": Time.get_ticks_msec() - t0, "chunks": _chunks.size()}
+
+
+func _generate_async(e: Dictionary) -> void:
+	var tree := get_tree()
+	var cx := int(e["cx"])
+	var cz := int(e["cz"])
+	var detail := int(e["detail"])
+	var key := Vector2i(cx, cz)
+	var t0 := Time.get_ticks_usec()
+	var mat_use := _mat
+	var dist_now := _rect_dist(cx, cz, _focus)
+	var is_upper := Lots.chunk_origin(cx, cz).z >= 3000.0
+	if is_upper:
+		mat_use = _mat_far_upper if (detail == 0 and dist_now > 380.0) else _mat_upper
+	elif detail == 0:
+		mat_use = _mat_far if dist_now > 380.0 else _mat
+	var mats_ref := _mats
+	var focus_ref := _focus
+	var out_res := [{}]
+	var task_id := WorkerThreadPool.add_task(func() -> void:
+		out_res[0] = Builder.build(cx, cz, detail, mats_ref, mat_use, focus_ref)
+	)
+	while not WorkerThreadPool.is_task_completed(task_id):
+		if tree != null:
+			await tree.process_frame
+	WorkerThreadPool.wait_for_task_completion(task_id)
+	var res: Dictionary = out_res[0]
+	var ms := float(Time.get_ticks_usec() - t0) / 1000.0
+	_gen_count += 1
+	_gen_total_us += Time.get_ticks_usec() - t0
+	_gen_last_ms = ms
+	_gen_max_ms = maxf(_gen_max_ms, ms)
+	if res.get("mesh") == null:
+		_empty_marks[key] = true
+		return
+	var mi := MeshInstance3D.new()
+	mi.name = "Chunk_%d_%d_%s" % [cx, cz, "D" if detail == 1 else "F"]
+	mi.mesh = res["mesh"]
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	mi.gi_mode = GeometryInstance3D.GI_MODE_DISABLED
+	var origin := Lots.chunk_origin(cx, cz)
+	mi.position = origin * U
+	_world.add_child(mi)
+	var media_mesh = res.get("media_mesh", null)
+	if media_mesh != null:
+		var mm := MeshInstance3D.new()
+		mm.name = "Media"
+		mm.mesh = media_mesh
+		mm.material_override = CityMedia.material()
+		mm.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		mm.gi_mode = GeometryInstance3D.GI_MODE_DISABLED
+		mi.add_child(mm)
+		_media_panels += int(res.get("media_panels", 0))
+	_chunks[key] = {
+		"node": mi, "detail": detail, "tris": int(res["tris"]),
+		"lots": int(res.get("lots", 0)), "bridges": int(res.get("bridge_count", 0)),
+		"boxes_m": Lots.chunk_boxes_m(cx, cz, detail),
+		"ms": ms, "t_plan": float(res.get("t_plan_ms", 0.0)),
+		"t_parts": float(res.get("t_parts_ms", 0.0)),
+		"t_conn": float(res.get("t_conn_ms", 0.0)),
+		"t_merge": float(res.get("t_merge_ms", 0.0)),
+	}
+	_loaded_tris += int(res["tris"])
+	_loaded_lots += int(res.get("lots", 0))
+	_loaded_bridges += int(res.get("bridge_count", 0))
+	for p in res.get("platforms", []):
+		_platforms.append(p)
 
 
 func _start() -> void:

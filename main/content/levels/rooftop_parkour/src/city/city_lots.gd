@@ -23,15 +23,22 @@ const TOWER_R := 250.0
 
 # Traffic corridors (metres).  half = symmetric clearance radius around centerline; y = deck height.
 const CORRIDORS := [
-	{"half": 58.0, "y": 62.0, "pts": [Vector2(-2200, 2000), Vector2(-300, 2000), Vector2(300, 2000), Vector2(560, 2025), Vector2(660, 2100), Vector2(700, 2250), Vector2(720, 2500), Vector2(765, 2750), Vector2(805, 2960), Vector2(805, 3075), Vector2(765, 3140), Vector2(650, 3150)]},
-	{"half": 58.0, "y": 62.0, "pts": [Vector2(-680, 3105), Vector2(-740, 2800), Vector2(-750, 2400), Vector2(-720, 2090), Vector2(-690, 2015), Vector2(-650, 2000)]},
-	{"half": 58.0, "y": 64.0, "pts": [Vector2(650, 3150), Vector2(560, 3205), Vector2(350, 3250), Vector2(450, 3500), Vector2(440, 3750), Vector2(420, 4000), Vector2(300, 4180), Vector2(150, 4300), Vector2(-50, 4325), Vector2(-250, 4330), Vector2(-400, 4230), Vector2(-480, 4100), Vector2(-470, 3850), Vector2(-450, 3600), Vector2(-420, 3420), Vector2(-380, 3280), Vector2(-500, 3240), Vector2(-660, 3175), Vector2(-680, 3125), Vector2(-650, 3105), Vector2(0, 3105), Vector2(650, 3105), Vector2(680, 3125), Vector2(650, 3150)]},
-	{"half": 46.0, "y": 120.0, "pts": [Vector2(0, 4700), Vector2(250, 4500), Vector2(350, 4200), Vector2(0, 4000), Vector2(-350, 4200), Vector2(-250, 4500), Vector2(0, 4700)]},
-	{"half": 44.0, "y": 180.0, "pts": [Vector2(0, 4700), Vector2(0, 5450)]},
+	{"half": 58.0, "y": 62.0, "pts": [Vector2(-2200, 2016), Vector2(-820.0, 2016.0), Vector2(-735.9, 2016.0), Vector2(-651.7, 2016.0), Vector2(-567.6, 2016.0), Vector2(-483.4, 2016.0), Vector2(-399.3, 2016.0), Vector2(-315.2, 2016.0), Vector2(-231.0, 2016.0), Vector2(-146.9, 2016.0), Vector2(-62.8, 2016.0), Vector2(21.4, 2016.0), Vector2(105.5, 2016.0), Vector2(189.7, 2016.0), Vector2(273.8, 2016.0), Vector2(357.9, 2016.0), Vector2(444.5, 2021.0), Vector2(524.7, 2059.6), Vector2(580.2, 2129.2), Vector2(600.0, 2216.0), Vector2(607.6, 2293.7), Vector2(630.2, 2368.4), Vector2(665.0, 2438.1), Vector2(701.5, 2506.7), Vector2(738.0, 2575.3), Vector2(767.9, 2647.2), Vector2(783.1, 2723.8), Vector2(785.0, 2806.0), Vector2(785.0, 2892.5), Vector2(785.0, 2978.9), Vector2(785.0, 3065.3), Vector2(785.0, 3151.8), Vector2(785.0, 3190.0), Vector2(785.0, 3270.0), Vector2(751.3, 3351.3), Vector2(670.0, 3385.0), Vector2(575.0, 3385.0), Vector2(490.1, 3420.1), Vector2(455.0, 3505.0), Vector2(447.9, 3590.9), Vector2(407.1, 3669.8), Vector2(400.0, 3753.7), Vector2(400.0, 3893.7), Vector2(400.0, 4033.7)]},
+	{"half": 58.0, "y": 62.0, "pts": [Vector2(-680, 3105), Vector2(-740, 2800), Vector2(-750, 2400), Vector2(-720, 2090), Vector2(-690, 2015), Vector2(-650, 2016)]},
+	{"half": 58.0, "y": 64.0, "pts": [Vector2(550.0, 3305.0), Vector2(464.8, 3313.0), Vector2(408.0, 3369.8), Vector2(400.0, 3452.4), Vector2(400.0, 3537.1), Vector2(400.0, 3621.8), Vector2(400.0, 3706.5), Vector2(400.0, 3791.2), Vector2(400.0, 3875.9), Vector2(400.0, 3960.6), Vector2(400.0, 4045.3), Vector2(400.0, 4130.0), Vector2(382.2, 4208.1), Vector2(332.2, 4270.7), Vector2(260.1, 4305.5), Vector2(176.0, 4310.0), Vector2(88.0, 4310.0), Vector2(0.0, 4310.0), Vector2(-88.0, 4310.0), Vector2(-176.0, 4310.0), Vector2(-260.1, 4305.5), Vector2(-332.2, 4270.7), Vector2(-382.2, 4208.1), Vector2(-400.0, 4130.0), Vector2(-400.0, 4045.3), Vector2(-400.0, 3960.6), Vector2(-400.0, 3875.9), Vector2(-400.0, 3791.2), Vector2(-400.0, 3706.5), Vector2(-400.0, 3621.8), Vector2(-400.0, 3537.1), Vector2(-400.0, 3452.4), Vector2(-408.0, 3369.8), Vector2(-464.8, 3313.0), Vector2(-546.7, 3305.0), Vector2(-630.0, 3305.0), Vector2(-708.2, 3267.3), Vector2(-727.5, 3182.7), Vector2(-673.4, 3114.9), Vector2(-587.9, 3105.0), Vector2(-503.6, 3105.0), Vector2(-419.3, 3105.0), Vector2(-335.0, 3105.0), Vector2(-250.7, 3105.0), Vector2(-166.4, 3105.0), Vector2(-82.1, 3105.0), Vector2(2.1, 3105.0), Vector2(86.4, 3105.0), Vector2(170.7, 3105.0), Vector2(255.0, 3105.0), Vector2(339.3, 3105.0), Vector2(423.6, 3105.0), Vector2(507.9, 3105.0), Vector2(593.4, 3114.9), Vector2(647.5, 3182.7), Vector2(628.2, 3267.3), Vector2(550.0, 3305.0)]},
+	{"half": 55.0, "y": 94.0, "pts": [Vector2(-460, 3140), Vector2(460, 3140), Vector2(440, 3260), Vector2(115, 3490), Vector2(115, 4235), Vector2(81, 4316), Vector2(0, 4350), Vector2(-81, 4316), Vector2(-115, 4235), Vector2(-115, 3335), Vector2(-81, 3254), Vector2(0, 3220), Vector2(81, 3254), Vector2(115, 3335), Vector2(-115, 3335), Vector2(-420, 3300), Vector2(-460, 3140)]},
+	{"half": 44.0, "y": 94.0, "pts": [Vector2(0, 3220), Vector2(0, 4700)]},
 	{"half": 36.0, "y": 100.0, "pts": [Vector2(-850, 3080), Vector2(-850, 4760), Vector2(-1100, 4760), Vector2(-1100, 3080), Vector2(-850, 3080)]},
 	{"half": 36.0, "y": 112.0, "pts": [Vector2(880, 3080), Vector2(880, 4760), Vector2(1120, 4760), Vector2(1120, 3080), Vector2(880, 3080)]},
 	{"half": 42.0, "y": 150.0, "pts": [Vector2(-1880, 4930), Vector2(1880, 4930)]},
 	{"half": 42.0, "y": 132.0, "pts": [Vector2(-1540, 3690), Vector2(1540, 3690)]},
+	{"half": 44.0, "y": 180.0, "pts": [Vector2(0, 4700), Vector2(0, 5450)]},
+	{"half": 150.0, "y": 94.0, "pts": [Vector2(0, 3360), Vector2(0, 4280)]},
+	{"half": 160.0, "y": 94.0, "pts": [Vector2(-400, 4190), Vector2(400, 4190)]},
+	{"half": 220.0, "y": 94.0, "pts": [Vector2(-400, 3980), Vector2(-115, 3980)]},
+	{"half": 220.0, "y": 94.0, "pts": [Vector2(-400, 3550), Vector2(-115, 3550)]},
+	{"half": 190.0, "y": 94.0, "pts": [Vector2(430, 3820), Vector2(115, 3820)]},
+	{"half": 120.0, "y": 94.0, "pts": [Vector2(-400, 3340), Vector2(400, 3340)]},
 ]
 
 static var _hash_cache := {}
@@ -266,12 +273,44 @@ static func is_segment_clear_of_corridors(a: Vector2, b: Vector2, y: float,
 
 
 static func get_landmark_boxes_m() -> Array:
-	var out: Array = []
-	for cx in [-640.0, -320.0, 0.0, 320.0, 640.0]:
-		out.append({"cx": cx, "cz": 3028.0, "hx": 100.0, "hz": 24.0, "y0": 0.0, "y1": 72.0})
-		for sx in [-1.0, 1.0]:
-			out.append({"cx": cx + sx * 78.0, "cz": 3028.0, "hx": 15.0, "hz": 15.0, "y0": 0.0, "y1": 260.0})
-	out.append({"cx": 0.0, "cz": 5450.0, "hx": 36.0, "hz": 36.0, "y0": 0.0, "y1": 526.0})
+	# Matches city_landmarks.gd (scaled vertically by V_SCALE = 1.4, BANK_Z = 3006.0)
+	# and central.gd (shaft rises to y = 654.0 m below DECK_Y = 660.0 m).
+	var out: Array = [
+		# 1. XS[0] = -640: Atrium mall podium, barrel atrium, twin towers
+		{"cx": -640.0, "cz": 3028.0, "hx": 99.0, "hz": 22.0, "y0": 0.0, "y1": 68.0},
+		{"cx": -640.0, "cz": 3028.0, "hx": 25.0, "hz": 22.0, "y0": 0.0, "y1": 97.0},
+		{"cx": -718.0, "cz": 3028.0, "hx": 14.5, "hz": 14.5, "y0": 0.0, "y1": 258.0},
+		{"cx": -562.0, "cz": 3028.0, "hx": 14.5, "hz": 14.5, "y0": 0.0, "y1": 258.0},
+		# 2. XS[1] = -320: Terraced mall podium + east tower
+		{"cx": -320.0, "cz": 3026.0, "hx": 87.0, "hz": 22.0, "y0": 0.0, "y1": 70.0},
+		{"cx": -250.0, "cz": 3024.0, "hx": 15.5, "hz": 15.5, "y0": 0.0, "y1": 226.0},
+		# 3. XS[2] = 0: Aethel Global HQ podium, twin towers, central wide tower, upper spire & mast
+		{"cx": 0.0, "cz": 3028.0, "hx": 93.0, "hz": 23.0, "y0": 0.0, "y1": 70.0},
+		{"cx": -55.0, "cz": 3028.0, "hx": 24.5, "hz": 18.0, "y0": 0.0, "y1": 257.0},
+		{"cx": 55.0, "cz": 3028.0, "hx": 24.5, "hz": 18.0, "y0": 0.0, "y1": 257.0},
+		{"cx": 0.0, "cz": 3026.0, "hx": 62.0, "hz": 18.0, "y0": 0.0, "y1": 162.0},
+		{"cx": 0.0, "cz": 3028.0, "hx": 32.0, "hz": 16.0, "y0": 0.0, "y1": 319.0},
+		{"cx": 0.0, "cz": 3028.0, "hx": 3.0, "hz": 3.0, "y0": 318.0, "y1": 383.0},
+		# 4. XS[3] = 320: Dome store podium, dome, rear office tower
+		{"cx": 320.0, "cz": 3026.0, "hx": 79.0, "hz": 22.0, "y0": 0.0, "y1": 59.0},
+		{"cx": 320.0, "cz": 3026.0, "hx": 26.0, "hz": 26.0, "y0": 0.0, "y1": 128.0},
+		{"cx": 320.0, "cz": 3042.0, "hx": 21.5, "hz": 14.5, "y0": 0.0, "y1": 226.0},
+		# 5. XS[4] = 640: Curved canal mall podium + twisted tower
+		{"cx": 640.0, "cz": 3029.0, "hx": 89.0, "hz": 24.0, "y0": 0.0, "y1": 65.0},
+		{"cx": 708.0, "cz": 3026.0, "hx": 16.5, "hz": 16.5, "y0": 0.0, "y1": 232.0},
+		# High skybridges crossing above the z=3105 loop
+		{"cx": -600.0, "cz": 3092.0, "hx": 3.5, "hz": 52.0, "y0": 101.5, "y1": 110.0},
+		{"cx": -310.0, "cz": 3092.0, "hx": 4.0, "hz": 52.0, "y0": 112.7, "y1": 121.1},
+		{"cx": 0.0, "cz": 3092.0, "hx": 5.0, "hz": 52.0, "y0": 107.1, "y1": 115.5},
+		{"cx": 300.0, "cz": 3092.0, "hx": 3.5, "hz": 52.0, "y0": 118.3, "y1": 126.7},
+		{"cx": 670.0, "cz": 3092.0, "hx": 4.0, "hz": 52.0, "y0": 104.3, "y1": 112.7},
+		{"cx": -600.0, "cz": 3140.0, "hx": 4.0, "hz": 4.0, "y0": 0.0, "y1": 103.6},
+		{"cx": -310.0, "cz": 3140.0, "hx": 4.0, "hz": 4.0, "y0": 0.0, "y1": 114.8},
+		{"cx": 0.0, "cz": 3140.0, "hx": 4.0, "hz": 4.0, "y0": 0.0, "y1": 109.2},
+		{"cx": 300.0, "cz": 3140.0, "hx": 4.0, "hz": 4.0, "y0": 0.0, "y1": 120.4},
+		# Central Tower shaft (deck bottom is at 654m, landing pad at 660m)
+		{"cx": 0.0, "cz": 5450.0, "hx": 36.0, "hz": 36.0, "y0": 0.0, "y1": 654.0},
+	]
 	return out
 
 
@@ -286,6 +325,9 @@ static func chunk_boxes_m(cx: int, cz: int, detail := 1) -> Array:
 			var c: Vector3 = lot["center"]
 			var fp: Vector2 = lot["footprint"]
 			var h: float = float(lot["height"])
+			# Upper-city tall towers carry architectural crowns/lanterns/pylons rising ~16-28m above h.
+			if String(lot.get("zone", "")) == "upper" and h >= 170.0:
+				h += 22.0
 			out.append({
 				"cx": c.x, "cz": c.z,
 				"hx": fp.x * 0.5, "hz": fp.y * 0.5,

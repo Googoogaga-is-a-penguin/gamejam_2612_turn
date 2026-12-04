@@ -170,28 +170,35 @@ void fragment() {
 		vec3 ns2 = h11(seed * 23.0) < 0.52 ? vec3(0.16, 0.46, 1.00) : vec3(0.48, 0.20, 1.00);
 		vec3 core_ns = mix(ns, vec3(0.84, 0.88, 1.00), 0.36);
 		if (is_upper > 0.5 && is_vert > 0.2) {
+			// The neon lattice itself travels DOWN over TIME: only the vertical
+			// phase of the existing rails / dot rows is offset, so spacing, strip
+			// width and colours are byte-for-byte the original pattern — it just
+			// keeps flowing when the player stands still instead of relying on
+			// camera parallax to make the static lattice appear to move.
+			float rail_up = up + t * 3.0;
+			float dot_up = up + t * 1.5;
 			// Linear neon rails: dense vertical + horizontal lines on every Uptown tower
 			float v_sp = mix(9.5, 17.0, h11(seed * 7.3));
 			float h_sp = mix(13.5, 24.0, h11(seed * 11.9));
 			float v_d = abs(fract(across / v_sp + seed * 0.37) - 0.5);
-			float h_d = abs(fract(up / h_sp + seed * 0.23) - 0.5);
+			float h_d = abs(fract(rail_up / h_sp + seed * 0.23) - 0.5);
 			float v_strip = 1.0 - smoothstep(0.0, max(0.032, px * 0.06), v_d);
 			float h_strip = 1.0 - smoothstep(0.0, max(0.030, px * 0.06), h_d);
 			// Dot-matrix LED beaded arrays over the dark tower skin
 			float dot_x = smoothstep(0.26, 0.05, abs(fract(across / 2.8) - 0.5));
-			float dot_y = smoothstep(0.26, 0.05, abs(fract(up / 3.0) - 0.5));
-			float dot_on = step(0.64, h12(floor(vec2(across / 2.8, up / 3.0)) + seed * 19.7));
-			float dot_zone = step(0.50, h12(floor(vec2(across / 13.0, up / 14.0)) + seed * 31.3));
-			float dot_glint = 0.72 + 0.28 * sin(t * 2.6 + floor(across / 2.8) * 1.7 + floor(up / 3.0) * 2.3 + seed * 9.0);
+			float dot_y = smoothstep(0.26, 0.05, abs(fract(dot_up / 3.0) - 0.5));
+			float dot_on = step(0.64, h12(floor(vec2(across / 2.8, dot_up / 3.0)) + seed * 19.7));
+			float dot_zone = step(0.50, h12(floor(vec2(across / 13.0, dot_up / 14.0)) + seed * 31.3));
+			float dot_glint = 0.72 + 0.28 * sin(t * 2.6 + floor(across / 2.8) * 1.7 + floor(dot_up / 3.0) * 2.3 + seed * 9.0);
 			float dots = mix(dot_x * dot_y * dot_on, 0.42 * dot_on, lod) * dot_zone * dot_glint;
 			float v_mask = step(0.46, h11(floor(across / v_sp) + seed * 5.0));
-			float h_mask = step(0.54, h11(floor(up / h_sp) + seed * 9.0));
+			float h_mask = step(0.54, h11(floor(rail_up / h_sp) + seed * 9.0));
 			float down_wave = 0.24 + 0.76 * pow(0.5 + 0.5 * sin(up * 0.18 + t * 4.0 + seed * 11.0), 2.5);
 			float down_comet = exp(-pow(fract(up / 40.0 + t * 0.50 + seed * 0.7) - 0.5, 2.0) * 26.0);
 			float pulse_h = 0.35 + 0.65 * pow(0.5 + 0.5 * sin(across * 0.18 + t * 2.8 + seed * 5.0), 2.5);
 			if (flow_tower > 0.5) {
 				float f_v_mask = step(0.22, h11(floor(across / v_sp) + seed * 5.0));
-				float f_h_mask = step(0.34, h11(floor(up / h_sp) + seed * 9.0));
+				float f_h_mask = step(0.34, h11(floor(rail_up / h_sp) + seed * 9.0));
 				emis += core_ns * (v_strip * f_v_mask * (down_wave + down_comet * 1.60) * 1.45 + h_strip * f_h_mask * pulse_h * 1.15) * 2.8 * emissive_boost;
 				emis += mix(ns, ns2, 0.5) * dots * 2.4 * emissive_boost;
 			} else {

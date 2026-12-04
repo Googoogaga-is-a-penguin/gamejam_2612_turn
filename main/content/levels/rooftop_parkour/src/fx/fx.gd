@@ -205,6 +205,8 @@ var _flash := 0.0
 var _flash_t := -1.0
 var _flash_pulses: Array = []
 var _next_flash := 9.0
+var _thunder_pending := -1.0     # 闪电后雷声延迟（秒），<0 表示无待播
+var _rain_voice := 0             # 雨声循环声部 id
 
 var _time := 0.0
 var _rng := RandomNumberGenerator.new()
@@ -831,6 +833,16 @@ func _apply_rain() -> void:
 		if _lens_layer != null:
 			# stays visible for the always-on filmic grade even if droplets are off
 			_lens_layer.visible = true
+	# 雨声：随雨量连续变化的环境底噪（global，不受距离听阈剔除）
+	if Snd == null:
+		return
+	if r > 0.02:
+		if _rain_voice == 0 or not Snd.is_playing(_rain_voice):
+			_rain_voice = Snd.loop_on("rain", self, {"global": true, "gain": 0.0, "prio": 1})
+		Snd.set_gain(_rain_voice, 0.35 + 0.65 * r)
+	elif _rain_voice != 0:
+		Snd.stop(_rain_voice)
+		_rain_voice = 0
 
 
 func _update_rain(delta: float) -> void:
@@ -884,6 +896,12 @@ func _anchor_splash() -> void:
 
 
 func _update_lightning(delta: float) -> void:
+	# 雷声比闪电晚一点到：真实雷暴里先见光后闻声
+	if _thunder_pending >= 0.0:
+		_thunder_pending -= delta
+		if _thunder_pending <= 0.0:
+			_thunder_pending = -1.0
+			Snd.play_2d("thunder", {"gain": 0.9, "prio": 3})
 	_next_flash -= delta
 	if _next_flash <= 0.0 and _flash_t < 0.0:
 		_start_flash()
@@ -909,6 +927,7 @@ func _update_lightning(delta: float) -> void:
 
 func _start_flash() -> void:
 	_flash_t = 0.0
+	_thunder_pending = _rng.randf_range(0.40, 1.60)
 	_flash_pulses = [
 		[0.0, 0.045, 0.9],
 		[_rng.randf_range(0.09, 0.16), 0.030, _rng.randf_range(0.35, 0.7)],

@@ -91,6 +91,48 @@ func setup(ctx: Dictionary) -> void:
 	set_process(true)
 
 
+func setup_async(ctx: Dictionary, _loading: Node = null) -> void:
+	_ctx = ctx
+	process_mode = Node.PROCESS_MODE_ALWAYS
+	if _built:
+		return
+	_built = true
+	var tree := get_tree()
+	_build_materials()
+	if tree != null:
+		await tree.process_frame
+	_world = Node3D.new()
+	_world.name = "CentralMeters"
+	_world.position = Vector3(TOWER_X, 0.0, TOWER_Z) * U
+	_world.scale = Vector3(U, U, U)
+	add_child(_world)
+	if tree != null:
+		await tree.process_frame
+	_build_base(_world)
+	_build_tower_near(_world)
+	if tree != null:
+		await tree.process_frame
+	_build_tower_mid(_world)
+	_build_tower_far(_world)
+	if tree != null:
+		await tree.process_frame
+	_build_platform_near(_world)
+	_build_platform_mid(_world)
+	if tree != null:
+		await tree.process_frame
+	_build_clouds(_world)
+	_build_corp_landmarks(_world)
+	if tree != null:
+		await tree.process_frame
+	_build_beams(_world)
+	_build_far_beacon(_world)
+	_build_lights()
+	_build_overlay()
+	_build_collision()
+	_register_arena_platform()
+	set_process(true)
+
+
 func _ready() -> void:
 	process_mode = Node.PROCESS_MODE_ALWAYS
 	set_process(_built)

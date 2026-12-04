@@ -39,8 +39,12 @@ var enemy_plan := ""
 var marker_color := Color.WHITE
 var engine_power := 0.7
 
+const MAX_AVOIDS_PER_CAR := 3
+const MAX_AVOID_LAT_M := 3.2
+const MAX_AVOID_Y_M := 3.0
+
 var lane := 0
-var lane_z := 2009.5
+var lane_z := 2016.0
 var lateral_m := 0.0
 var y_offset := 0.0
 var lane_offset := 0.0
@@ -51,15 +55,30 @@ var bob_phase := 0.0
 var flow_x := 0.0
 var flow_s := 0.0
 var _path: RefCounted = null
+var _last_time := 0.0
+var _prev_dt := 0.0
+var _skip_accel_ticks := 2
 var auto_wrap := true
 var route_kind := "feeder"
 var desired_speed_mps := 32.0
 var current_speed_mps := 32.0
 var paint_color := Color(0.2, 0.3, 0.4)
 
+var avoid_count: int = 0
+var avoid_active := false
+var avoid_t := 0.0
+var avoid_dur := 2.8
+var avoid_lat_amp := 0.0
+var avoid_y_amp := 0.0
+var avoid_cooldown := 0.0
+var just_teleported := false
+
 var prev_transform := Transform3D.IDENTITY
 var curr_transform := Transform3D.IDENTITY
 var world_velocity := Vector3.ZERO
+var prev_world_vel_m := Vector3.ZERO
+var curr_world_vel_m := Vector3.ZERO
+var inst_accel_mps2 := 0.0
 var step_delta := Vector3.ZERO
 var yaw_delta := 0.0
 
@@ -84,8 +103,8 @@ func setup(kind: String, lane_index: int, lat_m: float, y_off_m: float, s_m: flo
 	lane = lane_index
 	lateral_m = lat_m
 	y_offset = y_off_m
-	lane_z = 2000.0 + lat_m
-	lane_offset = (h - 0.5) * 0.42
+	lane_z = 2016.0 + lat_m
+	lane_offset = (h - 0.5) * 0.16
 	lane_offset_target = lane_offset
 	base_y = 62.0 + y_off_m
 	flow_s = s_m
@@ -93,14 +112,53 @@ func setup(kind: String, lane_index: int, lat_m: float, y_off_m: float, s_m: flo
 	_path = path
 	direction = dir
 	bob_phase = float(serial) * 0.73
+	avoid_count = 0
+	avoid_active = false
+	avoid_t = 0.0
+	avoid_dur = 2.8
+	avoid_lat_amp = 0.0
+	avoid_y_amp = 0.0
+	avoid_cooldown = 0.0
+	just_teleported = true
 	car_id = "flow_%d_%d" % [lane, serial]
 	name = "FlowCar_%d_%d" % [lane, serial]
 	visible = true
 	refresh_position(0.0)
 	prev_transform = curr_transform
 	world_velocity = Vector3.ZERO
+	if _path != null and _path.has_method("is_ready") and _path.is_ready():
+		var tan0: Vector3 = (_path.sample_at(flow_s)["tangent"] as Vector3) * direction
+		if tan0.length_squared() > 1e-6:
+			curr_world_vel_m = tan0.normalized() * current_speed_mps
+		else:
+			curr_world_vel_m = Vector3(direction * current_speed_mps, 0.0, 0.0)
+	else:
+		curr_world_vel_m = Vector3(direction * current_speed_mps, 0.0, 0.0)
+	prev_world_vel_m = curr_world_vel_m
+	inst_accel_mps2 = 0.0
 	step_delta = Vector3.ZERO
 	yaw_delta = 0.0
+
+
+func start_avoidance(lat_amp: float, y_amp: float, dur := 2.8) -> bool:
+	if avoid_count >= MAX_AVOIDS_PER_CAR or avoid_active:
+		return false
+	avoid_active = true
+	avoid_t = 0.0
+	avoid_dur = clampf(dur, 2.4, 3.2)
+	avoid_lat_amp = clampf(lat_amp, -MAX_AVOID_LAT_M, MAX_AVOID_LAT_M)
+	avoid_y_amp = clampf(y_amp, -MAX_AVOID_Y_M, MAX_AVOID_Y_M)
+	avoid_count += 1
+	return true
+
+
+func avoid_offsets_at(t_val: float) -> Vector2:
+	if not avoid_active or avoid_dur <= 0.001:
+		return Vector2.ZERO
+	var u := clampf(t_val / avoid_dur, 0.0, 1.0)
+	var s := sin(PI * u)
+	var bump := s * s
+	return Vector2(avoid_lat_amp * bump, avoid_y_amp * bump)
 
 
 func switch_path(new_path: RefCounted, new_s: float, new_kind: String) -> void:
@@ -110,6 +168,10 @@ func switch_path(new_path: RefCounted, new_s: float, new_kind: String) -> void:
 
 
 func advance(dt: float, _x_min: float, _x_max: float, time: float) -> void:
+	advance_opt(dt, time, true, true)
+
+
+func advance_s_only(dt: float) -> void:
 	var total_len: float = _path.total_length if (_path != null and _path.has_method("is_ready") and _path.is_ready()) else 0.0
 	flow_s += direction * current_speed_mps * dt
 	if auto_wrap and total_len > 1.0:
@@ -117,30 +179,72 @@ func advance(dt: float, _x_min: float, _x_max: float, time: float) -> void:
 			flow_s = fposmod(flow_s, total_len)
 			_on_wrap()
 	lane_offset = move_toward(lane_offset, lane_offset_target, 0.55 * dt)
+	if avoid_cooldown > 0.0:
+		avoid_cooldown = maxf(0.0, avoid_cooldown - dt)
+	if avoid_active:
+		avoid_t += dt
+		if avoid_t >= avoid_dur:
+			avoid_active = false
+			avoid_t = 0.0
+			avoid_lat_amp = 0.0
+			avoid_y_amp = 0.0
+			avoid_cooldown = 16.0
+
+
+func advance_opt(dt: float, time: float, sync_node_xf := true, update_motion := true) -> void:
+	advance_s_only(dt)
 	prev_transform = curr_transform
-	refresh_position(time)
-	recompute_motion(dt)
+	refresh_position(time, sync_node_xf)
+	if update_motion:
+		recompute_motion(dt)
 
 
 func recompute_motion(dt: float) -> void:
-	step_delta = Vector3(curr_transform.origin.x - prev_transform.origin.x, 0.0, curr_transform.origin.z - prev_transform.origin.z)
+	var delta_world := curr_transform.origin - prev_transform.origin
+	step_delta = Vector3(delta_world.x, 0.0, delta_world.z)
+	if just_teleported:
+		var dbob_dt := cos(_last_time * 1.35 + bob_phase) * (0.08 * 1.35) + cos(_last_time * 3.1 + bob_phase * 1.7) * (0.025 * 3.1)
+		var fallback_v := (-curr_transform.basis.z).normalized() * current_speed_mps + Vector3(0.0, dbob_dt, 0.0)
+		var vel_v := (delta_world / (U * dt)) if (dt > 0.0001 and delta_world.length_squared() > 1e-8) else fallback_v
+		curr_world_vel_m = vel_v
+		prev_world_vel_m = vel_v
+		world_velocity = vel_v * U
+		inst_accel_mps2 = 0.0
+		yaw_delta = 0.0
+		_prev_dt = dt
+		_skip_accel_ticks = 2
+		just_teleported = false
+		return
 	if dt > 0.0001:
 		world_velocity = step_delta / dt
+		prev_world_vel_m = curr_world_vel_m
+		curr_world_vel_m = delta_world / (U * dt)
+		if _skip_accel_ticks > 0 or (_prev_dt > 0.0001 and absf(dt - _prev_dt) > 0.012):
+			if _skip_accel_ticks > 0:
+				_skip_accel_ticks -= 1
+			prev_world_vel_m = curr_world_vel_m
+			inst_accel_mps2 = 0.0
+		else:
+			inst_accel_mps2 = (curr_world_vel_m - prev_world_vel_m).length() / dt
 		var prev_yaw := atan2(-prev_transform.basis.z.x, -prev_transform.basis.z.z)
 		var curr_yaw := atan2(-curr_transform.basis.z.x, -curr_transform.basis.z.z)
 		yaw_delta = wrapf(curr_yaw - prev_yaw, -PI, PI)
+		_prev_dt = dt
 	else:
 		world_velocity = Vector3.ZERO
+		inst_accel_mps2 = 0.0
 		yaw_delta = 0.0
 
 
 func _on_wrap() -> void:
 	var h := fposmod(flow_s * 0.017 + float(lane) * 0.37, 1.0)
-	lane_offset_target = (h - 0.5) * 0.65
+	lane_offset_target = (h - 0.5) * 0.16
 
 
-func refresh_position(time: float) -> void:
+func refresh_position(time: float, sync_node_xf := true) -> void:
+	_last_time = time
 	var bob := sin(time * 1.35 + bob_phase) * 0.08 + sin(time * 3.1 + bob_phase * 1.7) * 0.025
+	var avoid_off := avoid_offsets_at(avoid_t) if avoid_active else Vector2.ZERO
 	var pos_m: Vector3
 	var fwd: Vector3
 	var curv := 0.0
@@ -152,18 +256,19 @@ func refresh_position(time: float) -> void:
 		if right.length_squared() < 1e-6:
 			right = Vector3.RIGHT
 		right = right.normalized()
-		pos_m = pt + right * (lateral_m + lane_offset) + Vector3(0.0, y_offset + bob, 0.0)
+		pos_m = pt + right * (lateral_m + lane_offset + avoid_off.x) + Vector3(0.0, y_offset + bob + avoid_off.y, 0.0)
 		fwd = (tan * direction).normalized()
 		curv = float(sm.get("curvature", 0.0)) * direction
 	else:
-		pos_m = Vector3(flow_x, base_y + bob, lane_z + lane_offset)
+		pos_m = Vector3(flow_x, base_y + bob + avoid_off.y, lane_z + lane_offset + avoid_off.x)
 		fwd = Vector3(direction, 0.0, 0.0)
 	var basis := Basis.looking_at(fwd, Vector3.UP)
 	var bank := clampf(-curv * current_speed_mps * current_speed_mps * 0.008, -0.055, 0.055)
 	basis = basis * Basis(Vector3(0, 0, 1), bank)
 	var pos := pos_m * U
 	curr_transform = Transform3D(basis, pos)
-	global_transform = curr_transform
+	if sync_node_xf:
+		global_transform = curr_transform
 
 
 func deck_transform() -> Transform3D:

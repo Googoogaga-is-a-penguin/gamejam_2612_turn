@@ -3,10 +3,12 @@ extends RefCounted
 ##
 ## 接口（level-core 需要加的钩子见文件底部注释）：
 ##   setup(level)                 保存 level/player/arena/traffic，缓存敌人 preload
-##   spawn_parking_wave()         B 坪 3 landing sentinel + 3 弯 × (phantom + sentinel)
+##   spawn_parking_wave()         B 坪 9：连廊 1 + landing 3 sentinel + 3 弯 sentinel + 前 2 弯各 1 phantom
 ##   spawn_river_wave()           1 警车：1 刀客 + 2 wheel
-##   spawn_upper_waves()          2 警车：各 1 刀客 + 1 wheel + 2 sentinel
-##   spawn_final_wave()           3 车：2×(2 wheel + 1 sentinel) + 1×2 刀客
+##   spawn_upper_waves()          2 警车：各 1 刀客 + 1 wheel + 1 sentinel
+##   spawn_final_wave()           调试/自动验收捷径：一次性刷满 3 车（2 wheel / 1 duelist / 2 wheel）
+##   begin_final_encounter()      最终遭遇战统一入口（首次登车 + 重生）：清空旧波，重开 10s 延迟 + 3 段
+##   final_wave_state()           分段状态（调试/验收）
 ##   spawn_wave_for_phase(phase)  按 phase 分发（含 debug_parking）
 ##   wave_alive()                 当前波存活数
 ##   current_wave_clear()         当前波是否清空
@@ -71,6 +73,22 @@ var _last_phase := ""
 var _last_state := ""
 var _last_final_wait := ""
 var _killing_all := false
+
+# ---- delayed river wave (initial + respawn parity) ----
+const RIVER_WAVE_SPAWN_DELAY_S := 8.0
+var _river_timer_active: bool = false
+var _river_delay_t: float = 0.0
+
+# ---- staged final wave (target-car encounter) ----
+## 目标车开始爬升后先爬 10s 再刷第一段；首次登车与每次重生完全一致。
+const FINAL_WAVE_SPAWN_DELAY_S := 10.0
+## 三段：2 wheel → 1 duelist → 2 wheel（共 3 车 5 敌人，无 arc/sentinel）。
+const FINAL_STAGE_PLANS := ["2wheel", "1duelist", "2wheel"]
+var _final_active := false
+var _final_stage := 0               # 0 = 10s 延迟, 1/2/3 = 已刷出第 N 段
+var _final_delay_t := 0.0
+var _final_stage_cars: Array = []   # 每段一辆波车
+var _final_stage_enemies: Array = []  # 每段一个 Array[Node]
 ## A 顶预加载的 parking 波：已建好但隐藏，不进 enemies/HUD；进 B 坪再激活。
 var _parking_prewarmed := false
 var _parking_active := false
@@ -104,7 +122,7 @@ func sync_platforms() -> void:
 
 
 # ================================================================== setup / refs
-func setup(level) -> void:
+func setup(level, defer_prewarm := false) -> void:
 	if level == null:
 		return
 	var new_level: bool = _level != level
@@ -120,13 +138,16 @@ func setup(level) -> void:
 		_ride_platforms.clear()
 		_platforms_captured = false
 		_traffic = null
+		_river_timer_active = false
+		_river_delay_t = 0.0
 		if not _pool_cleanup_bound and level is Node:
 			_pool_cleanup_bound = true
 			(level as Node).tree_exiting.connect(Callable(self, "_free_pool"))
 	_ensure_refs()
 	# level-fix 会在 start_level 里显式调用 prewarm_parking；这里在 setup 末尾也做一次，
 	# 保证 loading 阶段就把 B 坪 9 个敌人建好（幂等）。
-	prewarm_parking()
+	if not defer_prewarm:
+		prewarm_parking()
 
 
 func _ensure_refs() -> void:
@@ -243,26 +264,8 @@ func spawn_wave_for_phase(phase: String) -> Array:
 
 
 func prewarm_parking() -> bool:
-	## 分片预建：A 顶出发后按玩家前进距离逐个建立 B 坪敌人（隐藏/停 process），
-	## 玩家走近时已经全部就位；到达 B 坪只做 visible/process 激活，不再一次
-	## 创建 9 个 rig 造成几秒卡顿。
-	if _level == null:
-		return false
-	_ensure_refs()
-	if _arena.is_empty():
-		print("[waves] prewarm_parking skipped: arena not ready")
-		return false
-	if _groups.has("parking"):
-		_parking_active = true
-		return true
-	if _parking_prewarmed:
-		return true
-	_parking_prewarmed = true
-	_parking_specs = _make_parking_specs()
-	_parking_cursor = 0
-	_prewarm_clock = 0.0
-	# Build ALL 10 Building B parking-deck enemies + 2 template warmups (wheel/duelist)
-	# while the loading screen is still up so BodyColliders/DeathFracture templates are hot.
+	if not _prepare_parking_prewarm():
+		return _groups.has("parking") or _parking_prewarmed
 	var t0 := Time.get_ticks_usec()
 	for _i in 12:
 		if _parking_cursor >= _parking_specs.size():
@@ -275,6 +278,48 @@ func prewarm_parking() -> bool:
 	return true
 
 
+func prewarm_parking_async(loading: Node = null) -> bool:
+	if not _prepare_parking_prewarm():
+		return _groups.has("parking") or _parking_prewarmed
+	var tree: SceneTree = (_level as Node).get_tree() if _level is Node else null
+	var t0 := Time.get_ticks_usec()
+	for i in 12:
+		if _parking_cursor >= _parking_specs.size():
+			break
+		_build_parking_slice(_parking_specs[_parking_cursor])
+		_parking_cursor += 1
+		if is_instance_valid(loading):
+			loading.call("set_stage", "正在预建敌人与破坏模板 %d/12" % (i + 1), 0.88 + 0.08 * (float(i + 1) / 12.0))
+		if tree != null:
+			await tree.process_frame
+	print("[waves] prewarm_parking_async: %d/%d slices in %.1f ms" % [
+		_parking_cursor, _parking_specs.size(),
+		float(Time.get_ticks_usec() - t0) / 1000.0])
+	return true
+
+
+func _prepare_parking_prewarm() -> bool:
+	## 分片预建：A 顶出发后按玩家前进距离逐个建立 B 坪敌人（隐藏/停 process），
+	## 玩家走近时已经全部就位；到达 B 坪只做 visible/process 激活，不再一次
+	## 创建 9 个 rig 造成几秒卡顿。
+	if _level == null:
+		return false
+	_ensure_refs()
+	if _arena.is_empty():
+		print("[waves] prewarm_parking skipped: arena not ready")
+		return false
+	if _groups.has("parking"):
+		_parking_active = true
+		return false
+	if _parking_prewarmed:
+		return false
+	_parking_prewarmed = true
+	_parking_specs = _make_parking_specs()
+	_parking_cursor = 0
+	_prewarm_clock = 0.0
+	return true
+
+
 func _make_parking_specs() -> Array:
 	var specs: Array = []
 	_arena["anchors"] = _parking_anchors()
@@ -282,10 +327,14 @@ func _make_parking_specs() -> Array:
 	specs.append({"kind": "arc", "pos": CORRIDOR_SENTINEL, "yaw": 0.0})
 	for p in LANDING_SENTINELS:
 		specs.append({"kind": "arc", "pos": p, "yaw": _yaw_face(p, LANDING)})
-	for t in TURNS:
+	for i in TURNS.size():
+		var t: Dictionary = TURNS[i]
 		var sentinel: Vector3 = t["sentinel"]
-		var phantom: Vector3 = t["phantom"]
 		specs.append({"kind": "arc", "pos": sentinel, "yaw": PI})
+		# 最后一弯不再放 Shard Phantom：B 坪以 1 名 Sentinel 收尾，玩家清完直接冲连廊。
+		if i >= TURNS.size() - 1:
+			continue
+		var phantom: Vector3 = t["phantom"]
 		specs.append({"kind": "phantom", "pos": phantom,
 			"anchor": _nearest_anchor(phantom)})
 	specs.append({"kind": "wheel"})
@@ -296,7 +345,8 @@ func _make_parking_specs() -> Array:
 		specs.append({"kind": "pool_duelist"})
 	for _i in 8:
 		specs.append({"kind": "pool_wheel"})
-	for _i in 6:
+	# upper 2 车各 1 arc + final 2 车各 1 arc = 4
+	for _i in 4:
 		specs.append({"kind": "pool_arc"})
 	return specs
 
@@ -311,7 +361,7 @@ func _pump_prewarm(dt: float) -> void:
 		z_m = _player.rig.global_position.z / U
 	var progress := clampf((z_m - 1792.0) / 60.0, 0.0, 1.0)
 	var interval := lerpf(0.14, 0.06, progress)
-	if _parking_cursor >= 10:
+	if _parking_cursor >= 9:
 		interval = 0.045
 	_prewarm_clock += dt
 	var built := 0
@@ -361,13 +411,14 @@ func _build_parking_slice(spec: Dictionary) -> void:
 	var is_parking_unit := (kind != "wheel" and kind != "duelist")
 	e.visible = is_parking_unit
 	e.process_mode = Node.PROCESS_MODE_DISABLED
-	if e.rig != null:
-		DeathFracture.prepare(e, e.rig)
-		if "_death_warmed" in e:
-			e.set("_death_warmed", true)
-	if e.has_method("hit_parts"):
-		e.hit_parts()
-	_optimize_enemy_node(e)
+	if e.is_inside_tree():
+		if e.rig != null:
+			DeathFracture.prepare(e, e.rig)
+			if "_death_warmed" in e:
+				e.set("_death_warmed", true)
+		if e.has_method("hit_parts"):
+			e.hit_parts()
+		_optimize_enemy_node(e)
 	if is_parking_unit:
 		_prewarmed_parking.append(e)
 
@@ -532,10 +583,10 @@ func _in_river_crossing() -> bool:
 
 
 func spawn_river_wave() -> Array:
+	_river_timer_active = false
+	_river_delay_t = 0.0
 	if _groups.has("river"):
 		return _groups["river"].duplicate()
-	if not _in_river_crossing() and not _debug_force():
-		return []
 	var car = _claim_car("river")
 	if car == null:
 		return []
@@ -544,6 +595,72 @@ func spawn_river_wave() -> Array:
 		return []
 	_register("river", group)
 	return group
+
+
+func begin_river_encounter() -> void:
+	var seen := {}
+	var old_group = _groups.get("river", [])
+	if old_group is Array:
+		for e in old_group:
+			_cleanup_river_enemy(e, seen)
+	_groups.erase("river")
+	_cleared["river"] = false
+	_current = "river"
+	_river_timer_active = true
+	_river_delay_t = 0.0
+	var traffic = _get_traffic()
+	var player_car = null
+	if traffic != null and traffic.has_method("get_player_car"):
+		player_car = traffic.get_player_car()
+	if traffic != null and traffic.has_method("retire_river_escorts"):
+		traffic.retire_river_escorts(player_car)
+	if _level != null:
+		_level.set("total_enemies", 0)
+		if _level.has_method("_sync_enemy_counts"):
+			_level.call("_sync_enemy_counts")
+	print("[waves] river wave armed (%.1fs delay)" % RIVER_WAVE_SPAWN_DELAY_S)
+
+
+func _cleanup_river_enemy(e, seen: Dictionary) -> void:
+	if e == null or not is_instance_valid(e):
+		return
+	var eid: int = e.get_instance_id()
+	if seen.has(eid):
+		return
+	seen[eid] = true
+	_remove_enemy(e)
+	e.set("alive", false)
+	if e.get("rig") != null and is_instance_valid(e.get("rig")):
+		var r = e.get("rig")
+		if r.has_method("cancel_strike"):
+			r.cancel_strike()
+	if e.get("beam") != null and is_instance_valid(e.get("beam")):
+		e.get("beam").visible = false
+	if e is Node3D:
+		(e as Node3D).visible = false
+	if e is Node:
+		(e as Node).process_mode = Node.PROCESS_MODE_DISABLED
+		(e as Node).queue_free()
+
+
+func _tick_river_wave(dt: float) -> void:
+	if not _river_timer_active or _level == null:
+		return
+	if String(_level.get("phase")) != "river_wave":
+		return
+	if _player == null or not is_instance_valid(_player) or not bool(_player.get("alive")):
+		return
+	_river_delay_t += dt
+	if _river_delay_t >= RIVER_WAVE_SPAWN_DELAY_S:
+		var elapsed := _river_delay_t
+		_river_timer_active = false
+		_river_delay_t = 0.0
+		var group := spawn_river_wave()
+		if not group.is_empty():
+			print("[waves] river wave spawned at t=%.2fs" % elapsed)
+		else:
+			_river_timer_active = true
+			_river_delay_t = RIVER_WAVE_SPAWN_DELAY_S
 
 
 func _upper_z_m() -> float:
@@ -643,6 +760,8 @@ func spawn_final_wave() -> Array:
 		print("[waves][debug] spawn_final_wave ABORT empty cars")
 		return []
 	var group: Array = []
+	_final_stage_cars.clear()
+	_final_stage_enemies.clear()
 	for i in cars.size():
 		var car = cars[i]
 		if car == null or not is_instance_valid(car):
@@ -650,28 +769,220 @@ func spawn_final_wave() -> Array:
 			continue
 		var plan := String(car.get("enemy_plan"))
 		if plan == "":
-			plan = "2wheel+1sentinel" if i < 2 else "2duelist"
-		print("[waves][debug] final car[%d] name=%s kind=%s plan=%s deck_half=%s" % [
-			i, str(car.name), String(car.get("vehicle_kind")), plan, str(car.get("deck_half"))])
-		var before_n := group.size()
+			plan = String(FINAL_STAGE_PLANS[i]) if i < FINAL_STAGE_PLANS.size() else "2wheel"
+		var stage_group: Array = []
 		match plan:
-			"2duelist":
-				print("[waves][debug] final car[%d] -> _layout_2duelists begin" % i)
-				for e in _layout_2duelists(car):
-					_add(group, e)
+			"1duelist":
+				print("[waves][debug] final car[%d] -> _layout_duelist begin" % i)
+				for e in _layout_duelist(car):
+					_add(stage_group, e)
 			_:
-				print("[waves][debug] final car[%d] -> _layout_2wheel_1arc begin" % i)
-				for e in _layout_2wheel_1arc(car):
-					_add(group, e)
-		print("[waves][debug] final car[%d] layout done +%d -> group=%d" % [
-			i, group.size() - before_n, group.size()])
+				print("[waves][debug] final car[%d] -> _layout_2wheels begin" % i)
+				for e in _layout_2wheels(car):
+					_add(stage_group, e)
+		for e in stage_group:
+			_add(group, e)
+		_final_stage_cars.append(car)
+		_final_stage_enemies.append(stage_group)
+		print("[waves][debug] final car[%d] plan=%s enemies=%d" % [i, plan, stage_group.size()])
 	print("[waves][debug] spawn_final_wave group=%d" % group.size())
 	if group.is_empty():
 		print("[waves][debug] spawn_final_wave ABORT empty group")
 		return []
 	_register("final", group)
+	# 调试/自动验收捷径：一次性刷满 3 段，标记分段派发已完成，避免 _tick_final_wave
+	# 再用 10s 延迟重开一遍。正常游玩不会走到这里（走 begin_final_encounter）。
+	_final_active = true
+	_final_stage = 3
+	_final_delay_t = FINAL_WAVE_SPAWN_DELAY_S
 	print("[waves][debug] spawn_final_wave registered current=%s" % _current)
 	return group
+
+
+# ================================================================== final wave (staged)
+## 最终遭遇战统一入口：首次登车与「目标车登车检查点」重生都走这里，保证两者 100%
+## 一致 —— 先清空所有旧分段波车/敌人，再让目标车开始与首次登车相同的 8s 爬升 +
+## 高线巡航，然后 10s 延迟 → 第 1 段(2 wheel) → 第 2 段(1 duelist) → 第 3 段(2 wheel)。
+func begin_final_encounter() -> void:
+	_wipe_final_wave()
+	_ensure_target_car()
+	var traffic = _get_traffic()
+	if traffic != null and traffic.has_method("begin_target_high_loop"):
+		traffic.begin_target_high_loop()
+	_final_active = true
+	_final_stage = 0
+	_final_delay_t = 0.0
+	_final_stage_cars.clear()
+	_final_stage_enemies.clear()
+	_groups.erase("final")
+	_cleared["final"] = false
+	_current = "final"
+	if _level != null:
+		_level.set("total_enemies", 0)
+	print("[waves] final encounter begin: target climb + %.0fs crawl delay" % FINAL_WAVE_SPAWN_DELAY_S)
+
+
+## 清空最终波：从 level.enemies/archers 摘除并 queue_free 所有分段敌人，再让 traffic
+## 清掉所有分段波车（零残留、零泄漏）。
+func _wipe_final_wave() -> void:
+	var seen := {}
+	var arr = _groups.get("final", [])
+	if arr is Array:
+		for e in arr:
+			_cleanup_final_enemy(e, seen)
+	for stage in _final_stage_enemies:
+		var sarr = stage
+		if sarr is Array:
+			for e in sarr:
+				_cleanup_final_enemy(e, seen)
+	var traffic = _get_traffic()
+	if traffic != null and traffic.has_method("clear_final_wave_cars"):
+		traffic.clear_final_wave_cars()
+	_groups.erase("final")
+	_cleared.erase("final")
+	if _current == "final":
+		_current = ""
+	_final_stage_cars.clear()
+	_final_stage_enemies.clear()
+	if _level != null and _level.has_method("_sync_enemy_counts"):
+		_level.call("_sync_enemy_counts")
+	print("[waves] final encounter wiped (%d stale enemies removed)" % seen.size())
+
+
+func _cleanup_final_enemy(e, seen: Dictionary) -> void:
+	if e == null or not is_instance_valid(e):
+		return
+	var eid: int = e.get_instance_id()
+	if seen.has(eid):
+		return
+	seen[eid] = true
+	var enemies_arr := _enemies_array()
+	enemies_arr.erase(e)
+	var archers_arr := _archers_array()
+	archers_arr.erase(e)
+	e.set("alive", false)
+	if e is Node3D:
+		(e as Node3D).visible = false
+	if e is Node:
+		(e as Node).process_mode = Node.PROCESS_MODE_DISABLED
+		(e as Node).queue_free()
+
+
+## carry() 每帧驱动的分段状态机（只在 target_appears 阶段活动）。
+func _tick_final_wave(dt: float) -> void:
+	if _level == null:
+		return
+	if String(_level.get("phase")) != "target_appears":
+		return
+	var traffic = _get_traffic()
+	if traffic == null:
+		return
+	var target = traffic.get_target_car() if traffic.has_method("get_target_car") else null
+	var player_car = traffic.get_player_car() if traffic.has_method("get_player_car") else null
+	var on_target: bool = target != null and is_instance_valid(target) and player_car == target
+	if not _final_active:
+		var key := "%s|%s|%s" % [str(target), str(player_car), str(on_target)]
+		if key != _last_final_wait:
+			_last_final_wait = key
+			print("[waves][debug] final wait target=%s player_car=%s on_target=%s" % [
+				str(target), str(player_car), str(on_target)])
+		if not on_target:
+			return
+		# 玩家刚踩上目标车：先保存登车检查点，再开与重生完全一致的遭遇战。
+		if _level.has_method("on_target_car_boarded"):
+			_level.call("on_target_car_boarded")
+		begin_final_encounter()
+		return
+	match _final_stage:
+		0:
+			_final_delay_t += dt
+			if _final_delay_t >= FINAL_WAVE_SPAWN_DELAY_S:
+				_spawn_final_stage(0)
+		1:
+			if _final_stage_ready(0):
+				_spawn_final_stage(1)
+		2:
+			if _final_stage_ready(1):
+				_spawn_final_stage(2)
+		_:
+			pass
+
+
+## 本段推进条件：该段波车已停靠 (traffic.is_car_docked) 或该段敌人全灭。
+func _final_stage_ready(idx: int) -> bool:
+	if idx >= 0 and idx < _final_stage_cars.size():
+		var car = _final_stage_cars[idx]
+		var traffic = _get_traffic()
+		if car != null and is_instance_valid(car) and traffic != null \
+				and traffic.has_method("is_car_docked") and bool(traffic.is_car_docked(car)):
+			return true
+	return _stage_enemies_alive(idx) == 0
+
+
+func _stage_enemies_alive(idx: int) -> int:
+	if idx < 0 or idx >= _final_stage_enemies.size():
+		return 0
+	var n := 0
+	var arr = _final_stage_enemies[idx]
+	if arr is Array:
+		for e in arr:
+			if e != null and is_instance_valid(e) and bool(e.get("alive")):
+				n += 1
+	return n
+
+
+## 刷出第 idx 段（0-based）：对应波车 + 甲板敌人，并并入 _groups["final"]。
+func _spawn_final_stage(idx: int) -> void:
+	if idx < 0 or idx >= FINAL_STAGE_PLANS.size():
+		return
+	var traffic = _get_traffic()
+	if traffic == null or not traffic.has_method("spawn_final_wave_car"):
+		return
+	var plan := String(FINAL_STAGE_PLANS[idx])
+	var car = traffic.spawn_final_wave_car(idx, plan)
+	if car == null or not is_instance_valid(car):
+		print("[waves] final stage %d car spawn failed; retry next tick" % (idx + 1))
+		return
+	var enemies: Array = []
+	match plan:
+		"1duelist":
+			enemies = _layout_duelist(car)
+		_:
+			enemies = _layout_2wheels(car)
+	_final_stage_cars.append(car)
+	_final_stage_enemies.append(enemies)
+	_final_stage = idx + 1
+	var group: Array = _groups.get("final", [])
+	if not (group is Array):
+		group = []
+	for e in enemies:
+		if e != null and is_instance_valid(e) and not group.has(e):
+			group.append(e)
+	_groups["final"] = group
+	_cleared["final"] = false
+	_current = "final"
+	if _level != null:
+		_level.set("total_enemies", group.size())
+	print("[waves] final stage %d spawned: plan=%s enemies=%d group=%d" % [
+		idx + 1, plan, enemies.size(), group.size()])
+
+
+## 调试/验收只读快照。
+func final_wave_state() -> Dictionary:
+	return {
+		"active": _final_active,
+		"stage": _final_stage,
+		"delay_t": _final_delay_t,
+		"stage_cars": _final_stage_cars.size(),
+		"stage_alive": [_stage_enemies_alive(0), _stage_enemies_alive(1), _stage_enemies_alive(2)],
+	}
+
+
+func get_final_stage_enemies(idx: int) -> Array:
+	if idx < 0 or idx >= _final_stage_enemies.size():
+		return []
+	var arr = _final_stage_enemies[idx]
+	return arr.duplicate() if arr is Array else []
 
 
 # ================================================================== wave queries
@@ -701,6 +1012,9 @@ func current_wave_clear() -> bool:
 		return false
 	if _current == "upper" and not _upper_pending_plans.is_empty():
 		return false
+	# 分段最终波：第 3 段刷出来之前永远不算清场（哪怕玩家提前把第 1 段敌人杀光）。
+	if _current == "final" and _final_stage < 3:
+		return false
 	return wave_alive(_current) == 0
 
 
@@ -711,7 +1025,12 @@ func current_wave_name() -> String:
 func poll_cleared_wave() -> String:
 	if _current == "" or bool(_cleared.get(_current, false)):
 		return ""
+	if not _groups.has(_current):
+		return ""
 	if _current == "upper" and not _upper_pending_plans.is_empty():
+		return ""
+	# 分段最终波：第 3 段刷出来之前绝不允许清场（防止 1/2 段提前杀光就推进 ascent）。
+	if _current == "final" and _final_stage < 3:
 		return ""
 	if wave_alive(_current) > 0:
 		return ""
@@ -846,7 +1165,7 @@ func clamp_enemy(e) -> bool:
 		return false
 	if not e.has_meta(&"deck"):
 		return false
-	if bool(e.get_meta(&"deck_blink_active", false)):
+	if e.has_meta(&"deck_blink_active") and bool(e.get_meta(&"deck_blink_active")):
 		return false
 	var car = e.get_meta(&"deck")
 	if car == null or not is_instance_valid(car):
@@ -877,13 +1196,14 @@ func carry(dt: float) -> void:
 	_pump_prewarm(dt)
 	_tick_level_state()
 	_tick_phase()
+	_tick_river_wave(dt)
 	_tick_river_gate()
 	_tick_upper_reinforcements(dt)
 	_tick_upper_gate()
 	_sync_ride_platforms()
 	_carry_player(dt)
 	_carry_deck_enemies()
-	_maybe_spawn_final()
+	_tick_final_wave(dt)
 
 
 func _tick_river_gate() -> void:
@@ -983,8 +1303,8 @@ func _tick_phase() -> void:
 			if not _groups.has("parking"):
 				spawn_parking_wave()
 		"river_wave":
-			if not _groups.has("river"):
-				spawn_river_wave()
+			if not _groups.has("river") and not _river_timer_active and not bool(_cleared.get("river", false)):
+				begin_river_encounter()
 		"upper_waves":
 			if not _groups.has("upper"):
 				spawn_upper_waves()
@@ -1037,6 +1357,9 @@ func clear_previous_waves(keep_waves: Array = []) -> void:
 		_cleared[name] = true
 		if _current == name:
 			_current = ""
+	if not keep_waves.has("river"):
+		_river_timer_active = false
+		_river_delay_t = 0.0
 	if cleared_any and _level != null and _level.has_method("_sync_enemy_counts"):
 		_level.call("_sync_enemy_counts")
 
@@ -1049,7 +1372,8 @@ func _on_phase_changed(phase: String) -> void:
 			clear_previous_waves([])
 		"river_wave":
 			clear_previous_waves(["river"])
-			spawn_river_wave()
+			if not _groups.has("river") and not _river_timer_active and not bool(_cleared.get("river", false)):
+				begin_river_encounter()
 		"upper_waves":
 			clear_previous_waves(["upper"])
 			spawn_upper_waves()
@@ -1063,26 +1387,8 @@ func _on_phase_changed(phase: String) -> void:
 
 
 func _maybe_spawn_final() -> void:
-	if _groups.has("final"):
-		return
-	if String(_level.get("phase")) != "target_appears":
-		return
-	var traffic = _get_traffic()
-	if traffic == null:
-		return
-	var target = traffic.get_target_car() if traffic.has_method("get_target_car") else null
-	var player_car = traffic.get_player_car() if traffic.has_method("get_player_car") else null
-	var on_target: bool = target != null and is_instance_valid(target) and player_car == target
-	var key := "%s|%s|%s" % [str(target), str(player_car), str(on_target)]
-	if key != _last_final_wait:
-		_last_final_wait = key
-		print("[waves][debug] final wait target=%s player_car=%s on_target=%s player_y=%.2f" % [
-			str(target), str(player_car), str(on_target),
-			_player.rig.global_position.y if _player != null and _player.rig != null else -1.0])
-	if on_target:
-		print("[waves][debug] final trigger: player on target")
-		spawn_final_wave()
-
+	# 兼容旧调用名：现在统一走分段状态机。
+	_tick_final_wave(0.0)
 
 func _ensure_target_car() -> void:
 	var traffic = _get_traffic()
@@ -1272,13 +1578,19 @@ func _carry_deck_enemies() -> void:
 func after_respawn() -> void:
 	# 下一次 carry 重新判定 phase（spawn_* 幂等）。
 	_last_phase = ""
+	_river_timer_active = false
+	_river_delay_t = 0.0
 	# super.start_level() 已经 respawn 了 enemies 里的所有节点；把已清波次重新压掉，
 	# 并复苏当前未清波次，让重新靠拢的警车带完整波次进来。
 	var level_cp := String(_level.get("checkpoint_phase")) if _level != null else ""
 	var active_wave := _current
 	match level_cp:
 		"river_wave":
-			active_wave = "river"
+			if not bool(_cleared.get("river", false)):
+				active_wave = ""
+				begin_river_encounter()
+			else:
+				active_wave = "river"
 		"upper_waves":
 			active_wave = "upper"
 			# Reset reinforcement batches (upper_b, etc.) so they arrive staggered again instead of all at once!
@@ -1307,7 +1619,22 @@ func after_respawn() -> void:
 				if upper_grp is Array:
 					_groups["upper"] = upper_grp
 		"target_appears":
-			active_wave = "final"
+			var boarded := false
+			if _level != null and _level.has_method("is_target_boarded_checkpoint"):
+				boarded = bool(_level.call("is_target_boarded_checkpoint"))
+			if boarded:
+				# Direct target-car respawn: wipe every previous final-wave car/enemy and restart
+				# the EXACT same 10s-delay + 3-stage encounter as the first boarding. Never
+				# revive the previous wave in place.
+				active_wave = ""
+				begin_final_encounter()
+			else:
+				# 玩家还没登上目标车：清掉残留最终波状态，等他跳上目标车再重开。
+				_final_active = false
+				_final_stage = 0
+				_final_delay_t = 0.0
+				_wipe_final_wave()
+				active_wave = ""
 	for name in _groups.keys():
 		var is_cleared: bool = bool(_cleared.get(name, false))
 		var arr = _groups.get(name, [])
@@ -1329,12 +1656,14 @@ func after_respawn() -> void:
 				if e == null or not is_instance_valid(e):
 					continue
 				_restore_home_deck(e)
-				var hcar = e.get_meta(&"deck", null)
+				var hcar = e.get_meta(&"deck") if e.has_meta(&"deck") else null
 				if hcar != null and is_instance_valid(hcar):
 					var hid: int = hcar.get_instance_id()
 					if not restored_cars.has(hid):
 						restored_cars[hid] = true
-						if bool(hcar.get_meta("retired_escort", false)) or bool(hcar.get_meta("retiring_escort", false)) or not hcar.visible:
+						var retired := (hcar.has_meta("retired_escort") and bool(hcar.get_meta("retired_escort"))) \
+							or (hcar.has_meta("retiring_escort") and bool(hcar.get_meta("retiring_escort")))
+						if retired or not hcar.visible:
 							hcar.visible = true
 							hcar.process_mode = Node.PROCESS_MODE_INHERIT
 							if traffic != null and traffic.has_method("redeploy_escort_behind_player"):
@@ -1372,6 +1701,8 @@ func after_respawn() -> void:
 				rig.position = Vector3.ZERO
 				e.spawn_rig_xf = rig.transform
 			e.spawn_xf = e.global_transform
+	if _level != null:
+		_last_state = String(_level.get("state"))
 
 
 func _restore_home_deck(e) -> void:
@@ -1387,8 +1718,8 @@ func _restore_home_deck(e) -> void:
 		if e.get_parent() != null:
 			e.get_parent().remove_child(e)
 		home_car.add_child(e)
-	var half: Vector2 = e.get_meta(&"home_deck_half", Vector2(3.5, 8.0) * U)
-	var margin := float(e.get_meta(&"home_deck_margin", 1.1 * U))
+	var half: Vector2 = e.get_meta(&"home_deck_half") if e.has_meta(&"home_deck_half") else Vector2(3.5, 8.0) * U
+	var margin := float(e.get_meta(&"home_deck_margin")) if e.has_meta(&"home_deck_margin") else 1.1 * U
 	e.set_meta(&"deck", home_car)
 	e.set_meta(&"deck_half", half)
 	e.set_meta(&"deck_margin", margin)
@@ -1474,11 +1805,30 @@ func _layout_upper(car) -> Array:
 	var half := _car_half(car)
 	var hm := _car_half_m(car)
 	var group: Array = []
-	# 刀客后、wheel 中、2 sentinel 前；按实际甲板（警车会被 traffic 放大 1.35×）铺。
+	# 1 sentinel 后、wheel 中、1 刀客前；按实际甲板（警车会被 traffic 放大 1.35×）铺。
 	_add(group, _spawn_arc_deck(car, half, Vector3(-hm.x * 0.42, 0.0, -hm.y * 0.55), PI))
-	_add(group, _spawn_arc_deck(car, half, Vector3(hm.x * 0.42, 0.0, -hm.y * 0.55), PI))
 	_add(group, _spawn_wheel_deck(car, half, Vector3(hm.x * 0.55, 0.0, hm.y * 0.10), 0.0))
 	_add(group, _spawn_duelist_deck(car, half, Vector3(-hm.x * 0.40, 0.0, hm.y * 0.52), 0.0))
+	return group
+
+
+## 最终波第 1/3 段：严格 2 名 Wheel Sentry，不含 arc/sentinel。
+func _layout_2wheels(car) -> Array:
+	var half := _car_half(car)
+	var hm := _car_half_m(car)
+	var group: Array = []
+	_add(group, _spawn_wheel_deck(car, half, Vector3(-hm.x * 0.58, 0.0, -hm.y * 0.24), 0.0))
+	_add(group, _spawn_wheel_deck(car, half, Vector3(hm.x * 0.58, 0.0, -hm.y * 0.24), 0.0))
+	print("[waves][debug] _layout_2wheels n=%d" % group.size())
+	return group
+
+
+## 最终波第 2 段：恰好 1 名 Duelist，居中站在车顶甲板。
+func _layout_duelist(car) -> Array:
+	var half := _car_half(car)
+	var group: Array = []
+	_add(group, _spawn_duelist_deck(car, half, Vector3.ZERO, 0.0))
+	print("[waves][debug] _layout_duelist n=%d" % group.size())
 	return group
 
 
@@ -1731,6 +2081,11 @@ func _claim_car(plan: String):
 			continue
 		if car.has_meta(&"waves_claimed"):
 			continue
+		if (car.has_meta("retired_escort") and bool(car.get_meta("retired_escort"))) \
+				or (car.has_meta("retiring_escort") and bool(car.get_meta("retiring_escort"))):
+			continue
+		if car is Node3D and not (car as Node3D).visible:
+			continue
 		if String(car.get("enemy_plan")) == plan:
 			_mark_car(car)
 			return car
@@ -1746,6 +2101,11 @@ func _claim_car(plan: String):
 				if car == null or not is_instance_valid(car):
 					continue
 				if car.has_meta(&"waves_claimed"):
+					continue
+				if (car.has_meta("retired_escort") and bool(car.get_meta("retired_escort"))) \
+						or (car.has_meta("retiring_escort") and bool(car.get_meta("retiring_escort"))):
+					continue
+				if car is Node3D and not (car as Node3D).visible:
 					continue
 				if String(car.get("vehicle_kind")) == "police":
 					_mark_car(car)

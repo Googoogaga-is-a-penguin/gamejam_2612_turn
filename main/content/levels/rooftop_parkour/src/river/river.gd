@@ -82,7 +82,8 @@ var _debug_save_n := 0
 func _ready() -> void:
 	process_mode = Node.PROCESS_MODE_ALWAYS
 	# standalone/preview convenience: build after a frame if the level never calls setup
-	_auto_setup.call_deferred()
+	if not has_meta(&"async_managed"):
+		_auto_setup.call_deferred()
 
 
 func _auto_setup() -> void:
@@ -106,6 +107,39 @@ func setup(ctx: Dictionary) -> void:
 	_build_mirror_mass()
 	_build_boats()
 	_build_reflection()
+	_finalize_setup()
+
+
+func setup_async(ctx: Dictionary, _loading: Node = null) -> void:
+	_ctx = ctx if ctx != null else {}
+	if _built:
+		return
+	_built = true
+	var tree := get_tree()
+	_hide_arena_river_placeholders()
+	_build_materials()
+	if tree != null:
+		await tree.process_frame
+	_build_shore_field()
+	if tree != null:
+		await tree.process_frame
+	_build_water()
+	if tree != null:
+		await tree.process_frame
+	_build_shore_geometry()
+	if tree != null:
+		await tree.process_frame
+	_build_mirror_mass()
+	if tree != null:
+		await tree.process_frame
+	_build_boats()
+	if tree != null:
+		await tree.process_frame
+	_build_reflection()
+	_finalize_setup()
+
+
+func _finalize_setup() -> void:
 	_apply_weather()
 	for a in OS.get_cmdline_user_args():
 		if a.begins_with("--river-debug="):

@@ -53,6 +53,15 @@ var _beacon: MeshInstance3D
 var _beacon_mat: ShaderMaterial
 var _emissive: ShaderMaterial
 var _alert_mat: ShaderMaterial
+var _target_arrow: MeshInstance3D
+var _target_arrow_mat: ShaderMaterial
+
+# 目标车顶悬浮指引箭头（世界单位）；几何在本地按米建模后再 * U。
+const ARROW_HOVER_M := 5.6
+const ARROW_BOB_M := 0.42
+const ARROW_SPIN_RADPS := 0.55
+const ARROW_COLOR := Color(0.16, 0.60, 1.0)
+const ARROW_ALPHA := 0.46
 
 
 const MARKER_SHADER := """
@@ -98,6 +107,25 @@ void fragment() {
 }
 """
 
+const TARGET_ARROW_SHADER := """
+shader_type spatial;
+render_mode unshaded, blend_mix, depth_draw_never, cull_disabled, shadows_disabled;
+uniform vec4 glow : source_color = vec4(0.16, 0.60, 1.0, 1.0);
+uniform float alpha = 0.46;
+uniform float energy = 1.85;
+varying float v_h;
+void vertex() {
+	v_h = clamp(VERTEX.y / 6.8, 0.0, 1.0);
+}
+void fragment() {
+	float pulse = 0.80 + 0.20 * sin(TIME * 2.5);
+	// 箭头尖部更亮，尾部略淡，读起来像一束向下的光。
+	float grad = mix(1.0, 0.72, smoothstep(0.55, 1.0, v_h));
+	ALBEDO = glow.rgb * energy * grad;
+	ALPHA = clamp(alpha * pulse, 0.0, 1.0);
+}
+"""
+
 
 func configure(kind: String, scene: PackedScene) -> void:
 	vehicle_kind = kind
@@ -137,6 +165,7 @@ func configure(kind: String, scene: PackedScene) -> void:
 	_build_marker()
 	_build_beacon()
 	_build_body_lights()
+	_build_target_arrow()
 	set_engine(engine_power)
 	set_lod(0)
 	prev_transform = global_transform
@@ -263,6 +292,81 @@ func _build_beacon() -> void:
 	add_child(_beacon)
 
 
+func _build_target_arrow() -> void:
+	if _target_arrow != null:
+		return
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	# 本地坐标按米建模（后方再 * U）。箭头朝下：箭尖在 y=0，尾部在 y=6.8。
+	_arrow_box(st, Vector3(0.0, 4.8, 0.0), Vector3(2.4, 4.0, 1.2))
+	_arrow_pyramid(st, Vector3(0.0, 2.8, 0.0), Vector2(3.4, 1.7), Vector3(0.0, 0.0, 0.0))
+	_target_arrow = MeshInstance3D.new()
+	_target_arrow.name = "TargetArrow"
+	_target_arrow.mesh = st.commit()
+	_target_arrow.scale = Vector3.ONE * U
+	_target_arrow.position = Vector3(0.0, ARROW_HOVER_M * U, 0.0)
+	_target_arrow.rotation.y = 0.0
+	_target_arrow.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_target_arrow.gi_mode = GeometryInstance3D.GI_MODE_DISABLED
+	_target_arrow_mat = ShaderMaterial.new()
+	_target_arrow_mat.shader = _shader("target_arrow", TARGET_ARROW_SHADER)
+	_target_arrow_mat.set_shader_parameter("glow", ARROW_COLOR)
+	_target_arrow_mat.set_shader_parameter("alpha", ARROW_ALPHA)
+	_target_arrow_mat.set_shader_parameter("energy", 1.85)
+	_target_arrow.material_override = _target_arrow_mat
+	_target_arrow.visible = false
+	add_child(_target_arrow)
+
+
+func _arrow_box(st: SurfaceTool, center: Vector3, size: Vector3) -> void:
+	var h := size * 0.5
+	var p := [
+		center + Vector3(-h.x, -h.y, -h.z), center + Vector3(h.x, -h.y, -h.z),
+		center + Vector3(h.x, h.y, -h.z), center + Vector3(-h.x, h.y, -h.z),
+		center + Vector3(-h.x, -h.y, h.z), center + Vector3(h.x, -h.y, h.z),
+		center + Vector3(h.x, h.y, h.z), center + Vector3(-h.x, h.y, h.z),
+	]
+	for face in [[0, 1, 2, 3], [5, 4, 7, 6], [4, 0, 3, 7], [1, 5, 6, 2], [3, 2, 6, 7], [4, 5, 1, 0]]:
+		_arrow_quad(st, p[face[0]], p[face[1]], p[face[2]], p[face[3]])
+
+
+func _arrow_pyramid(st: SurfaceTool, base_center: Vector3, base_half: Vector2, apex: Vector3) -> void:
+	var b0 := base_center + Vector3(-base_half.x, 0.0, -base_half.y)
+	var b1 := base_center + Vector3(base_half.x, 0.0, -base_half.y)
+	var b2 := base_center + Vector3(base_half.x, 0.0, base_half.y)
+	var b3 := base_center + Vector3(-base_half.x, 0.0, base_half.y)
+	_arrow_tri(st, b0, b1, apex)
+	_arrow_tri(st, b1, b2, apex)
+	_arrow_tri(st, b2, b3, apex)
+	_arrow_tri(st, b3, b0, apex)
+	_arrow_tri(st, b0, b3, b1)
+	_arrow_tri(st, b1, b3, b2)
+
+
+func _arrow_quad(st: SurfaceTool, a: Vector3, b: Vector3, c: Vector3, d: Vector3) -> void:
+	_arrow_tri(st, a, b, c)
+	_arrow_tri(st, a, c, d)
+
+
+func _arrow_tri(st: SurfaceTool, a: Vector3, b: Vector3, c: Vector3) -> void:
+	st.add_vertex(a)
+	st.add_vertex(b)
+	st.add_vertex(c)
+
+
+func set_target_arrow_visible(on: bool) -> void:
+	if _target_arrow != null:
+		_target_arrow.visible = on and is_target
+
+
+func update_target_arrow(t: float) -> void:
+	if _target_arrow == null or not _target_arrow.visible:
+		return
+	var bob := sin(t * 1.6) * ARROW_BOB_M * U
+	_target_arrow.position = Vector3(0.0, ARROW_HOVER_M * U + bob, 0.0)
+	_target_arrow.rotation = Vector3(0.0, fposmod(t * ARROW_SPIN_RADPS, TAU), 0.0)
+
+
 func set_motion(curr: Transform3D, prev: Transform3D, dt := 0.0) -> void:
 	prev_transform = prev
 	curr_transform = curr
@@ -377,6 +481,8 @@ func set_target(on: bool) -> void:
 			_beacon_mat.set_shader_parameter("glow", marker_color)
 	else:
 		apply_marker_palette()
+	if _target_arrow != null:
+		_target_arrow.visible = on
 
 
 func _shader(key: String, code: String) -> Shader:

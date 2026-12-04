@@ -341,19 +341,25 @@ void facade_surface(vec2 uv, int st, float seed, vec3 tint,
 		vec3 sec_rc = mix(vec3(0.16, 0.46, 1.00), vec3(0.50, 0.20, 1.00), step(0.5, h11(seed * 61.0)));
 		vec3 core_col = mix(base_rc, vec3(0.84, 0.88, 1.00), 0.36);
 		float lod_uv = 1.0 - smoothstep(0.15, 0.65, px);
+		// The neon lattice itself travels DOWN over TIME: only the vertical phase
+		// of the existing rails / dot rows is offset, so spacing, strip width and
+		// colours stay identical to the original pattern — it now flows on its own
+		// instead of only appearing to move through camera parallax.
+		vec2 uv_rail = vec2(uv.x, uv.y + TIME * 3.0);
+		vec2 uv_dot = vec2(uv.x, uv.y + TIME * 1.5);
 		// Dense dot-matrix LED grid on black facade panels
-		vec2 dcell = uv / vec2(1.18, 1.18);
+		vec2 dcell = uv_dot / vec2(1.18, 1.18);
 		vec2 did = floor(dcell);
 		vec2 df = fract(dcell) - 0.5;
 		float dmask = (1.0 - smoothstep(0.14, 0.28, length(df))) * step(0.64, h12(did + seed * 17.3));
-		float dzone = step(0.46, h12(floor(uv / vec2(9.5, 11.4)) + seed * 31.1));
+		float dzone = step(0.46, h12(floor(uv_dot / vec2(9.5, 11.4)) + seed * 31.1));
 		float dtwink = 0.65 + 0.35 * sin(TIME * 3.1 + h12(did) * 19.0);
-		vec3 dcol = mix(base_rc, sec_rc, step(0.68, h12(floor(uv / vec2(9.5, 11.4)) + seed * 7.3)));
+		vec3 dcol = mix(base_rc, sec_rc, step(0.68, h12(floor(uv_dot / vec2(9.5, 11.4)) + seed * 7.3)));
 		// Dense linear neon rails (vertical & horizontal strips)
 		float v_sp = mix(6.2, 10.2, h11(seed * 11.3));
 		float h_sp = mix(10.5, 16.5, h11(seed * 29.7));
 		float v_dist = abs(fract(uv.x / v_sp + seed * 0.31) - 0.5);
-		float h_dist = abs(fract(uv.y / h_sp + seed * 0.17) - 0.5);
+		float h_dist = abs(fract(uv_rail.y / h_sp + seed * 0.17) - 0.5);
 		float v_strip = 1.0 - smoothstep(0.0, max(0.024, pxm * 0.045), v_dist);
 		float h_strip = 1.0 - smoothstep(0.0, max(0.022, pxm * 0.045), h_dist);
 		float v_core = 1.0 - smoothstep(0.0, 0.010, v_dist);
@@ -366,7 +372,7 @@ void facade_surface(vec2 uv, int st, float seed, vec3 tint,
 			emis *= 0.05;
 			alb = vec3(0.007, 0.009, 0.016);
 			float f_keep_v = step(0.22, h11(floor(uv.x / v_sp) + seed * 5.0));
-			float f_keep_h = step(0.34, h11(floor(uv.y / h_sp) + seed * 9.0));
+			float f_keep_h = step(0.34, h11(floor(uv_rail.y / h_sp) + seed * 9.0));
 			vec3 v_lum = mix(base_rc, core_col, v_core) * v_strip * f_keep_v * (down_wave + down_comet * 1.65) * 1.60;
 			vec3 h_lum = mix(sec_rc, core_col, h_core) * h_strip * f_keep_h * pulse_h * 1.35;
 			vec3 dot_lum = dcol * dmask * dzone * dtwink * 2.40 * mix(0.40, 1.0, lod_uv);
@@ -375,7 +381,7 @@ void facade_surface(vec2 uv, int st, float seed, vec3 tint,
 			emis *= 0.55;
 			alb = vec3(0.008, 0.010, 0.018);
 			float rib_keep_v = step(0.54, h11(floor(uv.x / v_sp) + seed * 5.0));
-			float rib_keep_h = step(0.62, h11(floor(uv.y / h_sp) + seed * 9.0));
+			float rib_keep_h = step(0.62, h11(floor(uv_rail.y / h_sp) + seed * 9.0));
 			vec3 rail_lum = (mix(base_rc, core_col, v_core) * v_strip * rib_keep_v * (down_wave + down_comet * 1.15) * 1.45
 				+ mix(sec_rc, core_col, h_core) * h_strip * rib_keep_h * pulse_h * 1.15) * 1.45;
 			vec3 dot_lum = dcol * dmask * dzone * dtwink * 2.25 * mix(0.35, 1.0, lod_uv);

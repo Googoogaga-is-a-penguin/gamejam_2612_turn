@@ -236,7 +236,9 @@ static func _build_a(kit, ctx: Dictionary) -> void:
 	# Cornice beneath the terrace and a crown lip.
 	_band(kit, "metal", -A_TOP_HX - 0.35, A_TOP_HX + 0.35, A_BASE_TOP - 0.35, A_BASE_TOP + 0.1,
 		A_CZ - A_TOP_HZ - 0.35, A_CZ + A_TOP_HZ + 0.35, C_METAL)
-	_band(kit, "concrete_dark", -A_TOP_HX - 0.30, A_TOP_HX + 0.30, A_ROOF - 0.45, A_ROOF,
+	# 顶面留在 A_ROOF 以下 5 cm：与屋顶地板顶面共面会大面积 z-fighting，
+	# 相机偏航 0.5° 就整片底面互相抢占，表现为屋顶亮度硬跳变。
+	_band(kit, "concrete_dark", -A_TOP_HX - 0.30, A_TOP_HX + 0.30, A_ROOF - 0.45, A_ROOF - 0.05,
 		A_CZ - A_TOP_HZ - 0.30, A_CZ + A_TOP_HZ + 0.30, C_CONC)
 
 	# Roof deck surface + rear service strip.
@@ -272,16 +274,18 @@ static func _build_a(kit, ctx: Dictionary) -> void:
 			Basis.IDENTITY, Color(0.2, 0.9, 1.0, 0.45))
 	kit.box("neon", Vector3(A_JUMP_GAP * 2.0 - 0.4, 0.035, 0.035),
 		Vector3(0.0, A_ROOF + 0.035, A_ROOF_Z1 - 0.20), Basis.IDENTITY, Color(1.0, 0.55, 0.15, 0.35))
-	_paint_chevron(kit, Vector3(0.0, A_ROOF, A_ROOF_Z1 - 2.0), 4.0, 1.8, Color(1.0, 0.72, 0.12, 1.0))
-	# Spawn ring + chevrons.
+	# Take-off chevrons.  B 楼在 A 楼的 +Z 方向，箭头尖端必须严格朝 +Z；
+	# 原来的单枚箭头中心 z=1818，翼板落在 z=1817.8，正好被 z=1817.58..1817.86、
+	# 高 13 cm 的起跳硬边包住，看起来“箭头不在地上”。改成起跳边前 3 枚贴地箭头。
+	for z in [1804.6, 1809.4, 1814.2]:
+		_paint_chevron(kit, Vector3(0.0, A_ROOF, z), 4.0, 1.8, Color(1.0, 0.72, 0.12, 1.0), false)
+	# Spawn ring + 3 枚贴地箭头（尖端朝 +Z，即 B 楼方向）。
 	kit.ring("paint_white", 2.02, 2.45, Vector3(0.0, A_ROOF + 0.010, 1792.0), 56, C_PAINT_W)
 	kit.ring("neon", 2.44, 2.48, Vector3(0.0, A_ROOF + 0.014, 1792.0), 56, Color(0.15, 0.80, 1.0, 0.35))
 	kit.ring("neon", 2.74, 2.77, Vector3(0.0, A_ROOF + 0.014, 1792.0), 56, Color(0.9, 0.55, 0.2, 0.22))
 	for i in 3:
-		var z := 1795.0 + float(i) * 1.15
-		for sx in [-1.0, 1.0]:
-			kit.box_rot("paint_yellow", Vector3(1.2, 0.02, 0.22),
-				Vector3(sx * 0.45, A_ROOF + 0.02, z), Vector3(0.0, 0.0, sx * 0.62), C_PAINT_Y)
+		_paint_chevron(kit, Vector3(0.0, A_ROOF, 1795.2 + float(i) * 1.15), 1.6, 1.0,
+			Color(1.0, 0.72, 0.12, 1.0), false)
 
 	# ---- roof machinery ----
 	_machine_room(kit, ctx, Vector3(-12.5, A_ROOF, 1787.0), Vector3(7.0, 3.6, 5.0))
@@ -562,9 +566,9 @@ static func _build_b(kit, ctx: Dictionary) -> void:
 	# NavField explicit mode does not turn solids into nav obstacles, so the
 	# S-channel blockers are also registered as cutouts (surface_y = deck).
 	for s in [
-		{"x0": -7.3, "x1": 1.3, "z0": 1849.0, "z1": 1861.0, "h": 3.6},
-		{"x0": -1.3, "x1": 7.3, "z0": 1865.0, "z1": 1877.0, "h": 3.6},
-		{"x0": -7.3, "x1": 1.3, "z0": 1881.0, "z1": 1893.0, "h": 3.6},
+		{"x0": -7.3, "x1": 1.3, "z0": 1849.0, "z1": 1861.0, "h": 2.9},
+		{"x0": -1.3, "x1": 7.3, "z0": 1865.0, "z1": 1877.0, "h": 2.9},
+		{"x0": -7.3, "x1": 1.3, "z0": 1881.0, "z1": 1893.0, "h": 2.9},
 		{"x0": -7.35, "x1": -6.05, "z0": 1843.18, "z1": 1844.03, "h": 1.9},
 		{"x0": -7.28, "x1": -6.13, "z0": 1862.40, "z1": 1863.20, "h": 1.7},
 		{"x0": 6.10, "x1": 7.30, "z0": 1862.58, "z1": 1863.43, "h": 1.8},
@@ -573,17 +577,17 @@ static func _build_b(kit, ctx: Dictionary) -> void:
 		{"x0": -7.45, "x1": -6.35, "z0": 1861.25, "z1": 1862.35, "h": 6.5},
 		{"x0": 6.35, "x1": 7.45, "z0": 1878.25, "z1": 1879.35, "h": 5.2},
 		{"x0": -7.45, "x1": -6.35, "z0": 1894.45, "z1": 1895.55, "h": 7.2},
-		{"x0": 5.52, "x1": 7.18, "z0": 1853.67, "z1": 1854.73, "h": 1.4},
-		{"x0": -7.18, "x1": -5.52, "z0": 1870.07, "z1": 1871.13, "h": 1.4},
-		{"x0": 5.52, "x1": 7.18, "z0": 1885.67, "z1": 1886.73, "h": 1.4},
-		{"x0": -7.18, "x1": -5.52, "z0": 1901.47, "z1": 1902.53, "h": 1.4},
+		{"x0": 5.52, "x1": 7.18, "z0": 1853.67, "z1": 1854.73, "h": 1.48},
+		{"x0": -7.18, "x1": -5.52, "z0": 1870.07, "z1": 1871.13, "h": 1.48},
+		{"x0": 5.52, "x1": 7.18, "z0": 1885.67, "z1": 1886.73, "h": 1.48},
+		{"x0": -7.18, "x1": -5.52, "z0": 1901.47, "z1": 1902.53, "h": 1.48},
 		{"x0": -7.08, "x1": -5.32, "z0": 1862.12, "z1": 1863.88, "h": 1.9},
 		{"x0": 5.32, "x1": 6.88, "z0": 1878.82, "z1": 1880.38, "h": 1.7},
 		{"x0": 6.42, "x1": 7.18, "z0": 1847.12, "z1": 1847.88, "h": 1.9},
 		{"x0": 6.42, "x1": 7.18, "z0": 1862.82, "z1": 1863.58, "h": 2.4},
 		{"x0": 6.42, "x1": 7.18, "z0": 1895.65, "z1": 1896.35, "h": 1.7},
-		{"x0": -7.08, "x1": -5.52, "z0": 1845.28, "z1": 1846.72, "h": 1.4},
-		{"x0": -7.18, "x1": -5.62, "z0": 1898.28, "z1": 1899.72, "h": 1.4},
+		{"x0": -7.08, "x1": -5.52, "z0": 1845.28, "z1": 1846.72, "h": 1.16},
+		{"x0": -7.18, "x1": -5.62, "z0": 1898.28, "z1": 1899.72, "h": 1.16},
 	]:
 		_cutout(ctx, s["x0"], s["x1"], s["z0"], s["z1"], s["h"])
 
@@ -717,26 +721,22 @@ static func _build_c(kit, ctx: Dictionary) -> void:
 	_solid(ctx, C_CX - C_HX, C_CX + C_HX, 0.0, C_TOP, C_Z0, C_Z1, true)
 	_platform(ctx, C_CX, C_CZ, C_HX, C_HZ, C_TOP)
 
-	# Façades.
-	_curtain(kit, "facade_res", Vector3(-C_HX, 0, C_Z1), Vector3(C_HX, 0, C_Z1),
+	# Façades (recess north curtain by 0.30 m so mullions/spandrels/pilasters stay <= C_Z1).
+	var c_curtain_z1 := C_Z1 - 0.30
+	_curtain(kit, "facade_res", Vector3(-C_HX, 0, c_curtain_z1), Vector3(C_HX, 0, c_curtain_z1),
 		0.0, C_TOP, Vector3(0, 0, 1), 2.55, 3.1, C_CONC_WARM)
 	_curtain(kit, "facade_res", Vector3(C_HX, 0, C_Z0), Vector3(-C_HX, 0, C_Z0),
 		0.0, C_TOP, Vector3(0, 0, -1), 2.55, 3.1, C_CONC_WARM)
-	_curtain(kit, "facade_res", Vector3(C_HX, 0, C_Z1), Vector3(C_HX, 0, C_Z0),
+	_curtain(kit, "facade_res", Vector3(C_HX, 0, c_curtain_z1), Vector3(C_HX, 0, C_Z0),
 		0.0, C_TOP, Vector3(1, 0, 0), 2.55, 3.1, C_CONC_WARM)
-	_curtain(kit, "facade_res", Vector3(-C_HX, 0, C_Z0), Vector3(-C_HX, 0, C_Z1),
+	_curtain(kit, "facade_res", Vector3(-C_HX, 0, C_Z0), Vector3(-C_HX, 0, c_curtain_z1),
 		0.0, C_TOP, Vector3(-1, 0, 0), 2.55, 3.1, C_CONC_WARM)
-	# Roof slab + cornice.
+	# Roof slab + cornice (flush at C_Z1 on the north river side).
 	_fbox(kit, "roof", C_CX - C_HX - 0.35, C_CX + C_HX + 0.35, C_TOP - 0.40, C_TOP,
-		C_Z0 - 0.35, C_Z1 + 0.35, C_CONC_WARM)
+		C_Z0 - 0.35, C_Z1, C_CONC_WARM)
 	_fbox(kit, "concrete_dark", C_CX - C_HX - 0.45, C_CX + C_HX + 0.45, C_TOP - 0.75, C_TOP - 0.40,
-		C_Z0 - 0.45, C_Z1 + 0.45, C_CONC_WARM)
-	# River-side balconies (visible when looking down from the roof edge).
-	for lvl in 7:
-		var y := 17.0 + float(lvl) * 8.2
-		for col in 5:
-			var x := -14.0 + float(col) * 7.0
-			_balcony(kit, x, y, C_Z1, (lvl + col) % 3 == 0)
+		C_Z0 - 0.45, C_Z1, C_CONC_WARM)
+	# North-facing river-side balconies removed so Building C stays strictly <= C_Z1 (1988.0 m).
 	# Facade neon corner strips.
 	for sx in [-1.0, 1.0]:
 		for sz in [-1.0, 1.0]:
@@ -990,7 +990,9 @@ static func _machine_room(kit, ctx: Dictionary, base: Vector3, size: Vector3) ->
 	var z0 := base.z - size.z * 0.5
 	var z1 := base.z + size.z * 0.5
 	var top := base.y + size.y
-	_solid(ctx, x0, x1, base.y, top, z0, z1, false)
+	var roof := top + 0.22
+	_solid(ctx, x0, x1, base.y, roof, z0, z1, true)
+	_platform_box(ctx, x0, x1, z0, z1, roof)
 	_fbox(kit, "concrete_dark", x0, x1, base.y, top, z0, z1, C_CONC)
 	_fbox(kit, "roof", x0 - 0.2, x1 + 0.2, top, top + 0.22, z0 - 0.2, z1 + 0.2, C_CONC_COOL)
 	_fbox(kit, "metal_dark", x0 - 0.1, x1 + 0.1, top - 0.5, top, z0 - 0.1, z1 + 0.1, C_DARK)
@@ -1020,7 +1022,8 @@ static func _hvac(kit, ctx: Dictionary, base: Vector3, count: int, phase: float)
 		var x1 := cx + w * 0.5
 		var z0 := cz - d * 0.5
 		var z1 := cz + d * 0.5
-		_solid(ctx, x0, x1, base.y, base.y + h, z0, z1, false)
+		_solid(ctx, x0, x1, base.y, base.y + h + 0.13, z0, z1, true)
+		_platform_box(ctx, x0, x1, z0, z1, base.y + h + 0.13)
 		_fbox(kit, "concrete_dark", x0 - 0.25, x1 + 0.25, base.y, base.y + 0.22, z0 - 0.25, z1 + 0.25, C_CONC)
 		_fbox(kit, "metal", x0, x1, base.y + 0.22, base.y + h, z0, z1, C_METAL)
 		_fbox(kit, "metal_dark", x0 - 0.03, x1 + 0.03, base.y + h, base.y + h + 0.06, z0 - 0.03, z1 + 0.03, C_DARK)
@@ -1114,7 +1117,8 @@ static func _ac_unit(kit, ctx: Dictionary, base: Vector3, yaw: float) -> void:
 	var w := 1.65
 	var d := 1.05
 	var h := 1.35
-	_solid(ctx, base.x - w * 0.5, base.x + w * 0.5, base.y, base.y + h, base.z - d * 0.5, base.z + d * 0.5, false)
+	_solid(ctx, base.x - w * 0.5, base.x + w * 0.5, base.y, base.y + h + 0.13, base.z - d * 0.5, base.z + d * 0.5, true)
+	_platform_box(ctx, base.x - w * 0.5, base.x + w * 0.5, base.z - d * 0.5, base.z + d * 0.5, base.y + h + 0.13)
 	_fbox(kit, "concrete_dark", base.x - w * 0.5 - 0.08, base.x + w * 0.5 + 0.08, base.y, base.y + 0.12,
 		base.z - d * 0.5 - 0.08, base.z + d * 0.5 + 0.08, C_CONC)
 	_fbox(kit, "metal", base.x - w * 0.5, base.x + w * 0.5, base.y + 0.12, base.y + h,
@@ -1181,7 +1185,8 @@ static func _vent_stack(kit, ctx: Dictionary, base: Vector3, height: float, radi
 
 
 static func _crate_stack(kit, ctx: Dictionary, base: Vector3) -> void:
-	_solid(ctx, base.x - 0.75, base.x + 0.75, base.y, base.y + 1.25, base.z - 0.7, base.z + 0.7, false)
+	_solid(ctx, base.x - 0.75, base.x + 0.75, base.y, base.y + 1.16, base.z - 0.7, base.z + 0.7, true)
+	_platform_box(ctx, base.x - 0.75, base.x + 0.75, base.z - 0.7, base.z + 0.7, base.y + 1.16)
 	_fbox(kit, "metal_dark", base.x - 0.72, base.x + 0.72, base.y, base.y + 0.12, base.z - 0.66, base.z + 0.66, C_DARK)
 	for i in 3:
 		var y := base.y + 0.12 + float(i) * 0.36
@@ -1375,13 +1380,15 @@ static func _a_roof_detail(kit, ctx: Dictionary) -> void:
 	# Warm door light on the machine room.
 	kit.box("lamp", Vector3(0.5, 0.10, 0.18), Vector3(-12.5, A_ROOF + 2.6, 1789.6), Basis.IDENTITY,
 		Color(1.0, 0.72, 0.38, 0.7))
-	# A glyph on the start pad.
-	kit.box("neon", Vector3(0.08, 0.02, 1.4), Vector3(-0.6, A_ROOF + 0.022, 1792.0), Basis.IDENTITY,
+	# A start-pad arrow, flat on the deck and pointing +Z at Building B.
+	# (Previously two side rails + a rear crossbar: no tip, and the crossbar sat
+	# on the -Z side, so it read as pointing back toward the spawn edge.)
+	var pad_y := A_ROOF + 0.018
+	kit.box("neon", Vector3(0.10, 0.016, 1.7), Vector3(0.0, pad_y, 1792.65), Basis.IDENTITY,
 		Color(0.3, 0.8, 1.0, 0.5))
-	kit.box("neon", Vector3(0.08, 0.02, 1.4), Vector3(0.6, A_ROOF + 0.022, 1792.0), Basis.IDENTITY,
-		Color(0.3, 0.8, 1.0, 0.5))
-	kit.box("neon", Vector3(1.2, 0.02, 0.08), Vector3(0.0, A_ROOF + 0.022, 1791.5), Basis.IDENTITY,
-		Color(0.3, 0.8, 1.0, 0.5))
+	for sx in [-1.0, 1.0]:
+		kit.box_rot("neon", Vector3(0.9, 0.016, 0.10), Vector3(sx * 0.31, pad_y, 1793.15),
+			Vector3(0.0, sx * 0.62, 0.0), Color(0.3, 0.8, 1.0, 0.5))
 
 
 static func _b_tower_south(kit, ctx: Dictionary) -> void:
@@ -1453,7 +1460,8 @@ static func _cabinet(kit, ctx: Dictionary, base: Vector3, size: Vector3, yaw: fl
 	var x1 := base.x + size.x * 0.5
 	var z0 := base.z - size.z * 0.5
 	var z1 := base.z + size.z * 0.5
-	_solid(ctx, x0, x1, base.y, base.y + size.y, z0, z1, false)
+	_solid(ctx, x0, x1, base.y, base.y + size.y, z0, z1, true)
+	_platform_box(ctx, x0, x1, z0, z1, base.y + size.y)
 	_fbox(kit, "metal", x0, x1, base.y, base.y + size.y, z0, z1, C_METAL)
 	_fbox(kit, "concrete_dark", x0 - 0.1, x1 + 0.1, base.y, base.y + 0.12, z0 - 0.1, z1 + 0.1, C_CONC)
 	_fbox(kit, "metal_dark", x0 + 0.08, x1 - 0.08, base.y + 0.16, base.y + size.y - 0.10, z1, z1 + 0.05, C_DARK)
@@ -1470,7 +1478,11 @@ static func _cabinet(kit, ctx: Dictionary, base: Vector3, size: Vector3, yaw: fl
 
 static func _solar_array(kit, ctx: Dictionary, x0: float, x1: float, z0: float, z1: float, phase: float) -> void:
 	var height := 2.45
-	_solid(ctx, x0, x1, B_DECK, B_DECK + height + 1.15, z0, z1, false)
+	# 顶面按可见面板最高边（第二层板 + 边框）取 2.90 m，注册成可站立平台，
+	# 玩家跳上阵列后能正常落地/起跳，不再悬空。
+	var roof := B_DECK + height + 0.45
+	_solid(ctx, x0, x1, B_DECK, roof, z0, z1, true)
+	_platform_box(ctx, x0, x1, z0, z1, roof)
 	# Perimeter frame / hazard skirt.
 	_fbox(kit, "metal_dark", x0, x1, B_DECK, B_DECK + 0.36, z0, z0 + 0.10, C_DARK)
 	_fbox(kit, "metal_dark", x0, x1, B_DECK, B_DECK + 0.36, z1 - 0.10, z1, C_DARK)
@@ -1974,6 +1986,16 @@ static func _platform(ctx: Dictionary, cx: float, cz: float, hx: float, hz: floa
 	ctx.platforms.append({
 		"c": Vector3(cx, top, cz) * U + o * U,
 		"hx": hx * U, "hz": hz * U, "h": (top + o.y) * U,
+	})
+
+
+## 设备/棚屋类实体的顶面注册为可站立平台：尺寸取完整矩形，高度取实体顶面。
+## 与 _solid 的 AABB 顶面严格对齐，避免“站在箱顶却判在空中”。
+static func _platform_box(ctx: Dictionary, x0: float, x1: float, z0: float, z1: float, top: float) -> void:
+	var o: Vector3 = ctx.origin
+	ctx.platforms.append({
+		"c": Vector3((x0 + x1) * 0.5, top, (z0 + z1) * 0.5) * U + o * U,
+		"hx": (x1 - x0) * 0.5 * U, "hz": (z1 - z0) * 0.5 * U, "h": (top + o.y) * U,
 	})
 
 

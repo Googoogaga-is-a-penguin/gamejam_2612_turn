@@ -15,6 +15,8 @@ var _tan := PackedVector3Array()
 var _curv := PackedFloat32Array()   # signed yaw curvature, rad / m
 var _cum := PackedFloat32Array()
 var _step := 2.0
+var _idx_lut := PackedInt32Array()
+var _inv_lut_step := 0.0
 
 
 func setup(pts: Array, is_closed: bool, step_m := 2.0) -> void:
@@ -60,33 +62,79 @@ func _sample() -> void:
 	if n < 2:
 		return
 	var segs := n if closed else n - 1
+	var raw := PackedVector3Array()
 	var prev: Vector3 = _pt(0)
-	_pos.append(prev)
-	_cum.append(0.0)
-	var acc := 0.0
+	raw.append(prev)
 	for seg in segs:
 		var p0 := _pt(seg - 1)
 		var p1 := _pt(seg)
 		var p2 := _pt(seg + 1)
 		var p3 := _pt(seg + 2)
 		var seg_len := p1.distance_to(p2)
-		var count := maxi(2, int(ceil(seg_len / _step)))
+		var count := maxi(4, int(ceil(seg_len / 0.5)))
 		for k in range(1, count + 1):
 			var t := float(k) / float(count)
-			var p: Vector3 = _cr(p0, p1, p2, p3, t)
-			acc += p.distance_to(prev)
-			_pos.append(p)
-			_cum.append(acc)
-			prev = p
-			if _pos.size() >= _MAX_SAMPLES:
-				break
-		if _pos.size() >= _MAX_SAMPLES:
-			break
-	total_length = acc
+			raw.append(_cr(p0, p1, p2, p3, t))
+	# Uniform exact arc-length resampling (guarantees identical segment lengths across closed-loop seams).
+	var raw_cum := PackedFloat32Array()
+	raw_cum.resize(raw.size())
+	raw_cum[0] = 0.0
+	var raw_acc := 0.0
+	for ri in range(1, raw.size()):
+		raw_acc += raw[ri - 1].distance_to(raw[ri])
+		raw_cum[ri] = raw_acc
+	if raw_acc < 0.05:
+		return
+	var target_step := clampf(_step * 0.6, 1.0, 1.5)
+	var seg_cnt := clampi(int(round(raw_acc / target_step)), 4, _MAX_SAMPLES - 2)
+	var ds_unif := raw_acc / float(seg_cnt)
+	var acc := 0.0
+	var ri_cur := 1
+	_pos.append(raw[0])
+	_cum.append(0.0)
+	for si in range(1, seg_cnt):
+		var target_d := float(si) * ds_unif
+		while ri_cur < raw.size() - 1 and raw_cum[ri_cur] < target_d:
+			ri_cur += 1
+		var c0 := raw_cum[ri_cur - 1]
+		var c1 := raw_cum[ri_cur]
+		var f := clampf((target_d - c0) / maxf(c1 - c0, 1e-6), 0.0, 1.0)
+		var up := raw[ri_cur - 1].lerp(raw[ri_cur], f)
+		acc += _pos[_pos.size() - 1].distance_to(up)
+		_pos.append(up)
+		_cum.append(acc)
+	var pend := raw[0] if closed else raw[raw.size() - 1]
+	acc += _pos[_pos.size() - 1].distance_to(pend)
+	_pos.append(pend)
+	_cum.append(acc)
 	var m := _pos.size()
 	if m < 2:
+		total_length = acc
 		return
-	# Tangents (metres, unit) and signed yaw curvature.
+	# Light 3-pass smoothing on interior knots (0 shift on straight spans) to suppress d(kappa)/ds discretization spikes at lat=+-20m.
+	var tmp_p := PackedVector3Array()
+	tmp_p.resize(m)
+	for _pass in 3:
+		for i in m:
+			if closed and m > 2:
+				var pa2: Vector3 = _pos[posmod(i - 1, m - 1)]
+				var pc2: Vector3 = _pos[posmod(i + 1, m - 1)]
+				tmp_p[i] = pa2 * 0.25 + _pos[i] * 0.5 + pc2 * 0.25
+			elif i > 1 and i < m - 2:
+				tmp_p[i] = _pos[i - 1] * 0.25 + _pos[i] * 0.5 + _pos[i + 1] * 0.25
+			else:
+				tmp_p[i] = _pos[i]
+		for i in m:
+			_pos[i] = tmp_p[i]
+		if closed and m > 2:
+			_pos[m - 1] = _pos[0]
+	acc = 0.0
+	_cum[0] = 0.0
+	for i in range(1, m):
+		acc += _pos[i - 1].distance_to(_pos[i])
+		_cum[i] = acc
+	total_length = acc
+	# Tangents (metres, unit) first across all samples, then signed yaw curvature.
 	for i in m:
 		var a: Vector3
 		var b: Vector3
@@ -100,15 +148,16 @@ func _sample() -> void:
 		if d.length_squared() < 1e-8:
 			d = Vector3(0.0, 0.0, 1.0)
 		_tan.append(d.normalized())
+	for i in m:
 		var ds := 0.0
 		if i > 0:
 			ds = _cum[i] - _cum[i - 1]
 		elif m > 1:
-			ds = _cum[1] - _cum[0]
+			ds = (_cum[m - 1] - _cum[m - 2]) if closed else (_cum[1] - _cum[0])
 		if ds < 1e-5:
 			_curv.append(0.0)
 		else:
-			var t0 := _tan[i - 1] if i > 0 else _tan[i]
+			var t0 := (_tan[m - 2] if closed and i == 0 else _tan[i - 1]) if (i > 0 or (closed and m > 2)) else _tan[i]
 			var t1 := _tan[i]
 			var cross_y := t0.z * t1.x - t0.x * t1.z
 			var dot := t0.x * t1.x + t0.z * t1.z
@@ -120,18 +169,35 @@ func _sample() -> void:
 		var s := 0.0
 		var w := 0.0
 		for k in range(-2, 3):
-			var j := clampi(i + k, 0, m - 1)
+			var j := posmod(i + k, m - 1) if (closed and m > 2) else clampi(i + k, 0, m - 1)
 			s += _curv[j]
 			w += 1.0
 		smooth[i] = s / w
 	_curv = smooth
+	const LUT_N := 1024
+	_idx_lut.resize(LUT_N)
+	_inv_lut_step = float(LUT_N - 1) / maxf(total_length, 1e-4)
+	var cur_i := 0
+	for k in LUT_N:
+		var d_target := float(k) / _inv_lut_step
+		while cur_i + 1 < m and _cum[cur_i + 1] <= d_target:
+			cur_i += 1
+		_idx_lut[k] = cur_i
 
 
 func _index_at(d: float) -> int:
-	var lo := 0
 	var hi := _cum.size() - 1
 	if hi <= 0:
 		return 0
+	if _idx_lut.size() > 0:
+		var li := clampi(int(d * _inv_lut_step), 0, _idx_lut.size() - 1)
+		var i := _idx_lut[li]
+		while i + 1 < hi and _cum[i + 1] <= d:
+			i += 1
+		while i > 0 and _cum[i] > d:
+			i -= 1
+		return i
+	var lo := 0
 	while lo + 1 < hi:
 		var mid := (lo + hi) >> 1
 		if _cum[mid] <= d:
@@ -141,16 +207,59 @@ func _index_at(d: float) -> int:
 	return lo
 
 
-func sample_at(s: float) -> Dictionary:
+func curvature_at(s: float) -> float:
 	if not is_ready():
-		return {"pos": Vector3.ZERO, "tangent": Vector3(0, 0, 1), "curvature": 0.0}
+		return 0.0
 	var d := fposmod(s, total_length) if closed else clampf(s, 0.0, total_length)
 	var i := _index_at(d)
 	var j := mini(i + 1, _cum.size() - 1)
 	var seg := maxf(1e-6, _cum[j] - _cum[i])
 	var t := clampf((d - _cum[i]) / seg, 0.0, 1.0)
-	var pos := _pos[i].lerp(_pos[j], t)
-	var tan := _tan[i].lerp(_tan[j], t)
+	return lerpf(_curv[i], _curv[j], t)
+
+
+static func _bs(p0: Vector3, p1: Vector3, p2: Vector3, p3: Vector3, t: float) -> Vector3:
+	var t2 := t * t
+	var t3 := t2 * t
+	var omt := 1.0 - t
+	return (
+		(omt * omt * omt) * p0
+		+ (3.0 * t3 - 6.0 * t2 + 4.0) * p1
+		+ (-3.0 * t3 + 3.0 * t2 + 3.0 * t + 1.0) * p2
+		+ t3 * p3
+	) * (1.0 / 6.0)
+
+
+func sample_at(s: float) -> Dictionary:
+	if not is_ready():
+		return {"pos": Vector3.ZERO, "tangent": Vector3(0, 0, 1), "curvature": 0.0}
+	var m := _cum.size()
+	var d := fposmod(s, total_length) if closed else clampf(s, 0.0, total_length)
+	var i := _index_at(d)
+	var j := mini(i + 1, m - 1)
+	var seg := maxf(1e-6, _cum[j] - _cum[i])
+	var t := clampf((d - _cum[i]) / seg, 0.0, 1.0)
+	var pb := _pos[i]
+	var pc := _pos[j]
+	var pa: Vector3
+	var pd: Vector3
+	if closed and m > 2:
+		pa = _pos[posmod(i - 1, m - 1)]
+		pd = _pos[posmod(j + 1, m - 1)]
+	else:
+		pa = _pos[i - 1] if i > 0 else (pb - (pc - pb))
+		pd = _pos[j + 1] if j + 1 < m else (pc + (pc - pb))
+	var pos := _bs(pa, pb, pc, pd, t)
+	var t2 := t * t
+	var omt := 1.0 - t
+	var tan := 0.5 * (
+		-(omt * omt) * pa
+		+ (3.0 * t2 - 4.0 * t) * pb
+		+ (-3.0 * t2 + 2.0 * t + 1.0) * pc
+		+ t2 * pd
+	)
+	if tan.length_squared() < 1e-8:
+		tan = _tan[i].lerp(_tan[j], t)
 	if tan.length_squared() < 1e-8:
 		tan = Vector3(0, 0, 1)
 	var curv := lerpf(_curv[i], _curv[j], t)

@@ -104,6 +104,7 @@ void fragment() {
 	em = mix(em, wc * lit_ratio * window_glow * 0.22, lod);
 
 	ALBEDO = max(col, vec3(0.0));
+	EMISSION = max(em, vec3(0.0));
 	ROUGHNESS = mix(mix(0.11, 0.48, spandrel), 0.34, mullion);
 	METALLIC = mix(0.55, 0.12, win);
 	SPECULAR = 0.55;
