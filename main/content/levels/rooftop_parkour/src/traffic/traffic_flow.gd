@@ -13,6 +13,7 @@ const U := 1.0 / 0.547
 const TrafficPath := preload("res://rooftop_parkour/src/traffic/traffic_path.gd")
 const FlowCar := preload("res://rooftop_parkour/src/traffic/traffic_flow_car.gd")
 const VehicleFactory := preload("res://rooftop_parkour/src/vehicles/vehicle_factory.gd")
+const CityLots := preload("res://rooftop_parkour/src/city/city_lots.gd")
 
 const VEHICLE_SCENES := {
 	"truck": "res://rooftop_parkour/src/vehicles/truck/truck.tscn",
@@ -36,15 +37,17 @@ const FEEDER_POINTS := [
 
 const LOOP_POINTS := [
 	Vector3(650, 64, 3150), Vector3(560, 64, 3205), Vector3(470, 64, 3235),
-	Vector3(350, 64, 3250), Vector3(400, 64, 3380), Vector3(450, 64, 3500),
-	Vector3(440, 64, 3750), Vector3(420, 64, 4000), Vector3(300, 64, 4180),
-	Vector3(150, 64, 4300), Vector3(-50, 64, 4325), Vector3(-250, 64, 4330),
-	Vector3(-400, 64, 4230), Vector3(-480, 64, 4100), Vector3(-470, 64, 3850),
-	Vector3(-450, 64, 3600), Vector3(-420, 64, 3420), Vector3(-380, 64, 3280),
-	Vector3(-500, 64, 3240), Vector3(-600, 64, 3210), Vector3(-660, 64, 3175),
-	Vector3(-680, 64, 3130), Vector3(-650, 64, 3105), Vector3(-300, 64, 3105),
-	Vector3(0, 64, 3105), Vector3(300, 64, 3105), Vector3(650, 64, 3105),
-	Vector3(680, 64, 3125),
+	Vector3(382, 64, 3260), Vector3(378, 64, 3315), Vector3(412, 64, 3395),
+	Vector3(450, 64, 3500), Vector3(440, 64, 3750), Vector3(420, 64, 4000),
+	Vector3(300, 64, 4180), Vector3(150, 64, 4300), Vector3(-50, 64, 4325),
+	Vector3(-250, 64, 4330), Vector3(-400, 64, 4230), Vector3(-480, 64, 4100),
+	Vector3(-470, 64, 3850), Vector3(-450, 64, 3600), Vector3(-420, 64, 3420),
+	Vector3(-388, 64, 3288), Vector3(-500, 64, 3240), Vector3(-600, 64, 3202),
+	Vector3(-665, 64, 3168), Vector3(-694, 64, 3136), Vector3(-682, 64, 3108),
+	Vector3(-635, 64, 3105), Vector3(-500, 64, 3105), Vector3(-300, 64, 3105),
+	Vector3(0, 64, 3105), Vector3(300, 64, 3105), Vector3(500, 64, 3105),
+	Vector3(645, 64, 3105), Vector3(692, 64, 3110), Vector3(716, 64, 3128),
+	Vector3(696, 64, 3148),
 ]
 
 const LANES := [
@@ -65,6 +68,18 @@ void vertex() { c = INSTANCE_CUSTOM.rgb; }
 void fragment() { ALBEDO = c * 3.2; }
 """
 
+const FAR_BODY_SHADER := """
+shader_type spatial;
+render_mode shadows_disabled;
+varying vec3 paint_c;
+void vertex() { paint_c = INSTANCE_CUSTOM.rgb; }
+void fragment() {
+	ALBEDO = mix(paint_c * 1.15, COLOR.rgb, COLOR.a);
+	METALLIC = 0.45;
+	ROUGHNESS = 0.38;
+}
+"""
+
 var cars: Array = []
 var _feeder_lanes: Array = []
 var _loop_lanes: Array = []
@@ -72,7 +87,6 @@ var _target_feeder_counts: Array = []
 var _feeder_path: RefCounted = null
 var _loop_path: RefCounted = null
 var _loop_handoff_s := 0.0
-var _avoid_buckets := {}
 const _DODGE_CANDS := [
 	Vector2(0.0, 5.8), Vector2(0.0, -2.4), Vector2(0.0, 7.4),
 	Vector2(2.8, 5.2), Vector2(-2.8, 5.2),
@@ -87,6 +101,16 @@ var _built := false
 var _time := 0.0
 var _mm := {}
 var _mmi := {}
+var _mm_near := {}
+var _mm_far := {}
+var _mm_near_arr: Array = []
+var _mm_far_arr: Array = []
+var _mm_near_cnt := PackedInt32Array()
+var _mm_far_cnt := PackedInt32Array()
+var _car_kind_idx := PackedInt32Array()
+var _car_paint_custom: Array = []
+var _car_light_cols: Array = []
+var _far_body_mat: ShaderMaterial = null
 var _cursor := {}
 var _meshes_near := {}
 var _meshes_far := {}
@@ -94,19 +118,60 @@ var _light_mm: MultiMesh
 var _light_mmi: MultiMeshInstance3D
 var _light_mat: ShaderMaterial
 var _light_local_xfs: Array = [] # 4 precomputed local Transform3Ds per car
-var _car_mm_refs: Array = []     # cached MultiMesh ref per car index
-var _car_mm_idxs: PackedInt32Array = PackedInt32Array()
 var _step_tick := 0
 var _collision_count := 0
 var _main_max_accel_mps2 := 0.0
-var _audit_buckets := {}
-var _audit_px := PackedFloat32Array()
-var _audit_py := PackedFloat32Array()
-var _audit_pz := PackedFloat32Array()
-var _audit_rxx := PackedFloat32Array()
-var _audit_rxz := PackedFloat32Array()
-var _audit_rzx := PackedFloat32Array()
-var _audit_rzz := PackedFloat32Array()
+
+# Pre-baked 1m path lookup tables (eliminates per-frame sample_at/curvature_at Dictionary allocs).
+const _PATH_STEP_M := 1.0
+var _f_pos := PackedVector3Array()
+var _f_tan := PackedVector3Array()
+var _f_curv := PackedFloat32Array()
+var _f_min_c70 := PackedFloat32Array()
+var _f_max_c70 := PackedFloat32Array()
+var _f_len := 0.0
+var _f_count := 0
+var _l_pos := PackedVector3Array()
+var _l_tan := PackedVector3Array()
+var _l_curv := PackedFloat32Array()
+var _l_min_c70 := PackedFloat32Array()
+var _l_max_c70 := PackedFloat32Array()
+var _l_len := 0.0
+var _l_count := 0
+var _samp_pt := Vector3.ZERO
+var _samp_tan := Vector3(1, 0, 0)
+
+# Static building / landmark / Building-C obstacle grid along corridors.
+var _obs_cx := PackedFloat32Array()
+var _obs_cz := PackedFloat32Array()
+var _obs_hx := PackedFloat32Array()
+var _obs_hz := PackedFloat32Array()
+var _obs_y0 := PackedFloat32Array()
+var _obs_y1 := PackedFloat32Array()
+var _obs_grid := {}
+const _OBS_CELL_M := 40.0
+
+# Flat SoA car state & zero-allocation linked-list spatial hash.
+const _HASH_SIZE := 2048
+const _HASH_MASK := 2047
+var _car_px := PackedFloat32Array()
+var _car_py := PackedFloat32Array()
+var _car_pz := PackedFloat32Array()
+var _car_rxx := PackedFloat32Array()
+var _car_rxz := PackedFloat32Array()
+var _car_rzx := PackedFloat32Array()
+var _car_rzz := PackedFloat32Array()
+var _car_hx := PackedFloat32Array()
+var _car_hz := PackedFloat32Array()
+var _car_hy := PackedFloat32Array()
+var _car_cx := PackedInt32Array()
+var _car_cz := PackedInt32Array()
+var _hash_head := PackedInt32Array()
+var _hash_next := PackedInt32Array()
+var _nbr_buf := PackedInt32Array()
+var _yield_buf := PackedInt32Array()
+var _follow_scales := PackedFloat32Array()
+var _follow_min_scales := PackedFloat32Array()
 const _SCALE_U_XF := Transform3D(Basis(Vector3(U, 0, 0), Vector3(0, U, 0), Vector3(0, 0, U)), Vector3.ZERO)
 
 
@@ -157,6 +222,134 @@ func _build_paths_and_clear() -> void:
 	_feeder_lanes.clear()
 	_loop_lanes.clear()
 	_target_feeder_counts.clear()
+	_bake_path_tables()
+	_build_static_obstacle_grid()
+
+
+func _bake_path_tables() -> void:
+	for is_loop in [false, true]:
+		var path: RefCounted = _loop_path if is_loop else _feeder_path
+		var total_len: float = float(path.total_length)
+		var count: int = maxi(2, int(ceil(total_len / _PATH_STEP_M)) + 1)
+		var pos_arr := PackedVector3Array()
+		var tan_arr := PackedVector3Array()
+		var curv_arr := PackedFloat32Array()
+		var min_c_arr := PackedFloat32Array()
+		var max_c_arr := PackedFloat32Array()
+		pos_arr.resize(count)
+		tan_arr.resize(count)
+		curv_arr.resize(count)
+		min_c_arr.resize(count)
+		max_c_arr.resize(count)
+		for k in count:
+			var s_m := minf(float(k) * _PATH_STEP_M, total_len)
+			var sm: Dictionary = path.sample_at(s_m)
+			pos_arr[k] = sm["pos"]
+			tan_arr[k] = sm["tangent"]
+			curv_arr[k] = float(sm["curvature"])
+		if is_loop:
+			pos_arr[count - 1] = pos_arr[0]
+			tan_arr[count - 1] = tan_arr[0]
+			curv_arr[count - 1] = curv_arr[0]
+		var look_steps := int(ceil(70.0 / _PATH_STEP_M))
+		var wrap_n := count - 1
+		for k in count:
+			var mn := curv_arr[k]
+			var mx := mn
+			for d in range(1, look_steps + 1):
+				var idx := posmod(k + d, wrap_n) if is_loop else mini(k + d, count - 1)
+				var cv := curv_arr[idx]
+				mn = minf(mn, cv)
+				mx = maxf(mx, cv)
+			min_c_arr[k] = mn
+			max_c_arr[k] = mx
+		if is_loop:
+			_l_pos = pos_arr
+			_l_tan = tan_arr
+			_l_curv = curv_arr
+			_l_min_c70 = min_c_arr
+			_l_max_c70 = max_c_arr
+			_l_len = total_len
+			_l_count = count
+		else:
+			_f_pos = pos_arr
+			_f_tan = tan_arr
+			_f_curv = curv_arr
+			_f_min_c70 = min_c_arr
+			_f_max_c70 = max_c_arr
+			_f_len = total_len
+			_f_count = count
+
+
+func _build_static_obstacle_grid() -> void:
+	_obs_grid.clear()
+	var cands: Array = []
+	for cz in range(0, 24):
+		for cx in range(0, 16):
+			for b in CityLots.chunk_boxes_m(cx, cz, 1):
+				cands.append(b)
+	for b in CityLots.get_landmark_boxes_m():
+		cands.append(b)
+	# Keep-out for Building C rooftop/facade south of feeder spawn (C_Z1 = 1988.0).
+	cands.append({"cx": 0.0, "cz": 1956.0, "hx": 60.0, "hz": 32.0, "y0": 0.0, "y1": 76.0})
+
+	var kept: Array = []
+	for b in cands:
+		var bx := float(b["cx"])
+		var bz := float(b["cz"])
+		var bhx := float(b["hx"])
+		var bhz := float(b["hz"])
+		var near_corridor := false
+		for path_pts in [_f_pos, _l_pos]:
+			var p_arr: PackedVector3Array = path_pts
+			var p_cnt := p_arr.size()
+			var step := 6
+			var k := 0
+			while k < p_cnt:
+				var p := p_arr[k]
+				var dx := maxf(absf(p.x - bx) - bhx, 0.0)
+				var dz := maxf(absf(p.z - bz) - bhz, 0.0)
+				if dx <= 64.0 and dz <= 64.0:
+					near_corridor = true
+					break
+				k += step
+			if near_corridor:
+				break
+		if near_corridor:
+			kept.append(b)
+
+	var kn := kept.size()
+	_obs_cx.resize(kn)
+	_obs_cz.resize(kn)
+	_obs_hx.resize(kn)
+	_obs_hz.resize(kn)
+	_obs_y0.resize(kn)
+	_obs_y1.resize(kn)
+	for oi in kn:
+		var b: Dictionary = kept[oi]
+		var bx := float(b["cx"])
+		var bz := float(b["cz"])
+		var bhx := float(b["hx"])
+		var bhz := float(b["hz"])
+		_obs_cx[oi] = bx
+		_obs_cz[oi] = bz
+		_obs_hx[oi] = bhx
+		_obs_hz[oi] = bhz
+		_obs_y0[oi] = float(b["y0"])
+		_obs_y1[oi] = float(b["y1"])
+		var x0 := int(floor((bx - bhx - 16.0) / _OBS_CELL_M))
+		var x1 := int(floor((bx + bhx + 16.0) / _OBS_CELL_M))
+		var z0 := int(floor((bz - bhz - 16.0) / _OBS_CELL_M))
+		var z1 := int(floor((bz + bhz + 16.0) / _OBS_CELL_M))
+		for gz in range(z0, z1 + 1):
+			for gx in range(x0, x1 + 1):
+				var key := ((gx + 1024) << 12) | (gz + 1024)
+				if not _obs_grid.has(key):
+					_obs_grid[key] = PackedInt32Array([oi])
+				else:
+					var arr: PackedInt32Array = _obs_grid[key]
+					arr.append(oi)
+					_obs_grid[key] = arr
 
 
 func _build_lane(lane_i: int, serial: int, rng: RandomNumberGenerator) -> int:
@@ -181,6 +374,7 @@ func _build_lane(lane_i: int, serial: int, rng: RandomNumberGenerator) -> int:
 		car.route_kind = "feeder"
 		car.just_teleported = true
 		car.setup(kind, lane_i, lat + rng.randf_range(-0.10, 0.10), y_off + rng.randf_range(-0.20, 0.20), s_m, dir, serial, _feeder_path, lane_speed)
+		car.flow_index = cars.size()
 		add_child(car)
 		cars.append(car)
 		f_list.append(car)
@@ -198,6 +392,7 @@ func _build_lane(lane_i: int, serial: int, rng: RandomNumberGenerator) -> int:
 		car2.route_kind = "loop"
 		car2.just_teleported = true
 		car2.setup(kind2, lane_i, lat + rng.randf_range(-0.10, 0.10), y_off + rng.randf_range(-0.20, 0.20), s_m2, dir, serial, _loop_path, lane_speed)
+		car2.flow_index = cars.size()
 		add_child(car2)
 		cars.append(car2)
 		l_list.append(car2)
@@ -236,14 +431,45 @@ func _enforce_initial_lane_clearance(arr: Array, path: RefCounted, span: float, 
 		_sort_lane(arr, span)
 
 
+func _init_car_soa() -> void:
+	var n := cars.size()
+	_car_px.resize(n)
+	_car_py.resize(n)
+	_car_pz.resize(n)
+	_car_rxx.resize(n)
+	_car_rxz.resize(n)
+	_car_rzx.resize(n)
+	_car_rzz.resize(n)
+	_car_hx.resize(n)
+	_car_hz.resize(n)
+	_car_hy.resize(n)
+	_car_cx.resize(n)
+	_car_cz.resize(n)
+	_hash_head.resize(_HASH_SIZE)
+	_hash_head.fill(-1)
+	_hash_next.resize(n)
+	_nbr_buf.resize(128)
+	_yield_buf.resize(128)
+	for i in n:
+		var c = cars[i]
+		c.flow_index = i
+		_car_hx[i] = float(c.deck_half_m.x)
+		_car_hz[i] = float(c.deck_half_m.y)
+		_car_hy[i] = float(c.deck_height_m)
+	_sync_car_soa_from_transforms()
+
+
 func _finalize_flow_build() -> void:
+	_init_car_soa()
 	for _init_pass in 3:
 		_resolve_residual_overlaps(0.0, true)
+		_sync_car_soa_from_transforms()
 	for c in cars:
 		c.refresh_position(0.0, true)
 		c.prev_transform = c.curr_transform
 		c.just_teleported = true
 		c.inst_accel_mps2 = 0.0
+	_sync_car_soa_from_transforms()
 	_build_multimeshes()
 	_build_lights()
 	var feeder_len: float = float(_feeder_path.total_length)
@@ -259,6 +485,11 @@ func _build_meshes() -> void:
 
 
 func _build_mesh_kind(kind: String) -> void:
+	if _far_body_mat == null:
+		_far_body_mat = ShaderMaterial.new()
+		var fsh := Shader.new()
+		fsh.code = FAR_BODY_SHADER
+		_far_body_mat.shader = fsh
 	if VEHICLE_SCENES.has(kind):
 		var scene_path := String(VEHICLE_SCENES[kind])
 		var mesh := _bake_scene_mesh(scene_path)
@@ -266,7 +497,7 @@ func _build_mesh_kind(kind: String) -> void:
 			push_error("[traffic_flow] failed to bake vehicle scene: %s" % scene_path)
 		_prepare_flow_material(mesh)
 		_meshes_near[kind] = mesh
-		_meshes_far[kind] = mesh
+		_meshes_far[kind] = _build_far_silhouette_mesh(kind)
 	elif kind in FACTORY_KINDS:
 		var info: Dictionary = VehicleFactory.get_deck_info(kind)
 		var deck_y_m: float = float(info.get("deck_y_m", 2.0))
@@ -274,11 +505,62 @@ func _build_mesh_kind(kind: String) -> void:
 		var inst_near: Node3D = VehicleFactory.create_vehicle(kind, 1, false)
 		var mesh_near := _bake_node_mesh(inst_near, to_meter)
 		inst_near.free()
-		var inst_far: Node3D = VehicleFactory.create_vehicle(kind, 2, false)
-		var mesh_far := _bake_node_mesh(inst_far, to_meter)
-		inst_far.free()
 		_meshes_near[kind] = mesh_near
-		_meshes_far[kind] = mesh_far
+		_meshes_far[kind] = _build_far_silhouette_mesh(kind)
+
+
+func _build_far_silhouette_mesh(kind: String) -> ArrayMesh:
+	var def: Dictionary = FlowCar.KINDS.get(kind, FlowCar.KINDS["truck"])
+	var sz: Vector2 = def["size"]
+	var h: float = float(def["height"])
+	var hx: float = sz.x * 0.5
+	var hz: float = sz.y * 0.5
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var hull_y0 := -h
+	var hull_y1 := -h * 0.34
+	_append_box_to_st(st, Vector3(0.0, (hull_y0 + hull_y1) * 0.5, 0.0), Vector3(hx, (hull_y1 - hull_y0) * 0.5, hz), Color(0.0, 0.0, 0.0, 0.0))
+	var cab_y0 := hull_y1
+	var cab_y1 := 0.0
+	_append_box_to_st(st, Vector3(0.0, (cab_y0 + cab_y1) * 0.5, hz * 0.04), Vector3(hx * 0.86, (cab_y1 - cab_y0) * 0.5, hz * 0.76), Color(0.06, 0.09, 0.14, 0.72))
+	st.generate_normals()
+	st.set_material(_far_body_mat)
+	var out := ArrayMesh.new()
+	st.commit(out)
+	return out
+
+
+static func _append_box_to_st(st: SurfaceTool, center: Vector3, half: Vector3, col: Color) -> void:
+	var x0 := center.x - half.x
+	var x1 := center.x + half.x
+	var y0 := center.y - half.y
+	var y1 := center.y + half.y
+	var z0 := center.z - half.z
+	var z1 := center.z + half.z
+	var c000 := Vector3(x0, y0, z0)
+	var c100 := Vector3(x1, y0, z0)
+	var c110 := Vector3(x1, y1, z0)
+	var c010 := Vector3(x0, y1, z0)
+	var c001 := Vector3(x0, y0, z1)
+	var c101 := Vector3(x1, y0, z1)
+	var c111 := Vector3(x1, y1, z1)
+	var c011 := Vector3(x0, y1, z1)
+	var faces := [
+		[c001, c101, c111, c011], # +Z
+		[c100, c000, c010, c110], # -Z
+		[c101, c100, c110, c111], # +X
+		[c000, c001, c011, c010], # -X
+		[c011, c111, c110, c010], # +Y
+		[c000, c100, c101, c001], # -Y
+	]
+	st.set_color(col)
+	for f in faces:
+		st.add_vertex(f[0])
+		st.add_vertex(f[1])
+		st.add_vertex(f[2])
+		st.add_vertex(f[0])
+		st.add_vertex(f[2])
+		st.add_vertex(f[3])
 
 
 func _bake_scene_mesh(scene_path: String) -> ArrayMesh:
@@ -354,25 +636,44 @@ func _prepare_flow_material(mesh: ArrayMesh) -> void:
 
 
 func _build_multimeshes() -> void:
-	for kind in KINDS:
+	var k_counts := PackedInt32Array()
+	k_counts.resize(KINDS.size())
+	k_counts.fill(0)
+	_car_kind_idx.resize(cars.size())
+	_car_paint_custom.resize(cars.size())
+	for ci in cars.size():
+		var car = cars[ci]
+		var ki := KINDS.find(String(car.vehicle_kind))
+		if ki < 0:
+			ki = 0
+		_car_kind_idx[ci] = ki
+		k_counts[ki] += 1
+		_car_paint_custom[ci] = Color(car.paint_color.r, car.paint_color.g, car.paint_color.b, 1.0)
+
+	_mm_near_arr.resize(KINDS.size())
+	_mm_far_arr.resize(KINDS.size())
+	_mm_near_cnt.resize(KINDS.size())
+	_mm_far_cnt.resize(KINDS.size())
+	var aabb_world := AABB(Vector3(-900.0, 40.0, 1950.0) * U, Vector3(1800.0, 64.0, 2500.0) * U)
+	for ki in KINDS.size():
+		var kind: String = KINDS[ki]
+		var n := k_counts[ki]
+		if n <= 0:
+			_mm_near_arr[ki] = null
+			_mm_far_arr[ki] = null
+			continue
 		for near in [true, false]:
 			var key: String = kind + ("_near" if near else "_far")
-			var n := 0
-			for car in cars:
-				var is_near := bool(LANES[car.lane].get("near", false))
-				if car.vehicle_kind == kind and is_near == near:
-					n += 1
-			if n <= 0:
-				continue
 			var mm := MultiMesh.new()
 			mm.transform_format = MultiMesh.TRANSFORM_3D
 			mm.use_colors = true
 			mm.use_custom_data = true
 			mm.instance_count = n
+			mm.visible_instance_count = 0
 			mm.mesh = _meshes_near[kind] if near else _meshes_far[kind]
-			mm.custom_aabb = AABB(
-				Vector3(-900.0, 40.0, 1950.0) * U,
-				Vector3(1800.0, 64.0, 2500.0) * U)
+			mm.custom_aabb = aabb_world
+			for j in n:
+				mm.set_instance_color(j, Color(1, 1, 1, 1))
 			var mmi := MultiMeshInstance3D.new()
 			mmi.name = "Flow_" + key
 			mmi.multimesh = mm
@@ -381,19 +682,13 @@ func _build_multimeshes() -> void:
 			add_child(mmi)
 			_mm[key] = mm
 			_mmi[key] = mmi
-			_cursor[key] = 0
-	for car in cars:
-		var near: bool = bool(LANES[car.lane].get("near", false))
-		var key: String = car.vehicle_kind + ("_near" if near else "_far")
-		var mm: MultiMesh = _mm[key]
-		var idx: int = int(_cursor.get(key, 0))
-		_cursor[key] = idx + 1
-		car.set_meta(&"mm_key", key)
-		car.set_meta(&"mm_index", idx)
-		mm.set_instance_color(idx, Color(1, 1, 1, 1))
-		mm.set_instance_custom_data(idx, Color(car.paint_color.r, car.paint_color.g, car.paint_color.b, 1.0))
-		mm.set_instance_transform(idx, car.curr_transform * Transform3D(
-			Basis.IDENTITY.scaled(Vector3.ONE * U), Vector3.ZERO))
+			if near:
+				_mm_near[kind] = mm
+				_mm_near_arr[ki] = mm
+			else:
+				_mm_far[kind] = mm
+				_mm_far_arr[ki] = mm
+	_pack_multimeshes(false, Vector3.ZERO, 0.0, 1.0, false)
 
 
 func _build_lights() -> void:
@@ -420,14 +715,10 @@ func _build_lights() -> void:
 	add_child(_light_mmi)
 	_light_local_xfs.clear()
 	_light_local_xfs.resize(cars.size() * 4)
-	_car_mm_refs.clear()
-	_car_mm_refs.resize(cars.size())
-	_car_mm_idxs.resize(cars.size())
+	_car_light_cols.clear()
+	_car_light_cols.resize(cars.size() * 4)
 	var i := 0
 	for car in cars:
-		var mm_key := String(car.get_meta(&"mm_key", ""))
-		_car_mm_refs[i] = _mm.get(mm_key) if not mm_key.is_empty() else null
-		_car_mm_idxs[i] = int(car.get_meta(&"mm_index", -1))
 		var half_x: float = car.deck_size_m.x * 0.5
 		var half_z: float = car.deck_size_m.y * 0.5
 		var front_b := Basis.IDENTITY.scaled(Vector3(maxf(1.2, car.deck_size_m.x * 0.74), 0.24, 0.32))
@@ -450,12 +741,84 @@ func _build_lights() -> void:
 		elif car.vehicle_kind in ["sedan", "sedan_normal"]:
 			front = Color(1.0, 0.80, 0.48)
 			side = Color(0.95, 0.36, 0.65)
-		_light_mm.set_instance_custom_data(i * 4 + 0, Color(front.r, front.g, front.b, 1.0))
-		_light_mm.set_instance_custom_data(i * 4 + 1, Color(rear.r, rear.g, rear.b, 1.0))
-		_light_mm.set_instance_custom_data(i * 4 + 2, Color(side.r, side.g, side.b, 1.0))
-		_light_mm.set_instance_custom_data(i * 4 + 3, Color(side.r, side.g, side.b, 1.0))
+		var fc := Color(front.r, front.g, front.b, 1.0)
+		var rc := Color(rear.r, rear.g, rear.b, 1.0)
+		var sc := Color(side.r, side.g, side.b, 1.0)
+		_car_light_cols[i * 4 + 0] = fc
+		_car_light_cols[i * 4 + 1] = rc
+		_car_light_cols[i * 4 + 2] = sc
+		_car_light_cols[i * 4 + 3] = sc
+		_light_mm.set_instance_custom_data(i * 4 + 0, fc)
+		_light_mm.set_instance_custom_data(i * 4 + 1, rc)
+		_light_mm.set_instance_custom_data(i * 4 + 2, sc)
+		_light_mm.set_instance_custom_data(i * 4 + 3, sc)
 		_update_light(i, car)
 		i += 1
+	_light_mm.visible_instance_count = cars.size() * 4
+
+
+func _pack_multimeshes(has_cam: bool, cam_pos_m: Vector3, cam_fwd_x: float, cam_fwd_z: float, do_lights: bool) -> void:
+	_mm_near_cnt.fill(0)
+	_mm_far_cnt.fill(0)
+	var l_vis := 0
+	const NEAR_D2 := 105.0 * 105.0
+	const FAR_D2 := 2100.0 * 2100.0
+	const LIGHT_D2 := 1250.0 * 1250.0
+	for i in cars.size():
+		var car = cars[i]
+		if _car_py[i] < -1e8:
+			continue
+		var xf: Transform3D = car.curr_transform
+		var use_near := true
+		var draw_light := do_lights
+		if has_cam:
+			var dx := _car_px[i] - cam_pos_m.x
+			var dz := _car_pz[i] - cam_pos_m.z
+			var d2 := dx * dx + dz * dz
+			if d2 > FAR_D2:
+				continue
+			if d2 > 2025.0: # beyond 45m, cull behind camera
+				var dot := dx * cam_fwd_x + dz * cam_fwd_z
+				if dot < 0.0 and (dot * dot) > 0.12 * d2:
+					continue
+			use_near = (car == _player_car) or (d2 < NEAR_D2)
+			draw_light = do_lights and (d2 < LIGHT_D2)
+		var ki := _car_kind_idx[i]
+		if use_near:
+			var mm: MultiMesh = _mm_near_arr[ki]
+			if mm != null:
+				var idx := _mm_near_cnt[ki]
+				_mm_near_cnt[ki] = idx + 1
+				mm.set_instance_transform(idx, xf * _SCALE_U_XF)
+				mm.set_instance_custom_data(idx, _car_paint_custom[i])
+		else:
+			var mmf: MultiMesh = _mm_far_arr[ki]
+			if mmf != null:
+				var idx2 := _mm_far_cnt[ki]
+				_mm_far_cnt[ki] = idx2 + 1
+				mmf.set_instance_transform(idx2, xf * _SCALE_U_XF)
+				mmf.set_instance_custom_data(idx2, _car_paint_custom[i])
+		if draw_light:
+			var src_b := i * 4
+			var dst_b := l_vis * 4
+			_light_mm.set_instance_transform(dst_b + 0, xf * _light_local_xfs[src_b + 0])
+			_light_mm.set_instance_transform(dst_b + 1, xf * _light_local_xfs[src_b + 1])
+			_light_mm.set_instance_transform(dst_b + 2, xf * _light_local_xfs[src_b + 2])
+			_light_mm.set_instance_transform(dst_b + 3, xf * _light_local_xfs[src_b + 3])
+			_light_mm.set_instance_custom_data(dst_b + 0, _car_light_cols[src_b + 0])
+			_light_mm.set_instance_custom_data(dst_b + 1, _car_light_cols[src_b + 1])
+			_light_mm.set_instance_custom_data(dst_b + 2, _car_light_cols[src_b + 2])
+			_light_mm.set_instance_custom_data(dst_b + 3, _car_light_cols[src_b + 3])
+			l_vis += 1
+	for ki in KINDS.size():
+		var mmn: MultiMesh = _mm_near_arr[ki]
+		if mmn != null:
+			mmn.visible_instance_count = _mm_near_cnt[ki]
+		var mmf: MultiMesh = _mm_far_arr[ki]
+		if mmf != null:
+			mmf.visible_instance_count = _mm_far_cnt[ki]
+	if do_lights and _light_mm != null:
+		_light_mm.visible_instance_count = l_vis * 4
 
 
 func _update_light(index: int, car) -> void:
@@ -592,18 +955,89 @@ func _sort_lane(arr: Array, span: float) -> void:
 		arr[j + 1] = cur
 
 
+func _curv_at_fast(is_loop: bool, s_m: float) -> float:
+	if is_loop:
+		if _l_count < 2:
+			return 0.0
+		var d := fposmod(s_m, _l_len)
+		var i0 := mini(int(d), _l_count - 2)
+		return lerpf(_l_curv[i0], _l_curv[i0 + 1], d - float(i0))
+	if _f_count < 2:
+		return 0.0
+	var d2 := clampf(s_m, 0.0, _f_len)
+	var i2 := mini(int(d2), _f_count - 2)
+	return lerpf(_f_curv[i2], _f_curv[i2 + 1], d2 - float(i2))
+
+
 func _lane_scale_at(path: RefCounted, s_m: float, lat_m: float, dir: float) -> float:
+	if path == _loop_path:
+		return clampf(1.0 + lat_m * _curv_at_fast(true, s_m) * dir, 0.25, 1.55)
+	if path == _feeder_path:
+		return clampf(1.0 + lat_m * _curv_at_fast(false, s_m) * dir, 0.25, 1.55)
 	if path == null or not path.is_ready():
 		return 1.0
 	var curv: float = float(path.curvature_at(s_m)) * dir
 	return clampf(1.0 + lat_m * curv, 0.25, 1.55)
 
 
-func _lookahead_min_scale(path: RefCounted, s_m: float, lat_m: float, dir: float) -> float:
-	var best := _lane_scale_at(path, s_m, lat_m, dir)
-	for step_m in [14.0, 28.0, 42.0, 56.0, 70.0]:
-		best = minf(best, _lane_scale_at(path, s_m + dir * step_m, lat_m, dir))
-	return best
+func _lookahead_min_scale_fast(is_loop: bool, s_m: float, lat_m: float, dir: float) -> float:
+	var ld := lat_m * dir
+	if is_loop:
+		if _l_count < 2:
+			return 1.0
+		var d := fposmod(s_m, _l_len)
+		var i0 := mini(int(d), _l_count - 2)
+		var c := _l_min_c70[i0] if ld >= 0.0 else _l_max_c70[i0]
+		return clampf(1.0 + ld * c, 0.25, 1.55)
+	if _f_count < 2:
+		return 1.0
+	var d2 := clampf(s_m, 0.0, _f_len)
+	var i2 := mini(int(d2), _f_count - 2)
+	var c2 := _f_min_c70[i2] if ld >= 0.0 else _f_max_c70[i2]
+	return clampf(1.0 + ld * c2, 0.25, 1.55)
+
+
+func _fill_sample(is_loop: bool, s_m: float) -> void:
+	if is_loop:
+		var d := fposmod(s_m, _l_len)
+		var i0 := mini(int(d), _l_count - 2)
+		var t := d - float(i0)
+		_samp_pt = _l_pos[i0].lerp(_l_pos[i0 + 1], t)
+		_samp_tan = _l_tan[i0].lerp(_l_tan[i0 + 1], t)
+	else:
+		var d2 := clampf(s_m, 0.0, _f_len)
+		var i2 := mini(int(d2), _f_count - 2)
+		var t2 := d2 - float(i2)
+		_samp_pt = _f_pos[i2].lerp(_f_pos[i2 + 1], t2)
+		_samp_tan = _f_tan[i2].lerp(_f_tan[i2 + 1], t2)
+
+
+func _is_pose_clear_of_obstacles(px: float, py: float, pz: float,
+		rxx: float, rxz: float, rzx: float, rzz: float,
+		hx: float, hz: float, hy: float, margin_xz := 1.2) -> bool:
+	var ex := absf(rxx) * hx + absf(rzx) * hz
+	var ez := absf(rxz) * hx + absf(rzz) * hz
+	if absf(px) < 62.0 + ex and pz - ez < 1990.0 and py > 0.0 and (py - hy) < 76.0:
+		return false
+	if _obs_grid.is_empty():
+		return true
+	var gx0 := int(floor((px - ex - margin_xz) / _OBS_CELL_M))
+	var gx1 := int(floor((px + ex + margin_xz) / _OBS_CELL_M))
+	var gz0 := int(floor((pz - ez - margin_xz) / _OBS_CELL_M))
+	var gz1 := int(floor((pz + ez + margin_xz) / _OBS_CELL_M))
+	for gz in range(gz0, gz1 + 1):
+		for gx in range(gx0, gx1 + 1):
+			var key := ((gx + 1024) << 12) | (gz + 1024)
+			if not _obs_grid.has(key):
+				continue
+			var arr: PackedInt32Array = _obs_grid[key]
+			for idx in arr.size():
+				var oi := arr[idx]
+				if py <= _obs_y0[oi] + 0.1 or (py - hy - 0.5) >= _obs_y1[oi]:
+					continue
+				if absf(px - _obs_cx[oi]) < _obs_hx[oi] + ex + margin_xz and absf(pz - _obs_cz[oi]) < _obs_hz[oi] + ez + margin_xz:
+					return false
+	return true
 
 
 func _cars_vertically_clear(car_a, pos_a_y: float, car_b, pos_b_y: float, margin_y := 0.8) -> bool:
@@ -633,52 +1067,80 @@ static func _obb_overlaps_xz_fast(pax: float, paz: float, axx: float, axz: float
 	return true
 
 
-func _predict_car_pose(car, path: RefCounted, s_m: float, lat_off_m: float, y_off_m: float, use_car_dodge := true) -> Dictionary:
-	var sm: Dictionary = path.sample_at(s_m)
-	var pt: Vector3 = sm["pos"]
-	var tan: Vector3 = sm["tangent"]
-	var fwd: Vector3 = (tan * float(car.direction)).normalized()
-	var right := Vector3(-tan.z, 0.0, tan.x)
-	if right.length_squared() < 1e-6:
-		right = Vector3.RIGHT
-	else:
-		right = right.normalized()
-	var d_lat: float = float(car.dodge_lat_m) if use_car_dodge else 0.0
-	var d_y: float = float(car.dodge_y_m) if use_car_dodge else 0.0
-	var pos_m: Vector3 = pt + right * (float(car.lateral_m) + float(car.lane_offset) + d_lat + lat_off_m) + Vector3(0.0, float(car.y_offset) + d_y + y_off_m, 0.0)
-	var rx := Vector3(-fwd.z, 0.0, fwd.x)
-	if rx.length_squared() < 1e-6:
-		rx = Vector3.RIGHT
-	else:
-		rx = rx.normalized()
-	return {"pos": pos_m, "rx": rx, "rz": fwd}
+func _sync_car_soa_from_transforms() -> void:
+	var n := cars.size()
+	for i in n:
+		var car = cars[i]
+		if not is_instance_valid(car) or not car.visible:
+			_car_py[i] = -1e9
+			continue
+		var xf: Transform3D = car.curr_transform
+		_car_px[i] = xf.origin.x / U
+		_car_py[i] = xf.origin.y / U
+		_car_pz[i] = xf.origin.z / U
+		var rxx := xf.basis.x.x
+		var rxz := xf.basis.x.z
+		var rx_inv := 1.0 / maxf(sqrt(rxx * rxx + rxz * rxz), 1e-6)
+		_car_rxx[i] = rxx * rx_inv
+		_car_rxz[i] = rxz * rx_inv
+		var rzx := -xf.basis.z.x
+		var rzz := -xf.basis.z.z
+		var rz_inv := 1.0 / maxf(sqrt(rzx * rzx + rzz * rzz), 1e-6)
+		_car_rzx[i] = rzx * rz_inv
+		_car_rzz[i] = rzz * rz_inv
 
 
-func _is_pose_obb_clear(car, path: RefCounted, s_m: float, margin_m := 2.0) -> bool:
-	if path == null or not path.is_ready():
-		return true
-	var p_info := _predict_car_pose(car, path, s_m, 0.0, 0.0)
-	var pos_a: Vector3 = p_info["pos"]
-	var rx_a: Vector3 = p_info["rx"]
-	var rz_a: Vector3 = p_info["rz"]
-	var hax := float(car.deck_half_m.x)
-	var haz := float(car.deck_half_m.y)
-	for other in cars:
-		if other == car or not is_instance_valid(other) or not other.visible:
+func _sync_one_car_soa(i: int, car) -> void:
+	var xf: Transform3D = car.curr_transform
+	_car_px[i] = xf.origin.x / U
+	_car_py[i] = xf.origin.y / U
+	_car_pz[i] = xf.origin.z / U
+	var rxx := xf.basis.x.x
+	var rxz := xf.basis.x.z
+	var rx_inv := 1.0 / maxf(sqrt(rxx * rxx + rxz * rxz), 1e-6)
+	_car_rxx[i] = rxx * rx_inv
+	_car_rxz[i] = rxz * rx_inv
+	var rzx := -xf.basis.z.x
+	var rzz := -xf.basis.z.z
+	var rz_inv := 1.0 / maxf(sqrt(rzx * rzx + rzz * rzz), 1e-6)
+	_car_rzx[i] = rzx * rz_inv
+	_car_rzz[i] = rzz * rz_inv
+
+
+func _rebuild_flat_hash(cell_m: float) -> void:
+	_hash_head.fill(-1)
+	var inv_c := 1.0 / cell_m
+	for i in cars.size():
+		if _car_py[i] < -1e8:
+			_hash_next[i] = -1
 			continue
-		var xf_b: Transform3D = other.curr_transform
-		var pos_b: Vector3 = xf_b.origin / U
-		if absf(pos_b.x - pos_a.x) > 36.0 or absf(pos_b.z - pos_a.z) > 36.0:
-			continue
-		if _cars_vertically_clear(car, pos_a.y, other, pos_b.y, 0.4):
-			continue
-		var rx_b := Vector3(xf_b.basis.x.x, 0.0, xf_b.basis.x.z).normalized()
-		var rz_b := Vector3(-xf_b.basis.z.x, 0.0, -xf_b.basis.z.z).normalized()
-		if _obb_overlaps_xz_fast(pos_a.x, pos_a.z, rx_a.x, rx_a.z, rz_a.x, rz_a.z, hax, haz,
-				pos_b.x, pos_b.z, rx_b.x, rx_b.z, rz_b.x, rz_b.z,
-				float(other.deck_half_m.x), float(other.deck_half_m.y), margin_m):
-			return false
-	return true
+		var cx := int(floor(_car_px[i] * inv_c)) + 4096
+		var cz := int(floor(_car_pz[i] * inv_c)) + 4096
+		_car_cx[i] = cx
+		_car_cz[i] = cz
+		var h := ((cx * 73856093) ^ (cz * 19349663)) & _HASH_MASK
+		_hash_next[i] = _hash_head[h]
+		_hash_head[h] = i
+
+
+func _collect_flat_nbrs(car_idx: int, px: float, pz: float, cell_m: float, cell_rad := 1) -> int:
+	var inv_c := 1.0 / cell_m
+	var cx := int(floor(px * inv_c)) + 4096
+	var cz := int(floor(pz * inv_c)) + 4096
+	var cnt := 0
+	for dz in range(-cell_rad, cell_rad + 1):
+		var ncz := cz + dz
+		for dx in range(-cell_rad, cell_rad + 1):
+			var ncx := cx + dx
+			var h := ((ncx * 73856093) ^ (ncz * 19349663)) & _HASH_MASK
+			var j := _hash_head[h]
+			while j != -1:
+				if j != car_idx and _car_cx[j] == ncx and _car_cz[j] == ncz:
+					if cnt < 128:
+						_nbr_buf[cnt] = j
+						cnt += 1
+				j = _hash_next[j]
+	return cnt
 
 
 func _step_lane_follow(arr: Array, path: RefCounted, span: float, dt: float, is_feeder: bool, lane_i: int) -> void:
@@ -687,27 +1149,43 @@ func _step_lane_follow(arr: Array, path: RefCounted, span: float, dt: float, is_
 		return
 	if n >= 2:
 		_sort_lane(arr, span)
-	var loop_len: float = float(_loop_path.total_length) if _loop_path != null else 4700.0
-	var scales := PackedFloat32Array()
-	scales.resize(n)
+	var is_loop := not is_feeder
+	var loop_len: float = _l_len if _l_count >= 2 else 4700.0
+	if _follow_scales.size() < n:
+		_follow_scales.resize(n)
+		_follow_min_scales.resize(n)
 	for i in n:
 		var ci = arr[i]
-		scales[i] = _lane_scale_at(path, ci.flow_s, ci.lateral_m, ci.direction)
+		_follow_scales[i] = clampf(1.0 + float(ci.lateral_m) * _curv_at_fast(is_loop, float(ci.flow_s)) * float(ci.direction), 0.25, 1.55)
+		_follow_min_scales[i] = _lookahead_min_scale_fast(is_loop, float(ci.flow_s), float(ci.lateral_m), float(ci.direction))
+	var loop_merge_cands: Array = []
+	var feeder_merge_cands: Array = []
+	if is_feeder and lane_i < _loop_lanes.size():
+		for lc0 in _loop_lanes[lane_i]:
+			var ds0: float = fposmod(float(lc0.flow_s) - _loop_handoff_s + loop_len * 0.5, loop_len) - loop_len * 0.5
+			if ds0 >= 0.0 and ds0 < 140.0:
+				loop_merge_cands.append(lc0)
+	elif not is_feeder and lane_i < _feeder_lanes.size():
+		var f_len0: float = _f_len if _f_count >= 2 else 2696.0
+		for fc0 in _feeder_lanes[lane_i]:
+			if f_len0 - float(fc0.flow_s) < 180.0:
+				feeder_merge_cands.append(fc0)
 	for i in n:
 		var car = arr[i]
-		var scale_here := scales[i]
-		var min_scale := _lookahead_min_scale(path, car.flow_s, car.lateral_m, car.direction)
+		var scale_here := _follow_scales[i]
+		var min_scale := _follow_min_scales[i]
 		var target_world: float = car.desired_speed_mps
 
 		if n >= 2 and (not is_feeder or i < n - 1):
-			var ahead = arr[(i + 1) % n]
+			var ni := (i + 1) % n
+			var ahead = arr[ni]
 			var p: float = car.flow_s
 			var pa: float = ahead.flow_s
 			var ds := pa - p
 			if ds <= 0.0:
 				ds += span
-			var a_scale := scales[(i + 1) % n]
-			var a_min := _lookahead_min_scale(path, ahead.flow_s, ahead.lateral_m, ahead.direction)
+			var a_scale := _follow_scales[ni]
+			var a_min := _follow_min_scales[ni]
 			var eff_scale := minf(min_scale, minf(a_scale, a_min))
 			var world_gap: float = ds * eff_scale - (car.deck_size_m.y * 0.5 + ahead.deck_size_m.y * 0.5)
 			var skip_brake := false
@@ -725,33 +1203,28 @@ func _step_lane_follow(arr: Array, path: RefCounted, span: float, dt: float, is_
 
 		if is_feeder:
 			var rem: float = span - car.flow_s
-			if rem < 220.0 and lane_i < _loop_lanes.size():
-				var l_arr: Array = _loop_lanes[lane_i]
-				for lc in l_arr:
+			if rem < 220.0 and not loop_merge_cands.is_empty():
+				for lc in loop_merge_cands:
 					var ls: float = lc.flow_s
 					var ds_off: float = fposmod(ls - _loop_handoff_s + loop_len * 0.5, loop_len) - loop_len * 0.5
-					if ds_off >= 0.0 and ds_off < 140.0:
-						var ds_merge: float = rem + ds_off
-						var m_gap: float = ds_merge * min_scale - (float(car.deck_size_m.y) * 0.5 + float(lc.deck_size_m.y) * 0.5)
-						if m_gap < 20.0:
-							var lc_spd := float(lc.current_speed_mps) * _lane_scale_at(_loop_path, ls, lc.lateral_m, lc.direction)
-							if m_gap < MIN_GAP_M + 1.0:
-								target_world = minf(target_world, maxf(2.0, lc_spd - (MIN_GAP_M + 1.0 - m_gap) * 3.5))
-							else:
-								target_world = minf(target_world, lc_spd + maxf(0.0, (m_gap - (MIN_GAP_M + 1.0)) * 1.4))
+					var ds_merge: float = rem + ds_off
+					var m_gap: float = ds_merge * min_scale - (float(car.deck_size_m.y) * 0.5 + float(lc.deck_size_m.y) * 0.5)
+					if m_gap < 20.0:
+						var lc_spd := float(lc.current_speed_mps) * clampf(1.0 + float(lc.lateral_m) * _curv_at_fast(true, ls) * float(lc.direction), 0.25, 1.55)
+						if m_gap < MIN_GAP_M + 1.0:
+							target_world = minf(target_world, maxf(2.0, lc_spd - (MIN_GAP_M + 1.0 - m_gap) * 3.5))
+						else:
+							target_world = minf(target_world, lc_spd + maxf(0.0, (m_gap - (MIN_GAP_M + 1.0)) * 1.4))
 		else:
 			var rem_l: float = fposmod(_loop_handoff_s - float(car.flow_s), loop_len)
-			if rem_l < 180.0 and lane_i < _feeder_lanes.size():
-				var f_len: float = float(_feeder_path.total_length) if _feeder_path != null else 2696.0
-				var f_arr2: Array = _feeder_lanes[lane_i]
-				for fc in f_arr2:
+			if rem_l < 180.0 and not feeder_merge_cands.is_empty():
+				var f_len: float = _f_len if _f_count >= 2 else 2696.0
+				for fc in feeder_merge_cands:
 					var rem_f: float = f_len - float(fc.flow_s)
-					if rem_f >= 180.0:
-						continue
 					var sep2 := rem_l - rem_f
 					var req2: float = float(car.deck_size_m.y) * 0.5 + float(fc.deck_size_m.y) * 0.5 + MIN_GAP_M + 2.0
 					if sep2 > 0.0 and sep2 < req2 + 12.0:
-						var fc_spd := float(fc.current_speed_mps) * _lane_scale_at(_feeder_path, fc.flow_s, fc.lateral_m, fc.direction)
+						var fc_spd := float(fc.current_speed_mps) * clampf(1.0 + float(fc.lateral_m) * _curv_at_fast(false, float(fc.flow_s)) * float(fc.direction), 0.25, 1.55)
 						if sep2 < req2:
 							target_world = minf(target_world, maxf(2.0, fc_spd - (req2 - sep2) * 2.4))
 						else:
@@ -759,38 +1232,85 @@ func _step_lane_follow(arr: Array, path: RefCounted, span: float, dt: float, is_
 		var target_s := minf(target_world / maxf(scale_here, 0.55), float(car.desired_speed_mps) * 1.08)
 		var rate := 22.0 if target_s < car.current_speed_mps else 14.0
 		car.current_speed_mps = move_toward(car.current_speed_mps, target_s, rate * dt)
+		# Inline edge separation to avoid a second full-lane pass.
+		if n >= 2 and (not is_feeder or i < n - 1):
+			var ni_s := (i + 1) % n
+			var ahead_s = arr[ni_s]
+			var skip_sep := false
+			if car.avoid_active or ahead_s.avoid_active or absf(car.dodge_y_m - ahead_s.dodge_y_m) > 0.6 or absf(car.dodge_lat_m - ahead_s.dodge_lat_m) > 1.2:
+				var ys1 := float(car.curr_transform.origin.y / U)
+				var ys2 := float(ahead_s.curr_transform.origin.y / U)
+				if _cars_vertically_clear(car, ys1, ahead_s, ys2, 0.6):
+					skip_sep = true
+			if not skip_sep:
+				var gp_s: float = ahead_s.flow_s - car.flow_s
+				if gp_s <= 0.0:
+					gp_s += span
+				var sc_s := minf(scale_here, _follow_scales[ni_s])
+				var edge_s: float = gp_s * sc_s - (float(car.deck_size_m.y) * 0.5 + float(ahead_s.deck_size_m.y) * 0.5)
+				if edge_s < 2.4:
+					var tspd_s := maxf(1.0, float(ahead_s.current_speed_mps) * (0.68 if edge_s < 0.8 else 0.86))
+					car.current_speed_mps = move_toward(car.current_speed_mps, tspd_s, 34.0 * maxf(dt, 0.0001))
 
 
-func _verify_avoidance_obb_clear(car, path: RefCounted, lat_amp: float, y_amp: float, dur: float, neighbors: Array) -> bool:
-	if path == null or not path.is_ready():
+func _verify_avoidance_obb_clear(car, is_loop: bool, lat_amp: float, y_amp: float, dur: float, nbr_cnt: int) -> bool:
+	var span := _l_len if is_loop else _f_len
+	if span < 1.0:
 		return false
-	var span := float(path.total_length)
-	var closed := bool(path.closed)
 	var hax := float(car.deck_half_m.x)
 	var haz := float(car.deck_half_m.y)
+	var hay := float(car.deck_height_m)
+	var car_dir := float(car.direction)
+	var car_spd := float(car.current_speed_mps)
+	var car_base_lat := float(car.lateral_m) + float(car.lane_offset) + float(car.dodge_lat_m)
+	var car_base_y := float(car.y_offset) + float(car.dodge_y_m)
 	for k in 7:
 		var u := float(k) / 6.0
 		var t_off := dur * u
 		var bump := sin(PI * u) * sin(PI * u)
-		var s_a: float = car.flow_s + car.direction * car.current_speed_mps * t_off
-		if closed:
+		var s_a: float = float(car.flow_s) + car_dir * car_spd * t_off
+		if is_loop:
 			s_a = fposmod(s_a, span)
 		elif s_a >= span:
 			return false
-		var pose_a := _predict_car_pose(car, path, s_a, lat_amp * bump, y_amp * bump)
-		var pos_a: Vector3 = pose_a["pos"]
-		# Keep Building C clearance on river span.
-		if pos_a.z < 1992.0 and pos_a.x > -60.0 and pos_a.x < 60.0:
+		_fill_sample(is_loop, s_a)
+		var ta := _samp_tan
+		var rxa_x := -ta.z
+		var rxa_z := ta.x
+		var rxa_l2 := rxa_x * rxa_x + rxa_z * rxa_z
+		if rxa_l2 < 1e-6:
+			rxa_x = 1.0
+			rxa_z = 0.0
+		else:
+			var rxa_inv := 1.0 / sqrt(rxa_l2)
+			rxa_x *= rxa_inv
+			rxa_z *= rxa_inv
+		var tot_lat_a := car_base_lat + lat_amp * bump
+		var pax := _samp_pt.x + rxa_x * tot_lat_a
+		var pay := _samp_pt.y + car_base_y + y_amp * bump
+		var paz := _samp_pt.z + rxa_z * tot_lat_a
+		var rza_x := ta.x * car_dir
+		var rza_z := ta.z * car_dir
+		var rza_l2 := rza_x * rza_x + rza_z * rza_z
+		if rza_l2 < 1e-6:
+			rza_x = car_dir
+			rza_z = 0.0
+		else:
+			var rza_inv := 1.0 / sqrt(rza_l2)
+			rza_x *= rza_inv
+			rza_z *= rza_inv
+		var axx := -rza_z
+		var axz := rza_x
+		if not _is_pose_clear_of_obstacles(pax, pay, paz, axx, axz, rza_x, rza_z, hax, haz, hay, 1.2):
 			return false
-		var rx_a: Vector3 = pose_a["rx"]
-		var rz_a: Vector3 = pose_a["rz"]
-		for other in neighbors:
-			var opath: RefCounted = other._path
-			if opath == null or not opath.is_ready():
-				continue
-			var ospan := float(opath.total_length)
-			var s_b: float = other.flow_s + other.direction * other.current_speed_mps * t_off
-			if opath.closed:
+		for ni in nbr_cnt:
+			var j := _nbr_buf[ni]
+			var other = cars[j]
+			var o_is_loop := String(other.route_kind) == "loop"
+			var ospan := _l_len if o_is_loop else _f_len
+			var odir := float(other.direction)
+			var s_b: float = float(other.flow_s) + odir * float(other.current_speed_mps) * t_off
+			if o_is_loop:
 				s_b = fposmod(s_b, ospan)
 			else:
 				s_b = clampf(s_b, 0.0, ospan)
@@ -800,15 +1320,38 @@ func _verify_avoidance_obb_clear(car, path: RefCounted, lat_amp: float, y_amp: f
 				var ooff: Vector2 = other.avoid_offsets_at(other.avoid_t + t_off)
 				ob_lat = ooff.x
 				ob_y = ooff.y
-			var pose_b := _predict_car_pose(other, opath, s_b, ob_lat, ob_y)
-			var pos_b: Vector3 = pose_b["pos"]
-			if _cars_vertically_clear(car, pos_a.y, other, pos_b.y, 0.8):
+			_fill_sample(o_is_loop, s_b)
+			var tb := _samp_tan
+			var rxb_x := -tb.z
+			var rxb_z := tb.x
+			var rxb_l2 := rxb_x * rxb_x + rxb_z * rxb_z
+			if rxb_l2 < 1e-6:
+				rxb_x = 1.0
+				rxb_z = 0.0
+			else:
+				var rxb_inv := 1.0 / sqrt(rxb_l2)
+				rxb_x *= rxb_inv
+				rxb_z *= rxb_inv
+			var tot_lat_b := float(other.lateral_m) + float(other.lane_offset) + float(other.dodge_lat_m) + ob_lat
+			var pbx := _samp_pt.x + rxb_x * tot_lat_b
+			var pby := _samp_pt.y + float(other.y_offset) + float(other.dodge_y_m) + ob_y
+			var pbz := _samp_pt.z + rxb_z * tot_lat_b
+			if absf(pax - pbx) > 28.0 or absf(paz - pbz) > 28.0:
 				continue
-			var rx_b: Vector3 = pose_b["rx"]
-			var rz_b: Vector3 = pose_b["rz"]
-			if _obb_overlaps_xz_fast(pos_a.x, pos_a.z, rx_a.x, rx_a.z, rz_a.x, rz_a.z, hax, haz,
-					pos_b.x, pos_b.z, rx_b.x, rx_b.z, rz_b.x, rz_b.z,
-					float(other.deck_half_m.x), float(other.deck_half_m.y), 1.2):
+			if (pay - hay - 0.8 >= pby) or (pby - _car_hy[j] - 0.8 >= pay):
+				continue
+			var rzb_x := tb.x * odir
+			var rzb_z := tb.z * odir
+			var rzb_l2 := rzb_x * rzb_x + rzb_z * rzb_z
+			if rzb_l2 < 1e-6:
+				rzb_x = odir
+				rzb_z = 0.0
+			else:
+				var rzb_inv := 1.0 / sqrt(rzb_l2)
+				rzb_x *= rzb_inv
+				rzb_z *= rzb_inv
+			if _obb_overlaps_xz_fast(pax, paz, axx, axz, rza_x, rza_z, hax, haz,
+					pbx, pbz, -rzb_z, rzb_x, rzb_x, rzb_z, _car_hx[j], _car_hz[j], 1.2):
 				return false
 	return true
 
@@ -816,16 +1359,19 @@ func _verify_avoidance_obb_clear(car, path: RefCounted, lat_amp: float, y_amp: f
 func _maybe_trigger_avoidances() -> void:
 	if _time < 1.5:
 		return
-	var feeder_len: float = float(_feeder_path.total_length) if _feeder_path != null else 2696.0
-	var loop_len: float = float(_loop_path.total_length) if _loop_path != null else 4893.0
+	var feeder_len: float = _f_len if _f_count >= 2 else 2696.0
+	var loop_len: float = _l_len if _l_count >= 2 else 4893.0
 	var tick_mod := _step_tick & 7
-	for lane_set in [[_feeder_lanes, _feeder_path, feeder_len, false], [_loop_lanes, _loop_path, loop_len, true]]:
+	const AVOID_CANDS := [
+		Vector2(0.0, 2.8), Vector2(0.0, -2.8),
+		Vector2(2.6, 2.4), Vector2(-2.6, 2.4),
+		Vector2(2.6, -2.4), Vector2(-2.6, -2.4),
+		Vector2(3.0, 0.0), Vector2(-3.0, 0.0),
+	]
+	for lane_set in [[_feeder_lanes, false, feeder_len], [_loop_lanes, true, loop_len]]:
 		var lanes_arr: Array = lane_set[0]
-		var path: RefCounted = lane_set[1]
+		var is_loop: bool = bool(lane_set[1])
 		var span: float = float(lane_set[2])
-		var closed: bool = bool(lane_set[3])
-		if path == null or not path.is_ready():
-			continue
 		for lane_i in lanes_arr.size():
 			var arr: Array = lanes_arr[lane_i]
 			var n := arr.size()
@@ -839,12 +1385,12 @@ func _maybe_trigger_avoidances() -> void:
 					continue
 				if car.avoid_count >= FlowCar.MAX_AVOIDS_PER_CAR or car.avoid_active or car.avoid_cooldown > 0.0:
 					continue
-				if not closed and (car.flow_s < 40.0 or span - car.flow_s < 120.0):
+				if not is_loop and (car.flow_s < 40.0 or span - car.flow_s < 120.0):
 					continue
-				if closed and (car.flow_s < 90.0 or span - car.flow_s < 90.0):
+				if is_loop and (car.flow_s < 90.0 or span - car.flow_s < 90.0):
 					continue
 				var ahead = arr[(i + 1) % n]
-				if not closed and i == n - 1:
+				if not is_loop and i == n - 1:
 					continue
 				if car.desired_speed_mps <= ahead.desired_speed_mps + 0.4:
 					continue
@@ -854,29 +1400,19 @@ func _maybe_trigger_avoidances() -> void:
 				var gap: float = ds - (car.deck_size_m.y * 0.5 + ahead.deck_size_m.y * 0.5)
 				if gap > 28.0:
 					continue
-				var curv := float(path.curvature_at(car.flow_s))
+				var curv := _curv_at_fast(is_loop, car.flow_s)
 				if absf(curv) > 0.008:
 					continue
-				var pos_now: Vector3 = car.curr_transform.origin / U
-				var neighbors: Array = []
-				for other in cars:
-					if other == car or not is_instance_valid(other) or not other.visible:
-						continue
-					var op: Vector3 = other.curr_transform.origin / U
-					if absf(op.x - pos_now.x) <= 95.0 and absf(op.z - pos_now.z) <= 95.0:
-						neighbors.append(other)
-				var cands: Array = [
-					Vector2(0.0, 2.8), Vector2(0.0, -2.8),
-					Vector2(2.6, 2.4), Vector2(-2.6, 2.4),
-					Vector2(2.6, -2.4), Vector2(-2.6, -2.4),
-					Vector2(3.0, 0.0), Vector2(-3.0, 0.0),
-				]
-				for cand in cands:
+				var ci := int(car.flow_index)
+				var nbr_cnt := _collect_flat_nbrs(ci, _car_px[ci], _car_pz[ci], 32.0, 2)
+				for cand in AVOID_CANDS:
 					var lat_a: float = (cand as Vector2).x
 					var y_a: float = (cand as Vector2).y
 					if car.lane == 0 and lat_a < 0.0:
 						continue
-					if _verify_avoidance_obb_clear(car, path, lat_a, y_a, 2.6, neighbors):
+					if car.lane == LANES.size() - 1 and lat_a > 0.0:
+						continue
+					if _verify_avoidance_obb_clear(car, is_loop, lat_a, y_a, 2.6, nbr_cnt):
 						car.start_avoidance(lat_a, y_a, 2.6)
 						break
 
@@ -885,6 +1421,7 @@ func _separate_lane(arr: Array, path: RefCounted, span: float, closed_lane: bool
 	var n2: int = arr.size()
 	if n2 < 2 or path == null or not path.is_ready():
 		return
+	var is_loop := closed_lane
 	var limit: int = n2 if closed_lane else n2 - 1
 	for i in limit:
 		var c1 = arr[i]
@@ -897,54 +1434,14 @@ func _separate_lane(arr: Array, path: RefCounted, span: float, closed_lane: bool
 		var gp: float = c2.flow_s - c1.flow_s
 		if gp <= 0.0:
 			gp += span
-		var scale := minf(_lane_scale_at(path, c1.flow_s, c1.lateral_m, c1.direction),
-			_lane_scale_at(path, c2.flow_s, c2.lateral_m, c2.direction))
+		var scale := minf(
+			clampf(1.0 + float(c1.lateral_m) * _curv_at_fast(is_loop, float(c1.flow_s)) * float(c1.direction), 0.25, 1.55),
+			clampf(1.0 + float(c2.lateral_m) * _curv_at_fast(is_loop, float(c2.flow_s)) * float(c2.direction), 0.25, 1.55))
 		var half_sum := float(c1.deck_size_m.y) * 0.5 + float(c2.deck_size_m.y) * 0.5
 		var edge: float = gp * scale - half_sum
 		if edge < 2.4:
 			var target_spd := maxf(1.0, c2.current_speed_mps * (0.68 if edge < 0.8 else 0.86))
 			c1.current_speed_mps = move_toward(c1.current_speed_mps, target_spd, 34.0 * maxf(dt, 0.0001))
-
-
-func _build_avoid_spatial_hash(cell_m := 30.0) -> void:
-	_avoid_buckets.clear()
-	for i in cars.size():
-		var car = cars[i]
-		if not is_instance_valid(car) or not car.visible:
-			continue
-		var pos: Vector3 = car.curr_transform.origin / U
-		var cx := int(floor(pos.x / cell_m)) + 4096
-		var cz := int(floor(pos.z / cell_m)) + 4096
-		var key := (cx << 14) | cz
-		if not _avoid_buckets.has(key):
-			_avoid_buckets[key] = [i]
-		else:
-			(_avoid_buckets[key] as Array).append(i)
-
-
-func _collect_hash_neighbors(car_idx: int, px: float, pz: float, cell_m := 30.0) -> Array:
-	var out: Array = []
-	var cx := int(floor(px / cell_m)) + 4096
-	var cz := int(floor(pz / cell_m)) + 4096
-	for dz in range(-1, 2):
-		for dx in range(-1, 2):
-			var key := ((cx + dx) << 14) | (cz + dz)
-			if not _avoid_buckets.has(key):
-				continue
-			for j in (_avoid_buckets[key] as Array):
-				if j != car_idx:
-					out.append(cars[j])
-	return out
-
-
-func _advance_pred_path_s(car, t_off: float, feeder_len: float, loop_len: float) -> Dictionary:
-	var s_p: float = float(car.flow_s) + float(car.direction) * float(car.current_speed_mps) * t_off
-	if String(car.route_kind) == "feeder":
-		if s_p >= feeder_len:
-			var ds := fposmod(_loop_handoff_s + (s_p - feeder_len), loop_len)
-			return {"path": _loop_path, "s": ds}
-		return {"path": _feeder_path, "s": clampf(s_p, 0.0, feeder_len)}
-	return {"path": _loop_path, "s": fposmod(s_p, loop_len)}
 
 
 func _car_holds_priority(car_a, car_b) -> bool:
@@ -957,7 +1454,7 @@ func _car_holds_priority(car_a, car_b) -> bool:
 	if ra != rb:
 		return ra < rb
 	if car_a.lane == car_b.lane:
-		var span: float = float(_loop_path.total_length) if ra == 0 else float(_feeder_path.total_length)
+		var span: float = _l_len if ra == 0 else _f_len
 		var ds: float = float(car_b.flow_s) - float(car_a.flow_s)
 		if ra == 0:
 			ds = fposmod(ds + span * 0.5, span) - span * 0.5
@@ -968,75 +1465,181 @@ func _car_holds_priority(car_a, car_b) -> bool:
 	return car_a.get_instance_id() < car_b.get_instance_id()
 
 
-func _is_dodge_trajectory_clear(car_a, dlat: float, dy: float, neighbors: Array,
+func _is_dodge_trajectory_clear_fast(car_a, dlat: float, dy: float, buf: PackedInt32Array, nbr_cnt: int,
 		t_samples: Array, feeder_len: float, loop_len: float, margin_xz: float, margin_y: float) -> bool:
 	var hax := float(car_a.deck_half_m.x)
 	var haz := float(car_a.deck_half_m.y)
+	var hay := float(car_a.deck_height_m)
+	var a_is_feeder := String(car_a.route_kind) == "feeder"
+	var a_s0 := float(car_a.flow_s)
+	var a_dir := float(car_a.direction)
+	var a_spd := float(car_a.current_speed_mps)
+	var a_lat_base := float(car_a.lateral_m) + float(car_a.lane_offset) + dlat
+	var a_y_base := float(car_a.y_offset) + dy
 	for t_val in t_samples:
 		var t_off := float(t_val)
-		var st_a := _advance_pred_path_s(car_a, t_off, feeder_len, loop_len)
-		var pa_ref: RefCounted = st_a["path"]
-		if pa_ref == null or not pa_ref.is_ready():
-			continue
-		var pose_a := _predict_car_pose(car_a, pa_ref, float(st_a["s"]), dlat, dy, false)
-		var pos_a: Vector3 = pose_a["pos"]
-		if pos_a.z < 1992.0 and absf(pos_a.x) < 65.0:
+		var sa := a_s0 + a_dir * a_spd * t_off
+		var pa_loop := not a_is_feeder
+		if a_is_feeder:
+			if sa >= feeder_len:
+				pa_loop = true
+				sa = fposmod(_loop_handoff_s + (sa - feeder_len), loop_len)
+			else:
+				sa = clampf(sa, 0.0, feeder_len)
+		else:
+			sa = fposmod(sa, loop_len)
+		_fill_sample(pa_loop, sa)
+		var ta := _samp_tan
+		var rxa_x := -ta.z
+		var rxa_z := ta.x
+		var rxa_l2 := rxa_x * rxa_x + rxa_z * rxa_z
+		if rxa_l2 < 1e-6:
+			rxa_x = 1.0
+			rxa_z = 0.0
+		else:
+			var rxa_inv := 1.0 / sqrt(rxa_l2)
+			rxa_x *= rxa_inv
+			rxa_z *= rxa_inv
+		var pax := _samp_pt.x + rxa_x * a_lat_base
+		var pay := _samp_pt.y + a_y_base
+		var paz := _samp_pt.z + rxa_z * a_lat_base
+		var rza_x := ta.x * a_dir
+		var rza_z := ta.z * a_dir
+		var rza_l2 := rza_x * rza_x + rza_z * rza_z
+		if rza_l2 < 1e-6:
+			rza_x = a_dir
+			rza_z = 0.0
+		else:
+			var rza_inv := 1.0 / sqrt(rza_l2)
+			rza_x *= rza_inv
+			rza_z *= rza_inv
+		var axx := -rza_z
+		var axz := rza_x
+		if not _is_pose_clear_of_obstacles(pax, pay, paz, axx, axz, rza_x, rza_z, hax, haz, hay, 1.2):
 			return false
-		var rx_a: Vector3 = pose_a["rx"]
-		var rz_a: Vector3 = pose_a["rz"]
-		for other in neighbors:
-			var st_b := _advance_pred_path_s(other, t_off, feeder_len, loop_len)
-			var pb_ref: RefCounted = st_b["path"]
-			if pb_ref == null or not pb_ref.is_ready():
-				continue
+		var a_plain := (dlat == 0.0 and dy == 0.0)
+		for ni in nbr_cnt:
+			var j := buf[ni]
+			var other = cars[j]
+			var b_is_feeder := String(other.route_kind) == "feeder"
+			if a_plain and a_is_feeder == b_is_feeder and car_a.lane != other.lane:
+				if absf(float(other.dodge_lat_m)) < 0.08 and absf(float(other.dodge_lat_target)) < 0.08 and not other.avoid_active:
+					continue
+			var b_dir := float(other.direction)
+			var sb := float(other.flow_s) + b_dir * float(other.current_speed_mps) * t_off
+			var pb_loop := not b_is_feeder
+			if b_is_feeder:
+				if sb >= feeder_len:
+					pb_loop = true
+					sb = fposmod(_loop_handoff_s + (sb - feeder_len), loop_len)
+				else:
+					sb = clampf(sb, 0.0, feeder_len)
+			else:
+				sb = fposmod(sb, loop_len)
 			var d_lat_b := float(other.dodge_lat_target) if t_off > 0.25 else float(other.dodge_lat_m)
 			var d_y_b := float(other.dodge_y_target) if t_off > 0.25 else float(other.dodge_y_m)
-			var pose_b := _predict_car_pose(other, pb_ref, float(st_b["s"]), d_lat_b, d_y_b, false)
-			var pos_b: Vector3 = pose_b["pos"]
-			if absf(pos_a.x - pos_b.x) > 26.0 or absf(pos_a.z - pos_b.z) > 26.0:
+			_fill_sample(pb_loop, sb)
+			var tb := _samp_tan
+			var rxb_x := -tb.z
+			var rxb_z := tb.x
+			var rxb_l2 := rxb_x * rxb_x + rxb_z * rxb_z
+			if rxb_l2 < 1e-6:
+				rxb_x = 1.0
+				rxb_z = 0.0
+			else:
+				var rxb_inv := 1.0 / sqrt(rxb_l2)
+				rxb_x *= rxb_inv
+				rxb_z *= rxb_inv
+			var b_lat := float(other.lateral_m) + float(other.lane_offset) + d_lat_b
+			var pbx := _samp_pt.x + rxb_x * b_lat
+			var pby := _samp_pt.y + float(other.y_offset) + d_y_b
+			var pbz := _samp_pt.z + rxb_z * b_lat
+			if absf(pax - pbx) > 26.0 or absf(paz - pbz) > 26.0:
 				continue
-			if _cars_vertically_clear(car_a, pos_a.y, other, pos_b.y, margin_y):
+			if (pay - hay - margin_y >= pby) or (pby - _car_hy[j] - margin_y >= pay):
 				continue
-			var rx_b: Vector3 = pose_b["rx"]
-			var rz_b: Vector3 = pose_b["rz"]
-			if _obb_overlaps_xz_fast(pos_a.x, pos_a.z, rx_a.x, rx_a.z, rz_a.x, rz_a.z, hax, haz,
-					pos_b.x, pos_b.z, rx_b.x, rx_b.z, rz_b.x, rz_b.z,
-					float(other.deck_half_m.x), float(other.deck_half_m.y), margin_xz):
+			var rzb_x := tb.x * b_dir
+			var rzb_z := tb.z * b_dir
+			var rzb_l2 := rzb_x * rzb_x + rzb_z * rzb_z
+			if rzb_l2 < 1e-6:
+				rzb_x = b_dir
+				rzb_z = 0.0
+			else:
+				var rzb_inv := 1.0 / sqrt(rzb_l2)
+				rzb_x *= rzb_inv
+				rzb_z *= rzb_inv
+			if _obb_overlaps_xz_fast(pax, paz, axx, axz, rza_x, rza_z, hax, haz,
+					pbx, pbz, -rzb_z, rzb_x, rzb_x, rzb_z, _car_hx[j], _car_hz[j], margin_xz):
 				return false
 	return true
 
 
-func _step_local_avoidance(feeder_len: float, loop_len: float) -> void:
-	_build_avoid_spatial_hash(32.0)
+func _step_local_avoidance(feeder_len: float, loop_len: float, focus_pos_m: Vector3, has_focus: bool,
+		cam_fwd_x: float, cam_fwd_z: float, has_cam_fwd: bool) -> void:
+	_rebuild_flat_hash(32.0)
 	const CHECK_TIMES := [0.0, 0.35, 0.75, 1.20]
 	const CAND_TIMES := [0.0, 0.50, 1.00]
+	var near_bucket := _step_tick & 3
+	var merge_bucket := _step_tick & 1
+	var bg_bucket := _step_tick & 63
 	for i in cars.size():
 		var car_a = cars[i]
-		if car_a == _player_car or not is_instance_valid(car_a) or not car_a.visible:
+		if car_a == _player_car or _car_py[i] < -1e8:
 			continue
-		var pos_now: Vector3 = car_a.curr_transform.origin / U
-		var all_nbrs := _collect_hash_neighbors(i, pos_now.x, pos_now.z, 32.0)
-		if all_nbrs.is_empty():
+		var active_dodge := float(car_a.dodge_hold_t) > 0.0 or absf(float(car_a.dodge_lat_m)) > 0.05 or absf(float(car_a.dodge_y_m)) > 0.05
+		var is_f := String(car_a.route_kind) == "feeder"
+		if not active_dodge:
+			var near_or_view := false
+			if has_focus:
+				var fdx := _car_px[i] - focus_pos_m.x
+				var fdz := _car_pz[i] - focus_pos_m.z
+				var fd2 := fdx * fdx + fdz * fdz
+				if fd2 < 25600.0: # 160m near player/camera -> 15 Hz
+					near_or_view = true
+				elif has_cam_fwd and fd2 < 90000.0: # 300m in view cone -> 15 Hz
+					var dot := fdx * cam_fwd_x + fdz * cam_fwd_z
+					if dot > 0.0 and dot * dot > 0.08 * fd2:
+						near_or_view = true
+			if near_or_view:
+				if (i & 3) != near_bucket:
+					continue
+			else:
+				var fs := float(car_a.flow_s)
+				var in_merge := (is_f and fs > feeder_len - 180.0) or ((not is_f) and (absf(fs - _loop_handoff_s) < 160.0 or absf(fs - _loop_handoff_s) > loop_len - 160.0))
+				if in_merge:
+					if (i & 3) != near_bucket:
+						continue
+				elif (i & 63) != bg_bucket:
+					continue
+		var nbr_cnt := _collect_flat_nbrs(i, _car_px[i], _car_pz[i], 32.0, 1)
+		if nbr_cnt == 0:
 			continue
-		var yield_nbrs: Array = []
-		for other in all_nbrs:
+		var yield_cnt := 0
+		var a_lane := int(car_a.lane)
+		for ni in nbr_cnt:
+			var j := _nbr_buf[ni]
+			var other = cars[j]
+			if not active_dodge and (String(other.route_kind) == "feeder") == is_f and int(other.lane) != a_lane:
+				if absf(float(other.dodge_lat_m)) < 0.08 and absf(float(other.dodge_lat_target)) < 0.08 and not other.avoid_active:
+					continue
 			if not _car_holds_priority(car_a, other):
-				yield_nbrs.append(other)
-		if yield_nbrs.is_empty():
+				_yield_buf[yield_cnt] = j
+				yield_cnt += 1
+		if yield_cnt == 0:
 			continue
-		var base_clear := _is_dodge_trajectory_clear(car_a, 0.0, 0.0, yield_nbrs, CHECK_TIMES, feeder_len, loop_len, 1.5, 0.9)
+		var base_clear := _is_dodge_trajectory_clear_fast(car_a, 0.0, 0.0, _yield_buf, yield_cnt, CHECK_TIMES, feeder_len, loop_len, 1.5, 0.9)
 		if base_clear:
 			continue
 		if car_a.dodge_hold_t > 0.0 and (absf(car_a.dodge_lat_target) > 0.1 or absf(car_a.dodge_y_target) > 0.1):
-			if _is_dodge_trajectory_clear(car_a, car_a.dodge_lat_target, car_a.dodge_y_target, all_nbrs, CAND_TIMES, feeder_len, loop_len, 0.9, 0.5):
+			if _is_dodge_trajectory_clear_fast(car_a, car_a.dodge_lat_target, car_a.dodge_y_target, _nbr_buf, nbr_cnt, CAND_TIMES, feeder_len, loop_len, 0.9, 0.5):
 				car_a.dodge_hold_t = maxf(car_a.dodge_hold_t, 0.65)
 				continue
 		for cand in _DODGE_CANDS:
 			var dlat: float = (cand as Vector2).x
 			var dy: float = (cand as Vector2).y
-			if absf(float(car_a.lateral_m) + dlat) > 25.0:
+			if absf(float(car_a.lateral_m) + dlat) > 24.0:
 				continue
-			if _is_dodge_trajectory_clear(car_a, dlat, dy, all_nbrs, CAND_TIMES, feeder_len, loop_len, 0.9, 0.5):
+			if _is_dodge_trajectory_clear_fast(car_a, dlat, dy, _nbr_buf, nbr_cnt, CAND_TIMES, feeder_len, loop_len, 0.9, 0.5):
 				car_a.dodge_lat_target = dlat
 				car_a.dodge_y_target = dy
 				car_a.dodge_hold_t = 0.95
@@ -1044,53 +1647,66 @@ func _step_local_avoidance(feeder_len: float, loop_len: float) -> void:
 				break
 
 
-func _is_current_pose_clear(car_idx: int, car, pos_m: Vector3, rx: Vector3, rz: Vector3, nbrs: Array, margin_xz := 0.25) -> bool:
-	if pos_m.z < 1992.0 and absf(pos_m.x) < 65.0:
+func _is_current_pose_clear_flat(car_idx: int, px: float, py: float, pz: float,
+		rxx: float, rxz: float, rzx: float, rzz: float, hax: float, haz: float, hay: float,
+		nbr_cnt: int, margin_xz := 0.25) -> bool:
+	if not _is_pose_clear_of_obstacles(px, py, pz, rxx, rxz, rzx, rzz, hax, haz, hay, 1.2):
 		return false
-	var hax := float(car.deck_half_m.x)
-	var haz := float(car.deck_half_m.y)
-	for other in nbrs:
-		if other == car or not is_instance_valid(other) or not other.visible:
+	for ni in nbr_cnt:
+		var j := _nbr_buf[ni]
+		if j == car_idx or _car_py[j] < -1e8:
 			continue
-		var xf_b: Transform3D = other.curr_transform
-		var pos_b: Vector3 = xf_b.origin / U
-		if absf(pos_b.x - pos_m.x) > 26.0 or absf(pos_b.z - pos_m.z) > 26.0:
+		var pbx := _car_px[j]
+		var pbz := _car_pz[j]
+		if absf(pbx - px) > 26.0 or absf(pbz - pz) > 26.0:
 			continue
-		if _cars_vertically_clear(car, pos_m.y, other, pos_b.y, 0.2):
+		var pby := _car_py[j]
+		if (py - hay - 0.2 >= pby) or (pby - _car_hy[j] - 0.2 >= py):
 			continue
-		var rx_b := Vector3(xf_b.basis.x.x, 0.0, xf_b.basis.x.z).normalized()
-		var rz_b := Vector3(-xf_b.basis.z.x, 0.0, -xf_b.basis.z.z).normalized()
-		if _obb_overlaps_xz_fast(pos_m.x, pos_m.z, rx.x, rx.z, rz.x, rz.z, hax, haz,
-				pos_b.x, pos_b.z, rx_b.x, rx_b.z, rz_b.x, rz_b.z,
-				float(other.deck_half_m.x), float(other.deck_half_m.y), margin_xz):
+		if _obb_overlaps_xz_fast(px, pz, rxx, rxz, rzx, rzz, hax, haz,
+				pbx, pbz, _car_rxx[j], _car_rxz[j], _car_rzx[j], _car_rzz[j],
+				_car_hx[j], _car_hz[j], margin_xz):
 			return false
 	return true
 
 
-func _resolve_residual_overlaps(_dt: float, is_init := false) -> void:
-	_build_avoid_spatial_hash(24.0)
+func _resolve_residual_overlaps(_dt: float, is_init := false) -> bool:
+	_rebuild_flat_hash(24.0)
+	var moved_any := false
 	for i in cars.size():
+		var pay := _car_py[i]
+		if pay < -1e8:
+			continue
 		var ca = cars[i]
-		if not is_instance_valid(ca) or not ca.visible:
-			continue
-		var xfa: Transform3D = ca.curr_transform
-		var pa := xfa.origin / U
-		var rxa := Vector3(xfa.basis.x.x, 0.0, xfa.basis.x.z).normalized()
-		var rza := Vector3(-xfa.basis.z.x, 0.0, -xfa.basis.z.z).normalized()
-		var nbrs := _collect_hash_neighbors(i, pa.x, pa.z, 24.0)
-		if nbrs.is_empty():
-			continue
+		var pax := _car_px[i]
+		var paz := _car_pz[i]
+		var rxx := _car_rxx[i]
+		var rxz := _car_rxz[i]
+		var rzx := _car_rzx[i]
+		var rzz := _car_rzz[i]
+		var hax := _car_hx[i]
+		var haz := _car_hz[i]
+		var hay := _car_hy[i]
+		var cx := _car_cx[i]
+		var cz := _car_cz[i]
 		var conflict = null
-		for cb in nbrs:
-			var xfb: Transform3D = cb.curr_transform
-			var pb := xfb.origin / U
-			if _cars_vertically_clear(ca, pa.y, cb, pb.y, 0.0):
-				continue
-			var rxb := Vector3(xfb.basis.x.x, 0.0, xfb.basis.x.z).normalized()
-			var rzb := Vector3(-xfb.basis.z.x, 0.0, -xfb.basis.z.z).normalized()
-			if _obb_overlaps_xz_fast(pa.x, pa.z, rxa.x, rxa.z, rza.x, rza.z, float(ca.deck_half_m.x), float(ca.deck_half_m.y),
-					pb.x, pb.z, rxb.x, rxb.z, rzb.x, rzb.z, float(cb.deck_half_m.x), float(cb.deck_half_m.y), 0.05):
-				conflict = cb
+		for dz in range(-1, 2):
+			var ncz := cz + dz
+			for dx in range(-1, 2):
+				var ncx := cx + dx
+				var h := ((ncx * 73856093) ^ (ncz * 19349663)) & _HASH_MASK
+				var j := _hash_head[h]
+				while j != -1:
+					if j > i and _car_cx[j] == ncx and _car_cz[j] == ncz:
+						var pby := _car_py[j]
+						if pby > -1e8 and not ((pay - hay >= pby) or (pby - _car_hy[j] >= pay)):
+							if _obb_overlaps_xz_fast(pax, paz, rxx, rxz, rzx, rzz, hax, haz,
+									_car_px[j], _car_pz[j], _car_rxx[j], _car_rxz[j], _car_rzx[j], _car_rzz[j],
+									_car_hx[j], _car_hz[j], 0.05):
+								conflict = cars[j]
+								break
+					j = _hash_next[j]
+			if conflict != null:
 				break
 		if conflict == null:
 			continue
@@ -1099,21 +1715,29 @@ func _resolve_residual_overlaps(_dt: float, is_init := false) -> void:
 			mover = ca if conflict == _player_car else conflict
 		if mover == _player_car:
 			continue
-		var m_idx := cars.find(mover)
-		var m_xf: Transform3D = mover.curr_transform
-		var mp := m_xf.origin / U
-		var m_nbrs := _collect_hash_neighbors(m_idx, mp.x, mp.z, 24.0)
-		var m_rx := Vector3(m_xf.basis.x.x, 0.0, m_xf.basis.x.z).normalized()
-		var m_rz := Vector3(-m_xf.basis.z.x, 0.0, -m_xf.basis.z.z).normalized()
-		var m_up := Vector3(mover.curr_transform.basis.x.x, 0.0, mover.curr_transform.basis.x.z).normalized()
+		var m_idx := int(mover.flow_index)
+		var mp_x := _car_px[m_idx]
+		var mp_y := _car_py[m_idx]
+		var mp_z := _car_pz[m_idx]
+		var m_nbr_cnt := _collect_flat_nbrs(m_idx, mp_x, mp_z, 24.0, 1)
+		var m_rxx := _car_rxx[m_idx]
+		var m_rxz := _car_rxz[m_idx]
+		var m_rzx := _car_rzx[m_idx]
+		var m_rzz := _car_rzz[m_idx]
+		var m_hx := _car_hx[m_idx]
+		var m_hz := _car_hz[m_idx]
+		var m_hy := _car_hy[m_idx]
 		var resolved := false
 		for cand in _DODGE_CANDS:
 			var dlat: float = clampf((cand as Vector2).x, -FlowCar.MAX_DODGE_LAT_M, FlowCar.MAX_DODGE_LAT_M)
 			var dy: float = clampf((cand as Vector2).y, FlowCar.MIN_DODGE_Y_M, FlowCar.MAX_DODGE_Y_M)
-			if absf(float(mover.lateral_m) + dlat) > 25.0:
+			if absf(float(mover.lateral_m) + dlat) > 24.0:
 				continue
-			var cand_p := mp + m_up * (dlat - float(mover.dodge_lat_m)) + Vector3(0.0, dy - float(mover.dodge_y_m), 0.0)
-			if _is_current_pose_clear(m_idx, mover, cand_p, m_rx, m_rz, m_nbrs, 0.25):
+			var d_lat_delta := dlat - float(mover.dodge_lat_m)
+			var cpx := mp_x + m_rxx * d_lat_delta
+			var cpy := mp_y + (dy - float(mover.dodge_y_m))
+			var cpz := mp_z + m_rxz * d_lat_delta
+			if _is_current_pose_clear_flat(m_idx, cpx, cpy, cpz, m_rxx, m_rxz, m_rzx, m_rzz, m_hx, m_hz, m_hy, m_nbr_cnt, 0.25):
 				mover.dodge_lat_m = dlat
 				mover.dodge_y_m = dy
 				mover.dodge_lat_target = dlat
@@ -1125,6 +1749,8 @@ func _resolve_residual_overlaps(_dt: float, is_init := false) -> void:
 				mover.refresh_position(_time, not is_init)
 				if is_init:
 					mover.prev_transform = mover.curr_transform
+				_sync_one_car_soa(m_idx, mover)
+				moved_any = true
 				resolved = true
 				break
 		if not resolved and not is_init:
@@ -1133,99 +1759,95 @@ func _resolve_residual_overlaps(_dt: float, is_init := false) -> void:
 			mover.dodge_hold_t = 0.75
 			mover.dodge_used = true
 			mover.refresh_position(_time, true)
+			_sync_one_car_soa(m_idx, mover)
+			moved_any = true
+	if moved_any and not is_init:
+		_rebuild_flat_hash(24.0)
+	return moved_any
 
 
 func _audit_step_collisions_and_accel() -> void:
+	# Reuses _car_px.._car_hy and _hash_head/_hash_next (24m cells) built right before this.
 	var n := cars.size()
-	if _audit_px.size() != n:
-		_audit_px.resize(n)
-		_audit_py.resize(n)
-		_audit_pz.resize(n)
-		_audit_rxx.resize(n)
-		_audit_rxz.resize(n)
-		_audit_rzx.resize(n)
-		_audit_rzz.resize(n)
-	const CELL := 24.0
-	_audit_buckets.clear()
 	for i in n:
-		var car = cars[i]
-		if not is_instance_valid(car) or not car.visible:
-			_audit_py[i] = -1e9
-			continue
-		if car.inst_accel_mps2 > _main_max_accel_mps2:
-			_main_max_accel_mps2 = car.inst_accel_mps2
-		var xf: Transform3D = car.curr_transform
-		var px: float = xf.origin.x / U
-		var py: float = xf.origin.y / U
-		var pz: float = xf.origin.z / U
-		_audit_px[i] = px
-		_audit_py[i] = py
-		_audit_pz[i] = pz
-		var rxx := xf.basis.x.x
-		var rxz := xf.basis.x.z
-		var rx_inv := 1.0 / maxf(sqrt(rxx * rxx + rxz * rxz), 1e-6)
-		_audit_rxx[i] = rxx * rx_inv
-		_audit_rxz[i] = rxz * rx_inv
-		var rzx := -xf.basis.z.x
-		var rzz := -xf.basis.z.z
-		var rz_inv := 1.0 / maxf(sqrt(rzx * rzx + rzz * rzz), 1e-6)
-		_audit_rzx[i] = rzx * rz_inv
-		_audit_rzz[i] = rzz * rz_inv
-		var cx := int(floor(px / CELL)) + 4096
-		var cz := int(floor(pz / CELL)) + 4096
-		var key := (cx << 14) | cz
-		if not _audit_buckets.has(key):
-			_audit_buckets[key] = [i]
-		else:
-			(_audit_buckets[key] as Array).append(i)
-	for i in n:
-		var pay: float = _audit_py[i]
+		var pay := _car_py[i]
 		if pay < -1e8:
 			continue
 		var car_a = cars[i]
-		var pax: float = _audit_px[i]
-		var paz: float = _audit_pz[i]
-		var hax := float(car_a.deck_half_m.x)
-		var haz := float(car_a.deck_half_m.y)
-		var ha_y := float(car_a.deck_height_m)
-		var cx := int(floor(pax / CELL)) + 4096
-		var cz := int(floor(paz / CELL)) + 4096
+		if car_a.inst_accel_mps2 > _main_max_accel_mps2:
+			_main_max_accel_mps2 = car_a.inst_accel_mps2
+		var pax := _car_px[i]
+		var paz := _car_pz[i]
+		var hax := _car_hx[i]
+		var haz := _car_hz[i]
+		var ha_y := _car_hy[i]
+		var rxxa := _car_rxx[i]
+		var rxza := _car_rxz[i]
+		var rzxa := _car_rzx[i]
+		var rzza := _car_rzz[i]
+		var cx := _car_cx[i]
+		var cz := _car_cz[i]
 		for dz in range(-1, 2):
+			var ncz := cz + dz
 			for dx in range(-1, 2):
-				var key := ((cx + dx) << 14) | (cz + dz)
-				if not _audit_buckets.has(key):
-					continue
-				for j in (_audit_buckets[key] as Array):
-					if j <= i:
-						continue
-					var pby: float = _audit_py[j]
-					if pby < -1e8:
-						continue
-					var car_b = cars[j]
-					var hb_y := float(car_b.deck_height_m)
-					if (pay - ha_y >= pby) or (pby - hb_y >= pay):
-						continue
-					if _obb_overlaps_xz_fast(pax, paz, _audit_rxx[i], _audit_rxz[i], _audit_rzx[i], _audit_rzz[i], hax, haz,
-							_audit_px[j], _audit_pz[j], _audit_rxx[j], _audit_rxz[j], _audit_rzx[j], _audit_rzz[j],
-							float(car_b.deck_half_m.x), float(car_b.deck_half_m.y), 0.0):
-						_collision_count += 1
+				var ncx := cx + dx
+				var h := ((ncx * 73856093) ^ (ncz * 19349663)) & _HASH_MASK
+				var j := _hash_head[h]
+				while j != -1:
+					if j > i and _car_cx[j] == ncx and _car_cz[j] == ncz:
+						var pby := _car_py[j]
+						if pby > -1e8:
+							var hb_y := _car_hy[j]
+							if not ((pay - ha_y >= pby) or (pby - hb_y >= pay)):
+								if _obb_overlaps_xz_fast(pax, paz, rxxa, rxza, rzxa, rzza, hax, haz,
+										_car_px[j], _car_pz[j], _car_rxx[j], _car_rxz[j], _car_rzx[j], _car_rzz[j],
+										_car_hx[j], _car_hz[j], 0.0):
+									_collision_count += 1
+					j = _hash_next[j]
 
 
 func _step(dt: float) -> void:
 	_step_tick += 1
-	var feeder_len: float = float(_feeder_path.total_length) if _feeder_path != null else 2696.0
-	var loop_len: float = float(_loop_path.total_length) if _loop_path != null else 4893.0
+	var feeder_len: float = _f_len if _f_count >= 2 else 2696.0
+	var loop_len: float = _l_len if _l_count >= 2 else 4893.0
+	var focus_pos_m := Vector3.ZERO
+	var has_focus := false
+	var cam_fwd_x := 0.0
+	var cam_fwd_z := 1.0
+	var has_cam_fwd := false
+	var ppos := Vector3(1e12, 0, 0)
+	var has_player := false
+	if _player_car != null and is_instance_valid(_player_car):
+		ppos = _player_car.curr_transform.origin
+		has_player = true
+		focus_pos_m = ppos / U
+		has_focus = true
+	var vp := get_viewport() if is_inside_tree() else null
+	var cam := vp.get_camera_3d() if vp != null else null
+	var has_cam := false
+	var cam_pos_m := focus_pos_m
+	if cam != null and is_instance_valid(cam):
+		has_cam = true
+		cam_pos_m = cam.global_position / U
+		var cfwd := -cam.global_transform.basis.z
+		var fl2 := cfwd.x * cfwd.x + cfwd.z * cfwd.z
+		if fl2 > 1e-6:
+			var finv := 1.0 / sqrt(fl2)
+			cam_fwd_x = cfwd.x * finv
+			cam_fwd_z = cfwd.z * finv
+			has_cam_fwd = true
+		if not has_focus:
+			focus_pos_m = cam_pos_m
+			has_focus = true
+
 	for lane_i in _feeder_lanes.size():
 		_step_lane_follow(_feeder_lanes[lane_i], _feeder_path, feeder_len, dt, true, lane_i)
 	for lane_j in _loop_lanes.size():
 		_step_lane_follow(_loop_lanes[lane_j], _loop_path, loop_len, dt, false, lane_j)
-	_step_local_avoidance(feeder_len, loop_len)
+	_step_local_avoidance(feeder_len, loop_len, focus_pos_m, has_focus, cam_fwd_x, cam_fwd_z, has_cam_fwd)
 	_maybe_trigger_avoidances()
-	var ppos: Vector3 = _player_car.curr_transform.origin if (_player_car != null and is_instance_valid(_player_car)) else Vector3(1e12, 0, 0)
-	var has_focus := ppos.x < 1e9
 	for ci in cars.size():
-		var car = cars[ci]
-		car.advance_s_only(dt)
+		cars[ci].advance_s_only(dt)
 	# Seamless route handoff: feeder end -> uptown loop start; unoccupied loop wrap -> replenish feeder.
 	for lane_i in LANES.size():
 		var f_arr: Array = _feeder_lanes[lane_i]
@@ -1242,7 +1864,7 @@ func _step(dt: float) -> void:
 			var car = l_arr[li]
 			if car.flow_s >= loop_len:
 				var wrapped_s: float = fposmod(float(car.flow_s), loop_len)
-				var near_player: bool = (_player_car == car) or (has_focus and car.curr_transform.origin.distance_squared_to(ppos) < (240.0 * U) * (240.0 * U))
+				var near_player: bool = (_player_car == car) or (has_player and car.curr_transform.origin.distance_squared_to(ppos) < (240.0 * U) * (240.0 * U))
 				if f_arr.size() < target_fc and not near_player:
 					var tail_s: float = feeder_len
 					for fc in f_arr:
@@ -1254,32 +1876,57 @@ func _step(dt: float) -> void:
 						car.just_teleported = true
 						continue
 				car.flow_s = wrapped_s
-	for arr in _feeder_lanes:
-		_separate_lane(arr, _feeder_path, feeder_len, false, dt)
-	for arr2 in _loop_lanes:
-		_separate_lane(arr2, _loop_path, loop_len, true, dt)
+	var f_count_m2 := _f_count - 2
+	var l_count_m2 := _l_count - 2
 	for ci2 in cars.size():
 		var car2 = cars[ci2]
 		car2.prev_transform = car2.curr_transform
-		car2.refresh_position(_time, true)
+		var is_loop2 := String(car2.route_kind) == "loop"
+		var pt2: Vector3
+		var tan2: Vector3
+		if is_loop2:
+			var d := fposmod(float(car2.flow_s), _l_len)
+			var i0 := mini(int(d), l_count_m2)
+			var t := d - float(i0)
+			pt2 = _l_pos[i0].lerp(_l_pos[i0 + 1], t)
+			tan2 = _l_tan[i0].lerp(_l_tan[i0 + 1], t)
+		else:
+			var d2 := clampf(float(car2.flow_s), 0.0, _f_len)
+			var i2 := mini(int(d2), f_count_m2)
+			var t2 := d2 - float(i2)
+			pt2 = _f_pos[i2].lerp(_f_pos[i2 + 1], t2)
+			tan2 = _f_tan[i2].lerp(_f_tan[i2 + 1], t2)
+		var sync_xf: bool = not has_focus or car2 == _player_car
+		if not sync_xf:
+			var fx_d := pt2.x - focus_pos_m.x
+			var fz_d := pt2.z - focus_pos_m.z
+			sync_xf = (fx_d * fx_d + fz_d * fz_d) < 122500.0 # 350m radius
+		car2.refresh_with_sample(pt2, tan2, _time, sync_xf)
 		if car2.just_teleported:
 			car2.prev_transform = car2.curr_transform
-	_resolve_residual_overlaps(dt, false)
-	for ci3 in cars.size():
-		cars[ci3].recompute_motion(dt)
-	_audit_step_collisions_and_accel()
-	for i in cars.size():
-		var car = cars[i]
-		var xf: Transform3D = car.curr_transform
-		var mm: MultiMesh = _car_mm_refs[i]
-		var idx: int = _car_mm_idxs[i]
-		if mm != null and idx >= 0 and idx < mm.instance_count:
-			mm.set_instance_transform(idx, xf * _SCALE_U_XF)
-		var base := i * 4
-		_light_mm.set_instance_transform(base + 0, xf * _light_local_xfs[base + 0])
-		_light_mm.set_instance_transform(base + 1, xf * _light_local_xfs[base + 1])
-		_light_mm.set_instance_transform(base + 2, xf * _light_local_xfs[base + 2])
-		_light_mm.set_instance_transform(base + 3, xf * _light_local_xfs[base + 3])
+		if not car2.visible:
+			_car_py[ci2] = -1e9
+		else:
+			var xfc: Transform3D = car2.curr_transform
+			_car_px[ci2] = xfc.origin.x / U
+			_car_py[ci2] = xfc.origin.y / U
+			_car_pz[ci2] = xfc.origin.z / U
+			_car_rxx[ci2] = xfc.basis.x.x
+			_car_rxz[ci2] = xfc.basis.x.z
+			_car_rzx[ci2] = -xfc.basis.z.x
+			_car_rzz[ci2] = -xfc.basis.z.z
+	var moved_any := _resolve_residual_overlaps(dt, false)
+	if moved_any:
+		for ci3 in cars.size():
+			cars[ci3].recompute_motion(dt)
+		_audit_step_collisions_and_accel()
+	else:
+		for ci3 in cars.size():
+			var c3 = cars[ci3]
+			c3.recompute_motion(dt)
+			if c3.visible and float(c3.inst_accel_mps2) > _main_max_accel_mps2:
+				_main_max_accel_mps2 = float(c3.inst_accel_mps2)
+	_pack_multimeshes(has_cam, cam_pos_m, cam_fwd_x, cam_fwd_z, true)
 
 
 func reset_flow_telemetry() -> void:

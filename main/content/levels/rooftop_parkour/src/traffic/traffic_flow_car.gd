@@ -63,6 +63,7 @@ var _prev_dt := 0.0
 var _skip_accel_ticks := 2
 var auto_wrap := true
 var route_kind := "feeder"
+var flow_index: int = -1
 var desired_speed_mps := 32.0
 var current_speed_mps := 32.0
 var paint_color := Color(0.2, 0.3, 0.4)
@@ -92,6 +93,7 @@ var curr_world_vel_m := Vector3.ZERO
 var inst_accel_mps2 := 0.0
 var step_delta := Vector3.ZERO
 var yaw_delta := 0.0
+var _curr_yaw := 0.0
 
 
 func setup(kind: String, lane_index: int, lat_m: float, y_off_m: float, s_m: float,
@@ -270,8 +272,7 @@ func recompute_motion(dt: float) -> void:
 		else:
 			inst_accel_mps2 = (curr_world_vel_m - prev_world_vel_m).length() / dt
 		var prev_yaw := atan2(-prev_transform.basis.z.x, -prev_transform.basis.z.z)
-		var curr_yaw := atan2(-curr_transform.basis.z.x, -curr_transform.basis.z.z)
-		yaw_delta = wrapf(curr_yaw - prev_yaw, -PI, PI)
+		yaw_delta = wrapf(_curr_yaw - prev_yaw, -PI, PI)
 		_prev_dt = dt
 	else:
 		world_velocity = Vector3.ZERO
@@ -284,32 +285,80 @@ func _on_wrap() -> void:
 	lane_offset_target = (h - 0.5) * 0.16
 
 
+func refresh_with_sample(pt: Vector3, tan: Vector3, time: float, sync_node_xf := true) -> void:
+	_last_time = time
+	var bob := sin(time * 1.35 + bob_phase) * 0.08 + sin(time * 3.1 + bob_phase * 1.7) * 0.025
+	var avoid_off := avoid_offsets_at(avoid_t) if avoid_active else Vector2.ZERO
+	var r_x := -tan.z
+	var r_z := tan.x
+	var r_len2 := r_x * r_x + r_z * r_z
+	if r_len2 < 1e-6:
+		r_x = 1.0
+		r_z = 0.0
+	else:
+		var r_inv := 1.0 / sqrt(r_len2)
+		r_x *= r_inv
+		r_z *= r_inv
+	var lat_tot := lateral_m + lane_offset + avoid_off.x + dodge_lat_m
+	var y_tot := y_offset + bob + avoid_off.y + dodge_y_m
+	var pos_m := Vector3(pt.x + r_x * lat_tot, pt.y + y_tot, pt.z + r_z * lat_tot)
+	var fx := tan.x * direction
+	var fz := tan.z * direction
+	var f_len2 := fx * fx + fz * fz
+	if f_len2 < 1e-6:
+		fx = direction
+		fz = 0.0
+	else:
+		var f_inv := 1.0 / sqrt(f_len2)
+		fx *= f_inv
+		fz *= f_inv
+	# Keep deck strictly horizontal (pitch = 0, roll = 0) with direct translation on climbs/descents.
+	var basis := Basis(Vector3(-fz, 0.0, fx), Vector3(0.0, 1.0, 0.0), Vector3(-fx, 0.0, -fz))
+	_curr_yaw = atan2(fx, fz)
+	curr_transform = Transform3D(basis, pos_m * U)
+	if sync_node_xf:
+		global_transform = curr_transform
+
+
 func refresh_position(time: float, sync_node_xf := true) -> void:
 	_last_time = time
 	var bob := sin(time * 1.35 + bob_phase) * 0.08 + sin(time * 3.1 + bob_phase * 1.7) * 0.025
 	var avoid_off := avoid_offsets_at(avoid_t) if avoid_active else Vector2.ZERO
 	var pos_m: Vector3
-	var fwd: Vector3
-	var curv := 0.0
+	var fx := direction
+	var fz := 0.0
 	if _path != null and _path.is_ready():
 		var sm: Dictionary = _path.sample_at(flow_s)
 		var pt: Vector3 = sm["pos"]
 		var tan: Vector3 = sm["tangent"]
-		var right := Vector3(-tan.z, 0.0, tan.x)
-		if right.length_squared() < 1e-6:
-			right = Vector3.RIGHT
-		right = right.normalized()
-		pos_m = pt + right * (lateral_m + lane_offset + avoid_off.x + dodge_lat_m) + Vector3(0.0, y_offset + bob + avoid_off.y + dodge_y_m, 0.0)
-		fwd = (tan * direction).normalized()
-		curv = float(sm.get("curvature", 0.0)) * direction
+		var r_x := -tan.z
+		var r_z := tan.x
+		var r_len2 := r_x * r_x + r_z * r_z
+		if r_len2 < 1e-6:
+			r_x = 1.0
+			r_z = 0.0
+		else:
+			var r_inv := 1.0 / sqrt(r_len2)
+			r_x *= r_inv
+			r_z *= r_inv
+		var lat_tot := lateral_m + lane_offset + avoid_off.x + dodge_lat_m
+		pos_m = Vector3(pt.x + r_x * lat_tot, pt.y + y_offset + bob + avoid_off.y + dodge_y_m, pt.z + r_z * lat_tot)
+		fx = tan.x * direction
+		fz = tan.z * direction
+		var f_len2 := fx * fx + fz * fz
+		if f_len2 < 1e-6:
+			fx = direction
+			fz = 0.0
+		else:
+			var f_inv := 1.0 / sqrt(f_len2)
+			fx *= f_inv
+			fz *= f_inv
 	else:
 		pos_m = Vector3(flow_x, base_y + bob + avoid_off.y + dodge_y_m, lane_z + lane_offset + avoid_off.x + dodge_lat_m)
-		fwd = Vector3(direction, 0.0, 0.0)
-	var basis := Basis.looking_at(fwd, Vector3.UP)
-	var bank := clampf(-curv * current_speed_mps * current_speed_mps * 0.008, -0.055, 0.055)
-	basis = basis * Basis(Vector3(0, 0, 1), bank)
-	var pos := pos_m * U
-	curr_transform = Transform3D(basis, pos)
+	# Keep deck strictly horizontal (pitch = 0, roll = 0) with direct translation on climbs/descents.
+	var basis := Basis(Vector3(-fz, 0.0, fx), Vector3(0.0, 1.0, 0.0), Vector3(-fx, 0.0, -fz))
+	_curr_yaw = atan2(fx, fz)
+	curr_transform = Transform3D(basis, pos_m * U)
 	if sync_node_xf:
 		global_transform = curr_transform
 
