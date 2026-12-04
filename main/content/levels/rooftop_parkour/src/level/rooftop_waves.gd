@@ -1891,7 +1891,7 @@ func _layout_upper(car) -> Array:
 	var hm := _car_half_m(car)
 	var group: Array = []
 	# 1 sentinel 后、wheel 中、1 刀客前；按实际甲板（警车会被 traffic 放大 1.35×）铺。
-	_add(group, _spawn_arc_deck(car, half, Vector3(-hm.x * 0.42, 0.0, -hm.y * 0.55), PI))
+	_add(group, _spawn_arc_deck(car, half, Vector3(0.0, 0.0, -hm.y * 0.35), PI))
 	_add(group, _spawn_wheel_deck(car, half, Vector3(hm.x * 0.55, 0.0, hm.y * 0.10), 0.0))
 	_add(group, _spawn_duelist_deck(car, half, Vector3(-hm.x * 0.40, 0.0, hm.y * 0.52), 0.0))
 	return group
@@ -1965,13 +1965,21 @@ func _spawn_arc_deck(car, half: Vector2, local_m: Vector3, yaw: float):
 		car.add_child(e)
 		e.visible = true
 		e.process_mode = Node.PROCESS_MODE_INHERIT
+	var deck_margin := 1.1 * U
 	e.set_meta(&"deck", car)
 	e.set_meta(&"deck_half", half)
-	e.set_meta(&"deck_margin", 0.7 * U)
-	e.position = local_m * U
+	e.set_meta(&"deck_margin", deck_margin)
+	e.set(&"alive", true)
+	e.set("_wp_valid", false)
+	e.set("_fall_speed", 0.0)
+	var max_x := maxf(0.0, half.x / U - 1.1)
+	var max_z := maxf(0.0, half.y / U - 1.1)
+	var clamped_m := Vector3(clampf(local_m.x, -max_x, max_x), 0.0, clampf(local_m.z, -max_z, max_z))
 	if e.rig != null:
-		e.rig.rotation.y = yaw
-	e.use_ground_routes(_deck_move(car, half, 0.7 * U), _deck_floor(car),
+		e.rig.position = Vector3.ZERO
+		e.rig.rotation = Vector3(0.0, yaw, 0.0)
+	e.position = clamped_m * U
+	e.use_ground_routes(_deck_move(car, half, deck_margin), _deck_floor(car),
 		Callable(self, "_waypoint"))
 	e.spawn_xf = e.global_transform
 	if e.rig != null:

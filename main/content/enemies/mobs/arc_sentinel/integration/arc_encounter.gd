@@ -195,11 +195,17 @@ func step(dt: float, ctx: Dictionary) -> void:
 		var target: Vector3 = player.rig.global_position
 		var offset := (target - center_at).slide(Vector3.UP)
 		var distance := offset.length()
+		var my_car: Variant = get_meta(&"deck") if has_meta(&"deck") else (get_meta(&"host_car") if has_meta(&"host_car") else null)
+		var on_deck: bool = my_car != null and is_instance_valid(my_car)
+		var p_car: Variant = player.get("riding_car") if "riding_car" in player else null
+		var same_car: bool = on_deck and p_car != null and is_instance_valid(p_car) and p_car == my_car
 		var same_level := not _ground_move.is_valid() or absf(target.y - center_at.y) <= STRIKE_HEIGHT
 		var clear: bool = same_level and (not level.has_method("melee_clear") \
 			or level.melee_clear(center(), target + Vector3.UP * 1.4))
 		var chase := target
-		if _waypoint.is_valid() and (not clear or distance > 3.25):
+		if on_deck:
+			_wp_valid = false
+		elif _waypoint.is_valid() and (not clear or distance > 3.25):
 			# 路径规划按 0.12s / 位移 0.6m 复用，行为与逐帧重算一致。
 			_wp_age -= dt
 			if not _wp_valid or _wp_age <= 0.0 \
@@ -221,44 +227,61 @@ func step(dt: float, ctx: Dictionary) -> void:
 				chase = _wp_next
 		else:
 			_wp_valid = false
-		var heading := (chase - center_at).slide(Vector3.UP)
-		# 多怪防堆叠/互卡：软排斥周围活体非虚化敌人
-		var sep := Vector3.ZERO
-		if level != null and level.get("enemies") is Array:
-			for other in level.get("enemies"):
-				if other == self or other == null or not is_instance_valid(other) or not bool(other.get("alive")):
-					continue
-				if String(other.get("kind")) == "phase":
-					continue
-				var op: Vector3 = other.ground_position()
-				if absf(op.y - center_at.y) > 2.4:
-					continue
-				var away := (center_at - op).slide(Vector3.UP)
-				var d2 := away.length_squared()
-				if d2 < 2.8 * 2.8:
-					if d2 < 0.001:
-						away = Vector3.RIGHT if get_instance_id() > other.get_instance_id() else Vector3.LEFT
-						d2 = 1.0
-					var d := sqrt(d2)
-					sep += (away / d) * ((2.8 - d) / 2.8)
-		if sep.length_squared() > 0.001 and heading.length_squared() > 0.01:
-			heading = (heading.normalized() + sep * 0.85).normalized() * heading.length()
-		var desired: float = atan2(heading.x, heading.z) if heading.length_squared() > 0.0001 else rig.rotation.y
-		rig.rotation.y = rotate_toward(rig.rotation.y, desired, dt * 6.0)
-		if distance <= 3.25 and clear and _cooldown <= 0.0:
-			_attack += 1
-			swung_serial += 1
-			rig.play_anim(_choose_attack(player))
-			_cooldown = rig.anim_duration() + 0.43
-			_consumed = false
-			Snd.play_at("swing_light", center(), {"gain": 0.44})
-		elif (distance > 2.65 or not same_level) and dt > 0.0:
-			pace = _move_toward(center_at, target, heading, dt)
-			var movement_clip := "run" if pace > 0.04 else "idle"
-			if clip != movement_clip:
-				rig.play_anim(movement_clip)
-		elif clip != "idle":
-			rig.play_anim("idle")
+		if on_deck and not same_car and distance > 4.5:
+			var home_local: Vector3 = get_meta(&"spawn_local") if has_meta(&"spawn_local") else Vector3.ZERO
+			var home_w: Vector3 = (my_car as Node3D).to_global(home_local)
+			var to_home := (home_w - center_at).slide(Vector3.UP)
+			var face_dir := to_home if to_home.length_squared() > 0.42 else offset
+			var local_face := (global_transform.basis.orthonormalized().inverse() * face_dir).slide(Vector3.UP)
+			var desired_idle: float = atan2(local_face.x, local_face.z) if local_face.length_squared() > 0.0001 else rig.rotation.y
+			rig.rotation.y = rotate_toward(rig.rotation.y, desired_idle, dt * 6.0)
+			if to_home.length() > 0.65 and dt > 0.0:
+				pace = _move_toward(center_at, home_w, to_home, dt)
+				var home_clip := "run" if pace > 0.04 else "idle"
+				if clip != home_clip:
+					rig.play_anim(home_clip)
+			elif clip != "idle":
+				rig.play_anim("idle")
+		else:
+			var heading := (chase - center_at).slide(Vector3.UP)
+			# 多怪防堆叠/互卡：软排斥周围活体非虚化敌人
+			var sep := Vector3.ZERO
+			if level != null and level.get("enemies") is Array:
+				for other in level.get("enemies"):
+					if other == self or other == null or not is_instance_valid(other) or not bool(other.get("alive")):
+						continue
+					if String(other.get("kind")) == "phase":
+						continue
+					var op: Vector3 = other.ground_position()
+					if absf(op.y - center_at.y) > 2.4:
+						continue
+					var away := (center_at - op).slide(Vector3.UP)
+					var d2 := away.length_squared()
+					if d2 < 2.8 * 2.8:
+						if d2 < 0.001:
+							away = Vector3.RIGHT if get_instance_id() > other.get_instance_id() else Vector3.LEFT
+							d2 = 1.0
+						var d := sqrt(d2)
+						sep += (away / d) * ((2.8 - d) / 2.8)
+			if sep.length_squared() > 0.001 and heading.length_squared() > 0.01:
+				heading = (heading.normalized() + sep * 0.85).normalized() * heading.length()
+			var local_h := (global_transform.basis.orthonormalized().inverse() * heading).slide(Vector3.UP)
+			var desired: float = atan2(local_h.x, local_h.z) if local_h.length_squared() > 0.0001 else rig.rotation.y
+			rig.rotation.y = rotate_toward(rig.rotation.y, desired, dt * 6.0)
+			if distance <= 3.25 and clear and _cooldown <= 0.0:
+				_attack += 1
+				swung_serial += 1
+				rig.play_anim(_choose_attack(player))
+				_cooldown = rig.anim_duration() + 0.43
+				_consumed = false
+				Snd.play_at("swing_light", center(), {"gain": 0.44})
+			elif (distance > 2.65 or not same_level) and dt > 0.0:
+				pace = _move_toward(center_at, target, heading, dt)
+				var movement_clip := "run" if pace > 0.04 else "idle"
+				if clip != movement_clip:
+					rig.play_anim(movement_clip)
+			elif clip != "idle":
+				rig.play_anim("idle")
 	rig.set_track_speed(pace / SCALE, pace / SCALE)
 	_blade_prev = _blade_now
 	if has_meta(&"deck") or has_meta(&"host_car"):
@@ -279,6 +302,11 @@ func _settle_on_ground(dt: float) -> bool:
 		return true
 	var at: Vector3 = rig.global_position
 	var floor_y: float = _support_floor.call(at)
+	if has_meta(&"deck") or has_meta(&"host_car"):
+		at.y = floor_y
+		rig.global_position = at
+		_fall_speed = 0.0
+		return true
 	if at.y <= floor_y + 0.04:
 		if at.y < floor_y:
 			at.y = floor_y
@@ -302,7 +330,8 @@ func _move_toward(from: Vector3, target: Vector3, heading: Vector3, dt: float) -
 	var pace := minf(P.getf("mob.speed"), 8.0)
 	var forward: Vector3 = rig.global_basis.z.normalized()
 	if _ground_move.is_valid():
-		if heading.normalized().dot(forward) < 0.25:
+		var min_dot := 0.05 if (has_meta(&"deck") or has_meta(&"host_car")) else 0.25
+		if heading.normalized().dot(forward) < min_dot:
 			return 0.0
 		var at: Vector3 = _ground_move.call(from, from + heading.limit_length(pace * dt))
 		rig.global_position = at
