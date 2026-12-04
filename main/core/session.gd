@@ -714,10 +714,10 @@ func _switch(index: int, extra_arguments := PackedStringArray()) -> void:
 					recapture = true
 					old.call("_release_mouse")
 			_loading.level_title = entry[0]
-			_loading.recall_fade = (index == Catalog.index_for_id("warehouse")
-				and _active == Catalog.index_for_id("panopticon")
-				and progress.panopticon_story == "flashback"
-				and previous_level != null and previous_level.get("state") == "finished")
+			var recall_exit := from_id == "panopticon" and to_id == "warehouse" and progress.panopticon_story == "flashback"
+			var recall_return := from_id == "antenna_plaza" and to_id == "panopticon" and progress.panopticon_story == "airlock"
+			_loading.recall_fade = (recall_exit or recall_return) and (
+				previous_level != null and previous_level.get("state") == "finished")
 			add_child(_loading)
 			_loading.set_stage("正在载入关卡场景", 0.08)
 			await RenderingServer.frame_post_draw

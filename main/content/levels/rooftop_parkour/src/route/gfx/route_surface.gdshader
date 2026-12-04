@@ -241,11 +241,16 @@ void fragment() {
 	}
 
 	ALBEDO = max(col, vec3(0.0));
-	ROUGHNESS = clamp(rough, 0.035, 0.98);
+	float roof_detail = 1.0 - smoothstep(0.020, 0.16, px);
+	bool rooftop_floor = axis == 0 && n.y > 0.5 && style == 1;
+	float rough_floor = rooftop_floor ? mix(0.26, 0.13, roof_detail) : 0.035;
+	ROUGHNESS = clamp(rough, rough_floor, 0.98);
 	METALLIC = clamp(metal, 0.0, 0.95);
 	SPECULAR = spec;
 	AO = clamp(ao, 0.45, 1.0);
 	AO_LIGHT_AFFECT = 0.55;
 
-	NORMAL = r_bump(NORMAL, VERTEX, height, bump_strength * mix(0.45, 1.0, far_fade));
+	// Filter the finished bump normal at oblique and distant rooftop pixels.
+	vec3 bumped = r_bump(NORMAL, VERTEX, height, bump_strength * mix(0.45, 1.0, far_fade));
+	NORMAL = normalize(mix(NORMAL, bumped, rooftop_floor ? roof_detail : 1.0));
 }

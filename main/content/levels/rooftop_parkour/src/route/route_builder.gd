@@ -233,7 +233,7 @@ static func _build_a(kit, ctx: Dictionary) -> void:
 				0.0, A_BASE_TOP, A_CZ + sz * A_BASE_HZ - 0.95, A_CZ + sz * A_BASE_HZ + 0.95, C_CONC)
 	_band(kit, "brick_dark", -A_BASE_HX - 0.22, A_BASE_HX + 0.22, A_BASE_TOP - 4.8, A_BASE_TOP - 1.2,
 		A_CZ - A_BASE_HZ - 0.22, A_CZ + A_BASE_HZ + 0.22, C_BRICK)
-	_band(kit, "concrete_dark", -A_BASE_HX - 0.48, A_BASE_HX + 0.48, A_BASE_TOP - 1.2, A_BASE_TOP,
+	_band(kit, "concrete_dark", -A_BASE_HX - 0.48, A_BASE_HX + 0.48, A_BASE_TOP - 1.2, A_BASE_TOP - 0.075,
 		A_CZ - A_BASE_HZ - 0.48, A_CZ + A_BASE_HZ + 0.48, C_CONC)
 
 	# Base roof slab + parapet (collision preserved via _parapet_rect!)
@@ -256,7 +256,8 @@ static func _build_a(kit, ctx: Dictionary) -> void:
 		A_CZ - A_TOP_HZ - 0.18, A_CZ + A_TOP_HZ + 0.18, C_BRICK)
 	_band(kit, "metal_dark", -A_TOP_HX - 0.42, A_TOP_HX + 0.42, A_BASE_TOP - 1.6, A_BASE_TOP + 0.18,
 		A_CZ - A_TOP_HZ - 0.42, A_CZ + A_TOP_HZ + 0.42, C_DARK)
-	_band(kit, "concrete_dark", -A_TOP_HX - 0.42, A_TOP_HX + 0.42, A_ROOF - 0.58, A_ROOF,
+	# Recess the cornice cap below the roof slab so their faces never share a plane.
+	_band(kit, "concrete_dark", -A_TOP_HX - 0.42, A_TOP_HX + 0.42, A_ROOF - 0.58, A_ROOF - 0.075,
 		A_CZ - A_TOP_HZ - 0.42, A_CZ + A_TOP_HZ + 0.42, C_CONC)
 
 	# External concrete buttress ribs & steel diagonal rakers on the 70m terrace (visual only, outside 40x40!)
@@ -2070,8 +2071,10 @@ static func _dash_line(kit, a: Vector2, b: Vector2, y: float, width: float, dash
 
 
 static func _puddle(kit, p: Vector3, size: Vector2, rot: float) -> void:
-	kit.box_rot("puddle", Vector3(size.x, 0.006, size.y),
-		Vector3(p.x, p.y + 0.004, p.z), Vector3(0.0, rot, 0.0), Color.WHITE)
+	var center := p + Vector3.UP * 0.012
+	var x := Vector3.RIGHT.rotated(Vector3.UP, rot) * size.x * 0.5
+	var z := Vector3.BACK.rotated(Vector3.UP, rot) * size.y * 0.5
+	kit.quad("puddle", center - x - z, center - x + z, center + x + z, center + x - z)
 
 
 static func _streaks(kit, _zone: String, x: float, z: float, _h: float, y0: float, y1: float) -> void:

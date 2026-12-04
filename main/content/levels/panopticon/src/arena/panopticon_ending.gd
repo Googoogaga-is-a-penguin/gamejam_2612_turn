@@ -71,6 +71,7 @@ func reset(arena: Dictionary) -> void:
 	_room["alarm"].hide()
 	_room["indicator"].material_override = _room["ready_material"]
 	_set_display("armed", 0.0)
+	_set_emergency_display(false)
 	_set_display("override_mode", 0.0)
 	_set_display("recall", 0.0)
 	arena["energy_eye"].set_instability(0.0)
@@ -237,7 +238,7 @@ func _step_return(dt: float) -> void:
 	var aim := body_focus.lerp(button, smoothstep(0.98, 2.78, cue))
 	aim = aim.lerp(_room["film_target"], smoothstep(3.34, RETURN_MOVE_DURATION, cue))
 	_shot.global_transform = Transform3D(Basis.IDENTITY, at).looking_at(aim, Vector3.UP)
-	_shot.fov = lerpf(56.0, 62.0, travel)
+	_shot.fov = lerpf(56.0, 67.0, travel)
 	_fade.color = Color(DARK, 1.0 - smoothstep(0.0, 0.78, _time))
 
 
@@ -248,6 +249,17 @@ func _apply_armed_state() -> void:
 	_room["guard"].rotation.x = -1.07
 	_room["indicator"].material_override = _room["active_material"]
 	_set_display("armed", 1.0)
+	_set_emergency_display(true)
+
+
+func _set_emergency_display(enabled: bool) -> void:
+	_set_display("emergency", float(enabled))
+	var projector: ShaderMaterial = _room["projector_material"]
+	projector.set_shader_parameter("emergency", float(enabled))
+	for label: Label3D in _room["readouts"]:
+		label.visible = not enabled
+	for label: Label3D in _room["warnings"]:
+		label.visible = enabled
 
 
 func _display_text(key: String, value: String, tint := Color.TRANSPARENT) -> void:

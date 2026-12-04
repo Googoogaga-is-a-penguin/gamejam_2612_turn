@@ -450,9 +450,14 @@ func _merge_frozen(n: int) -> void:
 ## ================================================================ 刚体池
 ## 击杀帧预算 < 1 帧：所有 new()/CollisionShape/MeshInstance 都在预热期
 ## 完成；kill 只 add_child + 摆变换 + 设冲量。
+func _whole_pool_key(p: Dictionary) -> int:
+	# Reuse only bodies built for this exact fracture geometry and collision shape.
+	var shape: Shape3D = p["whole"]["shape"]
+	return shape.get_instance_id()
+
+
 func take_whole(p: Dictionary, xf: Transform3D) -> RigidBody3D:
-	# 池键用模板路径而不是实例 id：同型敌共享池化整块。
-	var key := str(p.get("path", NodePath(""))) + "#" + str(p.get("mod_idx", -1))
+	var key := _whole_pool_key(p)
 	var pool: Array = _pool_whole.get(key, [])
 	var body: RigidBody3D = null
 	while not pool.is_empty():
@@ -505,8 +510,7 @@ func _make_whole(p: Dictionary) -> RigidBody3D:
 	body.set_meta(&"aabb", p["aabb"])
 	body.set_meta(&"mod", bool(p.get("mod", false)))
 	body.set_meta(&"pool_kind", "whole")
-	body.set_meta(&"pool_key",
-		str(p.get("path", NodePath(""))) + "#" + str(p.get("mod_idx", -1)))
+	body.set_meta(&"pool_key", _whole_pool_key(p))
 	return body
 
 
@@ -585,7 +589,7 @@ func _checkin(body: RigidBody3D) -> void:
 	body.angular_velocity = Vector3.ZERO
 	match String(body.get_meta(&"pool_kind", "")):
 		"whole":
-			var key := String(body.get_meta(&"pool_key", ""))
+			var key := int(body.get_meta(&"pool_key"))
 			if not _pool_whole.has(key):
 				_pool_whole[key] = []
 			_pool_whole[key].append(body)
@@ -803,8 +807,7 @@ func _prime_whole_pool(t: Dictionary) -> void:
 	for p: Dictionary in t.get("parts", []):
 		if p.get("tri_count", 0) <= 0 or not p.has("whole"):
 			continue
-		var key := str(p.get("path", NodePath(""))) \
-			+ "#" + str(p.get("mod_idx", -1))
+		var key := _whole_pool_key(p)
 		var pool: Array = _pool_whole.get(key, [])
 		if pool.is_empty():
 			pool.append(_make_whole(p))

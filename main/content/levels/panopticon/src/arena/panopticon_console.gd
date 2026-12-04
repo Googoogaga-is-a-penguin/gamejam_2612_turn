@@ -133,7 +133,25 @@ func _build_displays() -> Dictionary:
 	for side in [-1.0, 1.0]:
 		_project_light(Vector3(side * 2.34, 2.55, -0.62), Vector3(side * 1.63, 3.98, -1.36), 0.76, projection)
 		_project_light(Vector3(side * 4.30, 2.55, -0.35), Vector3(side * 4.95, 3.58, -0.68), 1.03, projection)
-	return {"arming": arming, "memory_label": trace, "alarm": alarm, "holograms": _screens}
+	var readouts: Array[Label3D] = []
+	for panel: Node3D in [meters, center, scope]:
+		for child in panel.get_children():
+			if child is Label3D:
+				readouts.append(child)
+	var warnings: Array[Label3D] = []
+	warnings.append_array(_warning_text(meters, "CONTAINMENT ALERT", "CORE OVERLOAD", 0.0050))
+	warnings.append_array(_warning_text(center, "CRITICAL EVENT", "SELF-DESTRUCT\nINITIATED", 0.0066))
+	warnings.append_array(_warning_text(scope, "EMERGENCY PROTOCOL", "EVACUATE\nIMMEDIATELY", 0.0050))
+	return {"arming": arming, "memory_label": trace, "alarm": alarm, "holograms": _screens,
+		"readouts": readouts, "warnings": warnings, "projector_material": projection}
+
+
+func _warning_text(panel: Node3D, header: String, message: String, pixels: float) -> Array[Label3D]:
+	var labels := _panel_text(panel, header, Vector2(0.0, 0.64), 0.0029, Color("ff8d7d"))
+	labels.append_array(_panel_text(panel, message, Vector2(0.0, -0.03), pixels, Color("fff0e9")))
+	for label in labels:
+		label.hide()
+	return labels
 
 
 func _panel_text(parent: Node3D, caption: String, at: Vector2, pixels: float, ink: Color) -> Array[Label3D]:

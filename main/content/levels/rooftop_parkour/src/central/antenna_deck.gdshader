@@ -205,12 +205,14 @@ void fragment() {
 		- drain_trench * 0.028 - grate_slot * 0.025;
 	hgt = hgt * (1.0 - puddle * 0.93) + ripple * 0.0055;
 
-	vec3 wn = apply_surface_bump(normalize(v_wnrm), v_world, hgt, 1.35);
+	vec3 flat_normal = normalize(v_wnrm);
+	vec3 bumped = apply_surface_bump(flat_normal, v_world, hgt, 1.35);
+	vec3 wn = normalize(mix(flat_normal, bumped, 1.0 - smoothstep(0.02, 0.17, px_scale)));
 	NORMAL = normalize((VIEW_MATRIX * vec4(wn, 0.0)).xyz);
 
 	ALBEDO = final_albedo;
 	METALLIC = clamp(final_metal, 0.0, 0.96);
-	ROUGHNESS = clamp(final_rough, 0.04, 0.92);
+	ROUGHNESS = clamp(final_rough, mix(0.13, 0.26, smoothstep(0.025, 0.16, px_scale)), 0.92);
 	SPECULAR = final_spec;
 	AO = clamp(1.0 - main_seam * 0.42 - drain_trench * 0.35 - grate_slot * 0.45 - rivet * 0.25, 0.35, 1.0);
 	AO_LIGHT_AFFECT = 0.55;

@@ -57,7 +57,7 @@ func _build() -> Dictionary:
 	return {"node": a.root, "name_cn": "楼顶", "hint": "", "floor_y": 0.0,
 		"bounds": bounds, "walls": [], "cover": [], "solids": a.solids, "lamps": roof_lamps,
 		# These source meshes already batch by material and keep their own LODs.
-		"presentation_nodes": [route_view, city_view],
+		"presentation_nodes": [route_view, city_view], "stable_rooftop_surface": true,
 		"fixtures": fixtures, "relay_lamp": a.light(Vector3(8.8, 1.7, 16.0), Color("7acaff"), 1.2, 8), "lift": lift,
 		"player_spawn": Transform3D(Basis(Vector3.UP, -1.84), ARRIVAL * U),
 	}

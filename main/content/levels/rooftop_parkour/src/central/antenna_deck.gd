@@ -147,8 +147,13 @@ func _make_micro_normal(size: int, seed_v: int) -> ImageTexture:
 
 func _build_flat_deck() -> void:
 	var width := DECK_HALF * 2.0
-	# Core structural collision slab (top exactly at y = 0) + lower structural collar
-	a.box("concrete", Vector3(width, 5.8, width), Vector3(0, -2.90, 0), true)
+	# The finished deck owns the visible y = 0 surface. Recess the backing slab
+	# while keeping the original collider flush with the walking surface.
+	var slab_size := Vector3(width, 5.8, width)
+	var slab_center := Vector3(0, -2.90, 0)
+	a.solids.append(AABB((slab_center - slab_size * 0.5) * U, slab_size * U))
+	a.add_shape(a._body, slab_center * U, slab_size * U)
+	a.box("concrete", slab_size - Vector3.UP * 0.10, slab_center - Vector3.UP * 0.05)
 	a.box("graphite", Vector3(93.5, 11.2, 93.5), Vector3(0, -11.4, 0))
 
 	var skin := PlaneMesh.new()
@@ -174,7 +179,6 @@ func _build_flat_deck() -> void:
 	surface.name = "FlushLandingDeck"
 	surface.mesh = skin
 	surface.material_override = finish
-	surface.position.y = 0.012 * U
 	surface.scale = Vector3.ONE * U
 	surface.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	a.root.add_child(surface)

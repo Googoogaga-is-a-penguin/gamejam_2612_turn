@@ -217,9 +217,22 @@ static func _build_template(rig: Node3D, sig := "") -> Dictionary:
 				own.append(c)
 		if not own.is_empty():
 			owners[n] = own
-	# 语义肢体合并：如果散碎小件过多（如 wheel_sentry 有 ~60 个装饰/盖板子节点），
-	# 将深层小件折叠进深度 ≤ 2 的父级结构节点，将刚体部位数控制在 ~8-14 个。
-	if owners.size() > 14:
+	# Use the rig's animated parts where available. Wrapper nodes can put every
+	# joint under one shallow branch, so a depth limit alone can merge a whole unit.
+	if rig.has_method("fracture_part_roots"):
+		var anchors: Array[Node3D] = rig.fracture_part_roots()
+		if not anchors.is_empty():
+			var grouped := {}
+			for n: Node3D in owners:
+				var target := n
+				while target != rig and not anchors.has(target):
+					target = target.get_parent_node_3d()
+				if not grouped.has(target):
+					grouped[target] = []
+				(grouped[target] as Array).append_array(owners[n])
+			owners = grouped
+	# For generic rigs, fold tiny decorations into their nearby structural branch.
+	elif owners.size() > 14:
 		var collapsed := {}
 		for n in owners:
 			var target: Node3D = n

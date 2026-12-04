@@ -1,10 +1,6 @@
 // ============================================================================
 //  route_puddle.gdshader — Physically-Based Rainwater Film & Contact AO Decal
-//  STRICT ZERO EMISSION: relies 100% on crisp GGX Fresnel mirror specular
-//  (roughness ~0.03-0.05) + multi-layered animated raindrop concentric ripple
-//  normals catching real sky cubemap and local OmniLight/SpotLight reflections!
-//  `shadows_disabled` prevents coplanar directional shadow-map striping acne
-//  against the underlying concrete slab 4mm below.
+//  Filter the ripple normals and reflections as the water recedes into the distance.
 // ============================================================================
 shader_type spatial;
 render_mode blend_mix, depth_draw_never, cull_back, diffuse_burley, specular_schlick_ggx, shadows_disabled;
@@ -75,10 +71,12 @@ void fragment() {
 
 		ALBEDO = water_color;
 		ALPHA = clamp((alpha_base * 0.30 + fres * 0.78) * puddle_mask, 0.0, 0.92);
-		ROUGHNESS = clamp(0.032 + 0.028 * abs(ring1 + ring2) * ripple_strength, 0.025, 0.12);
+		float pixel_span = max(length(dFdx(mp)), length(dFdy(mp)));
+		float ripple_detail = 1.0 - smoothstep(0.018, 0.080, pixel_span);
+		ROUGHNESS = mix(0.26, 0.105 + 0.022 * abs(ring1 + ring2) * ripple_strength, ripple_detail);
 		METALLIC = 0.12;
 		SPECULAR = 1.0;
 		EMISSION = vec3(0.0);
-		NORMAL = r_bump(NORMAL, VERTEX, h, 1.35);
+		NORMAL = normalize(mix(NORMAL, r_bump(NORMAL, VERTEX, h, 1.35), ripple_detail));
 	}
 }
