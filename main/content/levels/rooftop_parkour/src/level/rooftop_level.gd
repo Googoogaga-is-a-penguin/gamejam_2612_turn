@@ -1076,7 +1076,7 @@ func _run_city_audit() -> void:
 			var flight_t := 0.0
 			while flight_t < 7.0:
 				await get_tree().process_frame
-				flight_t += get_process_delta_time()
+				flight_t += minf(get_process_delta_time(), 0.05)
 				if ecar == null or not is_instance_valid(ecar):
 					break
 				var em: Vector3 = ecar.curr_transform.origin / U
@@ -1129,7 +1129,7 @@ func _run_city_audit() -> void:
 				max_drift, yaw_deg, str(stayed), "OK" if turn_ok else "FAIL"])
 	ok = ok and turn_ok
 
-	# 5) Target car ascent climb angle <= 20 deg.
+	# 5) Target car ascent climb pitch == 0 deg (level deck).
 	var pitch_ok := false
 	if traffic != null and traffic.has_method("spawn_target_car") and traffic.has_method("begin_target_ascent"):
 		var tcar = traffic.spawn_target_car(true)
@@ -1146,8 +1146,8 @@ func _run_city_audit() -> void:
 					var flat_len := Vector2(fwd_b.x, fwd_b.z).length()
 					var pdeg := absf(rad_to_deg(atan2(fwd_b.y, maxf(flat_len, 1e-4))))
 					max_pitch_deg = maxf(max_pitch_deg, pdeg)
-				pitch_ok = max_pitch_deg <= 20.0
-			print("[city-audit] ascent max_pitch=%.2fdeg (<=20deg) %s" % [
+				pitch_ok = max_pitch_deg <= 0.01
+			print("[city-audit] ascent max_pitch=%.2fdeg (==0deg) %s" % [
 				max_pitch_deg, "OK" if pitch_ok else "FAIL"])
 	ok = ok and pitch_ok
 

@@ -39,7 +39,7 @@ const CRUISE_LOWER := 32.0
 const CRUISE_LOOP := 32.0
 const BOARD_SPEED := 20.0
 const BOARD_LIFT_M := 0.0
-const MAX_CLIMB_PITCH_DEG := 18.0
+const MAX_CLIMB_PITCH_DEG := 0.0
 
 # ---------------------------------------------------------------- routes (m)
 const LOWER_POINTS := [
@@ -119,6 +119,7 @@ var _first_frame := true
 
 var _routes := {}
 var _cars: Array = []
+var _non_flow_cars: Array = []
 var _convoy: Array = []
 var _escorts: Array = []
 var _police_pool: Array = []
@@ -272,8 +273,11 @@ var _static_cache_center := Vector3.INF
 var _static_cache_radius := 260.0
 var _static_cache_boxes: Array = []
 var _static_cache_city_gen := -1
-var _near_static_center := Vector3.INF
-var _near_static_boxes: Array = []
+var _near_static_by_car := {}
+var _step_static_queries: Array = []
+var _step_static_queries_serial := -1
+var _alive_enemy_deck_serial := -1
+var _alive_enemy_deck_ids: Dictionary = {}
 
 
 # ================================================================== lifecycle
@@ -307,8 +311,11 @@ func setup(ctx: Dictionary) -> void:
 	_static_cache_center = Vector3.INF
 	_static_cache_boxes.clear()
 	_static_cache_city_gen = -1
-	_near_static_center = Vector3.INF
-	_near_static_boxes.clear()
+	_near_static_by_car.clear()
+	_step_static_queries.clear()
+	_step_static_queries_serial = -1
+	_alive_enemy_deck_serial = -1
+	_alive_enemy_deck_ids.clear()
 	_clear_target_nav()
 	if not _built:
 		build()
@@ -323,8 +330,11 @@ func setup_async(ctx: Dictionary, loading: Node = null) -> void:
 	_static_cache_center = Vector3.INF
 	_static_cache_boxes.clear()
 	_static_cache_city_gen = -1
-	_near_static_center = Vector3.INF
-	_near_static_boxes.clear()
+	_near_static_by_car.clear()
+	_step_static_queries.clear()
+	_step_static_queries_serial = -1
+	_alive_enemy_deck_serial = -1
+	_alive_enemy_deck_ids.clear()
 	_clear_target_nav()
 	if not _built:
 		await build_async(loading)
@@ -402,6 +412,8 @@ func _init_routes_and_convoy_clear() -> void:
 	_convoy.clear()
 	_escorts.clear()
 	_supplements.clear()
+	_non_flow_cars.clear()
+	_near_static_by_car.clear()
 
 
 func _finalize_build() -> void:
@@ -571,6 +583,8 @@ func _take_pooled_police(group: String, combat := 1.35) -> Node3D:
 			car.process_mode = Node.PROCESS_MODE_INHERIT
 			car.apply_marker_palette()
 			_cars.append(car)
+			if group != "flow":
+				_non_flow_cars.append(car)
 			return car
 	return null
 
@@ -597,6 +611,8 @@ func _spawn_car(kind: String, group: String, combat := 1.0, target_flag := false
 	car.group = group
 	car.apply_marker_palette()
 	_cars.append(car)
+	if group != "flow":
+		_non_flow_cars.append(car)
 	return car
 
 
@@ -775,14 +791,26 @@ func _get_static_obstacles_m(pos_m: Vector3, radius_m := 95.0) -> Array:
 	_refresh_route_solids_cache()
 	if _route_solids_src_count != prev_count:
 		_static_cache_center = Vector3.INF
-		_near_static_center = Vector3.INF
+		_near_static_by_car.clear()
+		_step_static_queries.clear()
 	var city = _ctx.get("city")
 	if city != null and is_instance_valid(city):
 		var cg = city.get("_gen_count")
 		if cg != null and int(cg) != _static_cache_city_gen:
 			_static_cache_city_gen = int(cg)
 			_static_cache_center = Vector3.INF
-			_near_static_center = Vector3.INF
+			_near_static_by_car.clear()
+			_step_static_queries.clear()
+	if _step_serial > 0:
+		if _step_static_queries_serial != _step_serial:
+			_step_static_queries_serial = _step_serial
+			_step_static_queries.clear()
+		else:
+			for q in _step_static_queries:
+				var qp: Vector3 = q["pos"]
+				var qr: float = float(q["r"])
+				if pos_m.distance_squared_to(qp) <= 0.25 and absf(radius_m - qr) <= 0.5:
+					return q["boxes"]
 	# Reuse cached 260m neighborhood sphere whenever the query fits inside it.
 	if _static_cache_center != Vector3.INF \
 			and pos_m.distance_to(_static_cache_center) + radius_m <= _static_cache_radius:
@@ -793,6 +821,8 @@ func _get_static_obstacles_m(pos_m: Vector3, radius_m := 95.0) -> Array:
 			var dz := maxf(absf(pos_m.z - float(b["cz"])) - float(b["hz"]), 0.0)
 			if dx * dx + dz * dz <= r2_c:
 				out_c.append(b)
+		if _step_serial > 0 and _step_static_queries.size() < 16:
+			_step_static_queries.append({"pos": pos_m, "r": radius_m, "boxes": out_c})
 		return out_c
 	var cache_r := maxf(260.0, radius_m + 60.0)
 	_static_cache_center = pos_m
@@ -815,6 +845,8 @@ func _get_static_obstacles_m(pos_m: Vector3, radius_m := 95.0) -> Array:
 		var dz := maxf(absf(pos_m.z - float(b["cz"])) - float(b["hz"]), 0.0)
 		if dx * dx + dz * dz <= r2:
 			out.append(b)
+	if _step_serial > 0 and _step_static_queries.size() < 16:
+		_step_static_queries.append({"pos": pos_m, "r": radius_m, "boxes": out})
 	return out
 
 
@@ -1686,7 +1718,8 @@ func _nearest_flow_car(max_dist_m: float) -> Node3D:
 				best_d2 = d2
 				best = car
 		return best
-	for car in _flow.get_cars():
+	var flow_list: Array = _flow.cars if ("cars" in _flow) else _flow.get_cars()
+	for car in flow_list:
 		if not is_instance_valid(car) or not car.visible:
 			continue
 		var d2: float = car.curr_transform.origin.distance_squared_to(p)
@@ -1916,8 +1949,8 @@ func _step_aerial_car(car: Node3D, wp_m: Vector3, goal_vel_m: Vector3, goal_fwd:
 	var final_hdist := Vector2(final_m.x - pos_m.x, final_m.z - pos_m.z).length()
 
 	var desired_vel := goal_vel_m
-	var h_accel := PILOT_H_ACCEL_MPS2
-	var v_accel := PILOT_V_ACCEL_MPS2
+	var h_accel := maxf(PILOT_H_ACCEL_MPS2, h_max * 1.4) if h_max > 60.0 else PILOT_H_ACCEL_MPS2
+	var v_accel := maxf(PILOT_V_ACCEL_MPS2, v_max * 1.6) if v_max > 30.0 else PILOT_V_ACCEL_MPS2
 	if holding_dock:
 		h_accel = PILOT_HOLD_ACCEL_MPS2
 		v_accel = PILOT_HOLD_ACCEL_MPS2
@@ -1939,7 +1972,7 @@ func _step_aerial_car(car: Node3D, wp_m: Vector3, goal_vel_m: Vector3, goal_fwd:
 	else:
 		# Following a 3D A* smoothed waypoint: preserve exact 3D segment slope AND apply
 		# continuous braking curve to final_hdist so approaching cars NEVER overshoot the dock!
-		var brake_h_cap := sqrt(2.0 * (PILOT_H_ACCEL_MPS2 * 0.55) * maxf(final_hdist, 0.0))
+		var brake_h_cap := sqrt(2.0 * (h_accel * 0.55) * maxf(final_hdist, 0.0))
 		if is_final_wp:
 			var max_h_arr := minf(h_max, minf(hdist * 2.6, brake_h_cap))
 			var max_v_arr := minf(v_max, minf(absf(dy) * 3.0, sqrt(2.0 * 28.0 * absf(dy))))
@@ -1955,7 +1988,7 @@ func _step_aerial_car(car: Node3D, wp_m: Vector3, goal_vel_m: Vector3, goal_fwd:
 				rel_v = Vector3(h_err.x * 2.6, dy * 3.0, h_err.z * 2.6)
 			desired_vel = goal_vel_m + rel_v
 		else:
-			var max_h_seg := minf(h_max, maxf(brake_h_cap, 4.0))
+			var max_h_seg := h_max if (h_max > 60.0 and final_goal_m == Vector3.INF) else minf(h_max, maxf(brake_h_cap, 4.0))
 			var t_h := hdist / max_h_seg
 			var t_v := absf(dy) / v_max
 			var t_seg := maxf(t_h, t_v)
@@ -1973,12 +2006,13 @@ func _step_aerial_car(car: Node3D, wp_m: Vector3, goal_vel_m: Vector3, goal_fwd:
 	var car_h := _car_height_m(car)
 	var static_r := Planner3D.static_radius_for_car(car_half)
 	var boxes: Array
-	if _near_static_center != Vector3.INF and raw_next_m.distance_squared_to(_near_static_center) <= 2025.0:
-		boxes = _near_static_boxes
+	var cid := car.get_instance_id()
+	var nsc = _near_static_by_car.get(cid, null)
+	if nsc is Dictionary and raw_next_m.distance_squared_to(nsc["center"]) <= 1225.0:
+		boxes = nsc["boxes"]
 	else:
-		_near_static_center = raw_next_m
-		_near_static_boxes = _get_static_obstacles_m(raw_next_m, 75.0)
-		boxes = _near_static_boxes
+		boxes = _get_static_obstacles_m(raw_next_m, 75.0)
+		_near_static_by_car[cid] = {"center": raw_next_m, "boxes": boxes}
 	var next_m := _push_clear_of_buildings_m(raw_next_m, static_r, boxes, car_h)
 	var emergency_hit := false
 	var push_diff := next_m - raw_next_m
@@ -1990,7 +2024,6 @@ func _step_aerial_car(car: Node3D, wp_m: Vector3, goal_vel_m: Vector3, goal_fwd:
 			vel_m -= n_out * vn
 
 	# Smooth yaw: align with anchor forward when close to dock or holding; else follow flight velocity.
-	var rel_h_vel := Vector3(vel_m.x - goal_vel_m.x, 0.0, vel_m.z - goal_vel_m.z)
 	var vel_h := Vector3(vel_m.x, 0.0, vel_m.z)
 	var fwd_goal := goal_fwd
 	if not holding_dock and final_hdist > 14.0 and vel_h.length_squared() > 9.0:
@@ -2024,13 +2057,8 @@ func _step_aerial_car(car: Node3D, wp_m: Vector3, goal_vel_m: Vector3, goal_fwd:
 			vel_m.y = 0.0
 
 	car.set_meta("pilot_vel_m", vel_m)
-	var right_v := Vector3(-steer_fwd.z, 0.0, steer_fwd.x)
-	var bank := 0.0 if holding_dock else clampf(right_v.dot(rel_h_vel) * 0.006, -0.06, 0.06)
-	var basis := Basis.looking_at(steer_fwd, Vector3.UP) * Basis(Vector3(0, 0, 1), bank)
-	# Smooth climb/descent pitch; strictly level (pitch = 0) when holding dock or settled on plane.
-	if not holding_dock and absf(vel_m.y) > 0.45 and not (final_hdist < 3.5 and absf(final_m.y - next_m.y) < 0.5):
-		var pitch := clampf(atan2(vel_m.y, maxf(vel_h.length(), v_max)), -0.22, 0.22)
-		basis = basis * Basis(Vector3(1, 0, 0), pitch)
+	# Strictly pitch/roll-level deck (pitch = 0, bank = 0) so standing players never glitch.
+	var basis := Basis.looking_at(steer_fwd, Vector3.UP)
 	var bob_off := 0.0 if holding_dock else sin(_convoy_time * 1.5 + float(car.get_instance_id() % 97)) * 0.010
 	var prev_bob := float(car.get_meta("bob_off", 0.0))
 	car.set_meta("bob_off", bob_off)
@@ -2198,7 +2226,7 @@ func _step_pursuer_car(car: Node3D, comp: Dictionary, pcar: Node3D, avoid_list: 
 				var macro_exp := 960 if car == _target_car else Planner3D.MAX_EXPANSIONS
 				var res: Dictionary = planner.plan_path_local(start_loc, goal_loc, paf["pos"], paf["right"], paf["fwd"],
 						car_half, car_h, static_boxes, nearby_car_boxes, macro_exp, 110.0)
-				if not bool(res["reachable"]) and car == _target_car:
+				if not bool(res["reachable"]) and (car == _target_car or _escorts.has(car)):
 					var w_res: Dictionary = planner.plan_path_world(car_pos, sm_m, car_half, car_h, static_boxes, [], 1600, 180.0, 45.0)
 					if bool(w_res.get("reachable", false)):
 						var wps_w: Array = []
@@ -2283,7 +2311,7 @@ func _step_pursuer_car(car: Node3D, comp: Dictionary, pcar: Node3D, avoid_list: 
 			var paf2 := _anchor_frame_m(pcar)
 			# Never freeze _target_car into a stationary hold when far from the player:
 			# route via world-space 3D A* around the blocking obstacle toward the corridor/player.
-			if car == _target_car and (hdist_player > HOLD_RADIUS_M or not Planner3D.is_point_clear_static(car_pos, Planner3D.static_radius_for_car(car_half), car_h, static_boxes)):
+			if (car == _target_car or _escorts.has(car)) and (hdist_player > HOLD_RADIUS_M or not Planner3D.is_point_clear_static(car_pos, Planner3D.static_radius_for_car(car_half), car_h, static_boxes)):
 				var rec_wps := _plan_target_leg_3d(car_pos, pcar_pos, false, 180.0)
 				var rec_wp: Vector3 = rec_wps[1] if rec_wps.size() >= 2 else (paf2["pos"] + Vector3(0.0, 14.0, 0.0))
 				var rec_dir: Vector3 = (rec_wp - car_pos)
@@ -2368,7 +2396,7 @@ func _step_pursuer_car(car: Node3D, comp: Dictionary, pcar: Node3D, avoid_list: 
 
 	var rem_len := _remaining_path_length_m(car_now, act_anchor, wps, wp_idx)
 	if _track_pursuit_stall(car, rem_len, dt):
-		if car == _target_car and car_now.distance_to(final_goal_w) > HOLD_RADIUS_M:
+		if (car == _target_car or _escorts.has(car)) and car_now.distance_to(final_goal_w) > HOLD_RADIUS_M:
 			_clear_pursuit_state(car)
 			state["replan_req"] = true
 			state["waypoints"] = []
@@ -2548,9 +2576,32 @@ func _is_player_airborne() -> bool:
 	return _player_car == null or not is_instance_valid(_player_car)
 
 
+func _refresh_alive_enemy_decks() -> void:
+	if _alive_enemy_deck_serial == _step_serial and _step_serial > 0:
+		return
+	_alive_enemy_deck_serial = _step_serial
+	_alive_enemy_deck_ids.clear()
+	var level = _ctx.get("level")
+	if level == null or not is_instance_valid(level):
+		return
+	for key in ["enemies", "archers"]:
+		var arr = level.get(key)
+		if not (arr is Array):
+			continue
+		for e in arr:
+			if e == null or not is_instance_valid(e) or not bool(e.get("alive")):
+				continue
+			var deck_car = e.get_meta(&"deck") if e.has_meta(&"deck") else (e.get_meta(&"home_deck") if e.has_meta(&"home_deck") else null)
+			if deck_car != null and is_instance_valid(deck_car):
+				_alive_enemy_deck_ids[deck_car.get_instance_id()] = true
+
+
 func _escort_has_living_enemies(car: Node3D) -> bool:
 	if car == null or not is_instance_valid(car):
 		return false
+	if _step_serial > 0:
+		_refresh_alive_enemy_decks()
+		return _alive_enemy_deck_ids.has(car.get_instance_id())
 	var level = _ctx.get("level")
 	if level != null and is_instance_valid(level):
 		var waves = level.get("waves")
@@ -2560,7 +2611,8 @@ func _escort_has_living_enemies(car: Node3D) -> bool:
 				for e in we:
 					if e == null or not is_instance_valid(e) or not bool(e.get("alive")):
 						continue
-					if (e.has_meta(&"deck") and e.get_meta(&"deck") == car) or (e.has_meta(&"home_deck") and e.get_meta(&"home_deck") == car):
+					var dc = e.get_meta(&"deck") if e.has_meta(&"deck") else (e.get_meta(&"home_deck") if e.has_meta(&"home_deck") else null)
+					if dc == car:
 						return true
 		for key in ["enemies", "archers"]:
 			var arr = level.get(key)
@@ -2568,7 +2620,8 @@ func _escort_has_living_enemies(car: Node3D) -> bool:
 				for e in arr:
 					if e == null or not is_instance_valid(e) or not bool(e.get("alive")):
 						continue
-					if (e.has_meta(&"deck") and e.get_meta(&"deck") == car) or (e.has_meta(&"home_deck") and e.get_meta(&"home_deck") == car):
+					var dc = e.get_meta(&"deck") if e.has_meta(&"deck") else (e.get_meta(&"home_deck") if e.has_meta(&"home_deck") else null)
+					if dc == car:
 						return true
 	return false
 
@@ -2577,7 +2630,10 @@ func _is_escort_empty(car: Node3D) -> bool:
 	if _escort_has_living_enemies(car):
 		car.set_meta("had_enemies", true)
 		return false
-	return bool(car.get_meta("had_enemies", false)) or bool(car.get_meta(&"waves_claimed", false))
+	if bool(car.get_meta("had_enemies", false)) or bool(car.get_meta(&"waves_claimed", false)):
+		return true
+	# Once the target phase / separation starts, any unclaimed/cleared escort with no enemies should retire.
+	return (_phase in ["target_appears", "ascent", "finish"]) or is_target_separated()
 
 
 func _step_retiring_escort(car: Node3D, dt: float) -> void:
@@ -2619,17 +2675,29 @@ func _step_retiring_escort(car: Node3D, dt: float) -> void:
 		if anc != null and is_instance_valid(anc):
 			ref_m = anc.curr_transform.origin / U
 	var dist_m: float = (car.curr_transform.origin / U).distance_to(ref_m) if ref_m != Vector3.INF else 999.0
-	if (rt_t >= ESCORT_RETIRE_MIN_TIME and dist_m >= ESCORT_RETIRE_HIDE_DIST_M) \
-			or (rt_t >= ESCORT_RETIRE_MAX_TIME and dist_m >= 40.0):
+	if (rt_t >= 3.0 and dist_m >= 75.0) \
+			or (rt_t >= 7.0 and dist_m >= 30.0) \
+			or rt_t >= 10.0:
 		car.visible = false
 		car.set_meta("retiring_escort", false)
 		car.set_meta("retired_escort", true)
+		car.set_engine(0.0)
+		_clear_pilot_state(car)
 
 
 func _update_escorts(dt: float) -> void:
 	if _escorts.is_empty():
 		return
+	var has_visible := false
+	for ec in _escorts:
+		if ec != null and is_instance_valid(ec) and ec.visible:
+			has_visible = true
+			break
+	if not has_visible:
+		return
 	var pcar: Node3D = _player_car
+	var ppos := _player_pos()
+	var ppos_m := ppos / U if ppos != Vector3.INF else Vector3.INF
 	var player_airborne := _is_player_airborne()
 	var player_grounded := (not player_airborne) and (pcar != null and is_instance_valid(pcar))
 	var comp: Dictionary = {}
@@ -2652,8 +2720,8 @@ func _update_escorts(dt: float) -> void:
 			else:
 				_step_retiring_escort(car, dt)
 				continue
-		elif is_empty and player_grounded and pcar != car:
-			# 规则：当前警车是空的，且玩家不在上面，且玩家落在某个车的地面上而非在空中 -> 减速退出车流
+		elif is_empty and pcar != car and (player_grounded or ppos_m == Vector3.INF or (car.curr_transform.origin / U).distance_squared_to(ppos_m) > 400.0):
+			# 规则：当前警车是空的，且玩家不在上面，且玩家已落地或在20m外 -> 减速退出车流并消失
 			car.set_meta("retiring_escort", true)
 			car.set_meta("escort_retire_t", 0.0)
 			car.remove_meta("retire_speed_m")
@@ -2849,15 +2917,18 @@ func _update_target_group(dt: float) -> void:
 		tfwd = tfwd.normalized() if tfwd.length_squared() > 1e-4 else Vector3.RIGHT
 		var tright := Vector3(-tfwd.z, 0.0, tfwd.x).normalized()
 		var tvel_m: Vector3 = _target_prev_vel_m if _target_has_prev_vel else ((_target_car.world_velocity / U) if "world_velocity" in _target_car else tfwd * TARGET_LOOP_SPEED_MPS)
-		var comp_sep := _build_component_from(_target_car)
-		var local_static := _get_static_obstacles_m(tpos_m, 75.0)
+		var comp_sep: Dictionary = {}
+		var local_static: Array = []
+		var comp_built := false
 		for i in range(_target_wave.size()):
 			var wcar: Node3D = _target_wave[i]
 			if not is_instance_valid(wcar):
 				continue
 			var stage := int(wcar.get_meta("wave_stage", i))
 			var slot_rel: Vector3
-			if stage % 3 == 0:
+			if stage == 3:
+				slot_rel = Vector3(10.7, 0.0, 12.6)
+			elif stage % 3 == 0:
 				slot_rel = Vector3(-12.0, 0.0, -4.0)
 			elif stage % 3 == 1:
 				slot_rel = Vector3(12.0, 0.0, -4.0)
@@ -2869,7 +2940,11 @@ func _update_target_group(dt: float) -> void:
 			_step_separated_wave_car(wcar, goal_m, tvel_m, tfwd, dt)
 			if not bool(wcar.get_meta("docked", false)):
 				var wpos_m: Vector3 = wcar.curr_transform.origin / U
-				if wpos_m.distance_to(goal_m) <= 2.4:
+				if wpos_m.distance_to(goal_m) <= 3.5:
+					if not comp_built:
+						comp_sep = _build_component_from(_target_car)
+						local_static = _get_static_obstacles_m(tpos_m, 75.0)
+						comp_built = true
 					var w_car_boxes := _collect_nearby_car_boxes(wpos_m, 35.0, wcar)
 					if _is_car_connected_to_component(wcar, comp_sep, local_static, w_car_boxes):
 						var host := _nearest_component_car(wcar, comp_sep)
@@ -2927,7 +3002,7 @@ func _update_target_group(dt: float) -> void:
 			if not is_instance_valid(wcar2):
 				continue
 			var stage2 := int(wcar2.get_meta("wave_stage", i))
-			var slot2 := Vector3(-12.0, 0.0, -4.0) if stage2 % 3 == 0 else (Vector3(12.0, 0.0, -4.0) if stage2 % 3 == 1 else Vector3(0.0, 0.0, -19.0))
+			var slot2 := Vector3(10.7, 0.0, 12.6) if stage2 == 3 else (Vector3(-12.0, 0.0, -4.0) if stage2 % 3 == 0 else (Vector3(12.0, 0.0, -4.0) if stage2 % 3 == 1 else Vector3(0.0, 0.0, -19.0)))
 			var tpos2 := _target_frame_curr.origin / U
 			var tright2 := Vector3(-tfwd.z, 0.0, tfwd.x).normalized()
 			var wgoal2 := tpos2 + tright2 * slot2.x + tfwd * slot2.z
@@ -2942,21 +3017,31 @@ func _step_separated_wave_car(car: Node3D, goal_m: Vector3, goal_vel_m: Vector3,
 	var h_err := Vector3(to_goal.x, 0.0, to_goal.z)
 	var hdist := h_err.length()
 	var dy := to_goal.y
+	var fast_climb := (_target_state == "ascent") or goal_vel_m.length() > 50.0 or vel_m.length() > 35.0
+	var max_ch := 60.0 if fast_climb else 22.0
+	var max_cy := 48.0 if fast_climb else 12.0
+	var ha := 220.0 if fast_climb else 26.0
+	var va := 180.0 if fast_climb else 20.0
 	var corr_h := Vector3.ZERO
 	if hdist > 0.02:
-		var ch_spd := minf(22.0, minf(hdist * 2.2, sqrt(2.0 * 16.0 * hdist)))
+		var ch_spd := minf(max_ch, minf(hdist * (3.6 if fast_climb else 2.2), sqrt(2.0 * (48.0 if fast_climb else 16.0) * hdist)))
 		corr_h = (h_err / hdist) * ch_spd
 	var corr_y := 0.0
 	if absf(dy) > 0.02:
-		var cy_spd := minf(12.0, minf(absf(dy) * 2.5, sqrt(2.0 * 14.0 * absf(dy))))
+		var cy_spd := minf(max_cy, minf(absf(dy) * (3.8 if fast_climb else 2.5), sqrt(2.0 * (48.0 if fast_climb else 14.0) * absf(dy))))
 		corr_y = signf(dy) * cy_spd
 	var desired_vel := goal_vel_m + corr_h + Vector3(0.0, corr_y, 0.0)
 	vel_m = Vector3(
-		move_toward(vel_m.x, desired_vel.x, 26.0 * dt),
-		move_toward(vel_m.y, desired_vel.y, 20.0 * dt),
-		move_toward(vel_m.z, desired_vel.z, 26.0 * dt),
+		move_toward(vel_m.x, desired_vel.x, ha * dt),
+		move_toward(vel_m.y, desired_vel.y, va * dt),
+		move_toward(vel_m.z, desired_vel.z, ha * dt),
 	)
 	var next_m := pos_m + vel_m * dt
+	if not bool(car.get_meta("docked", false)):
+		var car_half := _car_half_m(car)
+		var car_h := _car_height_m(car)
+		var static_r := Planner3D.static_radius_for_car(car_half)
+		next_m = _push_clear_of_buildings_m(next_m, static_r, _get_static_obstacles_m(next_m, 75.0), car_h)
 	if _target_car != null and is_instance_valid(_target_car):
 		var tpos_y: float = float(_target_car.curr_transform.origin.y) / U
 		if tpos_y >= 76.0:
@@ -2965,7 +3050,7 @@ func _step_separated_wave_car(car: Node3D, goal_m: Vector3, goal_vel_m: Vector3,
 	var prev_fwd := Vector3(-prev_xf.basis.z.x, 0.0, -prev_xf.basis.z.z)
 	prev_fwd = prev_fwd.normalized() if prev_fwd.length_squared() > 0.04 else goal_fwd
 	var steer_fwd := prev_fwd.lerp(goal_fwd, clampf(8.0 * dt, 0.0, 1.0)).normalized()
-	var basis := _clamped_pitch_basis(Vector3(steer_fwd.x, clampf(goal_vel_m.y / maxf(Vector2(goal_vel_m.x, goal_vel_m.z).length(), 10.0), -0.36, 0.36) * steer_fwd.length(), steer_fwd.z), 20.0, 0.0)
+	var basis := Basis.looking_at(steer_fwd, Vector3.UP)
 	var next_xf := Transform3D(basis, next_m * U)
 	car.set_motion(next_xf, prev_xf, dt)
 
@@ -3050,7 +3135,7 @@ func _plan_target_leg_3d(start_m: Vector3, raw_goal_m: Vector3, include_cars := 
 	var car_h := _car_height_m(_target_car)
 	var car_r := Planner3D.static_radius_for_car(car_half)
 	var mid := (start_m + raw_goal_m) * 0.5
-	var query_r := clampf(start_m.distance_to(raw_goal_m) * 0.5 + 150.0, 140.0, 420.0)
+	var query_r := clampf(start_m.distance_to(raw_goal_m) * 0.5 + 180.0, 160.0, 460.0)
 	var static_boxes := _get_static_obstacles_m(mid, query_r)
 	var goal_m := _ensure_target_point_clear_m(raw_goal_m, static_boxes)
 	var car_boxes: Array = _target_avoid_car_boxes(mid, query_r) if include_cars else []
@@ -3066,7 +3151,19 @@ func _plan_target_leg_3d(start_m: Vector3, raw_goal_m: Vector3, include_cars := 
 		var ww1: Array = res.get("waypoints_world", [])
 		if ww1.size() >= 2:
 			return ww1
-	# Fallback 2: guaranteed collision-free overflight over the tallest intervening skyscraper,
+	# Fallback 2a: try horizontal lateral bypass midpoints around intervening buildings first.
+	var h_span := Vector3(goal_m.x - start_m.x, 0.0, goal_m.z - start_m.z)
+	if h_span.length_squared() > 4.0:
+		var h_perp := Vector3(-h_span.z, 0.0, h_span.x).normalized()
+		var mid_y := lerpf(start_m.y, goal_m.y, 0.5)
+		var mid_h := Vector3(mid.x, mid_y, mid.z)
+		for lat_off in [48.0, -48.0, 96.0, -96.0, 145.0, -145.0]:
+			var cand_mid := mid_h + h_perp * float(lat_off)
+			if Planner3D.is_point_clear_static(cand_mid, car_r, car_h, static_boxes) \
+					and Planner3D.is_segment_clear_static(start_m, cand_mid, car_r, car_h, static_boxes) \
+					and Planner3D.is_segment_clear_static(cand_mid, goal_m, car_r, car_h, static_boxes):
+				return [start_m, cand_mid, goal_m]
+	# Fallback 2b: guaranteed collision-free overflight over the tallest intervening skyscraper,
 	# then 3D string-pulled against static boxes so no corner is clipped.
 	var max_y := maxf(start_m.y, goal_m.y) + 18.0
 	for b in static_boxes:
@@ -3138,9 +3235,15 @@ func _step_target_nav(dt: float, max_hspeed: float, max_vspeed: float, final_fwd
 	var car_half := _car_half_m(_target_car)
 	var car_h := _car_height_m(_target_car)
 
+	var leg_adv_r := maxf(20.0, max_hspeed * 0.28)
 	while _target_nav_goal_idx < _target_nav_goals.size() - 1:
 		var g_cur: Vector3 = _target_nav_goals[_target_nav_goal_idx]
-		if pos_m.distance_to(g_cur) <= 20.0:
+		var g_passed := false
+		if _target_nav_goal_idx > 0:
+			var g_seg := g_cur - (_target_nav_goals[_target_nav_goal_idx - 1] as Vector3)
+			if g_seg.length_squared() > 1.0 and (pos_m - g_cur).dot(g_seg) >= 0.0 and pos_m.distance_to(g_cur) <= maxf(65.0, leg_adv_r * 1.8):
+				g_passed = true
+		if pos_m.distance_to(g_cur) <= leg_adv_r or g_passed:
 			_target_nav_goal_idx += 1
 			_target_nav_wps.clear()
 			_target_nav_idx = 1
@@ -3154,7 +3257,7 @@ func _step_target_nav(dt: float, max_hspeed: float, max_vspeed: float, final_fwd
 	if is_last_leg:
 		var hdist_last := Vector2(pos_m.x - leg_goal.x, pos_m.z - leg_goal.z).length()
 		var dy_last := absf(pos_m.y - leg_goal.y)
-		if (stop_at_end and hdist_last < 4.5 and dy_last < 2.5) \
+		if (stop_at_end and hdist_last < 1.5 and dy_last < 1.0) \
 				or (not stop_at_end and pos_m.distance_to(leg_goal) < 18.0):
 			_target_frame_curr = _target_car.curr_transform
 			return true
@@ -3191,7 +3294,7 @@ func _step_target_nav(dt: float, max_hspeed: float, max_vspeed: float, final_fwd
 			var seg_v := cur_wp - prev_wp
 			if seg_v.length_squared() > 1.0 and (pos_m - cur_wp).dot(seg_v) >= 0.0:
 				passed = true
-		if d_wp <= 6.5 or passed:
+		if d_wp <= maxf(6.5, max_hspeed * 0.12) or passed:
 			wp_idx += 1
 			continue
 		if d_wp <= 26.0:
@@ -3236,7 +3339,7 @@ func _step_target_nav(dt: float, max_hspeed: float, max_vspeed: float, final_fwd
 	if is_last_leg:
 		var hdist_now := Vector2(now_m.x - leg_goal.x, now_m.z - leg_goal.z).length()
 		var dy_now := absf(now_m.y - leg_goal.y)
-		if (stop_at_end and hdist_now < 4.5 and dy_now < 2.5) \
+		if (stop_at_end and hdist_now < 1.5 and dy_now < 1.0) \
 				or (not stop_at_end and now_m.distance_to(leg_goal) < 18.0):
 			return true
 	return false
@@ -3279,7 +3382,7 @@ func _update_target_lane(dt: float) -> void:
 	var route: RefCounted = _routes["loop"]
 	_target_s = fposmod(_target_s + 30.0 * dt, route.total_length)
 	var sm2: Dictionary = route.sample_at(_target_s)
-	var basis := _clamped_pitch_basis(sm2["tangent"], MAX_CLIMB_PITCH_DEG, 0.0)
+	var basis := _clamped_pitch_basis(sm2["tangent"], 0.0, 0.0)
 	_target_frame_curr = Transform3D(basis, sm2["pos"] * U)
 	_target_car.set_motion(_target_frame_curr, _target_frame_prev, dt)
 
@@ -3311,24 +3414,14 @@ func _update_target_return(dt: float) -> void:
 		_target_route_kind = _convoy_route_kind
 
 
-func _clamped_pitch_basis(fwd: Vector3, max_pitch_deg := MAX_CLIMB_PITCH_DEG, bank_rad := 0.0) -> Basis:
+func _clamped_pitch_basis(fwd: Vector3, _max_pitch_deg := MAX_CLIMB_PITCH_DEG, _bank_rad := 0.0) -> Basis:
 	var flat := Vector2(fwd.x, fwd.z)
 	var h_len := flat.length()
 	if h_len < 1e-4:
 		flat = Vector2(0.0, 1.0)
 		h_len = 1.0
-	var raw_pitch := atan2(fwd.y, h_len)
-	var max_rad := deg_to_rad(max_pitch_deg)
-	var clamped_pitch := clampf(raw_pitch, -max_rad, max_rad)
 	var h_dir := flat / h_len
-	var cp := cos(clamped_pitch)
-	var sp := sin(clamped_pitch)
-	var clamped_fwd := Vector3(h_dir.x * cp, sp, h_dir.y * cp).normalized()
-	var basis := Basis.looking_at(clamped_fwd, Vector3.UP)
-	if absf(bank_rad) > 1e-5:
-		var max_bank := deg_to_rad(10.0)
-		basis = basis * Basis(Vector3(0, 0, 1), clampf(bank_rad, -max_bank, max_bank))
-	return basis
+	return Basis.looking_at(Vector3(h_dir.x, 0.0, h_dir.y), Vector3.UP)
 
 
 func _record_target_accel_telemetry(dt: float, analytic_vel_m := Vector3.INF) -> void:
@@ -3580,9 +3673,7 @@ func _eval_target_segs(segs: Array, t_val: float) -> Dictionary:
 		var sgn := 1.0 if a1 >= a0 else -1.0
 		var pos := Vector3(cx + R * cos(a), y, cz + R * sin(a))
 		var fwd := Vector3(-sin(a) * sgn, 0.0, cos(a) * sgn).normalized()
-		var curv := sgn / maxf(R, 1.0)
-		var bank := clampf(-curv * v * v * 0.0035, -0.045, 0.045)
-		return {"pos": pos, "fwd": fwd, "vel": fwd * v, "bank": bank}
+		return {"pos": pos, "fwd": fwd, "vel": fwd * v, "bank": 0.0}
 	elif kind == "loop_climb":
 		var rt_lc: RefCounted = _routes["loop"]
 		var L_lc := float(rt_lc.total_length)
@@ -4159,7 +4250,7 @@ func _update_target_ascent(dt: float) -> void:
 	var land_fwd := Vector3(-_target_landing.basis.z.x, 0.0, -_target_landing.basis.z.z).normalized()
 	if land_fwd.length_squared() < 1e-4:
 		land_fwd = Vector3.BACK
-	var finished_a := _step_target_nav(dt, 44.0, 22.0, land_fwd, true, false, 260.0)
+	var finished_a := _step_target_nav(dt, 132.0, 66.0, land_fwd, true, false, 260.0)
 	var pos_m: Vector3 = _target_car.curr_transform.origin / U
 	var d_rem := pos_m.distance_to(land_m)
 	var prog := 1.0 if finished_a else clampf(1.0 - d_rem / maxf(_target_ascent_total_m, 10.0), 0.0, 0.995)
@@ -4304,6 +4395,8 @@ func _update_retiring(dt: float) -> void:
 		car.set_motion(target, target)
 		if t > 3.2:
 			_cars.erase(car)
+			_non_flow_cars.erase(car)
+			_near_static_by_car.erase(car.get_instance_id())
 			_retiring.erase(car)
 			car.queue_free()
 
@@ -4588,12 +4681,66 @@ func spawn_final_wave_car(stage_idx: int, enemy_plan: String) -> Node3D:
 	return car
 
 
+## Spawns an extra combat car carrying a single arc_sentry halfway through the tower ascent.
+func spawn_mid_ascent_arc_car() -> Node3D:
+	if not _built or _target_car == null or not is_instance_valid(_target_car):
+		return null
+	for w in _target_wave:
+		if is_instance_valid(w) and int(w.get_meta("wave_stage", -1)) == 3:
+			return w
+	var car = _spawn_car("truck", "target")
+	if car == null or not is_instance_valid(car):
+		return null
+	car.car_id = "wave_ascent_arc"
+	car.apply_marker_palette()
+	car.enemy_plan = "1arc"
+	car.set_meta("enemy_plan", "1arc")
+	car.set_meta("wave_stage", 3)
+	car.set_meta("docked", false)
+	car.set_meta("ever_docked", false)
+	car.set_engine(1.0)
+	var txf: Transform3D = _target_car.curr_transform
+	var tpos_m := txf.origin / U
+	var tfwd := Vector3(-txf.basis.z.x, 0.0, -txf.basis.z.z).normalized()
+	if tfwd.length_squared() < 1e-4:
+		tfwd = Vector3.BACK
+	var tright := Vector3(-tfwd.z, 0.0, tfwd.x).normalized()
+	var car_half := _car_half_m(car)
+	var car_h := _car_height_m(car)
+	var car_r := Planner3D.static_radius_for_car(car_half)
+	var sp_m := tpos_m + tright * 26.0 + tfwd * 16.0 + Vector3(0.0, 1.5, 0.0)
+	var boxes := _get_static_obstacles_m(sp_m, 120.0)
+	sp_m = _push_clear_of_buildings_m(sp_m, car_r, boxes, car_h)
+	for off in [Vector3.ZERO, tright * 16.0, -tright * 24.0, tfwd * 24.0, Vector3(0.0, 16.0, 0.0)]:
+		var cand: Vector3 = _push_clear_of_buildings_m(sp_m + off, car_r, boxes, car_h)
+		if Planner3D.is_point_clear_cars(cand, tright, tfwd, car_half.x, car_half.y, car_h,
+				_collect_nearby_car_boxes(cand, 42.0, car)) \
+				and _is_spot_clear_m(cand, car_r * 0.9, boxes, car_h):
+			sp_m = cand
+			break
+	var sp_xf := Transform3D(Basis.looking_at(tfwd, Vector3.UP), sp_m * U)
+	car.set_motion(sp_xf, sp_xf, 1.0 / 60.0)
+	var tvel_m: Vector3 = _target_prev_vel_m if _target_has_prev_vel else tfwd * 100.0
+	car.set_meta("pilot_vel_m", tvel_m)
+	car.remove_meta("dock_anchor")
+	car.remove_meta("dock_rel_m")
+	car.remove_meta("stationary_hold")
+	car.remove_meta("hold_lock")
+	_clear_pursuit_state(car)
+	car.visible = true
+	if not _target_wave.has(car):
+		_target_wave.append(car)
+	return car
+
+
 ## Safely removes every staged final-wave car (free + bookkeeping + component cache).
 func clear_final_wave_cars() -> void:
 	for car in _target_wave:
 		if car == null or not is_instance_valid(car):
 			continue
 		_cars.erase(car)
+		_non_flow_cars.erase(car)
+		_near_static_by_car.erase(car.get_instance_id())
 		_pilot_plans.erase(car.get_instance_id())
 		car.queue_free()
 	_target_wave.clear()
@@ -4714,13 +4861,13 @@ func begin_target_ascent() -> void:
 		Vector3(0.0, 330.0, 5060.0),
 		Vector3(0.0, 465.0, 5220.0),
 		Vector3(0.0, 595.0, 5350.0),
-		Vector3(0.0, landing_m.y + 3.0, landing_m.z - 45.0),
+		Vector3(0.0, landing_m.y + 4.0, landing_m.z - 65.0),
 		landing_m,
 	])
 	_target_nav_goal_idx = 0
 	_target_ascent = _make_path([start_m] + _target_nav_goals, false)
 	_target_ascent_total_m = maxf(start_m.distance_to(landing_m), 10.0)
-	_target_ascent_dur = maxf(_target_ascent.total_length / 36.0, 12.0)
+	_target_ascent_dur = maxf(_target_ascent.total_length / 108.0, 4.0)
 	_target_ascent_t = 0.0
 	_target_ascent_progress = 0.0
 	_target_state = "ascent"
@@ -4834,9 +4981,16 @@ func _update_player_state() -> void:
 		if best.group == "convoy":
 			_boarding_grace = 0.0
 		return
-	# Airborne between cars: keep the frame running while close to a deck.
-	for car in _cars:
-		if not is_instance_valid(car):
+	# Airborne between cars: keep the frame running while close to a deck (pre-filter by cheap XZ dist).
+	var near_r2 := (26.0 * U) * (26.0 * U)
+	var scan_list: Array = _non_flow_cars if (_phase == "roof_a" and not _non_flow_cars.is_empty()) else _cars
+	for car in scan_list:
+		if not is_instance_valid(car) or not car.visible:
+			continue
+		var co: Vector3 = car.curr_transform.origin
+		var dx := co.x - pos.x
+		var dz := co.z - pos.z
+		if dx * dx + dz * dz > near_r2:
 			continue
 		if car.near_point(pos, 8.0, 7.0):
 			_engaged = true
@@ -4924,8 +5078,16 @@ func get_ride_car_for_position(pos: Vector3) -> Node3D:
 	# cars steal the player from one frame to the next.
 	var best: Node3D = null
 	var best_score := INF
-	for car in _cars:
-		if not is_instance_valid(car):
+	var check_r2 := (24.0 * U) * (24.0 * U)
+	var check_dy := 6.0 * U
+	var scan_list: Array = _non_flow_cars if (_phase == "roof_a" and not _non_flow_cars.is_empty()) else _cars
+	for car in scan_list:
+		if not is_instance_valid(car) or not car.visible:
+			continue
+		var co: Vector3 = car.curr_transform.origin
+		var dx := co.x - pos.x
+		var dz := co.z - pos.z
+		if dx * dx + dz * dz > check_r2 or absf(co.y - pos.y) > check_dy:
 			continue
 		if car.contains_point(pos, 0.7):
 			# The deck directly under the feet wins; a higher overlapping
@@ -4959,7 +5121,7 @@ func _update_platforms() -> void:
 	var river_r2 := (220.0 * U) * (220.0 * U)
 	var player_r2 := (260.0 * U) * (260.0 * U)
 	var check_river := (_phase == "roof_c" or _phase == "parking" or not has_p)
-	var source_cars: Array = _cars
+	var source_cars: Array = _non_flow_cars if (skip_flow and not _non_flow_cars.is_empty()) else _cars
 	if has_p and not check_river and _car_cache_serial == _step_serial and not _car_cache_boxes.is_empty() \
 			and (ppos / U).distance_squared_to(_car_cache_center) < 100.0:
 		source_cars = []

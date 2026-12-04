@@ -371,6 +371,10 @@ func update_target_arrow(t: float) -> void:
 
 
 func set_motion(curr: Transform3D, prev: Transform3D, dt := 0.0) -> void:
+	# Keep every rideable vehicle deck strictly pitch/roll-level (pitch = 0) so standing players never glitch.
+	var fwd_h := Vector3(-curr.basis.z.x, 0.0, -curr.basis.z.z)
+	if fwd_h.length_squared() > 1e-6:
+		curr = Transform3D(Basis.looking_at(fwd_h.normalized(), Vector3.UP), curr.origin)
 	prev_transform = prev
 	curr_transform = curr
 	global_transform = curr

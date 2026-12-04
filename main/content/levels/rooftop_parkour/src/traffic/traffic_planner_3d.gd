@@ -17,8 +17,11 @@ const JUMP_CORRIDOR_Y_HI_M := 1.9
 const GRID_STEP_Y_M := 5.0
 const MAX_EXPANSIONS := 480
 const VERTICAL_MOVE_PENALTY := 0.42
+const VERTICAL_MOVE_PENALTY_HF := 4.5
 const DOWN_BELOW_PLANE_PENALTY := 0.85
 const ALTITUDE_DEV_PENALTY := 0.04
+const ALTITUDE_OVERSHOOT_PENALTY_HF := 1.6
+const RAMP_DEV_PENALTY_HF := 0.55
 const BELOW_PLANE_DEV_PENALTY := 0.35
 const HEURISTIC_WEIGHT := 1.25
 const MIN_SAFE_WORLD_Y_M := 12.0
@@ -771,7 +774,8 @@ func plan_path_local(start_local: Vector3, goal_local: Vector3,
 		max_climb_above_m := MAX_CLIMB_ABOVE_GOAL_M,
 		max_dip_below_m := MAX_DIP_BELOW_GOAL_M,
 		max_step_xz_m := 16.0,
-		step_y_m := GRID_STEP_Y_M) -> Dictionary:
+		step_y_m := GRID_STEP_Y_M,
+		horizontal_first := false) -> Dictionary:
 	_ensure_buffers()
 	var sr := static_radius_for_car(car_half_m)
 	var start_w := local_to_world(start_local, anchor_pos_m, anchor_right, anchor_fwd)
@@ -791,7 +795,7 @@ func plan_path_local(start_local: Vector3, goal_local: Vector3,
 	var hdist := Vector2(start_local.x - goal_local.x, start_local.z - goal_local.z).length()
 	var step_xz := 5.5 if hdist < 45.0 else (6.5 if hdist < 105.0 else (8.0 if hdist < 200.0 else 11.0))
 	var step_y := maxf(step_y_m, 2.0)
-	var pad_xz_m := maxf(56.0, minf(120.0, hdist * 0.25)) if max_step_xz_m > 16.0 else 56.0
+	var pad_xz_m := (maxf(96.0, minf(180.0, hdist * 0.45)) if horizontal_first else maxf(56.0, minf(120.0, hdist * 0.25))) if max_step_xz_m > 16.0 else (84.0 if horizontal_first else 56.0)
 	var goal_world_y := goal_w.y
 
 	var sx := roundi((start_local.x - goal_local.x) / step_xz)
@@ -947,8 +951,17 @@ func plan_path_local(start_local: Vector3, goal_local: Vector3,
 	_g_gen[goal_idx] = gen
 	_g_score[goal_idx] = 0.0
 	_parent[goal_idx] = -1
+	var v_move_pen := VERTICAL_MOVE_PENALTY_HF if horizontal_first else VERTICAL_MOVE_PENALTY
 	var h0 := sqrt(float(esc_ix * esc_ix + esc_iz * esc_iz) * step_xz * step_xz + float(esc_iy * esc_iy) * step_y * step_y)
+	if horizontal_first:
+		h0 += absf(float(esc_iy) * step_y) * v_move_pen
 	_heap_push(goal_idx, HEURISTIC_WEIGHT * h0)
+
+	var y_band_lo := minf(start_w.y, goal_world_y)
+	var y_band_hi := maxf(start_w.y, goal_world_y)
+	var sg_dx := start_w.x - goal_w.x
+	var sg_dz := start_w.z - goal_w.z
+	var sg_h2 := sg_dx * sg_dx + sg_dz * sg_dz
 
 	var n_count := _NEIGHBORS_26.size()
 	var n_dx := PackedInt32Array()
@@ -972,7 +985,7 @@ func plan_path_local(start_local: Vector3, goal_local: Vector3,
 		var wz := float(off.z) * step_xz
 		var base_d := sqrt(wx * wx + wy * wy + wz * wz)
 		if off.y != 0:
-			base_d += absf(wy) * VERTICAL_MOVE_PENALTY
+			base_d += absf(wy) * v_move_pen
 		n_costs[ni] = base_d
 
 	var expansions := 0
@@ -1028,12 +1041,21 @@ func plan_path_local(start_local: Vector3, goal_local: Vector3,
 					continue
 
 			var alt_pen := 0.0
-			if viy > 0:
-				alt_pen = float(viy) * step_y * ALTITUDE_DEV_PENALTY
-			elif viy < 0:
-				alt_pen = float(-viy) * step_y * BELOW_PLANE_DEV_PENALTY
-				if n_dy[ni] != 0:
-					alt_pen += step_y * DOWN_BELOW_PLANE_PENALTY
+			if horizontal_first:
+				if vwy > y_band_hi:
+					alt_pen += (vwy - y_band_hi) * ALTITUDE_OVERSHOOT_PENALTY_HF
+				elif vwy < y_band_lo:
+					alt_pen += (y_band_lo - vwy) * ALTITUDE_OVERSHOOT_PENALTY_HF
+				var frac := clampf(((vwx - gwx) * sg_dx + (vwz - gwz) * sg_dz) / sg_h2, 0.0, 1.0) if sg_h2 > 1.0 else 0.0
+				var ideal_y := lerpf(goal_world_y, start_w.y, frac)
+				alt_pen += absf(vwy - ideal_y) * RAMP_DEV_PENALTY_HF
+			else:
+				if viy > 0:
+					alt_pen = float(viy) * step_y * ALTITUDE_DEV_PENALTY
+				elif viy < 0:
+					alt_pen = float(-viy) * step_y * BELOW_PLANE_DEV_PENALTY
+					if n_dy[ni] != 0:
+						alt_pen += step_y * DOWN_BELOW_PLANE_PENALTY
 			var tent_g := u_g + n_costs[ni] + alt_pen
 			if _g_gen[v] != gen or tent_g < _g_score[v]:
 				_g_gen[v] = gen
@@ -1043,6 +1065,8 @@ func plan_path_local(start_local: Vector3, goal_local: Vector3,
 				var dy_t := float(esc_iy - viy) * step_y
 				var dz_t := float(esc_iz - viz) * step_xz
 				var h_v := sqrt(dx_t * dx_t + dy_t * dy_t + dz_t * dz_t)
+				if horizontal_first:
+					h_v += absf(dy_t) * v_move_pen
 				_heap_push(v, tent_g + HEURISTIC_WEIGHT * h_v)
 
 	if not found:
@@ -1235,20 +1259,25 @@ func plan_path_to_component_local(start_local: Vector3,
 	var step_xz := 5.5 if hdist < 45.0 else (6.5 if hdist < 105.0 else 8.0)
 	var step_y := GRID_STEP_Y_M
 	var pad_xz_m := 56.0
-	var sx := roundi((start_w.x - cent.x) / step_xz)
-	var sy := roundi((start_w.y - cent.y) / step_y)
-	var sz := roundi((start_w.z - cent.z) / step_xz)
+	var dstart_w := start_w - cent
+	var dstart_rx := dstart_w.dot(anchor_right)
+	var dstart_rz := dstart_w.dot(anchor_fwd)
+	var sx := roundi(dstart_rx / step_xz)
+	var sy := roundi(dstart_w.y / step_y)
+	var sz := roundi(dstart_rz / step_xz)
 	var pad_xz := maxi(7, int(ceil(pad_xz_m / step_xz)))
 	var min_ix := mini(0, sx) - pad_xz
 	var max_ix := maxi(0, sx) + pad_xz
 	var min_iz := mini(0, sz) - pad_xz
 	var max_iz := maxi(0, sz) + pad_xz
 	for i in n_c:
-		var cpi2: Vector3 = c_pos[i]
-		min_ix = mini(min_ix, roundi((cpi2.x - cent.x) / step_xz) - 2)
-		max_ix = maxi(max_ix, roundi((cpi2.x - cent.x) / step_xz) + 2)
-		min_iz = mini(min_iz, roundi((cpi2.z - cent.z) / step_xz) - 2)
-		max_iz = maxi(max_iz, roundi((cpi2.z - cent.z) / step_xz) + 2)
+		var dc2: Vector3 = c_pos[i] - cent
+		var crx := roundi(dc2.dot(anchor_right) / step_xz)
+		var crz := roundi(dc2.dot(anchor_fwd) / step_xz)
+		min_ix = mini(min_ix, crx - 2)
+		max_ix = maxi(max_ix, crx + 2)
+		min_iz = mini(min_iz, crz - 2)
+		max_iz = maxi(max_iz, crz + 2)
 	var min_iy_dip := int(ceil(MAX_DIP_BELOW_GOAL_M / step_y))
 	var max_iy_climb := int(ceil(MAX_CLIMB_ABOVE_GOAL_M / step_y))
 	var min_iy := mini(0, sy) - min_iy_dip
@@ -1260,19 +1289,21 @@ func plan_path_to_component_local(start_local: Vector3,
 	var nz := max_iz - min_iz + 1
 	while nx * ny * nz > MAX_CELLS and step_xz < 16.0:
 		step_xz += 1.5
-		sx = roundi((start_w.x - cent.x) / step_xz)
-		sz = roundi((start_w.z - cent.z) / step_xz)
+		sx = roundi(dstart_rx / step_xz)
+		sz = roundi(dstart_rz / step_xz)
 		pad_xz = maxi(5, int(ceil(pad_xz_m / step_xz)))
 		min_ix = mini(0, sx) - pad_xz
 		max_ix = maxi(0, sx) + pad_xz
 		min_iz = mini(0, sz) - pad_xz
 		max_iz = maxi(0, sz) + pad_xz
 		for i in n_c:
-			var cpi3: Vector3 = c_pos[i]
-			min_ix = mini(min_ix, roundi((cpi3.x - cent.x) / step_xz) - 2)
-			max_ix = maxi(max_ix, roundi((cpi3.x - cent.x) / step_xz) + 2)
-			min_iz = mini(min_iz, roundi((cpi3.z - cent.z) / step_xz) - 2)
-			max_iz = maxi(max_iz, roundi((cpi3.z - cent.z) / step_xz) + 2)
+			var dc3: Vector3 = c_pos[i] - cent
+			var crx3 := roundi(dc3.dot(anchor_right) / step_xz)
+			var crz3 := roundi(dc3.dot(anchor_fwd) / step_xz)
+			min_ix = mini(min_ix, crx3 - 2)
+			max_ix = maxi(max_ix, crx3 + 2)
+			min_iz = mini(min_iz, crz3 - 2)
+			max_iz = maxi(max_iz, crz3 + 2)
 		nx = max_ix - min_ix + 1
 		nz = max_iz - min_iz + 1
 	if nx * ny * nz > MAX_CELLS:
@@ -1744,6 +1775,8 @@ func _find_component_snap(u_w: Vector3,
 
 ## World-space 3D A* path query with adaptive vertical step and expanded search budget for
 ## long-range aerial navigation (target transition / high loop / ascent / return).
+## Strongly prefers horizontal lateral detours within the start-to-goal altitude band
+## before allowing vertical overflights over tall buildings.
 func plan_path_world(start_w: Vector3, goal_w: Vector3,
 		car_half_m: Vector2, car_height_m: float,
 		static_boxes: Array, car_boxes: Array = [],
@@ -1751,12 +1784,21 @@ func plan_path_world(start_w: Vector3, goal_w: Vector3,
 		max_dip_below_m := 40.0) -> Dictionary:
 	var dy := absf(goal_w.y - start_w.y)
 	var step_y_m := 5.0 if dy < 55.0 else (8.0 if dy < 140.0 else 12.0)
+	var band_climb := minf(max_climb_above_m, maxf(start_w.y - goal_w.y, 0.0) + 18.0)
+	var band_dip := minf(max_dip_below_m, maxf(goal_w.y - start_w.y, 0.0) + 18.0)
 	var res := plan_path_local(
 		start_w, goal_w,
 		Vector3.ZERO, Vector3.RIGHT, Vector3.BACK,
 		car_half_m, car_height_m,
 		static_boxes, car_boxes,
-		max_expansions, max_climb_above_m, max_dip_below_m, 24.0, step_y_m)
+		max_expansions, band_climb, band_dip, 20.0, step_y_m, true)
+	if not bool(res.get("reachable", false)) and (max_climb_above_m > band_climb + 2.0 or max_dip_below_m > band_dip + 2.0):
+		res = plan_path_local(
+			start_w, goal_w,
+			Vector3.ZERO, Vector3.RIGHT, Vector3.BACK,
+			car_half_m, car_height_m,
+			static_boxes, car_boxes,
+			max_expansions, max_climb_above_m, max_dip_below_m, 24.0, step_y_m, true)
 	return {
 		"reachable": bool(res.get("reachable", false)),
 		"waypoints_world": res.get("waypoints_local", []),
