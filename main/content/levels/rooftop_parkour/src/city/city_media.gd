@@ -115,6 +115,8 @@ static func build_chunk(plan: Dictionary, lots: Array, detail: int, _focus_m: Ve
 	rng.seed = int(plan.get("seed", 1)) ^ 0x51ed270b
 	var panels := 0
 
+	var placed_aabbs: Array = []
+
 	if detail == 0:
 		# Lightweight mid-range (180..620 m) media pass: single-quad giant ad walls
 		# + flowing comet spines so Upper City facades stay vibrant across the whole bay!
@@ -122,9 +124,9 @@ static func build_chunk(plan: Dictionary, lots: Array, detail: int, _focus_m: Ve
 			var zone0 := String(lot.get("zone", "lower"))
 			var h0: float = lot["height"]
 			if zone0 == "upper" and h0 > 95.0:
-				panels += _upper_far_media(b, rng, lot)
+				panels += _upper_far_media(b, rng, lot, placed_aabbs)
 			elif zone0 == "lower" and h0 > 75.0 and _near_lower_anchor(lot["center"]):
-				panels += _lower_far_media(b, rng, lot)
+				panels += _lower_far_media(b, rng, lot, placed_aabbs)
 		if b.is_empty():
 			return {"mesh": null, "panels": panels, "tris": 0}
 		return {"mesh": b.build(origin), "panels": panels, "tris": b.tris}
@@ -137,9 +139,9 @@ static func build_chunk(plan: Dictionary, lots: Array, detail: int, _focus_m: Ve
 		var style := int(lot.get("style", 0))
 		if zone == "upper":
 			var dist_upper := _dist_to_upper_routes(Vector2(c.x, c.z))
-			panels += _upper_media(b, rng, lot, c, fp, h, style, dist_upper)
+			panels += _upper_media(b, rng, lot, c, fp, h, style, dist_upper, placed_aabbs)
 		else:
-			panels += _lower_media(b, rng, lot, c, fp, h, style)
+			panels += _lower_media(b, rng, lot, c, fp, h, style, placed_aabbs)
 	for br in bridges:
 		_bridge_box(b, br)
 	if b.is_empty():
@@ -151,14 +153,15 @@ static func build_chunk(plan: Dictionary, lots: Array, detail: int, _focus_m: Ve
 # ----------------------------------------------------------------- Upper City Near Media
 
 static func _upper_media(b: _Geo, rng: RandomNumberGenerator, lot: Dictionary,
-		c: Vector3, fp: Vector2, h: float, style: int, dist_route: float) -> int:
+		c: Vector3, fp: Vector2, h: float, style: int, dist_route: float,
+		placed_aabbs: Array) -> int:
 	var made := 0
 	var seed_i := int(lot["seed"])
 	var pri_tint: Color = UPPER_NEON[seed_i % UPPER_NEON.size()]
 	var sec_tint: Color = UPPER_NEON[(seed_i + 2) % UPPER_NEON.size()]
 	var frame_col := Color(0.52, 0.50, 0.48) # Champagne-titanium housing
 
-	# Determine primary corridor-facing or river-facing normal
+	# Determine primary corridor-facing or river-facing normal (strictly orthogonal n_pri & n_sec)
 	var near_pt := _nearest_on_upper_routes(Vector2(c.x, c.z))
 	var dx := near_pt.x - c.x
 	var dz := near_pt.y - c.z
@@ -169,12 +172,12 @@ static func _upper_media(b: _Geo, rng: RandomNumberGenerator, lot: Dictionary,
 	var n_sec: Vector3
 	if absf(dx) >= absf(dz):
 		n_pri = Vector3(signf(dx) if absf(dx) > 0.1 else 1.0, 0.0, 0.0)
-		n_sec = Vector3(0.0, 0.0, -1.0 if c.z < 4200.0 else signf(dz))
+		var sz_s := -1.0 if c.z < 4200.0 else (signf(dz) if absf(dz) > 0.1 else -1.0)
+		n_sec = Vector3(0.0, 0.0, sz_s)
 	else:
 		n_pri = Vector3(0.0, 0.0, signf(dz) if absf(dz) > 0.1 else -1.0)
-		n_sec = Vector3(signf(dx) if absf(dx) > 0.1 else (1.0 if c.x < 0.0 else -1.0), 0.0, 0.0)
-	if absf(n_sec.x) < 0.1 and absf(n_sec.z) < 0.1:
-		n_sec = Vector3(1.0, 0.0, 0.0)
+		var sx_s := signf(dx) if absf(dx) > 0.1 else (1.0 if c.x < 0.0 else -1.0)
+		n_sec = Vector3(sx_s, 0.0, 0.0)
 
 	var tier_rich := dist_route < 240.0
 	var tier_mid := dist_route < 460.0
@@ -192,7 +195,6 @@ static func _upper_media(b: _Geo, rng: RandomNumberGenerator, lot: Dictionary,
 		if face_w < 16.0 or h < 65.0:
 			continue
 		var count_on_face := 2 if (tier_rich and fi == 0 and h > 150.0) else 1
-		var used_y: Array[float] = []
 		for m_i in count_on_face:
 			var is_tall_banner := (m_i == 1) or (rng.randf() < 0.36 and h > 130.0)
 			var w: float
@@ -214,24 +216,40 @@ static func _upper_media(b: _Geo, rng: RandomNumberGenerator, lot: Dictionary,
 				continue
 			var y_lo := 16.0 + ph * 0.5
 			var y_hi := maxf(y_lo + 4.0, h * 0.50 - ph * 0.35)
-			var y := lerpf(y_lo, y_hi, rng.randf_range(0.12, 0.86))
-			var clash := false
-			for uy in used_y:
-				if absf(y - uy) < ph * 0.92:
-					clash = true
-			if clash:
-				continue
-			used_y.append(y)
+			var y_pref := lerpf(y_lo, y_hi, rng.randf_range(0.12, 0.86))
 			var max_shift := maxf(0.0, (face_w * inset_k - w) * 0.32)
-			var along := rng.randf_range(-max_shift, max_shift)
+			var along_pref := rng.randf_range(-max_shift, max_shift)
 			var right := Vector3(nf.z, 0.0, -nf.x)
-			var mount_c := c + nf * (eff_half_d + 0.48) + right * along + Vector3(0.0, y, 0.0)
-			if not _is_point_corridor_safe(Vector2(mount_c.x, mount_c.z), y, ph * 0.5):
+
+			# Deterministic 3D AABB / facade-slot search so panels never stack or overlap
+			var y_cands: Array[float] = [y_pref, y_lo, y_hi, (y_lo + y_hi) * 0.5, lerpf(y_lo, y_hi, 0.25), lerpf(y_lo, y_hi, 0.75)]
+			var along_cands: Array[float] = [along_pref]
+			if max_shift >= 4.0:
+				along_cands.append(-max_shift)
+				along_cands.append(max_shift)
+			var chosen_mount := Vector3.ZERO
+			var chosen_aabb := AABB()
+			var placed_ok := false
+			for yc: float in y_cands:
+				for ac: float in along_cands:
+					var cand_c: Vector3 = c + nf * (eff_half_d + 0.48) + right * ac + Vector3(0.0, yc, 0.0)
+					if not _is_point_corridor_safe(Vector2(cand_c.x, cand_c.z), yc, ph * 0.5):
+						continue
+					var cand_aabb: AABB = _panel_aabb(cand_c + nf * 0.12, right, w + 1.2, ph + 1.2, nf)
+					if _aabb_list_clear(placed_aabbs, cand_aabb, nf):
+						chosen_mount = cand_c
+						chosen_aabb = cand_aabb
+						placed_ok = true
+						break
+				if placed_ok:
+					break
+			if not placed_ok:
 				continue
 
+			placed_aabbs.append({"aabb": chosen_aabb, "n": nf})
 			var yaw := atan2(nf.x, nf.z)
 			if tier_rich:
-				b.add_box(Vector3(w + 1.2, ph + 1.2, 2.4), mount_c - nf * 1.15, yaw, 5, frame_col, rng.randf())
+				b.add_box(Vector3(w + 1.2, ph + 1.2, 2.4), chosen_mount - nf * 1.15, yaw, 5, frame_col, rng.randf())
 
 			var aspect := w / maxf(ph, 1.0)
 			var mode := 0
@@ -242,25 +260,53 @@ static func _upper_media(b: _Geo, rng: RandomNumberGenerator, lot: Dictionary,
 				mode = 3 # Scrolling cyber brand ticker
 			var poster := _pick_poster(aspect, seed_i + fi * 11 + m_i * 7, rng)
 			var tint := pri_tint if (m_i % 2 == 0) else sec_tint
-			_emit_screen_quad(b, mount_c + nf * 0.12, right, w, ph, nf, mode, poster, tint, rng.randf())
+			_emit_screen_quad(b, chosen_mount + nf * 0.12, right, w, ph, nf, mode, poster, tint, rng.randf())
 			made += 1
 
 	# 2. L-Shaped 90° Wrap-Around Corner Mega-Screen on rectangular podiums/shafts
 	if tier_mid and not (style in [1, 2, 6, 7]) and h > 95.0 and fp.x > 24.0 and fp.y > 24.0 and rng.randf() < (0.58 if tier_rich else 0.34):
-		var sx := n_sec.x if absf(n_sec.x) > 0.5 else n_pri.x
-		var sz := n_pri.z if absf(n_pri.z) > 0.5 else n_sec.z
-		if absf(sx) < 0.5: sx = 1.0 if c.x < 0.0 else -1.0
-		if absf(sz) < 0.5: sz = -1.0
+		var sx_pref := n_sec.x if absf(n_sec.x) > 0.5 else n_pri.x
+		var sz_pref := n_pri.z if absf(n_pri.z) > 0.5 else n_sec.z
+		if absf(sx_pref) < 0.5: sx_pref = 1.0 if c.x < 0.0 else -1.0
+		if absf(sz_pref) < 0.5: sz_pref = -1.0
 		var wing_x := clampf(fp.x * rng.randf_range(0.36, 0.48), 10.0, 24.0)
 		var wing_z := clampf(fp.y * rng.randf_range(0.36, 0.48), 10.0, 24.0)
 		var wrap_h := clampf(rng.randf_range(16.0, 30.0), 14.0, h * 0.26)
-		var wrap_y := clampf(h * rng.randf_range(0.18, 0.38), 18.0 + wrap_h * 0.5, h * 0.46)
-		var corner_p := c + Vector3(sx * (fp.x * 0.5 + 0.52), wrap_y, sz * (fp.y * 0.5 + 0.52))
-		if _is_point_corridor_safe(Vector2(corner_p.x, corner_p.z), wrap_y, wrap_h * 0.5):
-			var wrap_poster := 16 + (seed_i % 4)
-			_add_wrap_corner_screen(b, c, fp * 0.96, sx, sz, wrap_y, wing_x, wing_z, wrap_h,
-				wrap_poster, pri_tint, frame_col, rng.randf())
-			made += 2
+		var wy_lo := 18.0 + wrap_h * 0.5
+		var wy_hi := maxf(wy_lo + 2.0, h * 0.46)
+		var wrap_y_pref := clampf(h * rng.randf_range(0.18, 0.38), wy_lo, wy_hi)
+		var corner_cands := [
+			Vector2(sx_pref, sz_pref),
+			Vector2(-sx_pref, sz_pref),
+			Vector2(sx_pref, -sz_pref),
+			Vector2(-sx_pref, -sz_pref),
+		]
+		var wy_cands: Array[float] = [wrap_y_pref, wy_lo, wy_hi, lerpf(wy_lo, wy_hi, 0.5)]
+		var wrap_fp := fp * 0.96
+		var wrap_placed := false
+		for cc_dir: Vector2 in corner_cands:
+			var sx := cc_dir.x
+			var sz := cc_dir.y
+			for wy: float in wy_cands:
+				var corner_p := c + Vector3(sx * (fp.x * 0.5 + 0.52), wy, sz * (fp.y * 0.5 + 0.52))
+				if not _is_point_corridor_safe(Vector2(corner_p.x, corner_p.z), wy, wrap_h * 0.5):
+					continue
+				var w_boxes := _wrap_corner_aabbs(c, wrap_fp, sx, sz, wy, wing_x, wing_z, wrap_h)
+				var aabb_z: AABB = w_boxes[0]["aabb"]
+				var nz_w: Vector3 = w_boxes[0]["n"]
+				var aabb_x: AABB = w_boxes[1]["aabb"]
+				var nx_w: Vector3 = w_boxes[1]["n"]
+				if _aabb_list_clear(placed_aabbs, aabb_z, nz_w) and _aabb_list_clear(placed_aabbs, aabb_x, nx_w):
+					placed_aabbs.append({"aabb": aabb_z, "n": nz_w})
+					placed_aabbs.append({"aabb": aabb_x, "n": nx_w})
+					var wrap_poster := 16 + (seed_i % 4)
+					_add_wrap_corner_screen(b, c, wrap_fp, sx, sz, wy, wing_x, wing_z, wrap_h,
+						wrap_poster, pri_tint, frame_col, rng.randf())
+					made += 2
+					wrap_placed = true
+					break
+			if wrap_placed:
+				break
 
 	# 3. Podium-anchored Flowing Neon Spines & Wave Ribbons (upper shaft flowing neon is rendered
 	#    100% surface-flush by city_surface.gdshader Themes 0..4 so tapered/twisted crowns never float!)
@@ -289,7 +335,8 @@ static func _upper_media(b: _Geo, rng: RandomNumberGenerator, lot: Dictionary,
 	return made
 
 
-static func _upper_far_media(b: _Geo, rng: RandomNumberGenerator, lot: Dictionary) -> int:
+static func _upper_far_media(b: _Geo, rng: RandomNumberGenerator, lot: Dictionary,
+		placed_aabbs: Array) -> int:
 	var c: Vector3 = lot["center"]
 	var fp: Vector2 = lot["footprint"]
 	var h: float = lot["height"]
@@ -311,17 +358,20 @@ static func _upper_far_media(b: _Geo, rng: RandomNumberGenerator, lot: Dictionar
 		var w := clampf(face_w * (0.54 if is_tall else 0.82), 14.0, 48.0)
 		var ph := clampf(w * (1.65 if is_tall else 0.62), 16.0, minf(52.0, h * 0.38))
 		var y := clampf(h * rng.randf_range(0.22, 0.46), ph * 0.5 + 16.0, maxf(ph * 0.5 + 18.0, h * 0.50))
-		var poster := _pick_poster(w / ph, seed_i, rng)
-		_emit_screen_quad(b, c + nf * (half_d + 0.35) + Vector3(0.0, y, 0.0),
-			right, w, ph, nf, 0, poster, tint, rng.randf())
-		made += 1
+		var pos := c + nf * (half_d + 0.35) + Vector3(0.0, y, 0.0)
+		var aabb := _panel_aabb(pos, right, w, ph, nf)
+		if _aabb_list_clear(placed_aabbs, aabb, nf):
+			placed_aabbs.append({"aabb": aabb, "n": nf})
+			var poster := _pick_poster(w / ph, seed_i, rng)
+			_emit_screen_quad(b, pos, right, w, ph, nf, 0, poster, tint, rng.randf())
+			made += 1
 	return made
 
 
 # ----------------------------------------------------------------- Lower City Media
 
 static func _lower_media(b: _Geo, rng: RandomNumberGenerator, lot: Dictionary,
-		c: Vector3, fp: Vector2, h: float, _style: int) -> int:
+		c: Vector3, fp: Vector2, h: float, _style: int, placed_aabbs: Array) -> int:
 	var made := 0
 	var seed_i := int(lot["seed"])
 	var faces := [Vector3(0, 0, 1), Vector3(1, 0, 0)]
@@ -338,6 +388,10 @@ static func _lower_media(b: _Geo, rng: RandomNumberGenerator, lot: Dictionary,
 			var along := rng.randf_range(-face_len * 0.30, face_len * 0.30)
 			var right := Vector3(n.z, 0, -n.x)
 			var center := c + n * (half + 0.52) + right * along + Vector3(0, y, 0)
+			var cand_aabb := _panel_aabb(center + n * 0.08, right, w + 0.5, ph + 0.5, n)
+			if not _aabb_list_clear(placed_aabbs, cand_aabb, n):
+				continue
+			placed_aabbs.append({"aabb": cand_aabb, "n": n})
 			b.add_box(Vector3(w + 0.5, ph + 0.5, 0.55), center - n * 0.30, yaw, 5,
 				Color(0.24, 0.25, 0.28), rng.randf())
 			var mode := 0 if rng.randf() < 0.68 else 3
@@ -365,6 +419,10 @@ static func _lower_media(b: _Geo, rng: RandomNumberGenerator, lot: Dictionary,
 			var cb := c + n * (halfb + 0.85) + rightb * rng.randf_range(-fb_len * 0.16, fb_len * 0.16) + Vector3(0, by, 0)
 			if not _is_point_corridor_safe(Vector2(cb.x, cb.z), by, bh * 0.5):
 				continue
+			var cand_b := _panel_aabb(cb + n * 0.12, rightb, bw + 1.4, bh + 1.4, n)
+			if not _aabb_list_clear(placed_aabbs, cand_b, n):
+				continue
+			placed_aabbs.append({"aabb": cand_b, "n": n})
 			b.add_box(Vector3(bw + 1.4, bh + 1.4, 0.9), cb - n * 0.45, yawb, 5, Color(0.22, 0.23, 0.26), rng.randf())
 			var tintb: Color = LOWER_NEON[(seed_i + bi) % LOWER_NEON.size()]
 			var poster_b := 23 if (bi == 0 and rng.randf() < 0.55) else (19 if rng.randf() < 0.45 else ((seed_i + bi * 9) % 16))
@@ -373,7 +431,8 @@ static func _lower_media(b: _Geo, rng: RandomNumberGenerator, lot: Dictionary,
 	return made
 
 
-static func _lower_far_media(b: _Geo, rng: RandomNumberGenerator, lot: Dictionary) -> int:
+static func _lower_far_media(b: _Geo, rng: RandomNumberGenerator, lot: Dictionary,
+		placed_aabbs: Array) -> int:
 	var c: Vector3 = lot["center"]
 	var fp: Vector2 = lot["footprint"]
 	var h: float = lot["height"]
@@ -384,10 +443,55 @@ static func _lower_far_media(b: _Geo, rng: RandomNumberGenerator, lot: Dictionar
 	var w := clampf(fp.x * 0.56, 14.0, 26.0)
 	var ph := clampf(h * 0.28, 18.0, 34.0)
 	var y := clampf(h * 0.52, ph * 0.5 + 12.0, h - ph * 0.5 - 6.0)
+	var pos := c + n * (fp.y * 0.5 + 0.55) + Vector3(0.0, y, 0.0)
+	var cand := _panel_aabb(pos, right, w, ph, n)
+	if not _aabb_list_clear(placed_aabbs, cand, n):
+		return 0
+	placed_aabbs.append({"aabb": cand, "n": n})
 	var poster := 23 if (int(lot["seed"]) % 2 == 0) else 19
-	_emit_screen_quad(b, c + n * (fp.y * 0.5 + 0.55) + Vector3(0.0, y, 0.0),
-		right, w, ph, n, 0, poster, LOWER_NEON[0], rng.randf())
+	_emit_screen_quad(b, pos, right, w, ph, n, 0, poster, LOWER_NEON[0], rng.randf())
 	return 1
+
+
+static func _panel_aabb(center: Vector3, right: Vector3, w: float, ph: float, n: Vector3) -> AABB:
+	var half_vec := Vector3(
+		absf(right.x) * (w * 0.5) + absf(n.x) * 0.35,
+		ph * 0.5,
+		absf(right.z) * (w * 0.5) + absf(n.z) * 0.35
+	)
+	return AABB(center - half_vec, half_vec * 2.0)
+
+
+static func _wrap_corner_aabbs(c: Vector3, fp: Vector2, sx: float, sz: float, y: float,
+		wing_x: float, wing_z: float, ph: float) -> Array:
+	var hx := fp.x * 0.5 + 0.65
+	var hz := fp.y * 0.5 + 0.65
+	var corner := c + Vector3(sx * hx, y, sz * hz)
+	var nz := Vector3(0.0, 0.0, sz)
+	var nx := Vector3(sx, 0.0, 0.0)
+	var mid_x := corner - Vector3(sx * wing_x * 0.5, 0.0, 0.0)
+	var mid_z := corner - Vector3(0.0, 0.0, sz * wing_z * 0.5)
+	var aabb_z := _panel_aabb(mid_x, Vector3.RIGHT, wing_x + 0.8, ph + 1.2, nz)
+	var aabb_x := _panel_aabb(mid_z, Vector3.BACK, wing_z + 0.8, ph + 1.2, nx)
+	return [{"aabb": aabb_z, "n": nz}, {"aabb": aabb_x, "n": nx}]
+
+
+static func _aabb_list_clear(placed: Array, cand: AABB, cand_n: Vector3) -> bool:
+	var gc := cand.grow(0.85)
+	for item in placed:
+		var prev_aabb: AABB = item["aabb"]
+		var prev_n: Vector3 = item["n"]
+		var gp := prev_aabb.grow(0.85)
+		if not gc.intersects(gp):
+			continue
+		var inter := gc.intersection(gp)
+		if absf(cand_n.dot(prev_n)) < 0.2:
+			if inter.size.x > 1.5 and inter.size.y > 1.5 and inter.size.z > 1.5:
+				return false
+		else:
+			if inter.size.y > 1.4 and (inter.size.x > 1.4 or inter.size.z > 1.4):
+				return false
+	return true
 
 
 # ----------------------------------------------------------------- Geometry Helpers

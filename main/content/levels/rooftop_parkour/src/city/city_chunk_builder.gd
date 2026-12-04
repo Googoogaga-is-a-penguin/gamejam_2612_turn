@@ -154,9 +154,20 @@ static func build(cx: int, cz: int, detail: int, mats: Dictionary, material: Mat
 				if typeof(l) == TYPE_DICTIONARY:
 					lights.append(l)
 			if detail == 1:
+				var bb_aabbs: Array[AABB] = []
+				for existing_b in billboards:
+					bb_aabbs.append(_billboard_slot_aabb(existing_b))
 				for b in res.get("billboards", []):
 					if typeof(b) == TYPE_DICTIONARY:
-						billboards.append(b)
+						var ba := _billboard_slot_aabb(b)
+						var overlaps_b := false
+						for prev_ba in bb_aabbs:
+							if ba.intersects(prev_ba):
+								overlaps_b = true
+								break
+						if not overlaps_b:
+							bb_aabbs.append(ba)
+							billboards.append(b)
 	var t_parts1 := Time.get_ticks_usec()
 	var neighbors: Array = []
 	if detail == 1:
@@ -229,7 +240,7 @@ static func _far_lod_parts(parts: Array, lots: Array) -> void:
 			var g_nn: Geo = _geo(geos, "neon")
 			var ncol_raw: Color = upper_neons[posmod(seed_i, upper_neons.size())]
 			var ncol := Color(ncol_raw.r, ncol_raw.g, ncol_raw.b, sa)
-			var ph := clampf(h * 0.08, 12.0, 22.0)
+			var ph := minf(clampf(h * 0.08, 4.0, 22.0), h * 0.22)
 			_geo(geos, "facade_a").add_box(Vector3(fp.x * 0.96, ph, fp.y * 0.96), c + Vector3(0, ph * 0.5, 0), 0.0, wcol, 1.0, uvo)
 
 			if st == 0: # Helical Twist (5 rotated stacked glass tiers!)
@@ -245,7 +256,8 @@ static func _far_lod_parts(parts: Array, lots: Array) -> void:
 					g_gl.add_box(Vector3(span * sc, sh - 0.3, span * sc * 0.88), c + Vector3(0, y_mid, 0), yaw, wcol, 1.0, uvo)
 					if s == 2 or s == 4:
 						g_nn.add_box(Vector3(span * sc + 0.6, 0.55, span * sc * 0.88 + 0.6), c + Vector3(0, ph + float(s + 1) * sh, 0), yaw, ncol)
-				g_mt.add_cylinder(0.45, 24.0, 6, c + Vector3(0, h, 0))
+				if h >= 170.0:
+					g_mt.add_cylinder(0.45, 20.5, 6, c + Vector3(0, h, 0))
 			elif st == 1: # Parabolic Sail (4 asymmetric tapering tiers + arch rib + mast)
 				var bdir := 1.0 if (seed_i & 2) == 0 else -1.0
 				var segs2 := 4
@@ -255,8 +267,9 @@ static func _far_lod_parts(parts: Array, lots: Array) -> void:
 					var sc2 := lerpf(0.92, 0.42, t1)
 					var sx_off := -bdir * fp.x * 0.10 * t1
 					g_gl.add_box(Vector3(fp.x * sc2, sh2, fp.y * sc2 * 0.82), c + Vector3(sx_off, ph + (float(s) + 0.5) * sh2, 0), 0.0, wcol, 1.0, uvo)
-				g_mt.add_box(Vector3(1.1, h - ph + 16.0, 1.4), c + Vector3(bdir * fp.x * 0.24, ph + (h - ph + 16.0) * 0.5, 0))
-				g_nn.add_box(Vector3(0.55, h - ph + 14.0, 0.55), c + Vector3(bdir * (fp.x * 0.24 + 0.6), ph + (h - ph + 14.0) * 0.5, 0), 0.0, ncol)
+				var mast_ext := 16.0 if h >= 170.0 else 0.0
+				g_mt.add_box(Vector3(1.1, h - ph + mast_ext, 1.4), c + Vector3(bdir * fp.x * 0.24, ph + (h - ph + mast_ext) * 0.5, 0))
+				g_nn.add_box(Vector3(0.55, h - ph + minf(mast_ext, 14.0), 0.55), c + Vector3(bdir * (fp.x * 0.24 + 0.6), ph + (h - ph + minf(mast_ext, 14.0)) * 0.5, 0), 0.0, ncol)
 			elif st == 3: # Twin Skybridge + Sky-Club Pod
 				var sw := fp.x * 0.36
 				var sd := fp.y * 0.72
@@ -284,8 +297,9 @@ static func _far_lod_parts(parts: Array, lots: Array) -> void:
 					var yaw3 := PI * 0.25 if (st == 4 and s == 1) else 0.0
 					g_gl.add_box(Vector3(fp.x * sc3, sh3, fp.y * sc3), c + Vector3(0, ph + (float(s) + 0.5) * sh3, 0), yaw3, wcol, 1.0, uvo)
 					g_nn.add_box(Vector3(fp.x * sc3 + 0.6, 0.65, fp.y * sc3 + 0.6), c + Vector3(0, ph + float(s + 1) * sh3 - 0.5, 0), yaw3, ncol)
-				g_mt.add_cylinder(0.55, 32.0, 6, c + Vector3(0, h, 0))
-				g_nn.add_box(Vector3(0.9, 0.9, 0.9), c + Vector3(0, h + 32.0, 0), 0.0, Color(1.0, 0.2, 0.28))
+				if h >= 170.0:
+					g_mt.add_cylinder(0.55, 20.5, 6, c + Vector3(0, h, 0))
+					g_nn.add_box(Vector3(0.9, 0.9, 0.9), c + Vector3(0, h + 20.5, 0), 0.0, Color(1.0, 0.2, 0.28))
 			else: # Setback Terrace / Galleria Tower
 				var h1 := (h - ph) * 0.56
 				var h2 := (h - ph) - h1
@@ -317,14 +331,14 @@ static func _far_lod_parts(parts: Array, lots: Array) -> void:
 
 			# Rooftop V4 industrial landmarks: Hyperbolic Cooling Tower OR Twin Smokestacks!
 			var ind_pick := posmod(seed_i, 7)
-			if ind_pick == 0 and minf(fp.x, fp.y) >= 22.0:
+			if ind_pick == 0 and minf(fp.x, fp.y) >= 22.0 and _roof_clear_of_corridors(c, h, 24.0):
 				var cr := minf(fp.x, fp.y) * 0.24
 				var ch := clampf(h * 0.22, 12.0, 24.0)
 				g_con.add_cylinder(cr, ch * 0.48, 12, c + Vector3(0, h, 0))
 				g_con.add_cylinder(cr * 0.76, ch * 0.32, 12, c + Vector3(0, h + ch * 0.48, 0))
 				g_con.add_cylinder(cr * 0.88, ch * 0.20, 12, c + Vector3(0, h + ch * 0.80, 0))
 				g_nn2.add_cylinder(cr * 0.80, 0.5, 10, c + Vector3(0, h + ch - 0.3, 0), furnace_col)
-			elif ind_pick == 1 and fp.x >= 20.0:
+			elif ind_pick == 1 and fp.x >= 20.0 and _roof_clear_of_corridors(c, h, 30.0):
 				var sh_s := clampf(h * 0.32, 16.0, 30.0)
 				for sx in [-3.2, 3.2]:
 					g_met.add_cylinder(1.4, sh_s, 10, c + Vector3(sx, h, 0))
@@ -588,9 +602,10 @@ static func _near_shell(lot: Dictionary, rng: RandomNumberGenerator, dense := fa
 		(con if rng.randf() < 0.4 else met).add_box(sz, p_r)
 
 	var ah := rng.randf_range(9.0, 22.0)
-	var ap := c + Vector3(rng.randf_range(-fp.x * 0.2, fp.x * 0.2), roof + 0.4, rng.randf_range(-fp.y * 0.2, fp.y * 0.2))
-	met.add_cylinder(0.16, ah, 6, ap)
-	neon.add_box(Vector3(0.55, 0.55, 0.55), ap + Vector3(0, ah, 0), 0.0, Color(1.0, 0.18, 0.22))
+	if _roof_clear_of_corridors(c, roof, ah + 1.0):
+		var ap := c + Vector3(rng.randf_range(-fp.x * 0.2, fp.x * 0.2), roof + 0.4, rng.randf_range(-fp.y * 0.2, fp.y * 0.2))
+		met.add_cylinder(0.16, ah, 6, ap)
+		neon.add_box(Vector3(0.55, 0.55, 0.55), ap + Vector3(0, ah, 0), 0.0, Color(1.0, 0.18, 0.22))
 	neon.add_box(Vector3(fp.x + 0.5, 0.16, 0.16), Vector3(c.x, 6.8, c.z + fp.y * 0.5 + 0.28), 0.0, col)
 
 	var parts: Array = []
@@ -720,6 +735,33 @@ static func _append_parts(out: Array, parts: Array, style: int, seed01: float) -
 		q["_style"] = style
 		q["_seed"] = seed01
 		out.append(q)
+
+
+static func _roof_clear_of_corridors(c: Vector3, roof_y: float, extra_h: float) -> bool:
+	var p := Vector2(c.x, c.z)
+	for cor in Lots.CORRIDORS:
+		var cy := float(cor["y"])
+		if roof_y + extra_h < cy - 8.0 or roof_y > cy + 8.0:
+			continue
+		var reach := float(cor["half"]) + 24.0
+		var pts: Array = cor["pts"]
+		for i in pts.size() - 1:
+			if Lots._dist_point_seg(p, pts[i], pts[i + 1]) < reach:
+				return false
+	return true
+
+
+static func _billboard_slot_aabb(slot: Dictionary) -> AABB:
+	var center: Vector3 = slot.get("center", slot.get("position", Vector3.ZERO))
+	var sz: Vector2 = slot.get("size", Vector2(30.0, 15.0))
+	var n: Vector3 = (slot.get("normal", Vector3.BACK) as Vector3).normalized()
+	var right := Vector3(n.z, 0.0, -n.x)
+	var half := Vector3(
+		absf(right.x) * sz.x * 0.5 + absf(n.x) * 1.2 + 0.5,
+		sz.y * 0.5 + 0.5,
+		absf(right.z) * sz.x * 0.5 + absf(n.z) * 1.2 + 0.5
+	)
+	return AABB(center - half, half * 2.0)
 
 
 static func _seed01(s: int) -> float:

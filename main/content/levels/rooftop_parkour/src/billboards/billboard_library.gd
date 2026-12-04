@@ -100,11 +100,29 @@ static func spawn_facing(parent: Node3D, anchor: Vector3, yaw: float, size: Vect
 	return spawn_on_facade(parent, xform, size, seed_value, opts)
 
 
+## Compute deterministic 3D world-metre AABB for a facade-mounted billboard.
+static func compute_aabb_m(pos_m: Vector3, yaw: float, size_m: Vector2,
+		mount_depth := 3.6, pad_m := 0.8) -> AABB:
+	var w := clampf(size_m.x, MIN_SIZE.x, MAX_SIZE.x)
+	var h := clampf(size_m.y, MIN_SIZE.y, MAX_SIZE.y)
+	var d := clampf(minf(w, h) * 0.055, 0.7, 2.4)
+	var total_depth := d + 1.15 + maxf(mount_depth, 0.0)
+	var basis := Basis(Vector3.UP, yaw)
+	var right := basis.x
+	var fwd := basis.z
+	var center := pos_m - fwd * (total_depth * 0.5 - 0.15)
+	var hx := absf(right.x) * (w * 0.5 + pad_m) + absf(fwd.x) * (total_depth * 0.5 + pad_m)
+	var hz := absf(right.z) * (w * 0.5 + pad_m) + absf(fwd.z) * (total_depth * 0.5 + pad_m)
+	var hy := h * 0.5 + pad_m
+	return AABB(center - Vector3(hx, hy, hz), Vector3(hx * 2.0, hy * 2.0, hz * 2.0))
+
+
 ## Spawn a whole cluster (the upper-city builder can feed a list of placements).
 ## placements: [{ "position": Vector3, "yaw": float, "size": Vector2, "seed": int,
 ##                "poster_index": int?, "brightness": float?, ... }]
 static func spawn_cluster(parent: Node3D, placements: Array) -> Array[Node3D]:
 	var out: Array[Node3D] = []
+	var placed_aabbs: Array[AABB] = []
 	for item in placements:
 		if not (item is Dictionary):
 			continue
@@ -113,6 +131,16 @@ static func spawn_cluster(parent: Node3D, placements: Array) -> Array[Node3D]:
 		var yaw: float = opts.get("yaw", 0.0)
 		var size: Vector2 = opts.get("size", Vector2(48.0, 24.0))
 		var sd: int = opts.get("seed", out.size())
+		var mount_d := float(opts.get("mount_depth", 3.6))
+		var cand_aabb := compute_aabb_m(pos, yaw, size, mount_d, 0.8)
+		var overlaps := false
+		for prev_aabb in placed_aabbs:
+			if cand_aabb.intersects(prev_aabb):
+				overlaps = true
+				break
+		if overlaps:
+			continue
+		placed_aabbs.append(cand_aabb)
 		opts.erase("position")
 		opts.erase("yaw")
 		opts.erase("size")

@@ -397,7 +397,7 @@ static func _quay(geos: Dictionary) -> void:
 		metal.add_box(Vector3(0.45, 7.5, 0.45), Vector3(x, 10.5, QUAY_Z + 2.2), 0.0, _sc(C_STEEL, sa))
 		neon.add_box(Vector3(1.4, 0.55, 1.4), Vector3(x, 14.5, QUAY_Z + 2.2), 0.0,
 			_sc(NEON_WARM if i % 2 == 0 else NEON_COOL, sa))
-	for gx in [-780.0, 780.0]:
+	for gx in [-780.0, 738.0]:
 		stone.add_box(Vector3(16.0, 64.0, 16.0), Vector3(float(gx), 32.0, BANK_Z + 10.0), 0.0, _sc(C_STONE, sa), 1.0)
 		neon.add_box(Vector3(1.0, 58.0, 1.0), Vector3(float(gx) - 8.5, 31.0, BANK_Z + 1.5), 0.0, _sc(NEON_VIOLET, sa))
 		neon.add_box(Vector3(1.0, 58.0, 1.0), Vector3(float(gx) + 8.5, 31.0, BANK_Z + 1.5), 0.0, _sc(NEON_COOL, sa))
@@ -494,11 +494,11 @@ static func _bund_bridges(geos: Dictionary) -> void:
 
 	# High skybridges safely ABOVE hovercar corridor (y = 82..92 m; scaled * 1.4 = 114..128 m >> y = 64 m!)
 	var high_defs := [
-		{"x": XS[0] + 40.0, "y": 82.0, "w": 6.5, "c": NEON_COOL},
-		{"x": XS[1] + 10.0, "y": 88.0, "w": 7.0, "c": NEON_WARM},
-		{"x": XS[2], "y": 84.0, "w": 9.0, "c": NEON_TEAL},
-		{"x": XS[3] - 20.0, "y": 90.0, "w": 6.5, "c": NEON_PINK},
-		{"x": XS[4] + 30.0, "y": 83.0, "w": 7.0, "c": NEON_COOL},
+		{"x": XS[0] + 40.0, "y": 82.0, "w": 6.5, "c": NEON_COOL, "pier": true},
+		{"x": XS[1] + 10.0, "y": 88.0, "w": 7.0, "c": NEON_WARM, "pier": true},
+		{"x": XS[2], "y": 84.0, "w": 9.0, "c": NEON_TEAL, "pier": true},
+		{"x": XS[3] - 20.0, "y": 90.0, "w": 6.5, "c": NEON_PINK, "pier": true},
+		{"x": XS[4] + 30.0, "y": 83.0, "w": 7.0, "c": NEON_COOL, "pier": false},
 	]
 	for hd in high_defs:
 		var hx: float = hd["x"]
@@ -506,14 +506,30 @@ static func _bund_bridges(geos: Dictionary) -> void:
 		var hw: float = hd["w"]
 		var hc := _sc(hd["c"], sa)
 		var hz0 := BANK_Z + 34.0
-		var hz1 := 3148.0
+		var hz1 := 3144.0
 		var hlen := hz1 - hz0
 		var hmid := Vector3(hx, hy, (hz0 + hz1) * 0.5)
 		metal.add_box(Vector3(hw, 1.6, hlen), hmid, 0.0, cst)
 		glass.add_box(Vector3(hw - 1.2, 3.4, hlen), hmid + Vector3(0, 2.2, 0), 0.0, cgl, 1.0)
 		neon.add_box(Vector3(0.8, 0.9, hlen), hmid + Vector3(hw * 0.5, 1.0, 0), 0.0, hc)
 		neon.add_box(Vector3(0.8, 0.9, hlen), hmid + Vector3(-hw * 0.5, 1.0, 0), 0.0, hc)
-		con.add_box(Vector3(8.0, hy, 8.0), Vector3(hx, hy * 0.5, hz1 - 3.0), 0.0, cs, 1.0)
+		if bool(hd.get("pier", true)):
+			con.add_box(Vector3(8.0, hy, 8.0), Vector3(hx, hy * 0.5, 3140.0), 0.0, cs, 1.0)
+		else:
+			# Cantilevered overhead stay truss above traffic (x=670 sits in feeder/loop merge)
+			var stay_a := Vector3(hx, hy + 2.6, 3138.0)
+			var stay_b := Vector3(hx, hy + 28.0, hz0 + 4.0)
+			for sx_s in [-1.0, 1.0]:
+				var off_x := float(sx_s) * (hw * 0.42)
+				# Diagonal stay beam via short stepped steel segments above y >= hy
+				var segs := 6
+				for si in segs:
+					var pa := stay_a.lerp(stay_b, float(si) / float(segs)) + Vector3(off_x, 0.0, 0.0)
+					var pb := stay_a.lerp(stay_b, float(si + 1) / float(segs)) + Vector3(off_x, 0.0, 0.0)
+					var pm := (pa + pb) * 0.5
+					var seg_l := pa.distance_to(pb)
+					metal.add_box(Vector3(0.9, 1.2, seg_l), pm, 0.0, cst)
+					neon.add_box(Vector3(0.45, 0.45, seg_l), pm + Vector3(0.0, 0.7, 0.0), 0.0, hc)
 
 	# Low pedestrian branches safely BELOW hovercar corridor (y = 22..29 m; scaled * 1.4 = 30..40 m << y = 64 - 16 m!)
 	var branch_defs := [
