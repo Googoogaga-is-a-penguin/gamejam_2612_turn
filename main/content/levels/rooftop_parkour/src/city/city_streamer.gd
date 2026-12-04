@@ -20,12 +20,14 @@ const Landmarks = preload("res://rooftop_parkour/src/city/city_landmarks.gd")
 
 const U := 1.0 / 0.547
 const CHUNK := Lots.CHUNK
-const DETAIL_R := 185.0
+const DETAIL_R := 215.0
 const FAR_R := 640.0
-const DETAIL_KEEP := 225.0
-const QUEUE_INTERVAL := 0.40
+const DETAIL_KEEP := 265.0
+const SHADOW_R := 145.0
+const MEDIA_VIS_END_M := 540.0
+const QUEUE_INTERVAL := 0.28
 const MAX_CHUNKS_PER_FRAME := 2
-const FRAME_BUDGET_US := 2500
+const FRAME_BUDGET_US := 1800
 
 var _started := false
 var _ctx := {}
@@ -63,7 +65,14 @@ var _verbose := false
 var _empty_marks := {}
 var _last_tick_ms := 0
 var _frame_hooked := false
-var _prev_focus := Vector3.INF
+var _prev_focus_raw := Vector3.INF
+var _focus_vel := Vector3.ZERO
+var _lookahead_focus := Vector3.ZERO
+var _inflight_task_id := -1
+var _inflight_job := {}
+var _inflight_out := [{}]
+var _inflight_start_us := 0
+var _lots_prewarmed := false
 var _focus_speed_mps := 0.0
 var _pump_cooldown := 0
 
@@ -77,7 +86,33 @@ func _ready() -> void:
 		_start.call_deferred()
 
 
+func _prewarm_lots_caches() -> void:
+	if _lots_prewarmed:
+		return
+	_lots_prewarmed = true
+	Lots.get_landmark_boxes_m()
+	for cz in range(0, Lots.CZ_COUNT):
+		for cx in range(0, Lots.CX_COUNT):
+			if Lots.is_active(cx, cz):
+				Lots.chunk_boxes_m(cx, cz, 1)
+				Lots.chunk_boxes_m(cx, cz, 0)
+
+
+func _drain_inflight(commit_result := false) -> void:
+	if _inflight_task_id == -1:
+		return
+	WorkerThreadPool.wait_for_task_completion(_inflight_task_id)
+	_inflight_task_id = -1
+	if commit_result and not _inflight_job.is_empty():
+		var res_d: Dictionary = _inflight_out[0] if (_inflight_out.size() > 0 and _inflight_out[0] is Dictionary) else {}
+		var elapsed_us := Time.get_ticks_usec() - _inflight_start_us
+		_commit_chunk_result(_inflight_job, res_d, elapsed_us)
+	_inflight_job = {}
+	_inflight_out = [{}]
+
+
 func _exit_tree() -> void:
+	_drain_inflight(false)
 	if _frame_hooked and get_tree() != null:
 		var cb := Callable(self, "_on_frame")
 		if get_tree().process_frame.is_connected(cb):
@@ -107,6 +142,7 @@ func setup_async(ctx: Dictionary, loading: Node = null) -> void:
 	var t_setup := Time.get_ticks_usec()
 	if is_instance_valid(loading):
 		loading.call("set_stage", "正在后台生成城市材质与地平线", 0.78)
+	_prewarm_lots_caches()
 	var bg_out := [{}, null, null, null, null, null, null, {}, null, null, {}]
 	var no_lm := "--city-no-landmarks" in OS.get_cmdline_user_args()
 	var no_sky := "--city-no-farskyline" in OS.get_cmdline_user_args()
@@ -251,6 +287,7 @@ func _start() -> void:
 		return
 	_started = true
 	var t_setup := Time.get_ticks_usec()
+	_prewarm_lots_caches()
 	_mats = Materials.build()
 	var t_tex := Time.get_ticks_usec()
 	_mat = Materials.shared_material(false)
@@ -338,16 +375,24 @@ func _on_frame() -> void:
 	if not _started:
 		return
 	var now := Time.get_ticks_msec()
-	var dt := float(now - _last_tick_ms) / 1000.0
+	var dt := clampf(float(now - _last_tick_ms) / 1000.0, 0.001, 0.25)
 	_last_tick_ms = now
 	_queue_t += dt
 	_stats_t += dt
 	var f := _resolve_focus()
-	if _prev_focus != Vector3.INF and dt > 0.001:
-		var inst_spd := f.distance_to(_prev_focus) / dt
-		_focus_speed_mps = lerpf(_focus_speed_mps, inst_spd, 0.35)
-	_prev_focus = f
-	if f.distance_to(_last_focus) > 38.0:
+	if _prev_focus_raw != Vector3.INF and dt > 0.001:
+		var inst_v := (f - _prev_focus_raw) / dt
+		var inst_spd := inst_v.length()
+		if inst_spd < 450.0:
+			_focus_vel = _focus_vel.lerp(inst_v, clampf(dt * 5.0, 0.08, 0.45))
+			_focus_speed_mps = lerpf(_focus_speed_mps, inst_spd, 0.35)
+		else:
+			_focus_vel = Vector3.ZERO
+			_focus_speed_mps = 0.0
+	_prev_focus_raw = f
+	var vel_xz := Vector3(_focus_vel.x, 0.0, _focus_vel.z)
+	_lookahead_focus = f + vel_xz.limit_length(220.0)
+	if f.distance_to(_last_focus) > 34.0:
 		_queue_t = QUEUE_INTERVAL
 	if _queue_t >= QUEUE_INTERVAL:
 		_queue_t = 0.0
@@ -379,10 +424,11 @@ func _resolve_focus() -> Vector3:
 		if c != null:
 			return c.global_position / U
 		return (_cam as Node3D).global_position / U
-	var vc := get_viewport().get_camera_3d()
-	if vc != null:
-		return vc.global_position / U
-	return Vector3.ZERO
+	if vp != null:
+		var vc := vp.get_camera_3d()
+		if vc != null:
+			return vc.global_position / U
+	return _focus
 
 
 func _camera_of(node: Node) -> Camera3D:
@@ -397,16 +443,53 @@ func _camera_of(node: Node) -> Camera3D:
 	return null
 
 
-func _refresh_queue() -> void:
-	_focus = _resolve_focus()
+func _effective_dist(cx: int, cz: int) -> float:
+	var d0 := _rect_dist(cx, cz, _focus)
+	if _lookahead_focus != Vector3.ZERO and _lookahead_focus.distance_squared_to(_focus) > 25.0:
+		var dl := _rect_dist(cx, cz, _lookahead_focus)
+		return minf(d0, dl * 1.05)
+	return d0
+
+
+func _update_chunk_lod_tiers() -> void:
+	for key in _chunks.keys():
+		var st: Dictionary = _chunks[key]
+		var node = st.get("node")
+		if not is_instance_valid(node) or not (node is MeshInstance3D):
+			continue
+		var mi := node as MeshInstance3D
+		var d_now := _rect_dist(key.x, key.y, _focus)
+		var det := int(st.get("detail", 0))
+		# Restrict directional shadow-map rendering strictly to immediate near chunks (<= SHADOW_R).
+		var want_sh := GeometryInstance3D.SHADOW_CASTING_SETTING_ON if (det == 1 and d_now <= SHADOW_R) 			else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		if mi.cast_shadow != want_sh:
+			mi.cast_shadow = want_sh
+		# Switch mid vs far material smoothly on detail==0 chunks to cut distant fragment shader cost.
+		if det == 0 and mi.mesh != null and mi.mesh.get_surface_count() > 0:
+			var is_up := Lots.chunk_origin(key.x, key.y).z >= 3000.0
+			var want_mat: Material = (_mat_far_upper if d_now > 350.0 else _mat_upper) if is_up 				else (_mat_far if d_now > 350.0 else _mat)
+			if mi.mesh.surface_get_material(0) != want_mat:
+				mi.mesh.surface_set_material(0, want_mat)
+
+
+func _refresh_queue(preserve_focus := false) -> void:
+	if not preserve_focus:
+		_focus = _resolve_focus()
+	if preserve_focus or _lookahead_focus == Vector3.ZERO:
+		_lookahead_focus = _focus
 	_last_focus = _focus
 	_update_backdrops()
+	_update_chunk_lod_tiers()
 	_todo_detail.clear()
 	_todo_far.clear()
-	var cx0 := int(floor((_focus.x - FAR_R - Lots.CITY_X0) / CHUNK)) - 1
-	var cx1 := int(floor((_focus.x + FAR_R - Lots.CITY_X0) / CHUNK)) + 1
-	var cz0 := int(floor((_focus.z - FAR_R - Lots.CITY_Z0) / CHUNK)) - 1
-	var cz1 := int(floor((_focus.z + FAR_R - Lots.CITY_Z0) / CHUNK)) + 1
+	var min_fx := minf(_focus.x, _lookahead_focus.x)
+	var max_fx := maxf(_focus.x, _lookahead_focus.x)
+	var min_fz := minf(_focus.z, _lookahead_focus.z)
+	var max_fz := maxf(_focus.z, _lookahead_focus.z)
+	var cx0 := int(floor((min_fx - FAR_R - Lots.CITY_X0) / CHUNK)) - 1
+	var cx1 := int(floor((max_fx + FAR_R - Lots.CITY_X0) / CHUNK)) + 1
+	var cz0 := int(floor((min_fz - FAR_R - Lots.CITY_Z0) / CHUNK)) - 1
+	var cz1 := int(floor((max_fz + FAR_R - Lots.CITY_Z0) / CHUNK)) + 1
 	cx0 = maxi(0, cx0); cx1 = mini(Lots.CX_COUNT - 1, cx1)
 	cz0 = maxi(0, cz0); cz1 = mini(Lots.CZ_COUNT - 1, cz1)
 	var wanted := {}
@@ -416,7 +499,7 @@ func _refresh_queue() -> void:
 			if not Lots.is_active(cx, cz):
 				continue
 			var key := Vector2i(cx, cz)
-			var d := _rect_dist(cx, cz, _focus)
+			var d := _effective_dist(cx, cz)
 			var st = _chunks.get(key, null)
 			if skip_detail:
 				if d <= FAR_R:
@@ -440,7 +523,7 @@ func _refresh_queue() -> void:
 					_remove_chunk(key)
 	for key in _chunks.keys():
 		var st: Dictionary = _chunks[key]
-		var d := _rect_dist(key.x, key.y, _focus)
+		var d := _effective_dist(key.x, key.y)
 		if int(st.get("detail", 0)) == 1:
 			if d > DETAIL_KEEP:
 				if d <= FAR_R:
@@ -474,18 +557,48 @@ func _rect_dist(cx: int, cz: int, p: Vector3) -> float:
 
 
 func _skip_detail_streaming() -> bool:
-	return (_focus.y > 90.0) or (_focus_speed_mps > 24.0)
+	return _focus.y > 545.0
 
 
 func _pump_queue() -> void:
+	# 1. Harvest completed off-thread WorkerThreadPool chunk build (<0.2ms main-thread attach!).
+	if _inflight_task_id != -1:
+		if not WorkerThreadPool.is_task_completed(_inflight_task_id):
+			return
+		WorkerThreadPool.wait_for_task_completion(_inflight_task_id)
+		_inflight_task_id = -1
+		var done_job := _inflight_job
+		var done_res: Dictionary = _inflight_out[0] if (_inflight_out.size() > 0 and _inflight_out[0] is Dictionary) else {}
+		var elapsed_us := Time.get_ticks_usec() - _inflight_start_us
+		_inflight_job = {}
+		_inflight_out = [{}]
+		if not done_job.is_empty():
+			var d_chk := _effective_dist(int(done_job["cx"]), int(done_job["cz"]))
+			if d_chk <= FAR_R + 40.0:
+				_commit_chunk(done_job, done_res, elapsed_us, true)
+		_pump_cooldown = 1 if _focus_speed_mps > 45.0 else 0
+		return
 	if _pump_cooldown > 0:
 		_pump_cooldown -= 1
 		return
-	var e := _pop_next()
-	if e.is_empty():
-		return
-	_generate(e)
-	_pump_cooldown = 6 if _skip_detail_streaming() else 2
+	# 2. Dispatch next queued chunk onto WorkerThreadPool so main thread never stalls on mesh generation!
+	if _inflight_task_id == -1:
+		var e := _pop_next()
+		if not e.is_empty():
+			var cx := int(e["cx"])
+			var cz := int(e["cz"])
+			var detail := int(e["detail"])
+			var dist_now := _rect_dist(cx, cz, _focus)
+			var mat_use := _chunk_material_for(cx, cz, detail)
+			var mats_ref := _mats
+			var focus_ref := _lookahead_focus if (_lookahead_focus != Vector3.ZERO and _rect_dist(cx, cz, _lookahead_focus) < dist_now) else _focus
+			_inflight_job = e
+			_inflight_out = [{}]
+			_inflight_start_us = Time.get_ticks_usec()
+			var out_box := _inflight_out
+			_inflight_task_id = WorkerThreadPool.add_task(func() -> void:
+				out_box[0] = Builder.build(cx, cz, detail, mats_ref, mat_use, focus_ref)
+			)
 
 
 func _pop_next() -> Dictionary:
@@ -494,7 +607,7 @@ func _pop_next() -> Dictionary:
 		while not _todo_detail.is_empty():
 			var e: Dictionary = _todo_detail.pop_front()
 			var key := Vector2i(int(e["cx"]), int(e["cz"]))
-			var d := _rect_dist(key.x, key.y, _focus)
+			var d := _effective_dist(key.x, key.y)
 			var st = _chunks.get(key, null)
 			if st != null and int(st.get("detail", 0)) == 1:
 				continue
@@ -505,7 +618,7 @@ func _pop_next() -> Dictionary:
 	while not _todo_far.is_empty():
 		var e: Dictionary = _todo_far.pop_front()
 		var key := Vector2i(int(e["cx"]), int(e["cz"]))
-		var d := _rect_dist(key.x, key.y, _focus)
+		var d := _effective_dist(key.x, key.y)
 		if d > FAR_R:
 			continue
 		var st = _chunks.get(key, null)
@@ -520,10 +633,14 @@ func _chunk_material_for(cx: int, cz: int, detail: int) -> ShaderMaterial:
 	var dist_now := _rect_dist(cx, cz, _focus)
 	var is_upper := Lots.chunk_origin(cx, cz).z >= 3000.0
 	if is_upper:
-		return _mat_far_upper if (detail == 0 and dist_now > 380.0) else _mat_upper
-	if detail == 0 and dist_now > 380.0:
+		return _mat_far_upper if (detail == 0 and dist_now > 350.0) else _mat_upper
+	if detail == 0 and dist_now > 350.0:
 		return _mat_far
 	return _mat
+
+
+func _commit_chunk_result(e: Dictionary, res: Dictionary, elapsed_us: int) -> void:
+	_commit_chunk(e, res, elapsed_us, true)
 
 
 func _commit_chunk(e: Dictionary, res: Dictionary, elapsed_us: int, cast_detail_shadows: bool) -> void:
@@ -536,16 +653,16 @@ func _commit_chunk(e: Dictionary, res: Dictionary, elapsed_us: int, cast_detail_
 	_gen_total_us += elapsed_us
 	_gen_last_ms = ms
 	_gen_max_ms = maxf(_gen_max_ms, ms)
-	if res.get("mesh") == null:
+	if res.is_empty() or res.get("mesh") == null:
 		_empty_marks[key] = true
 		return
+	var dist_now := _rect_dist(cx, cz, _focus)
 	var mi := MeshInstance3D.new()
 	mi.name = "Chunk_%d_%d_%s" % [cx, cz, "D" if detail == 1 else "F"]
 	mi.mesh = res["mesh"]
 	if cast_detail_shadows:
 		_remove_chunk(key)
-	# Near detail==1 chunks cast real silver-blue moonlight shadows when built at runtime.
-	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON if (cast_detail_shadows and detail == 1) \
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON if (cast_detail_shadows and detail == 1 and dist_now <= SHADOW_R) \
 		else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	mi.gi_mode = GeometryInstance3D.GI_MODE_DISABLED
 	var origin := Lots.chunk_origin(cx, cz)
@@ -559,6 +676,8 @@ func _commit_chunk(e: Dictionary, res: Dictionary, elapsed_us: int, cast_detail_
 		mm.material_override = CityMedia.material()
 		mm.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		mm.gi_mode = GeometryInstance3D.GI_MODE_DISABLED
+		mm.visibility_range_end = MEDIA_VIS_END_M * U
+		mm.visibility_range_end_margin = 55.0 * U
 		mi.add_child(mm)
 		_media_panels += int(res.get("media_panels", 0))
 	_chunks[key] = {
@@ -583,6 +702,7 @@ func _commit_chunk(e: Dictionary, res: Dictionary, elapsed_us: int, cast_detail_
 
 
 func _generate(e: Dictionary) -> void:
+	_drain_inflight(true)
 	var cx := int(e["cx"])
 	var cz := int(e["cz"])
 	var detail := int(e["detail"])
@@ -621,9 +741,10 @@ func force_build_around(pos_units: Vector3, radius_m := 380.0, time_budget_ms :=
 
 func set_focus(pos_units: Vector3) -> void:
 	_focus = pos_units / U
+	_lookahead_focus = _focus
 	_last_focus = _focus
-	_queue_t = QUEUE_INTERVAL
-	_refresh_queue()
+	_queue_t = 0.0
+	_refresh_queue(true)
 
 
 func get_focus() -> Vector3:
@@ -663,8 +784,11 @@ func _force_build_around_m(pos_m: Vector3, radius_m := 380.0, time_budget_ms := 
 	if not _started:
 		_start()
 	_focus = pos_m
+	_lookahead_focus = pos_m
+	_last_focus = pos_m
+	_queue_t = 0.0
 	var t0 := Time.get_ticks_msec()
-	_refresh_queue()
+	_refresh_queue(true)
 	var near_best := Vector2i(-999, -999)
 	var near_d := 1e20
 	for cz in range(0, Lots.CZ_COUNT):
@@ -769,7 +893,7 @@ func _is_ready_around_m(pos_m: Vector3, radius_m := 340.0) -> bool:
 
 
 func pending_chunks() -> int:
-	return _todo_detail.size() + _todo_far.size()
+	return _todo_detail.size() + _todo_far.size() + (1 if _inflight_task_id != -1 else 0)
 
 
 func get_focus_m() -> Vector3:

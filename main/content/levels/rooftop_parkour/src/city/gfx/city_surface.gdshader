@@ -521,46 +521,162 @@ void billboard_surface(vec2 uv, float seed, vec3 tint, float n_up,
 
 void ground_surface(vec2 p, float seed, vec3 tint, out vec3 alb, out vec3 emis,
 		out float rough, out float spec, out float hgt) {
-	float patch = fbm3(p * 0.055 + vec2(seed * 13.0, seed * 7.0));
-	float gravel = fbm(p * 1.7 + seed * 31.0);
-	vec2 tile = p / vec2(3.0, 3.0);
-	vec2 tf = abs(fract(tile) - 0.5);
-	float joint = 1.0 - smoothstep(0.0, 0.026, min(0.5 - tf.x, 0.5 - tf.y));
-	float asphalt = smoothstep(0.32, 0.68, patch);
 	float is_up = step(0.5, upper_mode);
-	vec3 pav = mix(vec3(0.14, 0.14, 0.16), vec3(0.18, 0.20, 0.26), is_up);
-	vec3 asph = mix(vec3(0.075, 0.080, 0.092), vec3(0.095, 0.110, 0.145), is_up);
-	alb = mix(pav, asph, asphalt) * tint;
-	alb *= 0.80 + gravel * 0.32;
-	alb *= 1.0 - joint * 0.36;
+	vec2 pxw = fwidth(p);
+	float fwp = max(pxw.x, pxw.y);
+	float detail_vis = 1.0 - smoothstep(0.18, 0.85, fwp);
 
-	float pud = smoothstep(0.52, 0.70, fbm3(p * 0.12 + vec2(seed * 5.0, 1.7)) + 0.10 * fbm(p * 0.7));
-	alb = alb * (1.0 - pud * 0.38) * (1.0 - wetness * 0.24);
+	if (is_up < 0.5) {
+		// V4 Lower City ground (preserved verbatim)
+		float patch = fbm3(p * 0.055 + vec2(seed * 13.0, seed * 7.0));
+		float gravel = fbm(p * 1.7 + seed * 31.0);
+		vec2 tile = p / vec2(3.0, 3.0);
+		vec2 tf = abs(fract(tile) - 0.5);
+		float joint = 1.0 - smoothstep(0.0, 0.026, min(0.5 - tf.x, 0.5 - tf.y));
+		float asphalt = smoothstep(0.32, 0.68, patch);
+		vec3 pav = vec3(0.14, 0.14, 0.16);
+		vec3 asph = vec3(0.075, 0.080, 0.092);
+		alb = mix(pav, asph, asphalt) * tint;
+		alb *= 0.80 + gravel * 0.32;
+		alb *= 1.0 - joint * 0.36;
 
-	vec2 rc = fract(p / 3.1 + 0.5) - 0.5;
-	vec2 ripple_cell = floor(p / 3.1 + 0.5);
-	float rip_phase = fract(TIME * 0.55 + h12(ripple_cell + seed * 7.0));
-	float ring = smoothstep(0.045, 0.0, abs(length(rc) - rip_phase * 0.46)) * (1.0 - rip_phase) * pud;
+		float pud = smoothstep(0.52, 0.70, fbm3(p * 0.12 + vec2(seed * 5.0, 1.7)) + 0.10 * fbm(p * 0.7));
+		alb = alb * (1.0 - pud * 0.38) * (1.0 - wetness * 0.24);
 
-	vec2 mc = fract(p / 19.0 + 0.5) - 0.5;
-	float manhole = 1.0 - smoothstep(0.035, 0.052, length(mc));
-	alb = mix(alb, vec3(0.08, 0.09, 0.10), manhole);
+		vec2 rc = fract(p / 3.1 + 0.5) - 0.5;
+		vec2 ripple_cell = floor(p / 3.1 + 0.5);
+		float rip_phase = fract(TIME * 0.55 + h12(ripple_cell + seed * 7.0));
+		float ring = smoothstep(0.045, 0.0, abs(length(rc) - rip_phase * 0.46)) * (1.0 - rip_phase) * pud;
 
-	// Subtle wet puddle reflection of storefront spill (zero dry-ground emission)
-	vec2 pc = floor(p / 42.0);
+		vec2 mc = fract(p / 19.0 + 0.5) - 0.5;
+		float manhole = 1.0 - smoothstep(0.035, 0.052, length(mc));
+		alb = mix(alb, vec3(0.08, 0.09, 0.10), manhole);
+
+		vec2 pc = floor(p / 42.0);
+		float ph = h12(pc + seed * 3.7);
+		vec2 pf = fract(p / 42.0) - 0.5;
+		vec2 wobble = vec2(h12(pc + 1.7), h12(pc + 9.1)) - 0.5;
+		float dist2 = dot((pf - wobble * 0.36) * vec2(1.0, 1.55), (pf - wobble * 0.36) * vec2(1.0, 1.55));
+		float pool = exp(-dist2 * 34.0) * step(0.44, ph);
+		vec3 pool_col = mix(neon_a, neon_b, step(0.55, h12(pc + 8.3)));
+		pool_col = mix(pool_col, neon_c, step(0.82, h12(pc + 2.2)));
+		emis = pool_col * pool * pud * 0.24 * ground_pool_gain * wetness;
+
+		rough = mix(0.76, 0.11, wetness * 0.70 + pud * 0.22);
+		rough = mix(rough, 0.035, pud * wetness);
+		spec = mix(0.22, 0.55, pud);
+		hgt = -joint * 0.018 - pud * 0.035 + ring * 0.006 + manhole * 0.020;
+		return;
+	}
+
+	// --- V5 Upper City: 250m Chunk-Aligned Street Asphalt vs Polished Granite Plaza/Sidewalk ---
+	vec2 cp = p - floor(p / 250.0) * 250.0;
+	float d_art_x = min(cp.x, 250.0 - cp.x);
+	float d_art_z = min(cp.y, 250.0 - cp.y);
+	float d_int_x = min(abs(cp.x - 85.1667), abs(cp.x - 164.8333));
+	float d_int_z = min(abs(cp.y - 85.1667), abs(cp.y - 164.8333));
+
+	float road_z = max(1.0 - smoothstep(8.50, 8.85, d_art_x), 1.0 - smoothstep(3.55, 3.85, d_int_x));
+	float road_x = max(1.0 - smoothstep(8.50, 8.85, d_art_z), 1.0 - smoothstep(3.55, 3.85, d_int_z));
+	float road_m = clamp(max(road_x, road_z), 0.0, 1.0);
+	float junc_m = road_x * road_z;
+
+	// 1. Carriageway: fine basalt-sapphire asphalt aggregate + dual tire-track sheen
+	float fine_agg = fbm(p * 3.1 + seed * 23.0);
+	float micro_agg = vnoise(p * 8.4 + seed * 11.0);
+	vec3 asph_col = vec3(0.068, 0.082, 0.116) * (0.80 + 0.30 * fine_agg + 0.10 * micro_agg);
+	float rut_z = pow(0.5 + 0.5 * cos(d_art_x * 2.35), 3.0) * step(d_art_x, 8.2)
+		+ pow(0.5 + 0.5 * cos(d_int_x * 2.85), 3.0) * step(d_int_x, 3.3);
+	float rut_x = pow(0.5 + 0.5 * cos(d_art_z * 2.35), 3.0) * step(d_art_z, 8.2)
+		+ pow(0.5 + 0.5 * cos(d_int_z * 2.85), 3.0) * step(d_int_z, 3.3);
+	float rut = clamp(rut_z * road_z + rut_x * road_x, 0.0, 1.0) * (1.0 - junc_m * 0.72);
+	asph_col *= 1.0 - rut * 0.15;
+
+	// 2. Sidewalk / Plaza: 4.5m polished deep-sea grey granite slabs + 13.5m champagne-titanium inlays
+	vec2 slab_uv = p / 4.5;
+	vec2 slab_id = floor(slab_uv);
+	vec2 sf = abs(fract(slab_uv) - 0.5);
+	float slab_edge_m = min(0.5 - sf.x, 0.5 - sf.y) * 4.5;
+	float joint_g = (1.0 - smoothstep(0.0, max(0.045, fwp * 1.4), slab_edge_m)) * detail_vis;
+	float slab_var = 0.90 + 0.20 * h12(slab_id + seed * 17.0);
+	vec3 gran_col = mix(vec3(0.165, 0.190, 0.252), vec3(0.195, 0.212, 0.268), h12(slab_id + 4.3)) * slab_var;
+	gran_col *= 0.92 + 0.16 * fbm3(p * 0.65 + seed * 9.0);
+
+	vec2 inlay_f = abs(fract(p / 13.5) - 0.5) * 13.5;
+	float inlay_d = min(6.75 - inlay_f.x, 6.75 - inlay_f.y);
+	float inlay = (1.0 - smoothstep(0.0, max(0.055, fwp * 1.5), inlay_d)) * detail_vis * (1.0 - road_m);
+	gran_col = mix(gran_col, vec3(0.54, 0.50, 0.42), inlay * 0.85);
+
+	// 3. Curbside storm-drainage gutters, slotted metal grates & utility manholes
+	float gut_z = (1.0 - smoothstep(0.0, 0.28, abs(d_art_x - 8.22))) + (1.0 - smoothstep(0.0, 0.24, abs(d_int_x - 3.32)));
+	float gut_x = (1.0 - smoothstep(0.0, 0.28, abs(d_art_z - 8.22))) + (1.0 - smoothstep(0.0, 0.24, abs(d_int_z - 3.32)));
+	float gutter = clamp(gut_z * (1.0 - road_x) + gut_x * (1.0 - road_z), 0.0, 1.0);
+	float grate_pat = step(0.55, sin(p.x * 1.15) * sin(p.y * 1.15)) * (0.45 + 0.55 * step(0.0, sin((p.x + p.y) * 20.0) * detail_vis));
+	float grate_m = gutter * grate_pat;
+
+	vec2 mc = fract(p / 22.0 + 0.5) - 0.5;
+	float md = length(mc) * 22.0;
+	float mh_disc = (1.0 - smoothstep(0.58, 0.66, md)) * road_m;
+	float mh_rim = (1.0 - smoothstep(0.0, 0.08, abs(md - 0.58))) * road_m * detail_vis;
+	float mh_ribs = (0.5 + 0.5 * sin(mc.x * 220.0) * sin(mc.y * 220.0)) * mh_disc * detail_vis;
+
+	alb = mix(gran_col, asph_col, road_m) * tint;
+	alb *= 1.0 - joint_g * (1.0 - road_m) * 0.38;
+	alb = mix(alb, vec3(0.14, 0.16, 0.20), gutter * 0.45);
+	alb = mix(alb, vec3(0.24, 0.26, 0.31), grate_m * 0.78);
+	alb = mix(alb, vec3(0.16, 0.18, 0.22) + vec3(0.14, 0.14, 0.12) * mh_rim, mh_disc);
+
+	// 4. Puddles + dual-frequency rain ripples + capillary wavelets
+	float pud_n = fbm3(p * 0.105 + vec2(seed * 5.0, 1.7)) + 0.11 * fbm(p * 0.65) + gutter * 0.16 + rut * 0.08;
+	float pud = smoothstep(0.50, 0.69, pud_n);
+	alb = alb * (1.0 - pud * 0.36) * (1.0 - wetness * 0.22);
+
+	vec2 rc1 = fract(p / 2.9 + 0.5) - 0.5;
+	vec2 rcell1 = floor(p / 2.9 + 0.5);
+	float rph1 = fract(TIME * 0.58 + h12(rcell1 + seed * 7.0));
+	float ring1 = smoothstep(0.042, 0.0, abs(length(rc1) - rph1 * 0.46)) * (1.0 - rph1);
+
+	vec2 rc2 = fract(p / 1.85 + 0.27) - 0.5;
+	vec2 rcell2 = floor(p / 1.85 + 0.27);
+	float rph2 = fract(TIME * 0.74 + h12(rcell2 + seed * 19.0));
+	float ring2 = smoothstep(0.050, 0.0, abs(length(rc2) - rph2 * 0.44)) * (1.0 - rph2);
+	float cap_wave = sin(p.x * 5.2 + p.y * 3.8 - TIME * 2.4) * 0.0025 * pud * detail_vis;
+	float ring = (ring1 + ring2 * 0.72) * pud * detail_vis;
+
+	// 5. Layered wet neon puddle reflections (STRICT PBR: zero emission outside wet puddles!)
+	vec2 pc = floor(p / 38.0);
 	float ph = h12(pc + seed * 3.7);
-	vec2 pf = fract(p / 42.0) - 0.5;
+	vec2 pf = fract(p / 38.0) - 0.5;
 	vec2 wobble = vec2(h12(pc + 1.7), h12(pc + 9.1)) - 0.5;
-	float dist2 = dot((pf - wobble * 0.36) * vec2(1.0, 1.55), (pf - wobble * 0.36) * vec2(1.0, 1.55));
-	float pool = exp(-dist2 * 34.0) * step(0.44, ph);
-	vec3 pool_col = mix(neon_a, neon_b, step(0.55, h12(pc + 8.3)));
-	pool_col = mix(pool_col, neon_c, step(0.82, h12(pc + 2.2)));
-	emis = pool_col * pool * pud * 0.24 * ground_pool_gain * wetness;
+	float dist2 = dot((pf - wobble * 0.34) * vec2(1.0, 1.50), (pf - wobble * 0.34) * vec2(1.0, 1.50));
+	float pool_macro = exp(-dist2 * 30.0) * step(0.40, ph);
+	vec3 col_macro = mix(neon_a, neon_b, step(0.52, h12(pc + 8.3)));
+	col_macro = mix(col_macro, neon_c, step(0.80, h12(pc + 2.2)));
 
-	rough = mix(0.76, 0.11, wetness * 0.70 + pud * 0.22);
-	rough = mix(rough, 0.035, pud * wetness);
-	spec = mix(0.22, 0.55, pud);
-	hgt = -joint * 0.018 - pud * 0.035 + ring * 0.006 + manhole * 0.020;
+	vec2 sc = floor(p / 15.5);
+	vec2 s_frac = fract(p / 15.5) - 0.5;
+	vec2 aniso = mix(vec2(1.25, 1.25), (road_z > road_x) ? vec2(2.3, 0.72) : vec2(0.72, 2.3), road_m);
+	float s_dist2 = dot(s_frac * aniso, s_frac * aniso);
+	float pool_street = exp(-s_dist2 * 26.0) * step(0.48, h12(sc + seed * 13.1));
+	vec3 col_street = mix(neon_a, neon_c, step(0.50, h12(sc + 5.7)));
+	col_street = mix(col_street, neon_b, step(0.82, h12(sc + 9.9)));
+
+	vec3 refl_glow = col_macro * pool_macro * 0.24 + col_street * pool_street * (0.16 + 0.12 * rut);
+	emis = refl_glow * (pud * wetness) * ground_pool_gain;
+
+	float base_rough = mix(0.36, 0.68, road_m);
+	base_rough = mix(base_rough, 0.20, rut * 0.65);
+	base_rough = mix(base_rough, 0.16, max(inlay, max(grate_m, mh_disc)));
+	rough = mix(base_rough, 0.085, wetness * 0.68 + pud * 0.24);
+	rough = mix(rough, 0.030, pud * wetness);
+
+	float base_spec = mix(0.42, 0.26, road_m);
+	base_spec = max(base_spec, rut * 0.54);
+	base_spec = mix(base_spec, 0.76, max(inlay, max(grate_m, mh_disc)));
+	spec = mix(base_spec, 0.62, pud);
+
+	hgt = -joint_g * (1.0 - road_m) * 0.020 + inlay * 0.006 - gutter * 0.016 - rut * 0.007
+		- pud * 0.032 + ring * 0.0085 + cap_wave + mh_disc * 0.018 + mh_ribs * 0.006;
 }
 
 // --------------------------------------------------------------- entry point

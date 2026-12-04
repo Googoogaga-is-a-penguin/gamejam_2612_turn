@@ -57,6 +57,27 @@ var _sb_max_y := PackedFloat32Array()
 var _sb_min_z := PackedFloat32Array()
 var _sb_max_z := PackedFloat32Array()
 
+const _SB_CELL_M := 32.0
+const _SB_INV_CELL := 1.0 / 32.0
+const _SB_HASH_SIZE := 512
+const _SB_HASH_MASK := 511
+var _sb_hash_head := PackedInt32Array()
+var _sb_node_box := PackedInt32Array()
+var _sb_node_cx := PackedInt32Array()
+var _sb_node_cz := PackedInt32Array()
+var _sb_node_next := PackedInt32Array()
+var _sb_node_cnt := 0
+var _sb_seen := PackedInt32Array()
+var _sb_stamp := 0
+
+var _br_n := 0
+var _br_min_x := PackedFloat32Array()
+var _br_max_x := PackedFloat32Array()
+var _br_min_y := PackedFloat32Array()
+var _br_max_y := PackedFloat32Array()
+var _br_min_z := PackedFloat32Array()
+var _br_max_z := PackedFloat32Array()
+
 var _cb_n := 0
 var _cb_px := PackedFloat32Array()
 var _cb_pz := PackedFloat32Array()
@@ -107,6 +128,13 @@ func _ensure_buffers() -> void:
 	_closed_gen.fill(0)
 	_clear_gen.fill(0)
 	_gen = 0
+	if _sb_hash_head.size() != _SB_HASH_SIZE:
+		_sb_hash_head.resize(_SB_HASH_SIZE)
+		_sb_hash_head.fill(-1)
+		_sb_node_box.resize(4096)
+		_sb_node_cx.resize(4096)
+		_sb_node_cz.resize(4096)
+		_sb_node_next.resize(4096)
 
 
 # ================================================================== exact 2D OBB math
@@ -510,6 +538,57 @@ static func is_segment_clear_3d(a_m: Vector3, b_m: Vector3, rx: Vector3, rz: Vec
 
 
 # ================================================================== flat obstacle packing for A* hot loop
+func _pack_bridge_boxes(static_boxes: Array, wmin_x: float, wmax_x: float, wmin_z: float, wmax_z: float) -> void:
+	_br_n = 0
+	var cap := static_boxes.size()
+	if _br_min_x.size() < cap:
+		_br_min_x.resize(cap)
+		_br_max_x.resize(cap)
+		_br_min_y.resize(cap)
+		_br_max_y.resize(cap)
+		_br_min_z.resize(cap)
+		_br_max_z.resize(cap)
+	var r := JUMP_CORRIDOR_RADIUS_M
+	for b in static_boxes:
+		if not (b is Dictionary):
+			continue
+		var cx := float(b["cx"])
+		var cz := float(b["cz"])
+		var hx := float(b["hx"]) + r
+		var hz := float(b["hz"]) + r
+		if cx + hx < wmin_x or cx - hx > wmax_x or cz + hz < wmin_z or cz - hz > wmax_z:
+			continue
+		var y_min := float(b["y0"]) - JUMP_CORRIDOR_Y_HI_M
+		var y_max := float(b["y1"]) - JUMP_CORRIDOR_Y_LO_M
+		if y_min >= y_max:
+			continue
+		var i := _br_n
+		_br_min_x[i] = cx - hx
+		_br_max_x[i] = cx + hx
+		_br_min_y[i] = y_min
+		_br_max_y[i] = y_max
+		_br_min_z[i] = cz - hz
+		_br_max_z[i] = cz + hz
+		_br_n += 1
+
+
+func _packed_deck_bridge_clear(pt_a: Vector3, pt_b: Vector3, center_a: Vector3, center_b: Vector3) -> bool:
+	var lo_x := minf(minf(pt_a.x, pt_b.x), minf(center_a.x, center_b.x))
+	var hi_x := maxf(maxf(pt_a.x, pt_b.x), maxf(center_a.x, center_b.x))
+	var lo_z := minf(minf(pt_a.z, pt_b.z), minf(center_a.z, center_b.z))
+	var hi_z := maxf(maxf(pt_a.z, pt_b.z), maxf(center_a.z, center_b.z))
+	for i in _br_n:
+		if hi_x < _br_min_x[i] or lo_x > _br_max_x[i] or hi_z < _br_min_z[i] or lo_z > _br_max_z[i]:
+			continue
+		if segment_hits_aabb_f(pt_a.x, pt_a.y, pt_a.z, pt_b.x, pt_b.y, pt_b.z,
+				_br_min_x[i], _br_min_y[i], _br_min_z[i], _br_max_x[i], _br_max_y[i], _br_max_z[i]):
+			return false
+		if segment_hits_aabb_f(center_a.x, center_a.y, center_a.z, center_b.x, center_b.y, center_b.z,
+				_br_min_x[i], _br_min_y[i], _br_min_z[i], _br_max_x[i], _br_max_y[i], _br_max_z[i]):
+			return false
+	return true
+
+
 func _pack_obstacles(static_boxes: Array, car_boxes: Array, sr: float, car_h: float,
 		rx: Vector3, rz: Vector3, hx: float, hz: float,
 		wmin_x: float, wmax_x: float, wmin_y: float, wmax_y: float, wmin_z: float, wmax_z: float) -> void:
@@ -522,6 +601,11 @@ func _pack_obstacles(static_boxes: Array, car_boxes: Array, sr: float, car_h: fl
 		_sb_max_y.resize(s_cap)
 		_sb_min_z.resize(s_cap)
 		_sb_max_z.resize(s_cap)
+	if _sb_hash_head.size() != _SB_HASH_SIZE:
+		_sb_hash_head.resize(_SB_HASH_SIZE)
+	_sb_hash_head.fill(-1)
+	_sb_node_cnt = 0
+
 	for b in static_boxes:
 		if not (b is Dictionary):
 			continue
@@ -538,13 +622,44 @@ func _pack_obstacles(static_boxes: Array, car_boxes: Array, sr: float, car_h: fl
 		if y1 < wmin_y or y0 > wmax_y:
 			continue
 		var i := _sb_n
-		_sb_min_x[i] = cx - bhx
-		_sb_max_x[i] = cx + bhx
+		var bx0 := cx - bhx
+		var bx1 := cx + bhx
+		var bz0 := cz - bhz
+		var bz1 := cz + bhz
+		_sb_min_x[i] = bx0
+		_sb_max_x[i] = bx1
 		_sb_min_y[i] = y0
 		_sb_max_y[i] = y1
-		_sb_min_z[i] = cz - bhz
-		_sb_max_z[i] = cz + bhz
+		_sb_min_z[i] = bz0
+		_sb_max_z[i] = bz1
 		_sb_n += 1
+
+		var gx0 := int(floor(maxf(bx0, wmin_x) * _SB_INV_CELL))
+		var gx1 := int(floor(minf(bx1, wmax_x) * _SB_INV_CELL))
+		var gz0 := int(floor(maxf(bz0, wmin_z) * _SB_INV_CELL))
+		var gz1 := int(floor(minf(bz1, wmax_z) * _SB_INV_CELL))
+		var cells_needed := (gx1 - gx0 + 1) * (gz1 - gz0 + 1)
+		if _sb_node_cnt + cells_needed > _sb_node_box.size():
+			var nsz := maxi(_sb_node_box.size() * 2, _sb_node_cnt + cells_needed + 512)
+			_sb_node_box.resize(nsz)
+			_sb_node_cx.resize(nsz)
+			_sb_node_cz.resize(nsz)
+			_sb_node_next.resize(nsz)
+		for gz in range(gz0, gz1 + 1):
+			for gx in range(gx0, gx1 + 1):
+				var h := ((gx * 73856093) ^ (gz * 19349663)) & _SB_HASH_MASK
+				var nid := _sb_node_cnt
+				_sb_node_cnt += 1
+				_sb_node_box[nid] = i
+				_sb_node_cx[nid] = gx
+				_sb_node_cz[nid] = gz
+				_sb_node_next[nid] = _sb_hash_head[h]
+				_sb_hash_head[h] = nid
+
+	if _sb_seen.size() < _sb_n:
+		_sb_seen.resize(maxi(_sb_n, 64))
+		_sb_seen.fill(0)
+		_sb_stamp = 0
 
 	_cb_n = 0
 	var c_cap := car_boxes.size()
@@ -609,11 +724,17 @@ func _pack_obstacles(static_boxes: Array, car_boxes: Array, sr: float, car_h: fl
 
 func _packed_point_clear(px: float, py: float, pz: float,
 		rxx: float, rxz: float, rzx: float, rzz: float, hx: float, hz: float) -> bool:
-	for i in _sb_n:
-		if py > _sb_min_y[i] and py < _sb_max_y[i] \
-				and px > _sb_min_x[i] and px < _sb_max_x[i] \
-				and pz > _sb_min_z[i] and pz < _sb_max_z[i]:
-			return false
+	if _sb_n > 0:
+		var gx := int(floor(px * _SB_INV_CELL))
+		var gz := int(floor(pz * _SB_INV_CELL))
+		var h := ((gx * 73856093) ^ (gz * 19349663)) & _SB_HASH_MASK
+		var nid := _sb_hash_head[h]
+		while nid != -1:
+			if _sb_node_cx[nid] == gx and _sb_node_cz[nid] == gz:
+				var i := _sb_node_box[nid]
+				if py > _sb_min_y[i] and py < _sb_max_y[i] 						and px > _sb_min_x[i] and px < _sb_max_x[i] 						and pz > _sb_min_z[i] and pz < _sb_max_z[i]:
+					return false
+			nid = _sb_node_next[nid]
 	for i in _cb_n:
 		if py <= _cb_slab_ymin[i] or py >= _cb_slab_ymax[i]:
 			continue
@@ -627,12 +748,53 @@ func _packed_point_clear(px: float, py: float, pz: float,
 
 
 func _packed_segment_clear_static(ax: float, ay: float, az: float, bx: float, by: float, bz: float) -> bool:
+	if _sb_n == 0:
+		return true
 	var s_min_x := minf(ax, bx)
 	var s_max_x := maxf(ax, bx)
 	var s_min_y := minf(ay, by)
 	var s_max_y := maxf(ay, by)
 	var s_min_z := minf(az, bz)
 	var s_max_z := maxf(az, bz)
+	var gx0 := int(floor(s_min_x * _SB_INV_CELL))
+	var gx1 := int(floor(s_max_x * _SB_INV_CELL))
+	var gz0 := int(floor(s_min_z * _SB_INV_CELL))
+	var gz1 := int(floor(s_max_z * _SB_INV_CELL))
+	if gx0 == gx1 and gz0 == gz1:
+		var h := ((gx0 * 73856093) ^ (gz0 * 19349663)) & _SB_HASH_MASK
+		var nid := _sb_hash_head[h]
+		while nid != -1:
+			if _sb_node_cx[nid] == gx0 and _sb_node_cz[nid] == gz0:
+				var i := _sb_node_box[nid]
+				if s_max_y > _sb_min_y[i] and s_min_y < _sb_max_y[i] 						and s_max_x > _sb_min_x[i] and s_min_x < _sb_max_x[i] 						and s_max_z > _sb_min_z[i] and s_min_z < _sb_max_z[i]:
+					if segment_hits_aabb_f(ax, ay, az, bx, by, bz,
+							_sb_min_x[i], _sb_min_y[i], _sb_min_z[i],
+							_sb_max_x[i], _sb_max_y[i], _sb_max_z[i]):
+						return false
+			nid = _sb_node_next[nid]
+		return true
+	if (gx1 - gx0) <= 2 and (gz1 - gz0) <= 2:
+		_sb_stamp += 1
+		if _sb_stamp >= 0x3fffffff:
+			_sb_seen.fill(0)
+			_sb_stamp = 1
+		var st := _sb_stamp
+		for gz in range(gz0, gz1 + 1):
+			for gx in range(gx0, gx1 + 1):
+				var h2 := ((gx * 73856093) ^ (gz * 19349663)) & _SB_HASH_MASK
+				var nid2 := _sb_hash_head[h2]
+				while nid2 != -1:
+					if _sb_node_cx[nid2] == gx and _sb_node_cz[nid2] == gz:
+						var i2 := _sb_node_box[nid2]
+						if _sb_seen[i2] != st:
+							_sb_seen[i2] = st
+							if s_max_y > _sb_min_y[i2] and s_min_y < _sb_max_y[i2] 									and s_max_x > _sb_min_x[i2] and s_min_x < _sb_max_x[i2] 									and s_max_z > _sb_min_z[i2] and s_min_z < _sb_max_z[i2]:
+								if segment_hits_aabb_f(ax, ay, az, bx, by, bz,
+										_sb_min_x[i2], _sb_min_y[i2], _sb_min_z[i2],
+										_sb_max_x[i2], _sb_max_y[i2], _sb_max_z[i2]):
+									return false
+					nid2 = _sb_node_next[nid2]
+		return true
 	for i in _sb_n:
 		if s_max_y <= _sb_min_y[i] or s_min_y >= _sb_max_y[i]:
 			continue
@@ -1151,7 +1313,7 @@ func plan_path_to_component_local(start_local: Vector3,
 		car_half_m: Vector2, car_deck_half_m: Vector2, car_height_m: float,
 		comp_boxes: Array, static_boxes: Array, car_boxes: Array,
 		reserved_goals: Array = [], max_expansions := MAX_EXPANSIONS,
-		max_usec: int = 0) -> Dictionary:
+		fast_only := false, max_usec: int = 0) -> Dictionary:
 	var t_start_usec := Time.get_ticks_usec()
 	_ensure_buffers()
 	var fail := {
@@ -1185,87 +1347,17 @@ func plan_path_to_component_local(start_local: Vector3,
 		c_hz.append(float(cb.get("hz", car_half_m.y)))
 		c_dhx.append(float(cb.get("deck_hx", cb.get("hx", car_deck_half_m.x))))
 		c_dhz.append(float(cb.get("deck_hz", cb.get("hz", car_deck_half_m.y))))
-		var cnode = cb.get("car", null)
-		c_ids.append(cnode.get_instance_id() if (cnode != null and is_instance_valid(cnode)) else -1)
+		if cb.has("car_id"):
+			c_ids.append(int(cb["car_id"]))
+		else:
+			var cnode = cb.get("car", null)
+			c_ids.append(cnode.get_instance_id() if (cnode != null and is_instance_valid(cnode)) else -1)
 	var n_c := c_pos.size()
 	if n_c == 0:
 		return fail
 	var start_w := local_to_world(start_local, anchor_pos_m, anchor_right, anchor_fwd)
 
-	# 1. Fast path A: the car already satisfies the connected-component criterion right now.
-	var start_host := _component_goal_host_at(start_w, anchor_right, anchor_fwd,
-			car_half_m, car_deck_half_m, car_height_m,
-			c_pos, c_rx, c_rz, c_dhx, c_dhz, static_boxes, car_boxes, false)
-	if start_host >= 0:
-		var wp_only: Array[Vector3] = [start_local]
-		return {
-			"reachable": true,
-			"already_connected": true,
-			"waypoints_local": wp_only,
-			"goal_local": start_local,
-			"host_id": c_ids[start_host],
-			"host_index": start_host,
-			"expansions": 0,
-			"escaped_start": false,
-		}
-
-	# 2. Precompute every continuous boundary pose on the whole component (verified once).
-	var snap_specs: Array = []
-	var valid_poses: Array = []
-	for i in n_c:
-		var specs := _component_snap_specs(float(c_hx[i]), float(c_hz[i]), float(c_dhx[i]), float(c_dhz[i]),
-				car_half_m, car_deck_half_m)
-		var keep: Array = []
-		var cpi: Vector3 = c_pos[i]
-		var crix: Vector3 = c_rx[i]
-		var criz: Vector3 = c_rz[i]
-		for off_v in specs:
-			var off: Vector2 = off_v
-			var p := Vector3(
-				cpi.x + crix.x * off.x + criz.x * off.y,
-				cpi.y,
-				cpi.z + crix.z * off.x + criz.z * off.y)
-			var dup := false
-			for vp in valid_poses:
-				if (vp["p"] as Vector3).distance_squared_to(p) < 0.16:
-					dup = true
-					break
-			if dup:
-				continue
-			if _component_goal_host_at(p, crix, criz, car_half_m, car_deck_half_m, car_height_m,
-					c_pos, c_rx, c_rz, c_dhx, c_dhz, static_boxes, car_boxes, false) < 0:
-				continue
-			keep.append(off)
-			valid_poses.append({"p": p, "host": i})
-		snap_specs.append(keep)
-
-	# 3. Fast path B: direct swept line-of-sight to the nearest clear boundary pose
-	#    (near-identical reserved poses only get a soft distance penalty, never rejected).
-	var start_clear := is_point_clear_3d(start_w, anchor_right, anchor_fwd, car_half_m, car_height_m, static_boxes, car_boxes)
-	if start_clear and not valid_poses.is_empty():
-		var res_pen2 := (car_deck_half_m.x * 2.0) * (car_deck_half_m.x * 2.0)
-		var sorted_vp: Array = valid_poses.duplicate()
-		sorted_vp.sort_custom(func(a, b) -> bool:
-			return _component_pose_score(a["p"], start_w, reserved_goals, res_pen2) \
-					< _component_pose_score(b["p"], start_w, reserved_goals, res_pen2))
-		for vp in sorted_vp:
-			var p: Vector3 = vp["p"]
-			if not is_segment_clear_3d(start_w, p, anchor_right, anchor_fwd, car_half_m, car_height_m, static_boxes, car_boxes):
-				continue
-			var pl := world_to_local(p, anchor_pos_m, anchor_right, anchor_fwd)
-			var wp_direct: Array[Vector3] = [start_local, pl]
-			return {
-				"reachable": true,
-				"already_connected": false,
-				"waypoints_local": wp_direct,
-				"goal_local": pl,
-				"host_id": c_ids[int(vp["host"])],
-				"host_index": int(vp["host"]),
-				"expansions": 0,
-				"escaped_start": false,
-			}
-
-	# 4. Goal-region 3D grid anchored on the component centroid, covering start + every car.
+	# Pre-compute grid bounds & pack obstacles + bridge boxes ONCE up front so steps 1, 2, 3, 6 & 8 are Dictionary-free!
 	var cent := Vector3.ZERO
 	for cp_v in c_pos:
 		cent += cp_v
@@ -1327,16 +1419,17 @@ func plan_path_to_component_local(start_local: Vector3,
 
 	var grid_span_x := float(maxi(absi(min_ix), absi(max_ix))) * step_xz
 	var grid_span_z := float(maxi(absi(min_iz), absi(max_iz))) * step_xz
-	var grid_rad_xz := sqrt(grid_span_x * grid_span_x + grid_span_z * grid_span_z) + 12.0
+	var grid_rad_xz := sqrt(grid_span_x * grid_span_x + grid_span_z * grid_span_z) + 18.0
 	var sr := static_radius_for_car(car_half_m)
 	var wmin_x := cent.x - grid_rad_xz
 	var wmax_x := cent.x + grid_rad_xz
 	var wmin_z := cent.z - grid_rad_xz
 	var wmax_z := cent.z + grid_rad_xz
-	var wmin_y := cent.y + float(min_iy) * step_y - 10.0
-	var wmax_y := cent.y + float(max_iy) * step_y + 10.0
+	var wmin_y := cent.y + float(min_iy) * step_y - 12.0
+	var wmax_y := cent.y + float(max_iy) * step_y + 12.0
 	_pack_obstacles(static_boxes, car_boxes, sr, car_height_m, anchor_right, anchor_fwd,
 			car_half_m.x, car_half_m.y, wmin_x, wmax_x, wmin_y, wmax_y, wmin_z, wmax_z)
+	_pack_bridge_boxes(static_boxes, wmin_x, wmax_x, wmin_z, wmax_z)
 
 	var rxx := anchor_right.x
 	var rxz := anchor_right.z
@@ -1344,6 +1437,101 @@ func plan_path_to_component_local(start_local: Vector3,
 	var rzz := anchor_fwd.z
 	var hx := car_half_m.x
 	var hz := car_half_m.y
+
+	# 1. Fast path A: the car already satisfies the connected-component criterion right now.
+	var start_host := _component_goal_host_packed(start_w, anchor_right, anchor_fwd,
+			car_half_m, car_deck_half_m, c_pos, c_rx, c_rz, c_dhx, c_dhz, false)
+	if start_host >= 0:
+		var wp_only: Array[Vector3] = [start_local]
+		return {
+			"reachable": true,
+			"already_connected": true,
+			"waypoints_local": wp_only,
+			"goal_local": start_local,
+			"host_id": c_ids[start_host],
+			"host_index": start_host,
+			"expansions": 0,
+			"escaped_start": false,
+		}
+
+	# 2. Precompute flat SoA arrays of every valid continuous boundary pose on the whole component.
+	var res_pen2 := (car_deck_half_m.x * 2.0) * (car_deck_half_m.x * 2.0)
+	var vp_x := PackedFloat32Array()
+	var vp_y := PackedFloat32Array()
+	var vp_z := PackedFloat32Array()
+	var vp_pen := PackedFloat32Array()
+	var vp_host := PackedInt32Array()
+	var vp_n := 0
+	for i in n_c:
+		var specs := _component_snap_specs(float(c_hx[i]), float(c_hz[i]), float(c_dhx[i]), float(c_dhz[i]),
+				car_half_m, car_deck_half_m)
+		var cpi: Vector3 = c_pos[i]
+		var crix: Vector3 = c_rx[i]
+		var criz: Vector3 = c_rz[i]
+		for off_v in specs:
+			var off: Vector2 = off_v
+			var px := cpi.x + crix.x * off.x + criz.x * off.y
+			var py := cpi.y
+			var pz := cpi.z + crix.z * off.x + criz.z * off.y
+			var dup := false
+			for vi in vp_n:
+				var ddx := vp_x[vi] - px
+				var ddy := vp_y[vi] - py
+				var ddz := vp_z[vi] - pz
+				if ddx * ddx + ddy * ddy + ddz * ddz < 0.16:
+					dup = true
+					break
+			if dup:
+				continue
+			var p := Vector3(px, py, pz)
+			if _component_goal_host_packed(p, crix, criz, car_half_m, car_deck_half_m,
+					c_pos, c_rx, c_rz, c_dhx, c_dhz, false) < 0:
+				continue
+			var pen := 0.0
+			for rg_v in reserved_goals:
+				if (rg_v as Vector3).distance_squared_to(p) < res_pen2:
+					pen = 8.0
+					break
+			vp_x.append(px)
+			vp_y.append(py)
+			vp_z.append(pz)
+			vp_pen.append(pen)
+			vp_host.append(i)
+			vp_n += 1
+
+	# 3. Fast path B: direct swept line-of-sight to the best-scoring clear boundary pose.
+	var start_clear := _packed_point_clear(start_w.x, start_w.y, start_w.z, rxx, rxz, rzx, rzz, hx, hz)
+	if start_clear and vp_n > 0:
+		var best_direct_vi := -1
+		var best_direct_sc := INF
+		for vi in vp_n:
+			var px := vp_x[vi]
+			var py := vp_y[vi]
+			var pz := vp_z[vi]
+			var sc := start_w.distance_to(Vector3(px, py, pz)) + vp_pen[vi]
+			if sc >= best_direct_sc:
+				continue
+			if _packed_segment_clear(start_w.x, start_w.y, start_w.z, px, py, pz, rxx, rxz, rzx, rzz, hx, hz):
+				best_direct_sc = sc
+				best_direct_vi = vi
+		if best_direct_vi >= 0:
+			var p_best := Vector3(vp_x[best_direct_vi], vp_y[best_direct_vi], vp_z[best_direct_vi])
+			var pl := world_to_local(p_best, anchor_pos_m, anchor_right, anchor_fwd)
+			var wp_direct: Array[Vector3] = [start_local, pl]
+			return {
+				"reachable": true,
+				"already_connected": false,
+				"waypoints_local": wp_direct,
+				"goal_local": pl,
+				"host_id": c_ids[vp_host[best_direct_vi]],
+				"host_index": vp_host[best_direct_vi],
+				"expansions": 0,
+				"escaped_start": false,
+			}
+
+	if fast_only:
+		return fail
+
 	var step_rx_x := rxx * step_xz
 	var step_rx_z := rxz * step_xz
 	var step_rz_x := rzx * step_xz
@@ -1411,12 +1599,15 @@ func plan_path_to_component_local(start_local: Vector3,
 
 	var target_idx := (esc_ix - min_ix) + (esc_iz - min_iz) * stride_z + (esc_iy - min_iy) * stride_y
 	var self_radius := sqrt(car_deck_half_m.x * car_deck_half_m.x + car_deck_half_m.y * car_deck_half_m.y)
-	var c_near_r: Array = []
+	var snap_max := step_xz * 1.8 + COMPONENT_SNAP_MAX_MARGIN_M
+	var snap_max2 := snap_max * snap_max
+	var c_near_r2 := PackedFloat32Array()
+	c_near_r2.resize(n_c)
 	for i in n_c:
 		var dhx := float(c_dhx[i])
 		var dhz := float(c_dhz[i])
-		c_near_r.append(sqrt(dhx * dhx + dhz * dhz) + self_radius + BRIDGE_EDGE_GAP_M + 2.0)
-	var snap_max := step_xz * 1.8 + COMPONENT_SNAP_MAX_MARGIN_M
+		var nr := sqrt(dhx * dhx + dhz * dhz) + self_radius + BRIDGE_EDGE_GAP_M + 2.0 + snap_max
+		c_near_r2[i] = nr * nr
 
 	# 6. Forward 3D A* from the start cell toward the whole component goal region.
 	_clear_gen[target_idx] = gen
@@ -1482,33 +1673,45 @@ func plan_path_to_component_local(start_local: Vector3,
 		var uwy := cent.y + float(uiy) * step_y
 		var uwz := cent.z + float(uix) * step_rx_z + float(uiz) * step_rz_z
 
-		# Goal region acceptance: the grid node itself, or a continuous snapped boundary pose.
+		# Fast flat-array goal region acceptance (grid node itself OR pre-verified boundary pose).
 		var near_any := false
 		for i in n_c:
 			var cp: Vector3 = c_pos[i]
-			if Vector2(uwx - cp.x, uwz - cp.z).length() <= float(c_near_r[i]) + snap_max:
+			var cdx := uwx - cp.x
+			var cdz := uwz - cp.z
+			if cdx * cdx + cdz * cdz <= c_near_r2[i] and absf(uwy - cp.y) <= snap_max + PLANE_DY_M:
 				near_any = true
 				break
 		if near_any:
-			var gh := _component_goal_host_at(Vector3(uwx, uwy, uwz), anchor_right, anchor_fwd,
-					car_half_m, car_deck_half_m, car_height_m,
-					c_pos, c_rx, c_rz, c_dhx, c_dhz, static_boxes, car_boxes, true)
+			var gh := _component_goal_host_packed(Vector3(uwx, uwy, uwz), anchor_right, anchor_fwd,
+					car_half_m, car_deck_half_m, c_pos, c_rx, c_rz, c_dhx, c_dhz, true)
 			if gh >= 0:
 				found = true
 				found_idx = u
 				goal_w = Vector3(uwx, uwy, uwz)
 				host_idx = gh
 				snapped = false
-			else:
-				var snap := _find_component_snap(Vector3(uwx, uwy, uwz), anchor_right, anchor_fwd,
-						car_half_m, car_deck_half_m, car_height_m,
-						c_pos, c_rx, c_rz, c_dhx, c_dhz, snap_specs, static_boxes, car_boxes,
-						reserved_goals, snap_max)
-				if bool(snap.get("found", false)):
+			elif vp_n > 0:
+				var best_vi := -1
+				var best_sc := INF
+				for vi in vp_n:
+					var dx_v := vp_x[vi] - uwx
+					var dy_v := vp_y[vi] - uwy
+					var dz_v := vp_z[vi] - uwz
+					var d2_v := dx_v * dx_v + dy_v * dy_v + dz_v * dz_v
+					if d2_v > snap_max2:
+						continue
+					var sc_v := sqrt(d2_v) + vp_pen[vi]
+					if sc_v >= best_sc - 0.001:
+						continue
+					if _packed_segment_clear(uwx, uwy, uwz, vp_x[vi], vp_y[vi], vp_z[vi], rxx, rxz, rzx, rzz, hx, hz):
+						best_sc = sc_v
+						best_vi = vi
+				if best_vi >= 0:
 					found = true
 					found_idx = u
-					goal_w = snap["p"]
-					host_idx = int(snap["host"])
+					goal_w = Vector3(vp_x[best_vi], vp_y[best_vi], vp_z[best_vi])
+					host_idx = vp_host[best_vi]
 					snapped = true
 		if found:
 			break
@@ -1603,9 +1806,8 @@ func plan_path_to_component_local(start_local: Vector3,
 	var trunc_n := smoothed.size()
 	for si in range(1, smoothed.size()):
 		var wpw := local_to_world(smoothed[si], anchor_pos_m, anchor_right, anchor_fwd)
-		var hsi := _component_goal_host_at(wpw, anchor_right, anchor_fwd,
-				car_half_m, car_deck_half_m, car_height_m,
-				c_pos, c_rx, c_rz, c_dhx, c_dhz, static_boxes, car_boxes, false)
+		var hsi := _component_goal_host_packed(wpw, anchor_right, anchor_fwd,
+				car_half_m, car_deck_half_m, c_pos, c_rx, c_rz, c_dhx, c_dhz, false)
 		if hsi >= 0:
 			trunc_n = si + 1
 			final_host = hsi
@@ -1626,9 +1828,38 @@ func plan_path_to_component_local(start_local: Vector3,
 	}
 
 
-## Strict connected-component goal predicate for one continuous pose.
-## Returns the component host index whose 3m deck halo the pose belongs to, or -1.
-## Order matters: cheap plane + exact 2D OBB gap + bridge first, 3D clearance last.
+## Packed Dictionary-free connected-component goal predicate using _br_* and _sb_*/_cb_*.
+func _component_goal_host_packed(pos_w: Vector3, rx: Vector3, rz: Vector3,
+		car_half_m: Vector2, car_deck_half_m: Vector2,
+		c_pos: Array, c_rx: Array, c_rz: Array, c_dhx: Array, c_dhz: Array,
+		skip_clear := false) -> int:
+	if c_pos.is_empty():
+		return -1
+	var best_host := -1
+	var best_gap := INF
+	for i in c_pos.size():
+		var cp: Vector3 = c_pos[i]
+		if absf(pos_w.y - cp.y) > PLANE_DY_M:
+			continue
+		var gap := obb_edge_distance_xz(pos_w, rx, rz, car_deck_half_m.x, car_deck_half_m.y,
+				cp, c_rx[i], c_rz[i], float(c_dhx[i]), float(c_dhz[i]))
+		var gap_d := float(gap["dist"])
+		if gap_d > BRIDGE_EDGE_GAP_M:
+			continue
+		if not _packed_deck_bridge_clear(gap["pt_a"], gap["pt_b"], pos_w, cp):
+			continue
+		if gap_d < best_gap:
+			best_gap = gap_d
+			best_host = i
+	if best_host < 0:
+		return -1
+	if not skip_clear:
+		if not _packed_point_clear(pos_w.x, pos_w.y, pos_w.z, rx.x, rx.z, rz.x, rz.z, car_half_m.x, car_half_m.y):
+			return -1
+	return best_host
+
+
+## Strict connected-component goal predicate for external callers without active packed buffers.
 func _component_goal_host_at(pos_w: Vector3, rx: Vector3, rz: Vector3,
 		car_half_m: Vector2, car_deck_half_m: Vector2, car_height_m: float,
 		c_pos: Array, c_rx: Array, c_rz: Array, c_dhx: Array, c_dhz: Array,
@@ -1659,9 +1890,6 @@ func _component_goal_host_at(pos_w: Vector3, rx: Vector3, rz: Vector3,
 	return best_host
 
 
-## Admissible component-wide heuristic: minimum over all component cars of the
-## lower-bound 3D distance to that car's BRIDGE_EDGE_GAP_M deck halo.  Small vertical
-## tie-break bias keeps paths on the plane and prefers climbing over dipping under.
 func _component_heuristic_at(px: float, py: float, pz: float,
 		c_pos: Array, c_rx: Array, c_rz: Array, c_dhx: Array, c_dhz: Array,
 		self_radius: float) -> float:
@@ -1690,9 +1918,6 @@ func _component_heuristic_at(px: float, py: float, pz: float,
 	return best
 
 
-## Chooses the preferred continuous boundary pose around one component car: per-axis offsets
-## in the car's own frame whose deck edge gap (host frame) lands inside [need, 2.85m] and
-## whose hull separation clears CAR_SEP_MARGIN_M. Geometry is exact-verified by the caller.
 func _component_snap_specs(c_hull_hx: float, c_hull_hz: float, c_deck_hx: float, c_deck_hz: float,
 		car_hull_m: Vector2, car_deck_m: Vector2) -> Array:
 	var out: Array = []
@@ -1718,101 +1943,35 @@ func _component_snap_specs(c_hull_hx: float, c_hull_hz: float, c_deck_hx: float,
 	return out
 
 
-## Soft score for a candidate goal pose: distance to the reference point plus a small
-## penalty when another pursuer already reserved a near-identical spot (soft preference,
-## NEVER a rejection of a collision-free connected pose).
-func _component_pose_score(p: Vector3, ref_w: Vector3, reserved_goals: Array, res_pen: float) -> float:
-	var score := p.distance_to(ref_w)
-	for rg_v in reserved_goals:
-		if (rg_v as Vector3).distance_squared_to(p) < res_pen:
-			score += 8.0
-			break
-	return score
-
-
-## Snaps a grid node onto the closest continuous connected-component boundary pose with a
-## clear swept segment. Reserved poses only add a soft distance penalty (never a rejection).
-func _find_component_snap(u_w: Vector3,
-		anchor_right: Vector3, anchor_fwd: Vector3,
-		car_half_m: Vector2, car_deck_half_m: Vector2, car_height_m: float,
-		c_pos: Array, c_rx: Array, c_rz: Array, c_dhx: Array, c_dhz: Array,
-		snap_specs: Array, static_boxes: Array, car_boxes: Array,
-		reserved_goals: Array, snap_max: float) -> Dictionary:
-	var order: Array = []
-	for i in c_pos.size():
-		if snap_specs[i] is Array and not (snap_specs[i] as Array).is_empty():
-			order.append(i)
-	order.sort_custom(func(a: int, b: int) -> bool:
-		return u_w.distance_squared_to(c_pos[a]) < u_w.distance_squared_to(c_pos[b]))
-	var rxx := anchor_right.x
-	var rxz := anchor_right.z
-	var rzx := anchor_fwd.x
-	var rzz := anchor_fwd.z
-	var hx := car_half_m.x
-	var hz := car_half_m.y
-	var best := {}
-	var best_score := INF
-	var res_pen := (car_half_m.x * 2.0) * (car_half_m.x * 2.0)
-	for i_v in order:
-		var i := int(i_v)
-		var cp: Vector3 = c_pos[i]
-		if Vector2(u_w.x - cp.x, u_w.z - cp.z).length() > snap_max + 14.0:
-			continue
-		var specs: Array = snap_specs[i]
-		var y_var: Array = [cp.y]
-		var dy_u := u_w.y - cp.y
-		if absf(dy_u) <= PLANE_DY_M - 0.05 and absf(dy_u) > 0.05:
-			y_var.append(u_w.y)
-		for off_v in specs:
-			var off: Vector2 = off_v
-			for y_use in y_var:
-				var p := Vector3(
-					cp.x + (c_rx[i] as Vector3).x * off.x + (c_rz[i] as Vector3).x * off.y,
-					float(y_use),
-					cp.z + (c_rx[i] as Vector3).z * off.x + (c_rz[i] as Vector3).z * off.y)
-				var d := p.distance_to(u_w)
-				if d > snap_max:
-					continue
-				if absf(float(y_use) - cp.y) > 0.05:
-					if _component_goal_host_at(p, c_rx[i], c_rz[i], car_half_m, car_deck_half_m, car_height_m,
-							c_pos, c_rx, c_rz, c_dhx, c_dhz, static_boxes, car_boxes, false) < 0:
-						continue
-				if not _packed_segment_clear(u_w.x, u_w.y, u_w.z, p.x, p.y, p.z, rxx, rxz, rzx, rzz, hx, hz):
-					continue
-				var score := _component_pose_score(p, u_w, reserved_goals, res_pen)
-				if score < best_score - 0.001:
-					best_score = score
-					best = {"found": true, "p": p, "host": i}
-			if best_score <= 1.0:
-				break
-		if best_score <= 1.0:
-			break
-	if best.is_empty():
-		return {"found": false}
-	return best
-
-
-## World-space 3D A* path query with adaptive vertical step and expanded search budget for
-## long-range aerial navigation (target transition / high loop / ascent / return).
-## Strongly prefers horizontal lateral detours within the start-to-goal altitude band
-## before allowing vertical overflights over tall buildings.
 func plan_path_world(start_w: Vector3, goal_w: Vector3,
 		car_half_m: Vector2, car_height_m: float,
 		static_boxes: Array, car_boxes: Array = [],
-		max_expansions := 1600, max_climb_above_m := 120.0,
+		max_expansions := 1200, max_climb_above_m := 120.0,
 		max_dip_below_m := 40.0, max_usec: int = 9000) -> Dictionary:
 	var t0 := Time.get_ticks_usec()
+	# Instant line-of-sight exit before allocating/packing any grid.
+	if is_point_clear_3d(goal_w, Vector3.RIGHT, Vector3.BACK, car_half_m, car_height_m, static_boxes, car_boxes) \
+			and is_point_clear_3d(start_w, Vector3.RIGHT, Vector3.BACK, car_half_m, car_height_m, static_boxes, car_boxes) \
+			and is_segment_clear_3d(start_w, goal_w, Vector3.RIGHT, Vector3.BACK, car_half_m, car_height_m, static_boxes, car_boxes):
+		var direct_w: Array[Vector3] = [start_w, goal_w]
+		return {
+			"reachable": true,
+			"waypoints_world": direct_w,
+			"expansions": 0,
+			"escaped_start": false,
+		}
 	var dy := absf(goal_w.y - start_w.y)
-	var step_y_m := 5.0 if dy < 55.0 else (8.0 if dy < 140.0 else 12.0)
-	var band_climb := minf(max_climb_above_m, maxf(start_w.y - goal_w.y, 0.0) + 18.0)
-	var band_dip := minf(max_dip_below_m, maxf(goal_w.y - start_w.y, 0.0) + 18.0)
+	var step_y_m := 5.5 if dy < 55.0 else (8.0 if dy < 140.0 else 12.0)
+	var band_climb := minf(max_climb_above_m, maxf(start_w.y - goal_w.y, 0.0) + 22.0)
+	var band_dip := minf(max_dip_below_m, maxf(goal_w.y - start_w.y, 0.0) + 20.0)
+	var band_exp := mini(max_expansions, 950)
 	var first_usec := int(max_usec * 0.70) if max_usec > 0 else 0
 	var res := plan_path_local(
 		start_w, goal_w,
 		Vector3.ZERO, Vector3.RIGHT, Vector3.BACK,
 		car_half_m, car_height_m,
 		static_boxes, car_boxes,
-		max_expansions, band_climb, band_dip, 20.0, step_y_m, true, first_usec)
+		band_exp, band_climb, band_dip, 22.0, step_y_m, true, first_usec)
 	if not bool(res.get("reachable", false)) and (max_climb_above_m > band_climb + 2.0 or max_dip_below_m > band_dip + 2.0):
 		var rem_usec := (max_usec - (Time.get_ticks_usec() - t0)) if max_usec > 0 else 0
 		if max_usec <= 0 or rem_usec >= 1500:
