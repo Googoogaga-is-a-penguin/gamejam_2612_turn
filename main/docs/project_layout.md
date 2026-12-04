@@ -35,16 +35,16 @@
 
 | 目录 | 关卡与内容 |
 | --- | --- |
-| `levels/cargo_hold2/` | 货舱 02，包含开场、教学和撤离 |
-| `levels/galleria/` | 坠击中庭，包含高低台地形、角色出生点和敌人配置 |
-| `levels/panopticon/` | 回廊实验舱，包含中央收容区、闪回及返回实验室的演出 |
-| `levels/warehouse/` | 黑市，包含地下货场和装卸出口 |
-| `levels/city_street/` | 城市街道，包含街道战斗和电梯转场 |
-| `levels/roof_entry/` | 楼顶，包含设备区和人形刀客战斗 |
-| `levels/rooftop_parkour/` | 楼顶跑酷，连接屋顶、车流和中心塔落客台 |
-| `levels/shadow_chamber/` | 天线广场，包含折相战斗和闪回结尾 |
-| `levels/space_hull/` | 自由号 · 外壳，包含零重力移动和外壳战斗 |
-| `levels/hangar/` | 三号船坞，包含 Leviathan 首领战 |
+| `levels/cargo_hold2/` | 暗柜残躯初醒（货舱 02），包含开场、教学和撤离 |
+| `levels/galleria/` | 危廊坠刃惊扉（坠击中庭），包含高低台地形、角色出生点和敌人配置 |
+| `levels/panopticon/` | 寒瞳深锁旧玄机（回廊实验舱），包含中央收容区、闪回及返回实验室的演出 |
+| `levels/warehouse/` | 地宫寻剑出（黑市），包含地下货场和装卸出口 |
+| `levels/city_street/` | 雨陌突重围（城市街道），包含街道战斗和电梯转场 |
+| `levels/roof_entry/` | 高顶侧迎霜锷（楼顶），包含设备区和人形刀客战斗 |
+| `levels/rooftop_parkour/` | 悬流踏破云飞（楼顶跑酷），连接屋顶、车流和中心塔落客台 |
+| `levels/shadow_chamber/` | 塔巅相见语皆非（天线广场），包含折相战斗和闪回结尾 |
+| `levels/space_hull/` | 裂阳驰舰外（自由号 · 外壳），包含零重力移动和外壳战斗 |
+| `levels/hangar/` | 白焰与君归（三号船坞），包含 Leviathan 首领战 |
 | `levels/shared/` | 多关复用的玩家、界面、音效和部分材质 |
 
 关卡内的 `src/` 存场景脚本，`gfx/` 和 `shaders/` 存着色器，`assets/` 存贴图、字体和音频等资源。共享组件放在实际使用它们的公共目录。关卡独有的布光、碰撞、出生点和刷怪配置随关卡维护。

@@ -64,7 +64,7 @@ func _build() -> Dictionary:
 	for span: Vector3 in [Vector3(23, 24, 10.5), Vector3(60, 16, 9), Vector3(120, 15, 10.3)]:
 		a.rain(Vector3(span.x, 12, 0), Vector3(span.y, 2.8, span.z), 750)
 	return {
-		"node": a.root, "name_cn": "城市街道", "hint": "", "lift": lift, "compact_street": true,
+		"node": a.root, "name_cn": "雨陌突重围", "hint": "", "lift": lift, "compact_street": true,
 		"bounds": AABB(Vector3(-4, 0, -10.8) * U, Vector3(STREET_END_X + 5.6, 25, 21.6) * U),
 		"floor_y": 0.0, "walls": [], "cover": [], "solids": a.solids,
 		"player_spawn": Transform3D(Basis(Vector3.UP, -PI * 0.5), Vector3(Access.ENTRY_X, 0, 0) * U),

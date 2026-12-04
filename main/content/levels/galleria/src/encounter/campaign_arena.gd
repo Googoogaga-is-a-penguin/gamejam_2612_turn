@@ -44,7 +44,7 @@ func build_campaign() -> Dictionary:
 		{"kind": "mob", "pos": LANDING + Vector3(2.35, 0, 0.55)},
 		{"kind": "archer", "pos": Vector3(20.9, 0, -11.9)},
 	]
-	var result := finish("坠击中庭", "由货舱气闸进入中庭，穿过中庭前往实验舱。",
+	var result := finish("危廊坠刃惊扉", "穿过气闸，恒温中庭高悬着历任掌权者的巨幅肖像，唯独第四道画框留白待绘。俯瞰重兵把守的研究部大门，破局的通路不在阶梯，而在脚下深渊。",
 		Vector2(CAMPAIGN_HALF_WIDTH, HALF_DEPTH), Vector3(0, DECK_HEIGHT, 29.0), encounters, [], false)
 	result["vertical"] = true
 	result["height_test"] = false

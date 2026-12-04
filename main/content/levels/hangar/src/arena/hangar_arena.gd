@@ -75,7 +75,7 @@ static func build(origin := Vector3.ZERO) -> Dictionary:
 	return {
 		"node": root,
 		"kind": "hangar",
-		"name_cn": "三号船坞",
+		"name_cn": "白焰与君归",
 		"hint": "一阶段右键格挡触手后反击斩断；二阶段熄灯后勿直视红核，观察墙面影子迎击。",
 		"floor_y": 0.0,
 		"abyss_platform_r": PLAT_R * U,

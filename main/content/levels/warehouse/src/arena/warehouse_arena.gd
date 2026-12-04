@@ -22,7 +22,7 @@ static func build(origin := Vector3.ZERO) -> Dictionary:
 	root.name = "Arena_black_market"
 	root.position = origin
 	var arena := {
-		"node": root, "name_cn": "黑市", "hint": "",
+		"node": root, "name_cn": "地宫寻剑出", "hint": "",
 		"bounds": AABB(Vector3(-24, 0, -47) * U, Vector3(66.2, 11, 67) * U),
 		"floor_y": 0.0, "walls": [], "cover": [], "solids": [], "platforms": [],
 		"ramp_surfaces": [], "dynamic_solid_indices": [],

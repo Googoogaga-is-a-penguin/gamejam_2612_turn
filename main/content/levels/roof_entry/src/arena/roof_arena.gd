@@ -54,7 +54,7 @@ func _build() -> Dictionary:
 	var lift := Lift.build(a, Lift.ROOF, 1.0)
 	var fixtures := [_controls(Vector3(10.5, 1.25, -1.8)), _controls(Vector3(8.8, 1.25, 15.55))]
 	_dress_lift_and_apron(Lift.ROOF)
-	return {"node": a.root, "name_cn": "楼顶", "hint": "", "floor_y": 0.0,
+	return {"node": a.root, "name_cn": "高顶侧迎霜锷", "hint": "", "floor_y": 0.0,
 		"bounds": bounds, "walls": [], "cover": [], "solids": a.solids, "lamps": roof_lamps,
 		# These source meshes already batch by material and keep their own LODs.
 		"presentation_nodes": [route_view, city_view], "stable_rooftop_lights": true,

@@ -34,7 +34,7 @@ func _build() -> Dictionary:
 	root_node.add_child(deck.node)
 	var half := Deck.DECK_HALF
 	return {
-		"node": root_node, "kind": "antenna", "name_cn": "天线广场", "hint": "",
+		"node": root_node, "kind": "antenna", "name_cn": "塔巅相见语皆非", "hint": "",
 		"bounds": AABB(Vector3(-half, 0, -half) * U, Vector3(half * 2.0, 24, half * 2.0) * U),
 		"shared_rooftop_weather": true, "stable_rooftop_surface": true, "floor_y": 0.0, "walls": [], "cover": [], "wall_slots": [], "lamps": [],
 		"solids": deck.solids, "feed_lights": deck.feed_lights, "presentation_nodes": [city_view, under_vista],
