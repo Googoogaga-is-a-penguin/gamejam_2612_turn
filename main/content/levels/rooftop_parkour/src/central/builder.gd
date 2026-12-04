@@ -1,11 +1,11 @@
 extends RefCounted
-## Small procedural mesh accumulator for the central tower module.
+## Small procedural mesh accumulator for the central tower & antenna plaza module.
 ##
 ## Every primitive is emitted into a per-material surface (SurfaceTool) and
-## committed as one ArrayMesh.  One surface == one draw call, so the whole tower
+## committed as one ArrayMesh. One surface == one draw call, so the whole tower
 ## body costs as many draw calls as it has material keys.
 ##
-## Geometry is authored in METRES.  The caller parents the MeshInstance under a
+## Geometry is authored in METRES. The caller parents the MeshInstance under a
 ## node scaled by U (1/0.547) so the shaders can work in stable metre space.
 
 var _tools := {}
@@ -52,7 +52,6 @@ func box(key: String, xf: Transform3D, size: Vector3, c: Color, uv_scale := 1.0)
 		o + b * Vector3(-h.x, -h.y, h.z), o + b * Vector3(h.x, -h.y, h.z),
 		o + b * Vector3(h.x, h.y, h.z), o + b * Vector3(-h.x, h.y, h.z),
 	]
-	# face: [corner indices CCW from outside, normal, u axis, v axis, u size, v size]
 	var faces := [
 		[[4, 5, 6, 7], Vector3(0, 0, 1), Vector3(1, 0, 0), Vector3(0, 1, 0), size.x, size.y],
 		[[1, 0, 3, 2], Vector3(0, 0, -1), Vector3(-1, 0, 0), Vector3(0, 1, 0), size.x, size.y],
@@ -63,24 +62,22 @@ func box(key: String, xf: Transform3D, size: Vector3, c: Color, uv_scale := 1.0)
 	]
 	for f in faces:
 		var idx: Array = f[0]
-		var n: Vector3 = b * (f[1] as Vector3)
-		var ua: Vector3 = b * (f[2] as Vector3)
-		var va: Vector3 = b * (f[3] as Vector3)
+		var n: Vector3 = (b * (f[1] as Vector3)).normalized()
 		var us: float = f[4]
 		var vs: float = f[5]
-		var quad: Array[Vector3] = []
+		var q: Array[Vector3] = []
 		for i in idx:
-			quad.append(corners[i])
+			q.append(corners[i])
 		var uv0 := Vector2(0, 0) * uv_scale
 		var uv1 := Vector2(us, 0) * uv_scale
 		var uv2 := Vector2(us, vs) * uv_scale
 		var uv3 := Vector2(0, vs) * uv_scale
-		add_vertex(st, quad[0], n, uv0, c)
-		add_vertex(st, quad[2], n, uv2, c)
-		add_vertex(st, quad[1], n, uv1, c)
-		add_vertex(st, quad[0], n, uv0, c)
-		add_vertex(st, quad[3], n, uv3, c)
-		add_vertex(st, quad[2], n, uv2, c)
+		add_vertex(st, q[0], n, uv0, c)
+		add_vertex(st, q[2], n, uv2, c)
+		add_vertex(st, q[1], n, uv1, c)
+		add_vertex(st, q[0], n, uv0, c)
+		add_vertex(st, q[3], n, uv3, c)
+		add_vertex(st, q[2], n, uv2, c)
 		_verts[key] += 6
 		_tris[key] += 2
 
@@ -140,8 +137,76 @@ func cyl(key: String, p0: Vector3, p1: Vector3, r0: float, r1: float, sides: int
 		add_vertex(st, q2, n0, Vector2(u1, length * uv_scale), c)
 		_verts[key] += 6
 		_tris[key] += 2
-	# Caps are intentionally skipped: truss tubes are thin and open ends are
-	# never visible; fan triangulation would double the vertex count.
+	if caps and false:
+		pass
+
+
+## Smooth 3D tubular torus with normalized circumferential UV.x [0..uv_turns] and cross-section UV.y [0..1].
+func torus(key: String, center: Vector3, rot: Basis, major_r: float, minor_r: float,
+		segs: int, sides: int, c: Color, uv_turns := 1.0) -> void:
+	var st := _tool(key)
+	var n_seg := maxi(8, segs)
+	var n_side := maxi(4, sides)
+	for i in n_seg:
+		var u0 := float(i) / float(n_seg)
+		var u1 := float(i + 1) / float(n_seg)
+		var a0 := u0 * TAU
+		var a1 := u1 * TAU
+		var rad0 := Vector3(cos(a0), 0.0, sin(a0))
+		var rad1 := Vector3(cos(a1), 0.0, sin(a1))
+		var c0 := center + rot * (rad0 * major_r)
+		var c1 := center + rot * (rad1 * major_r)
+		for j in n_side:
+			var v0 := float(j) / float(n_side)
+			var v1 := float(j + 1) / float(n_side)
+			var b0 := v0 * TAU
+			var b1 := v1 * TAU
+			var sn00 := (rot * (rad0 * cos(b0) + Vector3.UP * sin(b0))).normalized()
+			var sn01 := (rot * (rad0 * cos(b1) + Vector3.UP * sin(b1))).normalized()
+			var sn11 := (rot * (rad1 * cos(b1) + Vector3.UP * sin(b1))).normalized()
+			var sn10 := (rot * (rad1 * cos(b0) + Vector3.UP * sin(b0))).normalized()
+			var p00 := c0 + sn00 * minor_r
+			var p01 := c0 + sn01 * minor_r
+			var p11 := c1 + sn11 * minor_r
+			var p10 := c1 + sn10 * minor_r
+			add_vertex(st, p00, sn00, Vector2(u0 * uv_turns, v0), c)
+			add_vertex(st, p11, sn11, Vector2(u1 * uv_turns, v1), c)
+			add_vertex(st, p10, sn10, Vector2(u1 * uv_turns, v0), c)
+			add_vertex(st, p00, sn00, Vector2(u0 * uv_turns, v0), c)
+			add_vertex(st, p01, sn01, Vector2(u0 * uv_turns, v1), c)
+			add_vertex(st, p11, sn11, Vector2(u1 * uv_turns, v1), c)
+			_verts[key] += 6
+			_tris[key] += 2
+
+
+## Crossed-ribbon astrolabe star-ring (both vertical cylindrical band and horizontal radial band
+## so it reads with crisp volume from straight underneath AND from the side horizon!).
+func ribbon_ring(key: String, center: Vector3, rot: Basis, radius: float,
+		width_radial: float, height_axial: float, segs: int, c: Color) -> void:
+	var n_seg := maxi(16, segs)
+	var hr := width_radial * 0.5
+	var hy := height_axial * 0.5
+	for i in n_seg:
+		var u0 := float(i) / float(n_seg)
+		var u1 := float(i + 1) / float(n_seg)
+		var a0 := u0 * TAU
+		var a1 := u1 * TAU
+		var r0 := Vector3(cos(a0), 0.0, sin(a0))
+		var r1 := Vector3(cos(a1), 0.0, sin(a1))
+		# Axial ribbon (visible from horizon & oblique angles)
+		var v_a := center + rot * (r0 * radius - Vector3.UP * hy)
+		var v_b := center + rot * (r1 * radius - Vector3.UP * hy)
+		var v_c := center + rot * (r1 * radius + Vector3.UP * hy)
+		var v_d := center + rot * (r0 * radius + Vector3.UP * hy)
+		quad(key, v_a, v_b, v_c, v_d, c,
+			Vector2(u0, 0.0), Vector2(u1, 0.0), Vector2(u1, 1.0), Vector2(u0, 1.0))
+		# Radial disc ribbon (visible when looking straight up from the plaza deck!)
+		var h_a := center + rot * (r0 * (radius - hr))
+		var h_b := center + rot * (r1 * (radius - hr))
+		var h_c := center + rot * (r1 * (radius + hr))
+		var h_d := center + rot * (r0 * (radius + hr))
+		quad(key, h_a, h_b, h_c, h_d, c,
+			Vector2(u0, 0.0), Vector2(u1, 0.0), Vector2(u1, 1.0), Vector2(u0, 1.0))
 
 
 ## Free quad a-b-c-d (CCW seen from the front).

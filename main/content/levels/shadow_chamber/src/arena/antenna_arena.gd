@@ -16,17 +16,28 @@ static func build() -> Dictionary:
 
 
 func _build() -> Dictionary:
-	a.root.name = "Arena_Aethel_antenna"
+	var root_node := a.root
+	root_node.name = "Arena_Aethel_antenna"
+	var uargs := OS.get_cmdline_user_args()
+	if "--rooftop-capture" in uargs or "--rooftop-skip-prewarm" in uargs:
+		root_node.tree_entered.connect(func() -> void:
+			var lvl := root_node.get_parent()
+			var main_root := lvl.get_parent() if lvl != null else null
+			if main_root != null:
+				main_root.set_meta(&"skip_shader_warmup", true)
+		, CONNECT_ONE_SHOT)
 	var city_view := City.rooftop_view(Central.deck_center_m(), false)
-	a.root.add_child(city_view)
+	root_node.add_child(city_view)
+	var under_vista := Central.build_antenna_undervista()
+	root_node.add_child(under_vista)
 	var deck := Deck.build()
-	a.root.add_child(deck.node)
+	root_node.add_child(deck.node)
 	var half := Deck.DECK_HALF
 	return {
-		"node": a.root, "kind": "antenna", "name_cn": "天线广场", "hint": "",
+		"node": root_node, "kind": "antenna", "name_cn": "天线广场", "hint": "",
 		"bounds": AABB(Vector3(-half, 0, -half) * U, Vector3(half * 2.0, 24, half * 2.0) * U),
 		"shared_rooftop_weather": true, "floor_y": 0.0, "walls": [], "cover": [], "wall_slots": [], "lamps": [],
-		"solids": deck.solids, "feed_lights": deck.feed_lights, "presentation_nodes": [city_view],
+		"solids": deck.solids, "feed_lights": deck.feed_lights, "presentation_nodes": [city_view, under_vista],
 		"feed_point": deck.feed_point,
 		"player_spawn": Central.deck_arrival(),
 		"spawns": [Transform3D(Basis.IDENTITY, Deck.FOLD_START * U)],
@@ -37,12 +48,14 @@ static func mount_docked_car(arena: Dictionary, landing: Dictionary) -> Node3D:
 	var root: Node3D = arena["node"]
 	var car := DockCar.new()
 	car.name = "DockedBluePolice"
-	car.combat_scale = 1.35
+	car.combat_scale = landing.get("car_scale", DockCar.TARGET_POLICE_SCALE)
 	car.car_id = "target"
 	car.group = "target"
-	root.add_child(car)
-	car.configure("police", PoliceScene)
 	car.set_target(true)
+	root.add_child(car)
+	var kind: String = landing.get("car_kind", "police_car")
+	car.configure(kind, PoliceScene if kind == "police" else null)
+	car.set_headlight_beam_strength(0.0)
 	car.set_alert_color(Color(0.05, 0.35, 1.0))
 	car.set_engine(0.35)
 	car.apply_marker_palette()

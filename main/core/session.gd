@@ -644,6 +644,7 @@ func _antenna_landing_snapshot(scene: Node, level: Node) -> Dictionary:
 	var modules: Dictionary = level.get("modules")
 	var tower = modules.get("central")
 	var traffic = modules.get("traffic")
+	var weather: Node = modules.get("fx")
 	if not is_instance_valid(tower) or not is_instance_valid(traffic):
 		return {}
 	var car = traffic.get_target_car()
@@ -663,7 +664,8 @@ func _antenna_landing_snapshot(scene: Node, level: Node) -> Dictionary:
 		"feet": Transform3D(Basis(Vector3.UP, rig.heading), rig.global_position - deck),
 		"camera": camera_pose, "yaw": view.yaw, "pitch": view.pitch, "first": view.first_person,
 		"fov": view.camera.fov, "near": view.camera.near, "look_settings": look_settings,
-		"car": car_pose,
+		"car": car_pose, "car_kind": car.vehicle_kind, "car_scale": car.combat_scale,
+		"weather": weather.landing_weather() if is_instance_valid(weather) else {},
 	}
 
 
@@ -824,6 +826,8 @@ func _switch(index: int, extra_arguments := PackedStringArray()) -> void:
 		await RenderingServer.frame_post_draw
 		_end_loading()
 		current.process_mode = current_mode
+	if not antenna_landing.is_empty():
+		current.get("level").apply_landing_weather(antenna_landing.weather)
 	if index >= 0 and "--load-bench" in OS.get_cmdline_user_args():
 		var _tp5 := Time.get_ticks_usec()
 		print("[load_prof] #%02d load_scn=%.0fms svc=%.0fms inst=%.0fms add_child=%.0fms warmup=%.0fms" % [

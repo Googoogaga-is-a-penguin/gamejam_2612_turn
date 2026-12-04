@@ -48,6 +48,7 @@ var on_level_changed: Callable = Callable()
 var phase_demo := false
 var antenna_variant := false
 var _antenna_story: Node
+var _rooftop_weather: RooftopWeather
 
 
 func setup(p_player: PlayerUnit, p_proj: Projectiles, p_cam: GameCam) -> void:
@@ -127,10 +128,10 @@ func start_level(idx: int) -> void:
 		if not landing.is_empty():
 			cam.match_landing_view(landing.camera, landing.fov)
 		if not reuse:
-			var weather := RooftopWeather.new()
-			weather.name = "RooftopWeather"
-			arena_node.add_child(weather)
-			weather.setup({"player": player, "cam": cam})
+			_rooftop_weather = RooftopWeather.new()
+			_rooftop_weather.name = "RooftopWeather"
+			arena_node.add_child(_rooftop_weather)
+			_rooftop_weather.setup({"player": player, "cam": cam})
 		if docked_car != null:
 			_antenna_story.begin_dock_departure(docked_car)
 		_antenna_story.advance_greeting()
@@ -139,6 +140,11 @@ func start_level(idx: int) -> void:
 	Snd.set_arena(arena)
 	if on_level_changed.is_valid():
 		on_level_changed.call(index, String(arena.get("name_cn", "")), String(arena.get("hint", "")))
+
+
+func apply_landing_weather(weather: Dictionary) -> void:
+	if is_instance_valid(_rooftop_weather):
+		_rooftop_weather.apply_landing_weather(weather)
 
 
 ## 竞技场与 boss 阵容固定：重生时原地复活 boss（controller.reset_at 全量

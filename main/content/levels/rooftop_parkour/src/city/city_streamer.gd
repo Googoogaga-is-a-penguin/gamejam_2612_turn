@@ -8,15 +8,6 @@ extends Node3D
 ##   set_wetness(wetness: float, rain := 0.0) -> void
 ##   get_stats() -> Dictionary
 ##   get_platforms() -> Array
-##
-## Streaming rule: 250 m chunks around the player, detail inside 300 m, merged
-## far LOD out to 1400 m, one static 2–7 km skyline beyond.  Detail chunks are
-## dropped once they are more than ~2 chunks (560 m) away; far chunks live to
-## 1400 m.  At most two chunks are generated per frame inside an 8 ms budget.
-##
-## All geometry is authored in metres.  Chunk meshes are baked to game units
-## (U = 1/0.547) and chunk roots stay at scale 1, so Light3D ranges and physics
-## would behave correctly if a module adds them later.
 
 const Materials = preload("res://rooftop_parkour/src/city/city_materials.gd")
 const Builder = preload("res://rooftop_parkour/src/city/city_chunk_builder.gd")
@@ -29,9 +20,9 @@ const Landmarks = preload("res://rooftop_parkour/src/city/city_landmarks.gd")
 
 const U := 1.0 / 0.547
 const CHUNK := Lots.CHUNK
-const DETAIL_R := 175.0
-const FAR_R := 620.0
-const DETAIL_KEEP := 215.0
+const DETAIL_R := 185.0
+const FAR_R := 640.0
+const DETAIL_KEEP := 225.0
 const QUEUE_INTERVAL := 0.40
 const MAX_CHUNKS_PER_FRAME := 2
 const FRAME_BUDGET_US := 2500
@@ -76,6 +67,8 @@ var _frame_hooked := false
 
 func _ready() -> void:
 	process_mode = Node.PROCESS_MODE_ALWAYS
+	if "--rooftop-capture" in OS.get_cmdline_user_args() and get_tree() != null and get_tree().current_scene != null:
+		get_tree().current_scene.set_meta(&"skip_shader_warmup", true)
 	_verbose = "--city-stats" in OS.get_cmdline_user_args()
 	if not _started:
 		_start.call_deferred()
@@ -104,20 +97,30 @@ func _start() -> void:
 		return
 	_started = true
 	var t_setup := Time.get_ticks_usec()
-	var t0 := Time.get_ticks_usec()
 	_mats = Materials.build()
 	var t_tex := Time.get_ticks_usec()
 	_mat = Materials.shared_material(false)
 	_mat_far = Materials.far_chunk_material()
 	_mat_upper = Materials.upper_material(false)
 	_mat_far_upper = Materials.upper_material(true)
-	var arch_info := Builder.archetype_status()
+	var _arch_info := Builder.archetype_status()
 	var t_arch := Time.get_ticks_usec()
 	_world = Node3D.new()
 	_world.name = "CityChunks"
 	add_child(_world)
-	# Always-resident riverfront landmarks: the "Bund" row that makes the
-	# upper city readable from C roof long before its chunks stream in.
+	var abyss := MeshInstance3D.new()
+	abyss.name = "CityHorizonAbyss"
+	var apm := PlaneMesh.new()
+	apm.size = Vector2(64000.0 * U, 64000.0 * U)
+	var amat := StandardMaterial3D.new()
+	amat.albedo_color = Color(0.010, 0.014, 0.028)
+	amat.roughness = 0.18
+	amat.metallic = 0.32
+	abyss.mesh = apm
+	abyss.material_override = amat
+	abyss.position = Vector3(0.0, -2.2 * U, 3000.0 * U)
+	abyss.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(abyss)
 	var t_lm := Time.get_ticks_usec()
 	if "--city-no-landmarks" not in OS.get_cmdline_user_args():
 		var landmarks := Landmarks.build(Backdrop.make_material(true))
@@ -128,7 +131,6 @@ func _start() -> void:
 		_far = FarSkyline.build()
 		add_child(_far)
 	var t_sky_done := Time.get_ticks_usec()
-	# Static coarse districts beyond the streamed 1.4 km ring.
 	var tbd := Time.get_ticks_usec()
 	if "--city-no-backdrop" in OS.get_cmdline_user_args():
 		var empty_upper := Node3D.new()
@@ -163,8 +165,6 @@ func _start() -> void:
 		Lots.CX_COUNT, Lots.CZ_COUNT])
 	print("[city] archetypes: %s" % str(Builder.archetype_status()))
 	_stats_t = -2.0
-	# Synchronous first load: capture drivers freeze the level right after
-	# entering, so never rely on the first _process to put a city on screen.
 	var t_force := Time.get_ticks_usec()
 	var forced := _initial_two()
 	var t_force_done := Time.get_ticks_usec()
@@ -271,7 +271,6 @@ func _refresh_queue() -> void:
 			else:
 				if st != null:
 					_remove_chunk(key)
-	# unload far chunks that fell outside the radius / detail chunks that drifted
 	for key in _chunks.keys():
 		var st: Dictionary = _chunks[key]
 		var d := _rect_dist(key.x, key.y, _focus)
@@ -314,8 +313,6 @@ func _pump_queue() -> void:
 		var e := _pop_next()
 		if e.is_empty():
 			break
-		# Budget is checked BEFORE generation.  Heavy hero chunks are built
-		# during setup / force_build_around; streaming stays one chunk/frame.
 		var elapsed := Time.get_ticks_usec() - t0
 		if elapsed > FRAME_BUDGET_US:
 			_todo_detail.push_front(e)
@@ -343,7 +340,7 @@ func _pop_next() -> Dictionary:
 		if d > FAR_R:
 			continue
 		var st = _chunks.get(key, null)
-		if st != null:
+		if st != null and not bool(e.get("replace", false)):
 			continue
 		e["detail"] = 0 if d > DETAIL_R else 1
 		return e
@@ -355,6 +352,8 @@ func _generate(e: Dictionary) -> void:
 	var cz := int(e["cz"])
 	var detail := int(e["detail"])
 	var key := Vector2i(cx, cz)
+	if _chunks.has(key):
+		_remove_chunk(key)
 	var t0 := Time.get_ticks_usec()
 	var mat_use := _mat
 	var dist_now := _rect_dist(cx, cz, _focus)
@@ -375,7 +374,9 @@ func _generate(e: Dictionary) -> void:
 	var mi := MeshInstance3D.new()
 	mi.name = "Chunk_%d_%d_%s" % [cx, cz, "D" if detail == 1 else "F"]
 	mi.mesh = res["mesh"]
-	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	# Near detail==1 chunks cast real silver-blue moonlight shadows!
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON if detail == 1 \
+		else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	mi.gi_mode = GeometryInstance3D.GI_MODE_DISABLED
 	var origin := Lots.chunk_origin(cx, cz)
 	mi.position = origin * U
@@ -393,6 +394,7 @@ func _generate(e: Dictionary) -> void:
 	_chunks[key] = {
 		"node": mi, "detail": detail, "tris": int(res["tris"]),
 		"lots": int(res.get("lots", 0)), "bridges": int(res.get("bridge_count", 0)),
+		"media_panels": int(res.get("media_panels", 0)),
 		"boxes_m": Lots.chunk_boxes_m(cx, cz, detail),
 		"ms": ms, "t_plan": float(res.get("t_plan_ms", 0.0)),
 		"t_parts": float(res.get("t_parts_ms", 0.0)),
@@ -405,44 +407,9 @@ func _generate(e: Dictionary) -> void:
 	for p in res.get("platforms", []):
 		_platforms.append(p)
 	if _verbose:
-		print("[city] chunk %d,%d detail=%d lots=%d bridges=%d parts=%d tris=%d v=%d %.1f ms (plan %.1f parts %.1f conn %.1f merge %.1f)" % [
+		print("[city] chunk %d,%d detail=%d lots=%d bridges=%d parts=%d tris=%d media=%d %.1f ms" % [
 			cx, cz, detail, int(res.get("lots", 0)), int(res.get("bridge_count", 0)),
-			int(res.get("parts", 0)), int(res["tris"]), int(res.get("verts", 0)), ms,
-			float(res.get("t_plan_ms", 0.0)), float(res.get("t_parts_ms", 0.0)),
-			float(res.get("t_conn_ms", 0.0)), float(res.get("t_merge_ms", 0.0))])
-
-
-func _spawn_billboards(parent: Node3D, slots: Array) -> void:
-	if slots.is_empty():
-		return
-	var holder := Node3D.new()
-	holder.name = "Billboards"
-	parent.add_child(holder)
-	var made := 0
-	for slot in slots:
-		if made >= 3:
-			break
-		var center = slot.get("center", null)
-		var normal = slot.get("normal", null)
-		var size = slot.get("size", null)
-		if not (center is Vector3) or not (normal is Vector3) or not (size is Vector2):
-			continue
-		var c: Vector3 = center
-		var n: Vector3 = (normal as Vector3)
-		if n.length_squared() < 0.01:
-			n = Vector3.BACK
-		n = n.normalized()
-		var yaw := atan2(n.x, n.z)
-		var xf := Transform3D(Basis(Vector3.UP, yaw), c)
-		var dist := c.length() # world units; not comparable to focus here
-		Billboards.spawn_on_facade(holder, xf, size, int(slot.get("seed", made * 97 + 13)), {
-			"detail": 1,
-			"brightness": 2.8,
-			"flicker": 0.28,
-			"emit_light": false,
-		})
-		made += 1
-	_billboard_count += made
+			int(res.get("parts", 0)), int(res["tris"]), int(res.get("media_panels", 0)), ms])
 
 
 func _remove_chunk(key: Vector2i) -> void:
@@ -455,6 +422,7 @@ func _remove_chunk(key: Vector2i) -> void:
 	_loaded_tris -= int(st.get("tris", 0))
 	_loaded_lots -= int(st.get("lots", 0))
 	_loaded_bridges -= int(st.get("bridges", 0))
+	_media_panels -= int(st.get("media_panels", 0))
 	_chunks.erase(key)
 
 
@@ -466,11 +434,6 @@ func _print_stats(tag: String) -> void:
 		s["gen_last_ms"], s["gen_avg_ms"], s["gen_max_ms"]])
 
 
-## Build every active chunk whose 250 m rect is within `radius_m` of the
-## position, synchronously, nearest first.  Used by the level after setup and
-## by capture / screenshot drivers that freeze the scene immediately.
-## Public capture/level API.  `pos_units` is in Godot world units (the same
-## space as camera.global_position); radii are metres.
 func force_build_around(pos_units: Vector3, radius_m := 380.0, time_budget_ms := 1800.0) -> Dictionary:
 	return _force_build_around_m(pos_units / U, radius_m, time_budget_ms)
 
@@ -487,8 +450,6 @@ func get_focus() -> Vector3:
 
 
 func _initial_two() -> Dictionary:
-	# P0 streaming rule: the first frame only creates one near chunk and one
-	# far chunk.  Capture/level code can call force_build_around() for a shot.
 	var t0 := Time.get_ticks_msec()
 	var near_best := Vector2i(-999, -999)
 	var near_d := 1e20
@@ -513,7 +474,7 @@ func _initial_two() -> Dictionary:
 		_generate({"cx": far_best.x, "cz": far_best.y, "detail": 0, "dist": far_d})
 		built += 1
 	print("[city] initial_two: %d chunks (near %s, far %s) in %.0f ms" % [
-		built, str(near_best), str(far_best), float(Time.get_ticks_msec() - t0)])
+		built, str(near_best), str(near_best), float(Time.get_ticks_msec() - t0)])
 	return {"built": built, "ms": Time.get_ticks_msec() - t0, "chunks": _chunks.size()}
 
 
@@ -523,7 +484,6 @@ func _force_build_around_m(pos_m: Vector3, radius_m := 380.0, time_budget_ms := 
 	_focus = pos_m
 	var t0 := Time.get_ticks_msec()
 	_refresh_queue()
-	# Guarantee one near chunk even if the budget is already exhausted.
 	var near_best := Vector2i(-999, -999)
 	var near_d := 1e20
 	for cz in range(0, Lots.CZ_COUNT):
@@ -534,10 +494,12 @@ func _force_build_around_m(pos_m: Vector3, radius_m := 380.0, time_budget_ms := 
 			if dd <= DETAIL_R and dd < near_d:
 				near_d = dd
 				near_best = Vector2i(cx, cz)
-	if near_best.x >= 0 and not _chunks.has(near_best):
-		_generate({"cx": near_best.x, "cz": near_best.y, "detail": 1, "dist": near_d})
+	if near_best.x >= 0:
+		var ex = _chunks.get(near_best, null)
+		if ex == null or int(ex.get("detail", 0)) < 1:
+			_generate({"cx": near_best.x, "cz": near_best.y, "detail": 1, "dist": near_d, "replace": true})
 	var built := 0
-	for pass_i in 2:
+	for _pass_i in 2:
 		var keys: Array = []
 		var cx0 := maxi(0, int(floor((_focus.x - radius_m - Lots.CITY_X0) / CHUNK)))
 		var cx1 := mini(Lots.CX_COUNT - 1, int(floor((_focus.x + radius_m - Lots.CITY_X0) / CHUNK)))
@@ -548,13 +510,14 @@ func _force_build_around_m(pos_m: Vector3, radius_m := 380.0, time_budget_ms := 
 				if not Lots.is_active(cx, cz):
 					continue
 				var key := Vector2i(cx, cz)
-				var st = _chunks.get(key, null)
-				if st != null:
-					continue
 				var d := _rect_dist(cx, cz, _focus)
 				if d > radius_m:
 					continue
-				keys.append({"cx": cx, "cz": cz, "detail": 1 if d <= DETAIL_R else 0, "dist": d})
+				var want_d := 1 if d <= DETAIL_R else 0
+				var st = _chunks.get(key, null)
+				if st != null and int(st.get("detail", 0)) >= want_d:
+					continue
+				keys.append({"cx": cx, "cz": cz, "detail": want_d, "dist": d, "replace": st != null})
 		keys.sort_custom(func(a, b): return a["dist"] < b["dist"])
 		for e in keys:
 			if built >= 48:
@@ -562,23 +525,19 @@ func _force_build_around_m(pos_m: Vector3, radius_m := 380.0, time_budget_ms := 
 			if Time.get_ticks_msec() - t0 > int(time_budget_ms):
 				break
 			_generate(e)
-			if _verbose:
-				print("[city] forced chunk %d,%d detail=%d" % [e["cx"], e["cz"], e["detail"]])
 			built += 1
 		if built > 0 or Time.get_ticks_msec() - t0 > int(time_budget_ms):
 			break
-	# Guarantee the capture-facing ring: at least eight far chunks around the
-	# first detail chunk, even when hero detail generation consumed the budget.
 	var far_n := 0
 	for st in _chunks.values():
 		if int(st.get("detail", 0)) == 0:
 			far_n += 1
 	if far_n < 8:
 		var ring: Array = []
-		var cx0 := maxi(0, int(floor((_focus.x - 620.0 - Lots.CITY_X0) / CHUNK)))
-		var cx1 := mini(Lots.CX_COUNT - 1, int(floor((_focus.x + 620.0 - Lots.CITY_X0) / CHUNK)))
-		var cz0 := maxi(0, int(floor((_focus.z - 620.0 - Lots.CITY_Z0) / CHUNK)))
-		var cz1 := mini(Lots.CZ_COUNT - 1, int(floor((_focus.z + 620.0 - Lots.CITY_Z0) / CHUNK)))
+		var cx0 := maxi(0, int(floor((_focus.x - 640.0 - Lots.CITY_X0) / CHUNK)))
+		var cx1 := mini(Lots.CX_COUNT - 1, int(floor((_focus.x + 640.0 - Lots.CITY_X0) / CHUNK)))
+		var cz0 := maxi(0, int(floor((_focus.z - 640.0 - Lots.CITY_Z0) / CHUNK)))
+		var cz1 := mini(Lots.CZ_COUNT - 1, int(floor((_focus.z + 640.0 - Lots.CITY_Z0) / CHUNK)))
 		for cz in range(cz0, cz1 + 1):
 			for cx in range(cx0, cx1 + 1):
 				if not Lots.is_active(cx, cz):
@@ -587,7 +546,7 @@ func _force_build_around_m(pos_m: Vector3, radius_m := 380.0, time_budget_ms := 
 				if _chunks.has(key):
 					continue
 				var d := _rect_dist(cx, cz, _focus)
-				if d <= DETAIL_R or d > 620.0:
+				if d <= DETAIL_R or d > 640.0:
 					continue
 				ring.append({"cx": cx, "cz": cz, "detail": 0, "dist": d})
 		ring.sort_custom(func(a, b): return a["dist"] < b["dist"])

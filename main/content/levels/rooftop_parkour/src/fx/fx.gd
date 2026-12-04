@@ -1,29 +1,13 @@
 extends Node3D
 ## Rooftop parkour — weather / atmosphere module.
 ##
-## Owns: procedural sky, WorldEnvironment (glow, depth+height fog, low SSAO/SSR,
-## tonemap), moon/fill/lightning lights, camera-following rain (particles + far
-## curtains), ground splash layer, optional wet-lens overlay, reflection probes
-## and a small neon-halo API for other modules.
+## Owns: procedural sky, WorldEnvironment (glow, exponential depth haze, SSAO,
+## lightweight SSR, Filmic tonemap), moon/fill/lightning lights, camera-following
+## rain (particles + far curtains), ground splash layer, wet-lens overlay,
+## reflection probes and neon-halo helpers.
 ##
-## Deliberately does NOT use Environment.volumetric_fog (known full-screen froxel
-## grid artifact in this project). All distances below are WORLD UNITS
-## (1 unit = 0.547 m); the `_m()` helper converts metres when a value is written
-## in metres for readability.
-##
-## Public API:
-##   setup(ctx: Dictionary) -> void
-##   set_rain(intensity: float) -> void          # 0..1, smooth
-##   set_night_mood(mood: String) -> void        # storm | neon | deep | monsoon
-##   get_environment() -> Environment
-##   get_sky_material() -> ShaderMaterial
-##   get_reflection_probe() -> ReflectionProbe
-##   refresh_reflections(center := Vector3.INF) -> void
-##   add_light_glow(pos, color, radius, strength := 1.0, flicker := 0.0) -> Node3D
-##     radius is in world units (11–22 u ≈ 6–12 m).
-##   clear_light_glows() -> void
-##   on_phase(phase: String) -> void
-##   on_checkpoint(phase: String) -> void
+## Deliberately NEVER enables Environment.sdfgi_enabled (Mesa LLVM 15 crash) or
+## Environment.volumetric_fog_enabled (full-screen froxel grid artifact).
 
 const U := 1.0 / 0.547
 
@@ -36,123 +20,123 @@ const LENS_SHADER := preload("res://rooftop_parkour/src/fx/gfx/wet_lens.gdshader
 
 const MOODS := {
 	"storm": {
-		# Deep indigo / violet rainy night.  Horizon light pollution is a cool
-		# blue-violet wash instead of the old sodium-orange, so concrete reads
-		# blue and neon reads cleaner.
-		"zenith": Vector3(0.0022, 0.0032, 0.0110),
-		"mid": Vector3(0.0090, 0.0110, 0.0320),
-		"horizon": Vector3(0.0420, 0.0350, 0.0900),
-		"glow_a": Vector3(0.430, 0.190, 0.620),
-		"glow_b": Vector3(0.055, 0.240, 0.640),
-		"cloud_dark": Vector3(0.0030, 0.0042, 0.0110),
-		"cloud_lit": Vector3(0.0260, 0.0260, 0.0620),
-		"cloud_cover": 0.84,
-		"cloud_soft": 0.45,
-		"moon": 0.34,
-		"stars": 0.06,
-		"fog_col": Color(0.045, 0.052, 0.098),
-		"fog_energy": 0.55,
-		"fog_density": 0.00018,
+		# Deep sapphire-indigo night sky with crisp silver-blue moonlight and
+		# balanced warm-furnace / cool-bay horizon bounce so both V4 raw concrete
+		# and V5 sapphire-champagne skyscrapers read with true PBR depth.
+		"zenith": Vector3(0.0055, 0.0095, 0.0290),
+		"mid": Vector3(0.0185, 0.0265, 0.0700),
+		"horizon": Vector3(0.0680, 0.0740, 0.1620),
+		"glow_a": Vector3(0.520, 0.240, 0.680),
+		"glow_b": Vector3(0.110, 0.440, 0.820),
+		"cloud_dark": Vector3(0.0065, 0.0095, 0.0240),
+		"cloud_lit": Vector3(0.0420, 0.0480, 0.1050),
+		"cloud_cover": 0.78,
+		"cloud_soft": 0.48,
+		"moon": 0.58,
+		"stars": 0.10,
+		"fog_col": Color(0.048, 0.062, 0.130),
+		"fog_energy": 0.62,
+		"fog_density": 0.000105,
 		"fog_height": 0.0,
 		"fog_height_density": 0.0,
-		"ambient_col": Color(0.160, 0.185, 0.325),
-		"ambient_energy": 0.45,
-		"exposure": 0.80,
-		"glow_intensity": 0.45,
-		"glow_threshold": 1.35,
-		"sat": 0.93,
-		"contrast": 1.10,
-		"rain": 0.92,
-		"lens": 0.55,
-		"flash_min": 7.0,
-		"flash_max": 17.0,
+		"ambient_col": Color(0.135, 0.175, 0.320),
+		"ambient_energy": 0.42,
+		"exposure": 0.90,
+		"glow_intensity": 0.44,
+		"glow_threshold": 1.22,
+		"sat": 1.05,
+		"contrast": 1.13,
+		"rain": 0.82,
+		"lens": 0.48,
+		"flash_min": 8.0,
+		"flash_max": 18.0,
 	},
 	"neon": {
-		"zenith": Vector3(0.0030, 0.0030, 0.0120),
-		"mid": Vector3(0.0160, 0.0090, 0.0320),
-		"horizon": Vector3(0.060, 0.025, 0.060),
-		"glow_a": Vector3(1.050, 0.220, 0.480),
-		"glow_b": Vector3(0.080, 0.480, 0.780),
-		"cloud_dark": Vector3(0.0045, 0.0035, 0.0110),
-		"cloud_lit": Vector3(0.030, 0.016, 0.034),
-		"cloud_cover": 0.72,
-		"cloud_soft": 0.50,
-		"moon": 0.30,
-		"stars": 0.05,
-		"fog_col": Color(0.060, 0.040, 0.090),
-		"fog_energy": 0.60,
-		"fog_density": 0.00012,
+		"zenith": Vector3(0.0065, 0.0085, 0.0320),
+		"mid": Vector3(0.0220, 0.0200, 0.0680),
+		"horizon": Vector3(0.082, 0.056, 0.148),
+		"glow_a": Vector3(1.020, 0.250, 0.560),
+		"glow_b": Vector3(0.120, 0.560, 0.880),
+		"cloud_dark": Vector3(0.0075, 0.0075, 0.0220),
+		"cloud_lit": Vector3(0.048, 0.038, 0.086),
+		"cloud_cover": 0.70,
+		"cloud_soft": 0.52,
+		"moon": 0.54,
+		"stars": 0.09,
+		"fog_col": Color(0.058, 0.054, 0.126),
+		"fog_energy": 0.64,
+		"fog_density": 0.000095,
 		"fog_height": 70.0,
 		"fog_height_density": 0.0,
-		"ambient_col": Color(0.18, 0.12, 0.30),
-		"ambient_energy": 0.48,
-		"exposure": 0.86,
-		"glow_intensity": 0.45,
-		"glow_threshold": 1.35,
-		"sat": 1.00,
+		"ambient_col": Color(0.20, 0.19, 0.36),
+		"ambient_energy": 0.86,
+		"exposure": 1.02,
+		"glow_intensity": 0.46,
+		"glow_threshold": 1.20,
+		"sat": 1.07,
 		"contrast": 1.14,
-		"rain": 0.62,
-		"lens": 0.50,
+		"rain": 0.60,
+		"lens": 0.45,
 		"flash_min": 14.0,
 		"flash_max": 28.0,
 	},
 	"deep": {
-		"zenith": Vector3(0.0015, 0.0025, 0.0070),
-		"mid": Vector3(0.0060, 0.0080, 0.0200),
-		"horizon": Vector3(0.030, 0.018, 0.032),
-		"glow_a": Vector3(0.550, 0.200, 0.090),
-		"glow_b": Vector3(0.040, 0.220, 0.450),
-		"cloud_dark": Vector3(0.0025, 0.0030, 0.0080),
-		"cloud_lit": Vector3(0.014, 0.010, 0.016),
-		"cloud_cover": 0.92,
-		"cloud_soft": 0.36,
-		"moon": 0.35,
-		"stars": 0.02,
-		"fog_col": Color(0.030, 0.036, 0.060),
-		"fog_energy": 0.42,
-		"fog_density": 0.00018,
+		"zenith": Vector3(0.0040, 0.0065, 0.0200),
+		"mid": Vector3(0.0130, 0.0180, 0.0460),
+		"horizon": Vector3(0.052, 0.042, 0.085),
+		"glow_a": Vector3(0.680, 0.280, 0.140),
+		"glow_b": Vector3(0.080, 0.340, 0.640),
+		"cloud_dark": Vector3(0.0050, 0.0065, 0.0160),
+		"cloud_lit": Vector3(0.028, 0.024, 0.044),
+		"cloud_cover": 0.86,
+		"cloud_soft": 0.40,
+		"moon": 0.52,
+		"stars": 0.05,
+		"fog_col": Color(0.038, 0.046, 0.086),
+		"fog_energy": 0.52,
+		"fog_density": 0.000125,
 		"fog_height": 60.0,
 		"fog_height_density": 0.0,
-		"ambient_col": Color(0.11, 0.14, 0.24),
-		"ambient_energy": 0.34,
-		"exposure": 0.74,
-		"glow_intensity": 0.34,
-		"glow_threshold": 1.65,
-		"sat": 0.90,
-		"contrast": 1.16,
+		"ambient_col": Color(0.15, 0.18, 0.30),
+		"ambient_energy": 0.68,
+		"exposure": 0.92,
+		"glow_intensity": 0.38,
+		"glow_threshold": 1.35,
+		"sat": 1.00,
+		"contrast": 1.15,
 		"rain": 0.38,
-		"lens": 0.42,
+		"lens": 0.40,
 		"flash_min": 15.0,
 		"flash_max": 32.0,
 	},
 	"monsoon": {
-		"zenith": Vector3(0.0030, 0.0045, 0.0110),
-		"mid": Vector3(0.0120, 0.0160, 0.0320),
-		"horizon": Vector3(0.050, 0.028, 0.038),
-		"glow_a": Vector3(0.950, 0.340, 0.140),
-		"glow_b": Vector3(0.090, 0.350, 0.600),
-		"cloud_dark": Vector3(0.0040, 0.0050, 0.0100),
-		"cloud_lit": Vector3(0.026, 0.020, 0.026),
-		"cloud_cover": 0.93,
+		"zenith": Vector3(0.0055, 0.0085, 0.0240),
+		"mid": Vector3(0.0180, 0.0240, 0.0540),
+		"horizon": Vector3(0.068, 0.048, 0.092),
+		"glow_a": Vector3(0.950, 0.380, 0.180),
+		"glow_b": Vector3(0.110, 0.420, 0.720),
+		"cloud_dark": Vector3(0.0065, 0.0080, 0.0180),
+		"cloud_lit": Vector3(0.038, 0.034, 0.056),
+		"cloud_cover": 0.90,
 		"cloud_soft": 0.55,
-		"moon": 0.25,
-		"stars": 0.03,
-		"fog_col": Color(0.045, 0.052, 0.080),
+		"moon": 0.42,
+		"stars": 0.04,
+		"fog_col": Color(0.048, 0.058, 0.102),
 		"fog_energy": 0.60,
-		"fog_density": 0.00022,
+		"fog_density": 0.000145,
 		"fog_height": 0.0,
-		"fog_height_density": 0.0050,
-		"ambient_col": Color(0.14, 0.17, 0.28),
-		"ambient_energy": 0.46,
-		"exposure": 0.80,
-		"glow_intensity": 0.36,
-		"glow_threshold": 1.60,
-		"sat": 0.94,
-		"contrast": 1.10,
-		"rain": 1.0,
-		"lens": 0.62,
-		"flash_min": 5.0,
-		"flash_max": 12.0,
+		"fog_height_density": 0.0,
+		"ambient_col": Color(0.17, 0.20, 0.33),
+		"ambient_energy": 0.76,
+		"exposure": 0.95,
+		"glow_intensity": 0.40,
+		"glow_threshold": 1.32,
+		"sat": 1.02,
+		"contrast": 1.12,
+		"rain": 0.95,
+		"lens": 0.56,
+		"flash_min": 6.0,
+		"flash_max": 14.0,
 	},
 }
 var _ctx: Dictionary = {}
@@ -193,7 +177,7 @@ var _pal_cur: Dictionary = {}
 var _pal_target: Dictionary = {}
 
 var _rain := 0.0
-var _rain_target := 0.85
+var _rain_target := 0.82
 var _rain_override := false
 var _lens_scale := 1.0
 
@@ -213,8 +197,6 @@ var _glows: Array = []
 
 
 func _ready() -> void:
-	# Keep weather alive when the capture harness freezes the level scene:
-	# the camera-follow logic must still run or rain would stay at the spawn.
 	process_mode = Node.PROCESS_MODE_ALWAYS
 	_rng.randomize()
 	set_process(true)
@@ -281,6 +263,42 @@ func set_night_mood(mood: String, instant := false) -> void:
 	if not _rain_override:
 		_rain_target = float(_pal_target["rain"])
 	_log("mood -> %s" % key)
+
+
+func landing_weather() -> Dictionary:
+	return {
+		"palette": _pal_cur.duplicate(),
+		"mood": _mood,
+		"rain": _rain,
+		"rain_target": _rain_target,
+		"rain_override": _rain_override,
+		"lens_scale": _lens_scale,
+		"flash": _flash,
+		"flash_time": _flash_t,
+		"flash_pulses": _flash_pulses.duplicate(),
+		"next_flash": _next_flash,
+	}
+
+
+func apply_landing_weather(weather: Dictionary) -> void:
+	if weather.is_empty():
+		return
+	_mood = weather.mood
+	_pal_cur = weather.palette
+	_pal_target = MOODS[_mood].duplicate()
+	_rain = weather.rain
+	_rain_target = weather.rain_target
+	_rain_override = weather.rain_override
+	_lens_scale = weather.lens_scale
+	_lens_enabled = _lens_scale > 0.001
+	_flash = weather.flash
+	_flash_t = weather.flash_time
+	_flash_pulses = weather.flash_pulses
+	_next_flash = weather.next_flash
+	_update_camera(0.0)
+	_update_palette(0.0)
+	_apply_environment()
+	_apply_rain()
 
 
 func get_environment() -> Environment:
@@ -359,8 +377,6 @@ func on_checkpoint(_phase: String) -> void:
 
 # ------------------------------------------------------------------ build
 
-# The adjoining rooftops use the same sky and ambient lighting as the route.
-# Retain just the render nodes for the static arena cook.
 static func mount_rooftop_environment(parent: Node3D) -> void:
 	var weather := new()
 	weather._pal_cur = MOODS["storm"].duplicate(true)
@@ -383,64 +399,65 @@ func _build_environment() -> void:
 	_sky_mat = sky.sky_material
 	_sky_mat.shader = SKY_SHADER
 	sky.radiance_size = Sky.RADIANCE_SIZE_128
-	# Incremental: the sky animates, but a full-quality cubemap every frame is
-	# too expensive on the GTX 1650 budget. One face per frame is plenty.
 	sky.process_mode = Sky.PROCESS_MODE_INCREMENTAL
 	_env.sky = sky
 
 	_env.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
-	_env.ambient_light_color = Color(0.160, 0.185, 0.325)
+	_env.ambient_light_color = Color(0.135, 0.175, 0.320)
 	_env.ambient_light_sky_contribution = 0.65
-	_env.ambient_light_energy = 0.45
+	_env.ambient_light_energy = 0.42
 	_env.reflected_light_source = Environment.REFLECTION_SOURCE_SKY
 
 	_env.tonemap_mode = Environment.TONE_MAPPER_FILMIC
-	_env.tonemap_exposure = 0.80
-	_env.tonemap_white = 2.15
+	_env.tonemap_exposure = 0.90
+	_env.tonemap_white = 2.65
 
 	_env.adjustment_enabled = true
 	_env.adjustment_brightness = 1.0
-	_env.adjustment_contrast = 1.12
-	_env.adjustment_saturation = 0.94
+	_env.adjustment_contrast = 1.13
+	_env.adjustment_saturation = 1.05
 
 	_env.glow_enabled = true
-	_env.glow_intensity = 0.45
-	_env.glow_strength = 0.86
-	_env.glow_bloom = 0.035
+	_env.glow_intensity = 0.44
+	_env.glow_strength = 0.84
+	_env.glow_bloom = 0.03
 	_env.glow_blend_mode = Environment.GLOW_BLEND_MODE_ADDITIVE
-	_env.glow_hdr_threshold = 1.25
-	_env.glow_hdr_scale = 1.05
+	_env.glow_hdr_threshold = 1.22
+	_env.glow_hdr_scale = 1.15
 	_env.glow_normalized = false
-	var levels := [0.0, 0.20, 0.42, 0.66, 0.80, 0.62, 0.38]
+	var levels := [0.0, 0.18, 0.38, 0.62, 0.76, 0.58, 0.34]
 	for i in 7:
 		_env.set_glow_level(i, levels[i])
 
-	# Fog: depth fog + weak height fog. NO volumetric fog (known froxel grid).
+	# Exponential distance haze only. NEVER enable volumetric_fog_enabled!
 	_env.fog_enabled = true
-	# Exponential distance fog + height fog. (Depth-mode fog is extremely weak
-	# at this 4x8 km scale in 4.7; exponential gives a controllable curve.)
 	_env.fog_mode = Environment.FOG_MODE_EXPONENTIAL
-	_env.fog_light_color = Color(0.085, 0.092, 0.165)
-	_env.fog_light_energy = 0.95
-	_env.fog_density = 0.00014
-	# Height fog at the roof/eye level produced a hard dark horizon band in
-	# front of the upper city.  Keep only the exponential depth haze.
+	_env.fog_light_color = Color(0.048, 0.062, 0.130)
+	_env.fog_light_energy = 0.62
+	_env.fog_density = 0.000105
 	_env.fog_height = 0.0
 	_env.fog_height_density = 0.0
-	_env.fog_sky_affect = 0.32
-	_env.fog_aerial_perspective = 0.45
+	_env.fog_sky_affect = 0.28
+	_env.fog_aerial_perspective = 0.42
 	_env.volumetric_fog_enabled = false
 
-	_env.ssao_enabled = false
-	_env.ssao_radius = 1.8
-	_env.ssao_intensity = 1.65
-	_env.ssao_power = 2.0
-	_env.ssao_detail = 0.8
-	_env.ssao_horizon = 0.03
+	# Physically-based contact occlusion & wet-surface / curtain-wall reflections.
+	# NEVER enable sdfgi_enabled (Mesa LLVM 15 crash)!
+	_env.ssao_enabled = true
+	_env.ssao_radius = 2.4
+	_env.ssao_intensity = 2.65
+	_env.ssao_power = 1.85
+	_env.ssao_detail = 0.75
+	_env.ssao_horizon = 0.04
 	_env.ssao_sharpness = 0.92
-	_env.ssao_light_affect = 0.35
+	_env.ssao_light_affect = 0.25
 
-	_env.ssr_enabled = false
+	_env.ssr_enabled = true
+	_env.ssr_max_steps = 16
+	_env.ssr_fade_in = 0.15
+	_env.ssr_fade_out = 2.0
+	_env.ssr_depth_tolerance = 0.45
+
 	_env.ssil_enabled = false
 	_env.sdfgi_enabled = false
 
@@ -451,37 +468,45 @@ func _build_environment() -> void:
 
 
 func _build_lights() -> void:
+	# Primary shadow-casting silver-sapphire moonlight angled at 3/4 front-flank
+	# (-42 pitch, 145 yaw) so river-facing Upper City curtain walls, Bund arches,
+	# and Lower City brutalist concrete bastions catch crisp PBR highlights & shadows.
 	_key = DirectionalLight3D.new()
 	_key.name = "MoonKey"
-	_key.light_color = Color(0.56, 0.66, 1.0)
-	_key.light_energy = 0.28
-	_key.light_angular_distance = 0.8
-	_key.rotation_degrees = Vector3(-42.0, 28.0, 0.0)
-	_key.shadow_enabled = false
-	_key.directional_shadow_mode = DirectionalLight3D.SHADOW_ORTHOGONAL
-	_key.directional_shadow_max_distance = 115.0
-	_key.directional_shadow_split_1 = 0.18
-	_key.shadow_bias = 0.05
-	_key.shadow_normal_bias = 1.5
+	_key.light_color = Color(0.68, 0.80, 1.0)
+	_key.light_energy = 0.86
+	_key.light_angular_distance = 0.65
+	_key.rotation_degrees = Vector3(-42.0, 145.0, 0.0)
+	_key.shadow_enabled = true
+	_key.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
+	_key.directional_shadow_blend_splits = true
+	_key.directional_shadow_max_distance = 185.0
+	_key.directional_shadow_split_1 = 0.24
+	_key.shadow_bias = 0.085
+	_key.shadow_normal_bias = 2.1
 	_key.light_volumetric_fog_energy = 0.0
 	add_child(_key)
 
+	# Warm-magenta / amber urban rim fill from the opposite azimuth so shadow
+	# flanks retain physical form and metallic edge sheen without flat emission.
 	_fill = DirectionalLight3D.new()
 	_fill.name = "CityBounce"
-	_fill.light_color = Color(0.58, 0.38, 0.92)
-	_fill.light_energy = 0.08
+	_fill.light_color = Color(0.32, 0.44, 0.78)
+	_fill.light_energy = 0.16
 	_fill.light_angular_distance = 2.0
-	_fill.rotation_degrees = Vector3(152.0, 18.0, 0.0)
+	_fill.rotation_degrees = Vector3(-26.0, -40.0, 0.0)
 	_fill.shadow_enabled = false
+	_fill.light_volumetric_fog_energy = 0.0
 	add_child(_fill)
 
 	_bolt = DirectionalLight3D.new()
 	_bolt.name = "LightningBolt"
-	_bolt.light_color = Color(0.68, 0.78, 1.0)
+	_bolt.light_color = Color(0.72, 0.84, 1.0)
 	_bolt.light_energy = 0.0
 	_bolt.light_angular_distance = 3.0
-	_bolt.rotation_degrees = Vector3(-58.0, 44.0, 0.0)
+	_bolt.rotation_degrees = Vector3(-58.0, 132.0, 0.0)
 	_bolt.shadow_enabled = false
+	_bolt.light_volumetric_fog_energy = 0.0
 	add_child(_bolt)
 
 
@@ -492,22 +517,20 @@ func _build_weather() -> void:
 	_world_root.process_mode = Node.PROCESS_MODE_ALWAYS
 	add_child(_world_root)
 
-	# near layer: individual streaks, visible around the player
 	var near_mat := ShaderMaterial.new()
 	near_mat.shader = RAIN_SHADER
-	near_mat.set_shader_parameter("tint", Vector3(0.66, 0.74, 0.94))
-	near_mat.set_shader_parameter("alpha", 0.33)
+	near_mat.set_shader_parameter("tint", Vector3(0.68, 0.78, 0.96))
+	near_mat.set_shader_parameter("alpha", 0.30)
 	near_mat.set_shader_parameter("brightness", 0.85)
 	near_mat.set_shader_parameter("near_fade", 1.0)
 	_rain_near = _make_rain("RainNear", 1400, 1.05, 40,
 		Vector3(0.30, -1.0, 0.14), 39.0, Vector2(0.011, 0.54), near_mat,
 		Vector3(64.0, 64.0, 64.0), 40)
 
-	# mid layer: lighter fill streaks
 	var mid_mat := ShaderMaterial.new()
 	mid_mat.shader = RAIN_SHADER
-	mid_mat.set_shader_parameter("tint", Vector3(0.58, 0.68, 0.90))
-	mid_mat.set_shader_parameter("alpha", 0.17)
+	mid_mat.set_shader_parameter("tint", Vector3(0.60, 0.72, 0.92))
+	mid_mat.set_shader_parameter("alpha", 0.15)
 	mid_mat.set_shader_parameter("brightness", 0.65)
 	mid_mat.set_shader_parameter("near_fade", 1.0)
 	mid_mat.set_shader_parameter("near_begin", 10.0)
@@ -516,11 +539,10 @@ func _build_weather() -> void:
 		Vector3(0.30, -1.0, 0.14), 35.0, Vector2(0.020, 0.80), mid_mat,
 		Vector3(160.0, 140.0, 160.0), 25)
 
-	# far curtain: single lightweight scrolling cylinder (avoid double screen overdraw)
 	_veil_near_mat = ShaderMaterial.new()
 	_veil_near_mat.shader = VEIL_SHADER
-	_veil_near_mat.set_shader_parameter("tint", Vector3(0.58, 0.68, 0.92))
-	_veil_near_mat.set_shader_parameter("alpha", 0.06)
+	_veil_near_mat.set_shader_parameter("tint", Vector3(0.60, 0.70, 0.94))
+	_veil_near_mat.set_shader_parameter("alpha", 0.05)
 	_veil_near_mat.set_shader_parameter("lines", 150.0)
 	_veil_near_mat.set_shader_parameter("scroll_speed", 2.8)
 	_veil_near_mat.set_shader_parameter("seed", 1.0)
@@ -592,8 +614,8 @@ func _make_veil(name: String, radius: float, height: float, mat: ShaderMaterial)
 func _build_splash() -> void:
 	var mat := ShaderMaterial.new()
 	mat.shader = SPLASH_SHADER
-	mat.set_shader_parameter("tint", Vector3(0.62, 0.72, 0.92))
-	mat.set_shader_parameter("alpha", 0.32)
+	mat.set_shader_parameter("tint", Vector3(0.64, 0.74, 0.94))
+	mat.set_shader_parameter("alpha", 0.30)
 	mat.set_shader_parameter("brightness", 1.0)
 	var plane := PlaneMesh.new()
 	plane.size = Vector2(0.34, 0.34)
@@ -648,22 +670,23 @@ func _build_lens() -> void:
 	_lens_mat = ShaderMaterial.new()
 	_lens_mat.shader = LENS_SHADER
 	_lens_mat.set_shader_parameter("strength", 0.0)
-	_lens_mat.set_shader_parameter("post_strength", 1.0)
-	_lens_mat.set_shader_parameter("ca_strength", 0.0016)
-	_lens_mat.set_shader_parameter("grain_strength", 0.010)
-	_lens_mat.set_shader_parameter("scatter_strength", 0.060)
+	_lens_mat.set_shader_parameter("post_strength", 0.85)
+	_lens_mat.set_shader_parameter("ca_strength", 0.0012)
+	_lens_mat.set_shader_parameter("grain_strength", 0.008)
+	_lens_mat.set_shader_parameter("scatter_strength", 0.045)
 	_lens_mat.set_shader_parameter("scatter_lod", 2.4)
-	_lens_mat.set_shader_parameter("highlight_desat", 0.34)
-	_lens_mat.set_shader_parameter("shadow_tint", Vector3(0.014, 0.026, 0.050))
-	_lens_mat.set_shader_parameter("highlight_tint", Vector3(0.045, 0.014, -0.006))
+	_lens_mat.set_shader_parameter("highlight_desat", 0.24)
+	_lens_mat.set_shader_parameter("shadow_tint", Vector3(0.012, 0.022, 0.046))
+	_lens_mat.set_shader_parameter("highlight_tint", Vector3(0.035, 0.012, -0.004))
 	rect.material = _lens_mat
 	_lens_layer.add_child(rect)
 	rect.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	# The filmic grade is always on; lens droplets can be zeroed independently.
 	_lens_layer.visible = true
 
 
 func _build_probe() -> void:
+	if RenderingServer.get_video_adapter_name().to_lower().contains("llvmpipe"):
+		return
 	_probe = ReflectionProbe.new()
 	_probe.name = "WetCityProbe"
 	_probe.size = Vector3(520.0, 260.0, 520.0)
@@ -704,7 +727,7 @@ func _process(delta: float) -> void:
 	_apply_environment()
 
 
-func _update_camera(delta: float) -> void:
+func _update_camera(_delta: float) -> void:
 	var cam := get_viewport().get_camera_3d()
 	if cam == null:
 		cam = _cam
@@ -719,7 +742,6 @@ func _update_camera(delta: float) -> void:
 			_veil_near.global_position = cam.global_position + Vector3(0.0, 18.0, 0.0)
 			if _veil_far != null:
 				_veil_far.global_position = cam.global_position + Vector3(0.0, 30.0, 0.0)
-			# restart after moving the emitters so preprocess fills the new box
 			if jumped:
 				_restart_weather()
 	elif _player != null and _world_root != null:
@@ -731,8 +753,6 @@ func _update_camera(delta: float) -> void:
 
 
 func _restart_weather() -> void:
-	# After a teleport the old drops are far away; restart so the box is
-	# immediately full again (preprocess is on for the first frames).
 	if _rain_near != null and _rain > 0.02:
 		_rain_near.restart(true)
 	if _rain_mid != null and _rain > 0.02:
@@ -770,16 +790,16 @@ func _update_palette(delta: float) -> void:
 		_sky_mat.set_shader_parameter("cloud_soft", _pal_cur["cloud_soft"])
 		_sky_mat.set_shader_parameter("moon_energy", _pal_cur["moon"])
 		_sky_mat.set_shader_parameter("stars", _pal_cur["stars"])
-		_sky_mat.set_shader_parameter("smog", 0.56 + 0.28 * _rain)
-		_sky_mat.set_shader_parameter("rain_haze", 0.35 + 0.65 * _rain)
+		_sky_mat.set_shader_parameter("smog", 0.48 + 0.24 * _rain)
+		_sky_mat.set_shader_parameter("rain_haze", 0.30 + 0.55 * _rain)
 		_sky_mat.set_shader_parameter("flash", _flash)
 	if _key != null:
-		_key.light_color = Color(0.56, 0.66, 1.0).lerp(Color(0.66, 0.56, 0.86), _flash)
-		_key.light_energy = 0.28 + _flash * 0.30
+		_key.light_color = Color(0.74, 0.85, 1.0).lerp(Color(0.82, 0.80, 1.0), _flash)
+		_key.light_energy = 1.85 + _flash * 0.70
 	if _bolt != null:
 		_bolt.light_energy = _flash * 2.2
 	if _fill != null:
-		_fill.light_energy = 0.08 + 0.03 * _rain
+		_fill.light_energy = 0.48 + 0.08 * _rain
 
 
 func _apply_environment() -> void:
@@ -789,12 +809,12 @@ func _apply_environment() -> void:
 	_env.tonemap_exposure = float(p["exposure"])
 	_env.fog_light_color = p["fog_col"] as Color
 	_env.fog_light_energy = float(p["fog_energy"])
-	_env.fog_density = float(p["fog_density"]) * (0.80 + 0.80 * _rain)
+	_env.fog_density = float(p["fog_density"]) * (0.82 + 0.60 * _rain)
 	_env.fog_height = 0.0
 	_env.fog_height_density = 0.0
 	_env.ambient_light_color = p["ambient_col"] as Color
-	_env.ambient_light_energy = float(p["ambient_energy"]) * (1.0 + 0.7 * _flash)
-	_env.glow_intensity = float(p["glow_intensity"]) * (1.0 + 0.12 * _rain)
+	_env.ambient_light_energy = float(p["ambient_energy"]) * (1.0 + 0.5 * _flash)
+	_env.glow_intensity = float(p["glow_intensity"]) * (1.0 + 0.10 * _rain)
 	_env.glow_hdr_threshold = float(p["glow_threshold"])
 	_env.adjustment_saturation = float(p["sat"])
 	_env.adjustment_contrast = float(p["contrast"])
@@ -818,18 +838,17 @@ func _apply_rain() -> void:
 		_rain_mid.amount_ratio = clampf(0.10 + 0.90 * r, 0.0, 1.0)
 	if _veil_near != null:
 		_veil_near.visible = r > 0.05
-		_veil_near_mat.set_shader_parameter("alpha", 0.015 + 0.055 * r)
+		_veil_near_mat.set_shader_parameter("alpha", 0.012 + 0.045 * r)
 	if _veil_far != null:
 		_veil_far.visible = r > 0.05
-		_veil_far_mat.set_shader_parameter("alpha", 0.010 + 0.035 * r)
+		_veil_far_mat.set_shader_parameter("alpha", 0.010 + 0.030 * r)
 	if _splash != null:
 		_splash.emitting = r > 0.04
 		_splash.amount_ratio = clampf(0.15 + 0.85 * r, 0.0, 1.0)
 	if _lens_mat != null:
-		var s := 0.34 * r * _lens_scale if _lens_enabled else 0.0
+		var s := 0.28 * r * _lens_scale if _lens_enabled else 0.0
 		_lens_mat.set_shader_parameter("strength", s)
 		if _lens_layer != null:
-			# stays visible for the always-on filmic grade even if droplets are off
 			_lens_layer.visible = true
 
 
@@ -917,7 +936,6 @@ func _start_flash() -> void:
 
 
 func _update_probe(_delta: float) -> void:
-	# Keep ReflectionProbe at UPDATE_ONCE to avoid periodic multi-ms cubemap stalls.
 	if _probe != null and _probe.update_mode != ReflectionProbe.UPDATE_ONCE:
 		_probe.update_mode = ReflectionProbe.UPDATE_ONCE
 

@@ -1,10 +1,6 @@
 extends RefCounted
 ## Builds one 250 m chunk: plan lots -> archetype parts -> skybridges ->
-## ground / plinths / street furniture -> one merged ArrayMesh.
-##
-## Detail 1 chunks use the full archetype pass.  Detail 0 chunks use the same
-## deterministic lots with detail=0 so silhouettes line up exactly, plus simple
-## ground and one-line bridges.
+## ground / plinths / street furniture -> one merged ArrayMesh + one Media mesh.
 
 const Lots = preload("res://rooftop_parkour/src/city/city_lots.gd")
 const Merge = preload("res://rooftop_parkour/src/city/city_merge.gd")
@@ -22,9 +18,7 @@ static var _upper = null
 static var _loaded := false
 static var _lower_ok := false
 static var _upper_ok := false
-# Adaptive performance governor.  Lower/upper archetypes are authored per
-# building; until they meet the per-building budget the streamer must not let
-# one heavy building stall a chunk.  These EMAs are measured from real calls.
+
 static var _hero_cache := {}
 static var _hero_order: Array = []
 static var _hero2_cache := {}
@@ -83,12 +77,8 @@ static func build(cx: int, cz: int, detail: int, mats: Dictionary, material: Mat
 	var lots: Array = plan["lots"]
 	var hero_built := 0
 	if detail == 0:
-		# Far LOD always uses the cheap batched shell: archetype far passes are
-		# not worth 10–100 ms/chunk and the silhouette is identical.
 		_far_lod_parts(parts, lots)
 	else:
-		# Hard budget guard.  Archetypes are authored per building; a chunk can
-		# hold 10–18 lots, so only the nearest few receive the full detail pass.
 		var detailed := 0
 		var detail_tris := 0
 		var far_tris := 0
@@ -102,18 +92,21 @@ static func build(cx: int, cz: int, detail: int, mats: Dictionary, material: Mat
 			var hero := detail == 1 and _is_hero_lot(lot)
 			var hlevel := 1
 			if hero and String(lot["zone"]) == "upper" and _is_hero2_lot(lot) \
-					and hero2_count < 1 and _hero2_cache.size() < 10:
+					and hero2_count < 2 and _hero2_cache.size() < 24:
 				hlevel = 2
 			if detail == 1:
 				var dist := Vector2(c.x - focus_m.x, c.z - focus_m.z).length()
 				if hero:
-					if hero_count >= 1:
+					if hero_count >= 4 or dist > 260.0:
 						ld = 0
-				elif detailed >= 4 or detail_tris >= 150000 or dist > 190.0:
+				elif detailed >= 6 or detail_tris >= 160000 or dist > 235.0:
 					ld = 0
 			var res := {}
 			if ld == 0:
-				res = _cheap_far_lot(lot)
+				if _arch_allowed(lot, 0):
+					res = _build_lot(lot, 0, mats)
+				if res.is_empty():
+					res = _cheap_far_lot(lot)
 			elif ld == 1 and hero:
 				var t_hero := Time.get_ticks_usec()
 				res = _hero2_detail(lot, mats) if hlevel == 2 else _hero_detail(lot, mats)
@@ -135,18 +128,13 @@ static func build(cx: int, cz: int, detail: int, mats: Dictionary, material: Mat
 				res = Fallback.build_lot(lot, ld, mats)
 			var lt := _res_tris(res)
 			if ld == 1:
-				var cap := 22000 if hlevel == 2 else (18000 if hero else 28000)
-				if lt > cap:
-					# A single building cannot eat the whole chunk budget.
-					res = _cheap_far_lot(lot)
-					lt = _res_tris(res)
-					ld = 0
-				elif detail_tris + lt > 75000:
+				var cap := 26000 if hlevel == 2 else (22000 if hero else 28000)
+				if lt > cap or detail_tris + lt > 96000:
 					res = _cheap_far_lot(lot)
 					lt = _res_tris(res)
 					ld = 0
 			if ld == 0:
-				if lt > 4000 or far_tris + lt > 12000:
+				if lt > 4500 or far_tris + lt > 18000:
 					res = _cheap_far_lot(lot)
 					lt = _res_tris(res)
 				far_tris += lt
@@ -185,9 +173,9 @@ static func build(cx: int, cz: int, detail: int, mats: Dictionary, material: Mat
 	for p in br:
 		parts.append(p)
 	_add_ground(parts, plan, detail, lots)
-	var media := {"mesh": null, "panels": 0, "tris": 0}
-	if detail == 1:
-		media = CityMedia.build_chunk(plan, lots, detail, focus_m, Connectors.last_records)
+	# Media layer runs on both detail==1 (full billboards + wrap screens + flowing neon)
+	# and detail==0 (lightweight single-quad mega-ads + comet spines for seamless mid-ground).
+	var media := CityMedia.build_chunk(plan, lots, detail, focus_m, Connectors.last_records if detail == 1 else [])
 	var t_ground := Time.get_ticks_usec()
 	var merged := {}
 	if detail == 1:
@@ -211,52 +199,138 @@ static func build(cx: int, cz: int, detail: int, mats: Dictionary, material: Mat
 
 
 static func _far_lod_parts(parts: Array, lots: Array) -> void:
-	# Cheap silhouette when no archetype module is installed: two stacked
-	# boxes + a roof cap, batched per material (2–4 meshes for the chunk).
+	# Batched mid-range (180..620 m) silhouettes matching V5 Upper City sculptural
+	# skyscrapers and V4 Lower City industrial furnace bastions!
 	var geos := {}
+	var upper_neons := [
+		Color(0.14, 0.86, 1.00), Color(1.00, 0.24, 0.66),
+		Color(1.00, 0.76, 0.34), Color(0.16, 0.94, 0.76),
+	]
 	for lot in lots:
 		var c: Vector3 = lot["center"]
 		var fp: Vector2 = lot["footprint"]
 		var h: float = lot["height"]
-		var style := int(lot["style"])
-		var lower_h := h * (0.62 if style % 2 == 0 else 0.78)
-		var upper_h := h - lower_h
-		var mat := "facade_glass" if (style == 1 or style == 7) else ("facade_b" if style >= 3 else "facade_a")
-		var g: Geo = _geo(geos, mat)
-		var uvo := Vector2(float(int(lot["seed"]) & 255) * 0.7, float((int(lot["seed"]) >> 8) & 255) * 0.5)
-		g.add_box(Vector3(fp.x, lower_h, fp.y), c + Vector3(0, lower_h * 0.5, 0), 0.0, Color.WHITE, 1.0, uvo)
-		var cap_w := fp.x
-		var cap_d := fp.y
-		var cap_h := lower_h
-		if style == 3:
-			g.add_box(Vector3(fp.x * 0.45, h * 0.66, fp.y * 0.55),
-				c + Vector3(fp.x * 0.28, h * 0.33, -fp.y * 0.2), 0.0, Color.WHITE, 1.0, uvo)
-		elif style == 4:
-			g.add_box(Vector3(fp.x * 0.30, h * 0.86, fp.y * 0.38),
-				c + Vector3(fp.x * 0.26, h * 0.43, fp.y * 0.16), 0.0, Color.WHITE, 1.0, uvo)
-		elif style == 5:
-			g.add_box(Vector3(fp.x * 0.46, h * 0.90, fp.y * 0.26),
-				c + Vector3(-fp.x * 0.18, h * 0.45, -fp.y * 0.28), 0.0, Color.WHITE, 1.0, uvo)
-		elif style == 6:
-			g.add_cylinder(minf(fp.x, fp.y) * 0.28, h * 0.9, 12,
-				c + Vector3(fp.x * 0.14, lower_h * 0.2, fp.y * 0.12))
-		elif style == 2:
-			cap_h = h
-			for sx in [-1.0, 1.0]:
-				_geo(geos, "metal").add_box(Vector3(0.5, h - 2.0, 0.5),
-					c + Vector3(sx * fp.x * 0.5, h * 0.5, fp.y * 0.5))
+		var seed_i := int(lot["seed"])
+		var raw_st := int(lot["style"])
+		var zone := String(lot.get("zone", "lower"))
+		var sa := clampf(0.03 + 0.94 * _seed01(seed_i), 0.03, 0.97)
+		var wcol := Color(1.0, 1.0, 1.0, sa)
+		var uvo := Vector2(float(seed_i & 255) * 0.7, float((seed_i >> 8) & 255) * 0.5)
+
+		if zone == "upper":
+			var st := raw_st % 8
+			if st == 7:
+				var pool := [0, 1, 3, 4, 5, 7, 0, 7]
+				st = pool[posmod(seed_i, pool.size())]
+			elif st == 1 and (seed_i % 3 == 0):
+				st = 0
+			var g_gl: Geo = _geo(geos, "facade_glass")
+			var g_mt: Geo = _geo(geos, "metal")
+			var g_nn: Geo = _geo(geos, "neon")
+			var ncol_raw: Color = upper_neons[posmod(seed_i, upper_neons.size())]
+			var ncol := Color(ncol_raw.r, ncol_raw.g, ncol_raw.b, sa)
+			var ph := clampf(h * 0.08, 12.0, 22.0)
+			_geo(geos, "facade_a").add_box(Vector3(fp.x * 0.96, ph, fp.y * 0.96), c + Vector3(0, ph * 0.5, 0), 0.0, wcol, 1.0, uvo)
+
+			if st == 0: # Helical Twist (5 rotated stacked glass tiers!)
+				var span := minf(fp.x, fp.y) * 0.68
+				var tdir := 1.0 if (seed_i & 1) == 0 else -1.0
+				var segs := 5
+				var sh := (h - ph) / float(segs)
+				for s in segs:
+					var t0 := float(s) / float(segs)
+					var sc := lerpf(1.0, 0.74, t0)
+					var yaw := t0 * deg_to_rad(75.0) * tdir
+					var y_mid := ph + (float(s) + 0.5) * sh
+					g_gl.add_box(Vector3(span * sc, sh - 0.3, span * sc * 0.88), c + Vector3(0, y_mid, 0), yaw, wcol, 1.0, uvo)
+					if s == 2 or s == 4:
+						g_nn.add_box(Vector3(span * sc + 0.6, 0.55, span * sc * 0.88 + 0.6), c + Vector3(0, ph + float(s + 1) * sh, 0), yaw, ncol)
+				g_mt.add_cylinder(0.45, 24.0, 6, c + Vector3(0, h, 0))
+			elif st == 1: # Parabolic Sail (4 asymmetric tapering tiers + arch rib + mast)
+				var bdir := 1.0 if (seed_i & 2) == 0 else -1.0
+				var segs2 := 4
+				var sh2 := (h - ph) / float(segs2)
+				for s in segs2:
+					var t1 := float(s + 1) / float(segs2)
+					var sc2 := lerpf(0.92, 0.42, t1)
+					var sx_off := -bdir * fp.x * 0.10 * t1
+					g_gl.add_box(Vector3(fp.x * sc2, sh2, fp.y * sc2 * 0.82), c + Vector3(sx_off, ph + (float(s) + 0.5) * sh2, 0), 0.0, wcol, 1.0, uvo)
+				g_mt.add_box(Vector3(1.1, h - ph + 16.0, 1.4), c + Vector3(bdir * fp.x * 0.24, ph + (h - ph + 16.0) * 0.5, 0))
+				g_nn.add_box(Vector3(0.55, h - ph + 14.0, 0.55), c + Vector3(bdir * (fp.x * 0.24 + 0.6), ph + (h - ph + 14.0) * 0.5, 0), 0.0, ncol)
+			elif st == 3: # Twin Skybridge + Sky-Club Pod
+				var sw := fp.x * 0.36
+				var sd := fp.y * 0.72
+				var off := fp.x * 0.27
+				g_gl.add_box(Vector3(sw, h - ph, sd), c + Vector3(-off, ph + (h - ph) * 0.5, 0), 0.0, wcol, 1.0, uvo)
+				g_gl.add_box(Vector3(sw * 0.94, (h * 0.88) - ph, sd * 0.94), c + Vector3(off, ph + (h * 0.88 - ph) * 0.5, 0), 0.0, wcol, 1.0, uvo)
+				var by := h * 0.62
+				g_gl.add_box(Vector3(off * 2.0, 5.2, sd * 0.38), c + Vector3(0, by, 0), 0.0, wcol, 1.0, uvo)
+				g_nn.add_cylinder(minf(off * 0.55, 7.5), 1.2, 12, c + Vector3(0, by - 3.0, 0), ncol)
+			elif st == 5: # Bio-Garden Cylinder (3 drum segments + glowing emerald-cyan atrium rings!)
+				var rad := minf(fp.x, fp.y) * 0.43
+				var bio_c := Color(0.14, 0.95, 0.78, sa)
+				var dh := (h - ph - 14.0) / 3.0
+				for s in 3:
+					var y0 := ph + float(s) * (dh + 6.0)
+					g_gl.add_cylinder(rad, dh, 14, c + Vector3(0, y0, 0), wcol)
+					if s < 2:
+						g_nn.add_cylinder(rad * 0.82, 5.8, 12, c + Vector3(0, y0 + dh, 0), bio_c)
+						g_mt.add_cylinder(rad * 1.04, 0.7, 14, c + Vector3(0, y0 + dh, 0))
+			elif st == 4 or st == 7: # Crystal Shard / Supertall Portal
+				var tiers3 := 3
+				var sh3 := (h - ph) / float(tiers3)
+				for s in tiers3:
+					var sc3 := lerpf(0.84, 0.48, float(s) / float(tiers3))
+					var yaw3 := PI * 0.25 if (st == 4 and s == 1) else 0.0
+					g_gl.add_box(Vector3(fp.x * sc3, sh3, fp.y * sc3), c + Vector3(0, ph + (float(s) + 0.5) * sh3, 0), yaw3, wcol, 1.0, uvo)
+					g_nn.add_box(Vector3(fp.x * sc3 + 0.6, 0.65, fp.y * sc3 + 0.6), c + Vector3(0, ph + float(s + 1) * sh3 - 0.5, 0), yaw3, ncol)
+				g_mt.add_cylinder(0.55, 32.0, 6, c + Vector3(0, h, 0))
+				g_nn.add_box(Vector3(0.9, 0.9, 0.9), c + Vector3(0, h + 32.0, 0), 0.0, Color(1.0, 0.2, 0.28))
+			else: # Setback Terrace / Galleria Tower
+				var h1 := (h - ph) * 0.56
+				var h2 := (h - ph) - h1
+				g_gl.add_box(Vector3(fp.x * 0.86, h1, fp.y * 0.86), c + Vector3(0, ph + h1 * 0.5, 0), 0.0, wcol, 1.0, uvo)
+				g_gl.add_box(Vector3(fp.x * 0.62, h2, fp.y * 0.62), c + Vector3(0, ph + h1 + h2 * 0.5, 0), 0.0, wcol, 1.0, uvo)
+				g_nn.add_box(Vector3(fp.x * 0.88, 0.6, fp.y * 0.88), c + Vector3(0, ph + h1, 0), 0.0, ncol)
+				g_nn.add_box(Vector3(fp.x * 0.64, 0.6, fp.y * 0.64), c + Vector3(0, h - 0.6, 0), 0.0, Color(1.0, 0.78, 0.36, sa))
 		else:
-			if upper_h > 2.0:
-				var up_fp := Vector2(fp.x * 0.84, fp.y * 0.84)
-				g.add_box(Vector3(up_fp.x, upper_h, up_fp.y),
-					c + Vector3(0, lower_h + upper_h * 0.5, 0), 0.0, Color.WHITE, 1.0, uvo)
-				cap_w = up_fp.x
-				cap_d = up_fp.y
-				cap_h = h
-		_geo(geos, "roof").add_box(Vector3(cap_w * 0.9, 0.6, cap_d * 0.9), c + Vector3(0, cap_h + 0.3, 0))
-		if style >= 5 and h > 130.0 and (int(lot["seed"]) & 3) == 0:
-			_geo(geos, "neon").add_box(Vector3(0.35, 0.5, fp.y * 0.32),
-				c + Vector3(fp.x * 0.5 + 0.15, h * 0.72, 0), 0.0, Color(0.35, 0.62, 0.58))
+			# V4 Lower City industrial / brutalist silhouettes + cooling towers + smokestacks + furnace vents!
+			var st_l := raw_st % 6
+			var mat := "facade_b" if (st_l == 3 or st_l == 5) else "facade_a"
+			var g: Geo = _geo(geos, mat)
+			var g_con: Geo = _geo(geos, "concrete")
+			var g_met: Geo = _geo(geos, "metal")
+			var g_nn2: Geo = _geo(geos, "neon")
+			var furnace_col := Color(1.0, 0.48, 0.14, sa)
+			var alert_col := Color(1.0, 0.18, 0.24, sa)
+
+			var lower_h := h * 0.68
+			var upper_h := h - lower_h
+			g.add_box(Vector3(fp.x, lower_h, fp.y), c + Vector3(0, lower_h * 0.5, 0), 0.0, wcol, 1.0, uvo)
+			if upper_h > 3.0:
+				g.add_box(Vector3(fp.x * 0.78, upper_h, fp.y * 0.78), c + Vector3(0, lower_h + upper_h * 0.5, 0), 0.0, wcol, 1.0, uvo)
+			_geo(geos, "roof").add_box(Vector3(fp.x * 0.74, 0.6, fp.y * 0.74), c + Vector3(0, h + 0.3, 0))
+
+			# Recessed ground-level blast-furnace heat-sink glow on 45% of Lower City blocks
+			if (seed_i % 5) < 2:
+				g_nn2.add_box(Vector3(fp.x * 0.68, 2.4, 0.35), c + Vector3(0, 3.8, fp.y * 0.5 + 0.08), 0.0, furnace_col)
+
+			# Rooftop V4 industrial landmarks: Hyperbolic Cooling Tower OR Twin Smokestacks!
+			var ind_pick := posmod(seed_i, 7)
+			if ind_pick == 0 and minf(fp.x, fp.y) >= 22.0:
+				var cr := minf(fp.x, fp.y) * 0.24
+				var ch := clampf(h * 0.22, 12.0, 24.0)
+				g_con.add_cylinder(cr, ch * 0.48, 12, c + Vector3(0, h, 0))
+				g_con.add_cylinder(cr * 0.76, ch * 0.32, 12, c + Vector3(0, h + ch * 0.48, 0))
+				g_con.add_cylinder(cr * 0.88, ch * 0.20, 12, c + Vector3(0, h + ch * 0.80, 0))
+				g_nn2.add_cylinder(cr * 0.80, 0.5, 10, c + Vector3(0, h + ch - 0.3, 0), furnace_col)
+			elif ind_pick == 1 and fp.x >= 20.0:
+				var sh_s := clampf(h * 0.32, 16.0, 30.0)
+				for sx in [-3.2, 3.2]:
+					g_met.add_cylinder(1.4, sh_s, 10, c + Vector3(sx, h, 0))
+					g_nn2.add_cylinder(1.5, 0.55, 10, c + Vector3(sx, h + sh_s - 0.8, 0), furnace_col)
+					g_nn2.add_box(Vector3(0.7, 0.7, 0.7), c + Vector3(sx, h + sh_s + 0.4, 0), 0.0, alert_col)
+
 	for mat in geos:
 		var g2: Geo = geos[mat]
 		if not g2.is_empty():
@@ -271,15 +345,33 @@ static func _geo(geos: Dictionary, mat: String) -> Geo:
 
 static func _is_hero_lot(lot: Dictionary) -> bool:
 	var c: Vector3 = lot["center"]
-	# A/B/C route block
-	if c.z > 1550.0 and c.z < 2100.0 and absf(c.x) < 300.0:
+	if c.z > 1520.0 and c.z < 2120.0 and absf(c.x) < 340.0:
 		return true
-	# upper-city main traffic loop (the player rides this at ~64 m)
+	if c.z >= 3000.0 and c.z <= 3360.0 and absf(c.x) < 880.0:
+		return true
 	var p := Vector2(c.x, c.z)
-	var pts: Array = Lots.CORRIDORS[1]["pts"]
-	for i in pts.size() - 1:
-		if Lots._dist_point_seg(p, pts[i], pts[i + 1]) < 175.0:
-			return true
+	for cor in Lots.CORRIDORS:
+		var pts: Array = cor["pts"]
+		for i in pts.size() - 1:
+			if Lots._dist_point_seg(p, pts[i], pts[i + 1]) < 215.0:
+				return true
+	return false
+
+
+static func _is_hero2_lot(lot: Dictionary) -> bool:
+	var c: Vector3 = lot["center"]
+	if String(lot.get("zone", "lower")) != "upper":
+		return false
+	if c.z >= 3000.0 and c.z <= 3320.0 and absf(c.x) < 820.0:
+		return true
+	var p := Vector2(c.x, c.z)
+	for idx in [0, 1, 2, 3, 4]:
+		if idx >= Lots.CORRIDORS.size():
+			continue
+		var pts: Array = Lots.CORRIDORS[idx]["pts"]
+		for i in pts.size() - 1:
+			if Lots._dist_point_seg(p, pts[i], pts[i + 1]) < 165.0:
+				return true
 	return false
 
 
@@ -301,25 +393,12 @@ static func _hero_detail(lot: Dictionary, mats: Dictionary) -> Dictionary:
 		return {}
 	_hero_cache[key] = res
 	_hero_order.append(key)
-	while _hero_order.size() > 64:
+	while _hero_order.size() > 72:
 		var old = _hero_order.pop_front()
 		_hero_cache.erase(old)
-	var tris := _res_tris(res)
 	print("[city] hero detail %s cached: %.1f ms, %d tris (cache %d)" % [
-		String(lot["zone"]), ms, tris, _hero_cache.size()])
+		String(lot["zone"]), ms, _res_tris(res), _hero_cache.size()])
 	return res
-
-
-static func _is_hero2_lot(lot: Dictionary) -> bool:
-	var c: Vector3 = lot["center"]
-	if String(lot.get("zone", "lower")) != "upper":
-		return false
-	var p := Vector2(c.x, c.z)
-	var pts: Array = Lots.CORRIDORS[1]["pts"]
-	for i in pts.size() - 1:
-		if Lots._dist_point_seg(p, pts[i], pts[i + 1]) < 150.0:
-			return true
-	return false
 
 
 static func _hero2_detail(lot: Dictionary, mats: Dictionary) -> Dictionary:
@@ -335,7 +414,7 @@ static func _hero2_detail(lot: Dictionary, mats: Dictionary) -> Dictionary:
 		return {}
 	_hero2_cache[key] = res
 	_hero2_order.append(key)
-	while _hero2_order.size() > 12:
+	while _hero2_order.size() > 24:
 		var old = _hero2_order.pop_front()
 		_hero2_cache.erase(old)
 	print("[city] hero2 detail %s cached: %.1f ms, %d tris (cache %d)" % [
@@ -353,7 +432,7 @@ static func _arch_allowed(lot: Dictionary, detail: int) -> bool:
 		return false
 	if detail == 1:
 		return float(st["d1_ms"]) <= 80.0 and float(st["d1_tris"]) <= 25000.0
-	return float(st["d0_ms"]) <= 1.0 and float(st["d0_tris"]) <= 700.0
+	return float(st["d0_ms"]) <= 2.5 and float(st["d0_tris"]) <= 1200.0
 
 
 static func _record_arch(lot: Dictionary, detail: int, ms: float, tris: int) -> void:
@@ -387,9 +466,6 @@ static func perf_report() -> Dictionary:
 
 
 static func _calibrate() -> void:
-	# Pay one representative build during level load instead of hitching the
-	# first time the player approaches a building.  The governor then decides
-	# whether archetypes stay in the streaming path.
 	var samples := [
 		{"zone": "lower", "script": _lower, "lot": {"center": Vector3(0, 0, 1800), "footprint": Vector2(42, 46), "height": 130.0, "seed": 424242, "zone": "lower", "style": 3}},
 		{"zone": "upper", "script": _upper, "lot": {"center": Vector3(180, 0, 3600), "footprint": Vector2(40, 40), "height": 210.0, "seed": 919191, "zone": "upper", "style": 1}},
@@ -437,127 +513,86 @@ static func _cheap_far_lot(lot: Dictionary) -> Dictionary:
 
 
 static func _near_shell(lot: Dictionary, rng: RandomNumberGenerator, dense := false) -> Dictionary:
-	# City-core applied facade depth for the closest hero buildings: floor
-	# ledges, vertical ribs, AC boxes, drain pipes and balconies.  This keeps
-	# near facades from reading as a flat window grid even when an archetype
-	# is minimal.
 	var c: Vector3 = lot["center"]
 	var fp: Vector2 = lot["footprint"]
 	var h: float = lot["height"]
+	var zone := String(lot.get("zone", "lower"))
 	var geos := {}
 	var con: Geo = _geo(geos, "concrete")
 	var met: Geo = _geo(geos, "metal")
 	var neon: Geo = _geo(geos, "neon")
-	var col: Color = [Color(0.95, 0.68, 0.34), Color(0.22, 0.68, 0.64), Color(0.62, 0.20, 0.38), Color(0.92, 0.84, 0.70)][rng.randi() % 4]
-	# floor ledges on the two most visible faces
+
+	if zone == "upper":
+		# V5 Upper City: UpperArchetypes already sculpts twisted/sail/cylindrical shafts.
+		# Only dress the ground-level podium forecourt with sleek champagne-titanium canopies
+		# & glowing curb guide strips so nothing floats outside tapered/twisted upper shafts!
+		var n_col: Color = [
+			Color(0.14, 0.86, 1.00), Color(1.00, 0.24, 0.66), Color(1.00, 0.78, 0.36),
+		][rng.randi() % 3]
+		var pod_y := 7.2
+		for sz in [-1.0, 1.0]:
+			met.add_box(Vector3(fp.x * 0.72, 0.36, 2.2), Vector3(c.x, pod_y, c.z + sz * (fp.y * 0.5 + 0.9)), 0.0, Color(0.76, 0.74, 0.68))
+			neon.add_box(Vector3(fp.x * 0.68, 0.14, 0.14), Vector3(c.x, pod_y - 0.18, c.z + sz * (fp.y * 0.5 + 1.9)), 0.0, n_col)
+		var parts_u: Array = []
+		for mat_u in geos:
+			var gu: Geo = geos[mat_u]
+			if not gu.is_empty():
+				parts_u.append({"mesh": gu.build(), "xf": Transform3D.IDENTITY, "mat": mat_u})
+		return {"parts": parts_u, "platforms": [], "lights": []}
+
+	# V4 Lower City: Heavy raw concrete ledges, black-iron geothermal risers, AC cages & molten-orange vents!
+	var col: Color = [
+		Color(1.00, 0.52, 0.16), Color(1.00, 0.20, 0.26), Color(1.00, 0.72, 0.30), Color(0.28, 0.80, 0.92),
+	][rng.randi() % 4]
 	var y := 10.0
 	while y < h - 8.0:
-		con.add_box(Vector3(fp.x + 1.2, 0.30, 0.80), Vector3(c.x, y, c.z + fp.y * 0.5 + 0.35))
-		con.add_box(Vector3(0.80, 0.30, fp.y + 1.2), Vector3(c.x + fp.x * 0.5 + 0.35, y, c.z))
-		y += rng.randf_range(3.6, 5.2) if dense else rng.randf_range(7.0, 13.0)
-	# vertical ribs / mullions
-	var nx := maxi(2, int(fp.x / 5.0))
-	for i in nx:
-		var x := c.x - fp.x * 0.5 + (float(i) + 0.5) * fp.x / float(nx)
-		met.add_box(Vector3(0.26, h - 4.0, 0.30), Vector3(x, (h - 4.0) * 0.5 + 2.0, c.z + fp.y * 0.5 + 0.10))
-	var nz := maxi(2, int(fp.y / (3.0 if dense else 5.0)))
-	for i in nz:
-		var z := c.z - fp.y * 0.5 + (float(i) + 0.5) * fp.y / float(nz)
-		met.add_box(Vector3(0.30, h - 4.0, 0.26), Vector3(c.x + fp.x * 0.5 + 0.10, (h - 4.0) * 0.5 + 2.0, z))
-		if dense:
-			met.add_box(Vector3(0.26, h - 4.0, 0.30), Vector3(c.x - fp.x * 0.5 - 0.10, (h - 4.0) * 0.5 + 2.0, z))
-	# AC units and drain pipes
-	for i in rng.randi_range(10, 20) if dense else rng.randi_range(4, 9):
-		var face := rng.randi() % 2
-		if face == 0:
-			var p := Vector3(c.x + rng.randf_range(-fp.x * 0.38, fp.x * 0.38), rng.randf_range(8.0, h - 8.0), c.z + fp.y * 0.5 + 0.65)
-			met.add_box(Vector3(1.35, 0.85, 0.70), p)
-			met.add_box(Vector3(0.10, 0.55, 0.10), p + Vector3(0.5, -0.65, -0.2))
-		else:
-			var p2 := Vector3(c.x + fp.x * 0.5 + 0.65, rng.randf_range(8.0, h - 8.0), c.z + rng.randf_range(-fp.y * 0.38, fp.y * 0.38))
-			met.add_box(Vector3(0.70, 0.85, 1.35), p2)
-	var pipes := rng.randi_range(1, 3)
+		con.add_box(Vector3(fp.x + 1.0, 0.34, 0.75), Vector3(c.x, y, c.z + fp.y * 0.5 + 0.32))
+		con.add_box(Vector3(0.75, 0.34, fp.y + 1.0), Vector3(c.x + fp.x * 0.5 + 0.32, y, c.z))
+		y += rng.randf_range(4.2, 6.4) if dense else rng.randf_range(7.5, 13.5)
+
+	# Heavy black-iron geothermal vertical pipe risers with flange collars
+	var pipes := rng.randi_range(2, 4)
 	for i in pipes:
-		var z := c.z + rng.randf_range(-fp.y * 0.42, fp.y * 0.42)
-		var p := Vector3(c.x + fp.x * 0.5 + 0.55, 1.0, z)
-		met.add_cylinder(rng.randf_range(0.14, 0.26), h - 2.0, 8, p)
-	# a few balconies
-	for i in rng.randi_range(8, 16) if dense else rng.randi_range(2, 5):
-		var yy := rng.randf_range(10.0, maxf(12.0, h - 10.0))
-		var bw := minf(fp.x * 0.26, 4.5)
-		var p := Vector3(c.x + rng.randf_range(-fp.x * 0.25, fp.x * 0.25), yy, c.z + fp.y * 0.5 + 0.55)
-		con.add_box(Vector3(bw, 0.20, 1.20), p)
-		met.add_box(Vector3(bw, 0.95, 0.10), p + Vector3(0, 0.48, 0.60))
-	# rooftop plant: HVAC, cooling towers, solar array, antenna, access box,
-	# railings and low-saturation maintenance lights (visible from traffic loop)
+		var z := c.z + rng.randf_range(-fp.y * 0.38, fp.y * 0.38)
+		var p := Vector3(c.x + fp.x * 0.5 + 0.58, 0.5, z)
+		var pr := rng.randf_range(0.24, 0.42)
+		met.add_cylinder(pr, h - 1.5, 8, p, Color(0.24, 0.26, 0.30))
+		for rf in [0.25, 0.55, 0.82]:
+			met.add_cylinder(pr * 1.35, 0.38, 8, p + Vector3(0, h * float(rf), 0), Color(0.42, 0.44, 0.48))
+
+	# Recessed ground-level blast-furnace heat-sink grill with molten orange core!
+	if fp.x > 16.0 and rng.randf() < 0.72:
+		var gw := minf(fp.x * 0.58, 16.0)
+		var gz := c.z + fp.y * 0.5 + 0.22
+		neon.add_box(Vector3(gw, 2.8, 0.16), Vector3(c.x, 3.2, gz), 0.0, Color(1.0, 0.46, 0.12))
+		var bars := maxi(4, int(gw / 1.4))
+		for bi in bars:
+			var bx := c.x - gw * 0.48 + gw * 0.96 * float(bi) / float(bars - 1)
+			met.add_box(Vector3(0.24, 3.1, 0.34), Vector3(bx, 3.2, gz + 0.10), 0.0, Color(0.18, 0.20, 0.24))
+
+	# AC units & brutalist concrete buttress piers
+	for i in rng.randi_range(6, 12) if dense else rng.randi_range(3, 7):
+		var p_ac := Vector3(c.x + rng.randf_range(-fp.x * 0.38, fp.x * 0.38), rng.randf_range(8.0, h - 8.0), c.z + fp.y * 0.5 + 0.62)
+		met.add_box(Vector3(1.35, 0.85, 0.70), p_ac)
+
+	for sx in [-1.0, 1.0]:
+		con.add_box(Vector3(1.8, minf(22.0, h * 0.38), 1.6),
+			Vector3(c.x + sx * (fp.x * 0.36), minf(11.0, h * 0.19), c.z - fp.y * 0.5 - 0.65))
+
+	# Rooftop industrial plant & crimson aviation beacon
 	var roof := h
-	var con2: Geo = _geo(geos, "concrete")
-	var met2: Geo = _geo(geos, "metal")
-	for i in rng.randi_range(6, 11) if dense else rng.randi_range(3, 6):
-		var sz := Vector3(rng.randf_range(2.0, 5.5), rng.randf_range(1.0, 2.6), rng.randf_range(2.0, 5.5))
-		var p := c + Vector3(rng.randf_range(-fp.x * 0.34, fp.x * 0.34), roof + 0.3 + sz.y * 0.5,
-			rng.randf_range(-fp.y * 0.34, fp.y * 0.34))
-		(con2 if rng.randf() < 0.35 else met2).add_box(sz, p)
-	for i in rng.randi_range(1, 3):
-		var rr := rng.randf_range(1.4, 3.0)
-		var ch := rng.randf_range(3.0, 6.5)
-		var p2 := c + Vector3(rng.randf_range(-fp.x * 0.28, fp.x * 0.28), roof + 0.3,
-			rng.randf_range(-fp.y * 0.28, fp.y * 0.28))
-		met2.add_cylinder(rr, ch, 12, p2)
-		met2.add_cylinder(rr * 1.08, 0.5, 12, p2 + Vector3(0, ch, 0))
-	for i in rng.randi_range(2, 4):
-		var p3 := c + Vector3(rng.randf_range(-fp.x * 0.32, fp.x * 0.32), roof + 0.55,
+	for i in rng.randi_range(3, 6):
+		var sz := Vector3(rng.randf_range(2.2, 5.2), rng.randf_range(1.2, 2.8), rng.randf_range(2.2, 5.2))
+		var p_r := c + Vector3(rng.randf_range(-fp.x * 0.32, fp.x * 0.32), roof + 0.3 + sz.y * 0.5,
 			rng.randf_range(-fp.y * 0.32, fp.y * 0.32))
-		met2.add_box(Vector3(rng.randf_range(3.0, 6.0), 0.18, rng.randf_range(2.0, 3.5)),
-			p3, rng.randf_range(-0.4, 0.4), Color(0.42, 0.46, 0.52))
-	var ah := rng.randf_range(8.0, 26.0)
-	var ap := c + Vector3(rng.randf_range(-fp.x * 0.2, fp.x * 0.2), roof + 0.4,
-		rng.randf_range(-fp.y * 0.2, fp.y * 0.2))
-	met2.add_cylinder(0.12, ah, 6, ap)
-	neon.add_box(Vector3(0.4, 0.4, 0.4), ap + Vector3(0, ah, 0), 0.0, Color(0.85, 0.30, 0.18))
-	con2.add_box(Vector3(rng.randf_range(3.5, 5.5), 2.8, rng.randf_range(3.0, 4.5)),
-		c + Vector3(fp.x * 0.26, roof + 1.4, -fp.y * 0.28))
-	# parapet rail
-	for side in 2:
-		var off := fp.y * 0.5 if side == 0 else -fp.y * 0.5
-		met2.add_box(Vector3(fp.x + 0.4, 0.10, 0.10), c + Vector3(0, roof + 1.25, off))
-		met2.add_box(Vector3(0.10, 0.10, fp.y + 0.4), c + Vector3(fp.x * 0.5 if side == 0 else -fp.x * 0.5, roof + 1.25, 0))
-	# low-saturation roof maintenance light pools
-	for i in rng.randi_range(1, 3):
-		var tint2: Color = [Color(0.60, 0.48, 0.32), Color(0.28, 0.50, 0.48), Color(0.52, 0.30, 0.38)][rng.randi() % 3]
-		neon.add_box(Vector3(rng.randf_range(1.2, 2.4), 0.05, rng.randf_range(1.2, 2.4)),
-			c + Vector3(rng.randf_range(-fp.x * 0.3, fp.x * 0.3), roof + 0.12,
-				rng.randf_range(-fp.y * 0.3, fp.y * 0.3)), 0.0, tint2)
-	# thin neon seam every few floors
-	var ny := rng.randi_range(1, 3)
-	for i in ny:
-		var yy2 := rng.randf_range(14.0, maxf(15.0, h - 10.0))
-		neon.add_box(Vector3(fp.x + 1.4, 0.10, 0.10), Vector3(c.x, yy2, c.z + fp.y * 0.5 + 0.42), 0.0, col)
-	# vertical neon spines at two corners + podium light band
-	var sh := h * rng.randf_range(0.30, 0.52)
-	if rng.randf() < 0.45:
-		var sx: float = -1.0 if rng.randf() < 0.5 else 1.0
-		neon.add_box(Vector3(0.16, sh, 0.16), Vector3(c.x + sx * (fp.x * 0.5 + 0.18), h * 0.26, c.z + fp.y * 0.5 + 0.18), 0.0, col)
-	var by := rng.randf_range(5.5, 8.5)
-	neon.add_box(Vector3(fp.x + 0.6, 0.14, 0.14), Vector3(c.x, by, c.z + fp.y * 0.5 + 0.30), 0.0, col)
-	neon.add_box(Vector3(fp.x + 0.6, 0.14, 0.14), Vector3(c.x, by, c.z - fp.y * 0.5 - 0.30), 0.0, col)
-	# one glowing facade board with a dark frame
-	if h > 55.0 and rng.randf() < 0.70:
-		var yaw2 := 0.0
-		var off2 := Vector3(0, 0, fp.y * 0.5 + 0.45)
-		if rng.randf() < 0.5:
-			yaw2 = PI
-			off2 = Vector3(0, 0, -fp.y * 0.5 - 0.45)
-		var bw := minf(fp.x * 0.55, 16.0)
-		var bh := rng.randf_range(3.0, 6.0)
-		var yy3 := clampf(rng.randf_range(16.0, h * 0.5), 16.0, h - 10.0)
-		var anchor := c + off2
-		var bb := Basis(Vector3.UP, yaw2)
-		con.add_box(Vector3(bw + 0.8, bh + 0.8, 0.35), anchor + Vector3(0, yy3, 0), yaw2)
-		_geo(geos, "billboard_frame").add_billboard(Vector2(bw, bh), anchor + bb * Vector3(0, yy3, 0.22), yaw2, col)
-		for s2 in 2:
-			neon.add_box(Vector3(bw + 0.5, 0.12, 0.12),
-				anchor + bb * Vector3(0, yy3 + (bh * 0.5 + 0.42) * (1 if s2 == 0 else -1), 0.26), yaw2, col)
+		(con if rng.randf() < 0.4 else met).add_box(sz, p_r)
+
+	var ah := rng.randf_range(9.0, 22.0)
+	var ap := c + Vector3(rng.randf_range(-fp.x * 0.2, fp.x * 0.2), roof + 0.4, rng.randf_range(-fp.y * 0.2, fp.y * 0.2))
+	met.add_cylinder(0.16, ah, 6, ap)
+	neon.add_box(Vector3(0.55, 0.55, 0.55), ap + Vector3(0, ah, 0), 0.0, Color(1.0, 0.18, 0.22))
+	neon.add_box(Vector3(fp.x + 0.5, 0.16, 0.16), Vector3(c.x, 6.8, c.z + fp.y * 0.5 + 0.28), 0.0, col)
+
 	var parts: Array = []
 	for mat in geos:
 		var g: Geo = geos[mat]
@@ -635,8 +670,6 @@ static func _build_lot(lot: Dictionary, detail: int, mats: Dictionary) -> Dictio
 	if script == null:
 		return {}
 	var res = null
-	# Static build_lot is callable on the script resource; instances are a
-	# fallback for scripts that declare it non-static.
 	if script.has_method("build_lot"):
 		res = script.call("build_lot", lot, detail, mats)
 	if not (res is Dictionary):
@@ -660,9 +693,6 @@ static func _append_parts(out: Array, parts: Array, style: int, seed01: float) -
 		if p.get("mesh") == null:
 			continue
 		var q: Dictionary = p.duplicate()
-		# Upper archetypes sometimes emit a 4-vertex neon backplate for a
-		# billboard screen.  A flat neon quad reads as a pure colour slab; route
-		# these quads through the patterned billboard_frame shader instead.
 		var mm = q.get("mesh")
 		if mm is Mesh and (mm as Mesh).get_surface_count() > 0:
 			var aa: Array = (mm as Mesh).surface_get_arrays(0)
@@ -702,23 +732,36 @@ static func _add_ground(parts: Array, plan: Dictionary, detail: int, lots: Array
 	var z0 := rect.position.y
 	var x1 := rect.position.x + rect.size.x
 	var z1 := rect.position.y + rect.size.y
-	# whole-chunk wet ground (no single city-wide quad: one 250 m tile)
 	parts.append(Merge.quad_part(
 		Vector3(x0, 0.0, z0), Vector3(x0, 0.0, z1),
 		Vector3(x1, 0.0, z1), Vector3(x1, 0.0, z0), "ground_wet"))
-	# building plinths / raised forecourts
 	if detail == 1:
+		var is_upper := z0 >= 2950.0
 		var geos := {}
 		var con: Geo = _geo(geos, "concrete")
+		var met: Geo = _geo(geos, "metal")
+		var neon: Geo = _geo(geos, "neon")
 		for lot in lots:
 			var c: Vector3 = lot["center"]
 			var fp: Vector2 = lot["footprint"]
-			con.add_box(Vector3(fp.x + 5.0, 0.26, fp.y + 5.0), Vector3(c.x, 0.13, c.z), 0.0, Color(0.42, 0.44, 0.47))
+			con.add_box(Vector3(fp.x + 5.0, 0.30, fp.y + 5.0), Vector3(c.x, 0.15, c.z), 0.0,
+				Color(0.55, 0.58, 0.66) if is_upper else Color(0.42, 0.42, 0.45))
 		for plaza in plan["plazas"]:
 			var pr: Rect2 = plaza
 			var pc := pr.get_center()
-			con.add_box(Vector3(pr.size.x, 0.10, pr.size.y), Vector3(pc.x, 0.05, pc.y), 0.0, Color(0.35, 0.37, 0.40))
-		parts.append({"mesh": con.build(), "xf": Transform3D.IDENTITY, "mat": "concrete"})
+			con.add_box(Vector3(pr.size.x, 0.14, pr.size.y), Vector3(pc.x, 0.07, pc.y), 0.0,
+				Color(0.48, 0.50, 0.58) if is_upper else Color(0.35, 0.36, 0.40))
+			if pr.size.x > 16.0 and pr.size.y > 16.0:
+				var ring_c := Color(0.16, 0.84, 1.0) if is_upper else Color(1.0, 0.50, 0.16)
+				neon.add_box(Vector3(pr.size.x * 0.72, 0.08, 0.18), Vector3(pc.x, 0.16, pc.y + pr.size.y * 0.36), 0.0, ring_c)
+				if not is_upper:
+					# V4 Subterranean furnace exhaust grate in lower-city plazas!
+					met.add_box(Vector3(4.8, 0.18, 3.2), Vector3(pc.x, 0.16, pc.y), 0.0, Color(0.20, 0.22, 0.26))
+					neon.add_box(Vector3(3.8, 0.12, 2.2), Vector3(pc.x, 0.20, pc.y), 0.0, Color(1.0, 0.48, 0.14))
+		for k in geos:
+			var gk: Geo = geos[k]
+			if not gk.is_empty():
+				parts.append({"mesh": gk.build(), "xf": Transform3D.IDENTITY, "mat": k})
 		_street_props(parts, plan, detail)
 
 
@@ -726,24 +769,24 @@ static func _street_props(parts: Array, plan: Dictionary, _detail: int) -> void:
 	var rng := RandomNumberGenerator.new()
 	rng.seed = int(plan["seed"]) ^ 0x51ed270b
 	var rect: Rect2 = plan["rect"]
-	# lamp posts along the chunk border streets
+	var is_upper := rect.position.y >= 2950.0
+	var lamp_col := Color(0.18, 0.86, 1.0) if is_upper else Color(1.0, 0.58, 0.22)
 	for i in 5:
 		var x := rect.position.x + rng.randf_range(18.0, rect.size.x - 18.0)
 		var z := rect.position.y + (9.0 if i % 2 == 0 else rect.size.y - 9.0)
-		parts.append({"mesh": Kit.cylinder(0.13, 7.4, 6, Transform3D(Basis(), Vector3(x, 0.0, z))),
+		parts.append({"mesh": Kit.cylinder(0.14, 7.6, 6, Transform3D(Basis(), Vector3(x, 0.0, z))),
 			"xf": Transform3D.IDENTITY, "mat": "metal"})
-		parts.append({"mesh": Kit.tint(Kit.box(Vector3(0.55, 0.16, 0.55),
-			Transform3D(Basis(), Vector3(x, 7.5, z))), Color(1.0, 0.62, 0.30)),
+		parts.append({"mesh": Kit.tint(Kit.box(Vector3(0.65, 0.18, 0.65),
+			Transform3D(Basis(), Vector3(x, 7.7, z))), lamp_col),
 			"xf": Transform3D.IDENTITY, "mat": "neon"})
-	# two kiosks in plaza space
 	for i in mini(2, plan["plazas"].size()):
 		var pr: Rect2 = plan["plazas"][i]
 		var p := pr.get_center()
 		if pr.size.x < 8.0 or pr.size.y < 8.0:
 			continue
 		var kp := Vector3(p.x, 0.0, p.y)
-		parts.append(Merge.box_part(Vector3(3.2, 2.9, 2.4),
-			Transform3D(Basis(), kp + Vector3(0, 1.45, 0)), "metal"))
-		parts.append({"mesh": Kit.tint(Kit.box(Vector3(2.6, 0.18, 0.14),
-			Transform3D(Basis(), kp + Vector3(0, 2.6, 1.28))), Color(0.1, 0.9, 1.0)),
+		parts.append(Merge.box_part(Vector3(3.4, 3.0, 2.6),
+			Transform3D(Basis(), kp + Vector3(0, 1.5, 0)), "metal"))
+		parts.append({"mesh": Kit.tint(Kit.box(Vector3(2.8, 0.20, 0.16),
+			Transform3D(Basis(), kp + Vector3(0, 2.7, 1.38))), lamp_col),
 			"xf": Transform3D.IDENTITY, "mat": "neon"})

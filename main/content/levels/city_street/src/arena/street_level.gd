@@ -30,6 +30,8 @@ var _hud: CanvasLayer
 
 
 func start_level() -> void:
+	if "--rooftop-capture" in OS.get_cmdline_user_args() and get_parent() != null:
+		get_parent().set_meta(&"skip_shader_warmup", true)
 	_clear_enemies()
 	for wave in _waiting_waves:
 		for unit: Node in wave:
