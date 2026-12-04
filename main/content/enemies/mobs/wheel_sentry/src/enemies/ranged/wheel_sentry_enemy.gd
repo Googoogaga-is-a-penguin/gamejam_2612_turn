@@ -167,7 +167,7 @@ func on_seen_block(source: Vector3) -> void:
 		Fx.beam(origin, target, 0.14, Color(1.0, 0.42, 0.14), 0.14)
 		Fx.spark(target, (origin - target).normalized(), 1.15)
 		Fx.clang(target, (origin - target).normalized())
-	_play_sound("laser_small", "laser", origin, {"gain": 0.65, "rate": 1.35})
+	_play_sound("laser_small", "laser", origin, {"gain": 1.05, "rate": 1.35, "prio": 3})
 
 
 func can_counter() -> bool:
@@ -529,10 +529,13 @@ func fire_light_bolt(aim_target := Vector3.INF) -> void:
 		shot["vel"] = (shot["vel"] as Vector3) + car_vel
 		shot["speed0"] = (shot["vel"] as Vector3).length()
 	shot["source"] = self
+	var fly_snd := int(shot.get("snd", 0))
+	if fly_snd != 0:
+		Snd.set_gain(fly_snd, 1.15)
 	_light_count += 1
 	Fx.sentry_bolt_flash(origin, direction)
 	Fx.shake(0.24)
-	_play_sound("laser_small", "laser", origin, {"gain": 0.40})
+	_play_sound("laser_small", "laser", origin, {"gain": 1.25, "rate": 1.15, "prio": 3})
 
 
 func _begin_beam() -> void:
@@ -685,7 +688,7 @@ func _play_sound(cue: String, fallback: String, at: Vector3, options: Dictionary
 
 
 func _update_charge_sound(progress: float, heavy: bool) -> void:
-	var gain := lerpf(0.32, 1.55, progress) if heavy else lerpf(0.28, 0.74, progress)
+	var gain := lerpf(0.32, 1.55, progress) if heavy else lerpf(0.50, 1.05, progress)
 	var rate := lerpf(0.80, 2.10, progress * progress) if heavy else lerpf(1.50, 2.20, progress)
 	if _recorded_audio != null:
 		var recording: AudioStream = _recorded_audio.stream("wheel", "charge_loop", true)
@@ -706,7 +709,8 @@ func stop_charge_sound() -> void:
 	if _charge_player != null:
 		_charge_player.stop()
 	if _charge_sound != 0:
-		Snd.stop(_charge_sound)
+		if Snd != null:
+			Snd.stop(_charge_sound)
 		_charge_sound = 0
 
 

@@ -242,7 +242,10 @@ func mix(player: AudioStreamPlayer3D, sound_bus: Node, kind: String, gain: float
 	player.volume_db = linear_to_db(maxf(0.00001,
 		gain * norm * sound_bus.master * sound_bus._kind_gain(kind)))
 	player.pitch_scale = rate
-	player.max_distance = sound_bus.max_dist if sound_bus.spatial else 0.0
+	var eff_unit: float = float(sound_bus.unit_distance_for(kind)) if sound_bus.has_method("unit_distance_for") else 12.0
+	var eff_max: float = float(sound_bus.max_distance_for(kind)) if sound_bus.has_method("max_distance_for") else float(sound_bus.max_dist)
+	player.unit_size = eff_unit
+	player.max_distance = eff_max if sound_bus.spatial else 0.0
 	player.panning_strength = 1.0 if sound_bus.spatial else 0.0
 	player.attenuation_model = AudioStreamPlayer3D.ATTENUATION_INVERSE_DISTANCE if sound_bus.spatial \
 		else AudioStreamPlayer3D.ATTENUATION_DISABLED

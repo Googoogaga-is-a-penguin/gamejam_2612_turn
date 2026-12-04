@@ -30,16 +30,42 @@ const AUDIBLE_MIN_GAIN := 0.012
 const OUT_KNEE := 0.72
 const OUT_CEIL := 0.985
 const VARIANTS := 4
-const UNIT_DIST := 4.0
+const UNIT_DIST := 12.0
+const ATTEN_POWER := 1.0
+const AIR_DIST := 90.0
+const KIND_UNIT_DIST := {
+	"police_siren": 20.0,
+	"target_ascent": 22.0,
+	"target_beacon": 16.0,
+	"car_horn": 14.0,
+	"laser": 14.0,
+	"qi": 14.0,
+	"arrow_whistle": 14.0,
+	"arrow_hit": 14.0,
+	"shuriken_fly": 14.0,
+}
+const KIND_MIN_MAX_DIST := {
+	"police_siren": 115.0,
+	"target_ascent": 120.0,
+	"target_beacon": 100.0,
+	"laser": 75.0,
+	"qi": 75.0,
+	"arrow_whistle": 75.0,
+	"arrow_hit": 75.0,
+	"shuriken_fly": 75.0,
+}
+const LOOP_TRIM_KINDS := {"arrow_whistle": true, "shuriken_fly": true}
 const SOUND_SPEED := 343.0
 const ITD_MAX_SMP := 8.0
 
-const PRIO := {"step": 1, "hit": 2, "swing": 2, "arrow": 3, "clang": 3, "qi": 2, "laser": 3, "shuriken": 3,
+const PRIO := {"step": 1, "hit": 2, "swing": 2, "swing_light": 2, "swing_heavy": 2, "arrow": 3,
+	"arrow_whistle": 3, "arrow_hit": 3, "clang": 3, "qi": 2, "laser": 3, "shuriken": 3, "shuriken_fly": 3,
+	"sentry_charge": 3, "sentry_break": 3,
 	"slam": 3, "death": 2, "player_death": 4, "parry": 3, "chime": 2, "ping": 3, "gaze_alert": 4,
 	# 玩家动作 / UI / 胜利：绝不被环境循环抢占
 	"jump": 3, "land": 3, "dash": 3, "parry_ready": 4, "ui_ping": 4, "victory": 5, "broadcast_ping": 4,
 	# 环境与机械循环：低优先级，只占空闲声部
-	"rain": 1, "thunder": 3, "hover_engine": 1, "car_horn": 2, "police_siren": 1,
+	"rain": 1, "thunder": 3, "hover_engine": 1, "car_horn": 2, "police_siren": 2,
 	"target_beacon": 2, "board_cue": 2, "target_ascent": 4,
 	"airlock_burst": 3, "airlock_wind": 1, "thruster_jet": 1, "hub_hum": 1,
 	"aa_lock": 3, "aa_offline": 3, "stern_rumble": 1, "dock_beacon": 2,
@@ -101,6 +127,8 @@ class V:
 	var fade_out_from := -1
 	var tier := 0
 	var cf := 0.6
+	var unit_dist := -1.0
+	var max_dist_override := -1.0
 
 
 var listener_pos := Vector3.ZERO
@@ -131,6 +159,7 @@ var voice_peak := 0
 var _voices: Array = []
 var _by_id: Dictionary = {}
 var _cache: Dictionary = {}
+var _loop_trim_cache: Dictionary = {}
 var _next_id := 1
 var _rng := RandomNumberGenerator.new()
 var _player: AudioStreamPlayer
@@ -336,7 +365,7 @@ func play_at(kind: String, pos: Vector3, opts := {}) -> int:
 	# global=true（UI / 环境底噪 / 过场演出）不受距离影响，也永远不会被剔除。
 	var is_global := bool(opts.get("global", false))
 	if not is_global:
-		var amp := _distance_atten(pos) * float(opts.get("gain", 1.0)) * _kind_gain(kind)
+		var amp := _distance_atten(pos, kind, opts) * float(opts.get("gain", 1.0)) * _kind_gain(kind)
 		if amp < AUDIBLE_MIN_GAIN:
 			return 0
 	var v := _alloc(kind, opts)
@@ -364,7 +393,10 @@ func loop_on(kind: String, node: Node3D, opts := {}) -> int:
 	var v := _alloc(kind, opts)
 	if v == null:
 		return 0
-	v.buf = _wave(kind, _pick_variant())
+	var buf := _wave(kind, _pick_variant())
+	if LOOP_TRIM_KINDS.has(kind):
+		buf = _trim_loop_buffer(kind, buf)
+	v.buf = buf
 	v.n = v.buf.size()
 	v.loop = true
 	v.node = node
@@ -393,12 +425,77 @@ func set_rate(id: int, rate: float) -> void:
 		v.base_rate = clampf(rate, 0.25, 4.0)
 
 
-## 距离衰减（与 _update_spatial 同一公式），用于生成前的听阈判断。
-func _distance_atten(pos: Vector3) -> float:
-	var d := pos.distance_to(listener_pos)
-	if d > max_dist:
+func unit_distance_for(kind: String, opts := {}) -> float:
+	var ov := float(opts.get("unit_dist", opts.get("unit_size", -1.0)))
+	if ov > 0.0:
+		return ov
+	return float(KIND_UNIT_DIST.get(kind, UNIT_DIST))
+
+
+func max_distance_for(kind: String, opts := {}) -> float:
+	var ov := float(opts.get("max_distance", opts.get("max_dist", -1.0)))
+	if ov > 0.0:
+		return ov
+	var min_k := float(KIND_MIN_MAX_DIST.get(kind, 0.0))
+	return maxf(max_dist, min_k) if max_dist > 0.01 else min_k
+
+
+static func _atten_for(d: float, udist: float, mdist: float) -> float:
+	if mdist > 0.0 and d > mdist:
 		return 0.0
-	return pow(UNIT_DIST / (UNIT_DIST + d), 1.25)
+	var u := maxf(udist, 0.1)
+	var base := pow(u / (u + maxf(d, 0.0)), ATTEN_POWER)
+	if mdist > 0.0:
+		var fade_start := mdist * 0.92
+		if d > fade_start:
+			base *= clampf((mdist - d) / maxf(mdist - fade_start, 0.001), 0.0, 1.0)
+	return base
+
+
+## 距离衰减（与 _update_spatial 同一公式），用于生成前的听阈判断。
+func _distance_atten(pos: Vector3, kind := "", opts := {}) -> float:
+	var d := pos.distance_to(listener_pos)
+	return _atten_for(d, unit_distance_for(kind, opts), max_distance_for(kind, opts))
+
+
+## 弹道循环音裁剪：去掉录音声头/声尾死寂段（如 arrow_whistle/shuriken_fly 3s 音频前 0.4-0.9s 无声），
+## 加短淡入淡出并重拉 RMS，确保子弹一发射立即可闻。
+func _trim_loop_buffer(kind: String, buf: PackedFloat32Array) -> PackedFloat32Array:
+	if buf.size() < int(SR * 0.35):
+		return buf
+	var key := "%s:%d" % [kind, buf.size()]
+	if _loop_trim_cache.has(key):
+		return _loop_trim_cache[key]
+	var peak := 0.0
+	for s in buf:
+		peak = maxf(peak, absf(s))
+	if peak < 1e-5:
+		return buf
+	var thr := peak * 0.08
+	var first := -1
+	var last := -1
+	for i in buf.size():
+		if absf(buf[i]) >= thr:
+			if first < 0:
+				first = i
+			last = i
+	if first < 0 or (last - first) < int(SR * 0.12):
+		return buf
+	var pad := int(SR * 0.025)
+	first = maxi(0, first - pad)
+	last = mini(buf.size() - 1, last + pad)
+	if first <= int(SR * 0.08) and (buf.size() - 1 - last) <= int(SR * 0.15):
+		_loop_trim_cache[key] = buf
+		return buf
+	var sliced := buf.slice(first, last + 1)
+	var fade := mini(int(SR * 0.015), sliced.size() / 4)
+	for i in fade:
+		var w := float(i + 1) / float(fade + 1)
+		sliced[i] *= w
+		sliced[sliced.size() - 1 - i] *= w
+	sliced = SynthKit.normalize_wave(sliced)
+	_loop_trim_cache[key] = sliced
+	return sliced
 
 
 func set_pos(id: int, pos: Vector3) -> void:
@@ -467,6 +564,8 @@ func _alloc(kind: String, opts: Dictionary) -> V:
 	v.rate = float(opts.get("rate", 1.0))
 	v.base_rate = v.rate
 	v.global_sound = bool(opts.get("global", false))
+	v.unit_dist = float(opts.get("unit_dist", opts.get("unit_size", -1.0)))
+	v.max_dist_override = float(opts.get("max_distance", opts.get("max_dist", -1.0)))
 	v.hist = PackedFloat32Array()
 	v.hist.resize(32)
 	_voices.append(v)
@@ -614,7 +713,9 @@ func _update_spatial(v: V, dt: float) -> void:
 		return
 	var rel := p - listener_pos
 	var d := rel.length()
-	if d > max_dist:
+	var udist := v.unit_dist if v.unit_dist > 0.0 else float(KIND_UNIT_DIST.get(v.kind, UNIT_DIST))
+	var mdist := v.max_dist_override if v.max_dist_override > 0.0 else max_distance_for(v.kind)
+	if mdist > 0.0 and d > mdist:
 		v.dormant = true
 		v.atend = 0.0
 		v.g_l = 0.0
@@ -623,7 +724,7 @@ func _update_spatial(v: V, dt: float) -> void:
 		v.d_r = 0.0
 		return
 	var dir := rel / maxf(d, 0.001)
-	var att := pow(UNIT_DIST / (UNIT_DIST + d), 1.25)
+	var att := _atten_for(d, udist, mdist)
 	v.atend = att
 	# 听阈剔除：衰减 + 音量 + 该音色的基础增益都算上，听不见就不占混音预算
 	if att * v.gain * _kind_gain(v.kind) < AUDIBLE_MIN_GAIN:
@@ -654,7 +755,7 @@ func _update_spatial(v: V, dt: float) -> void:
 	v.d_r = maxf(0.0, -pan)
 	var fb: float = dir.dot(-listener_basis.z)
 	var behind: float = clampf(-fb, 0.0, 1.0)
-	var air: float = 1.0 / (1.0 + d / 12.0)
+	var air: float = 1.0 / (1.0 + d / AIR_DIST)
 	var shadow: float = lerpf(1.0, 0.22, absf(pan))
 	var occ := 1.0
 	if occlusion and not _wall_segs.is_empty():
@@ -669,10 +770,10 @@ func _update_spatial(v: V, dt: float) -> void:
 		k_l *= lerpf(1.0, shadow, pan)
 	else:
 		k_r *= lerpf(1.0, shadow, -pan)
-	v.c_l = clampf(0.45 * k_l, 0.02, 0.95)
-	v.c_r = clampf(0.45 * k_r, 0.02, 0.95)
+	v.c_l = clampf(0.72 * k_l, 0.05, 0.95)
+	v.c_r = clampf(0.72 * k_r, 0.05, 0.95)
 	# 单滤波系数（气吸/遮挡/背后变闷）—— 逐样本只跑一个一阶低通
-	v.cf = clampf(0.45 * minf(k_l, k_r), 0.02, 0.95)
+	v.cf = clampf(0.72 * minf(k_l, k_r), 0.05, 0.95)
 	v.shadow_l = lerpf(1.0, 0.72, maxf(0.0, pan))
 	v.shadow_r = lerpf(1.0, 0.72, maxf(0.0, -pan))
 	if doppler_scale > 0.0:
@@ -792,9 +893,9 @@ func _render(v: V, n: int, base: int) -> void:
 ## 每个音色的相对音量。波形已经统一归一化到同一 RMS 基线，
 ## 这里只表达"这个音色在混音里该比别的重多少"，不再承担补偿录音响度的职责
 ## （以前雨声 5×、能量枢纽 10×、信标 14× 的补偿全部删掉）。
-const BASE_GAIN := {"step": 1.25, "swing_light": 1.3, "swing_heavy": 1.25, "arrow_whistle": 1.0,
-	"arrow_hit": 1.0, "clang": 1.0, "parry": 1.15, "hit": 1.0, "qi": 1.0, "qi_loop": 0.85,
-	"shuriken_fly": 0.95, "laser": 1.1, "slam": 1.2, "death": 1.2, "player_death": 1.25,
+const BASE_GAIN := {"step": 1.25, "swing_light": 1.3, "swing_heavy": 1.25, "arrow_whistle": 1.1,
+	"arrow_hit": 1.1, "clang": 1.0, "parry": 1.15, "hit": 1.0, "qi": 1.05, "qi_loop": 0.85,
+	"shuriken_fly": 1.1, "laser": 1.15, "slam": 1.2, "death": 1.2, "player_death": 1.25,
 	"chime": 0.8, "ping": 0.75,
 	# 玩家动作 / UI：单发，保持清晰
 	"jump": 1.0, "land": 1.15, "dash": 1.05, "parry_ready": 1.0,
@@ -826,14 +927,14 @@ func _kind_gain(kind: String) -> float:
 
 # ------------------------------------------------------------------ 自检 / 调试
 ## 给定世界坐标返回"应听到"的左右增益（自测 + 说明用）
-func pan_preview(pos: Vector3) -> Vector2:
+func pan_preview(pos: Vector3, kind := "") -> Vector2:
 	var rel := pos - listener_pos
 	var d := rel.length()
 	if d < 0.001:
 		return Vector2(0.707, 0.707)
 	var dir := rel / d
 	var pan: float = clampf(dir.dot(listener_basis.x), -1.0, 1.0)
-	var att: float = pow(UNIT_DIST / (UNIT_DIST + d), 1.25)
+	var att: float = _atten_for(d, unit_distance_for(kind), max_distance_for(kind))
 	return Vector2(sqrt((1.0 - pan) * 0.5) * att, sqrt((1.0 + pan) * 0.5) * att)
 
 

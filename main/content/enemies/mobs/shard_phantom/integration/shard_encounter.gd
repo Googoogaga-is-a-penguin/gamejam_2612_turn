@@ -16,6 +16,7 @@ var _shot_pending := false
 var _rebase_pending := false
 var _death_warmed := false
 var zero_g_mode := false
+var _active_shards: Array = []
 
 
 func _on_respawn() -> void:
@@ -28,6 +29,7 @@ func _on_respawn() -> void:
 	_shot_pending = false
 	_rebase_pending = false
 	_death_warmed = false
+	_active_shards.clear()
 	if rig != null and rig.has_method("reset_encounter"):
 		rig.reset_encounter()
 
@@ -64,7 +66,7 @@ func on_seen_block(source: Vector3) -> void:
 		Fx.beam(origin, target, 0.14, Color(1.0, 0.56, 0.18), 0.14)
 		Fx.spark(target, (origin - target).normalized(), 1.15)
 		Fx.clang(target, (origin - target).normalized())
-	Snd.play_at("ping", origin, {"gain": 0.65, "rate": 1.4})
+	Snd.play_at("ping", origin, {"gain": 1.0, "rate": 1.4, "prio": 3})
 
 
 func hurt(amount: float, normal := Vector3.UP, _knock := 0.0) -> void:
@@ -89,8 +91,21 @@ func hit_parts() -> Array:
 	return []
 
 
+func _poll_shard_impacts() -> void:
+	if _active_shards.is_empty():
+		return
+	var kept: Array = []
+	for s_it in _active_shards:
+		if s_it is Dictionary and bool(s_it.get("alive", false)):
+			kept.append(s_it)
+		elif s_it is Dictionary:
+			Snd.play_at("arrow_hit", s_it.get("pos", center()), {"gain": 0.95, "rate": 1.15, "prio": 3})
+	_active_shards = kept
+
+
 func step(dt: float, ctx: Dictionary) -> void:
 	super.step(dt, ctx)
+	_poll_shard_impacts()
 	if not alive:
 		finish_death(dt)
 		return
@@ -134,15 +149,21 @@ func step(dt: float, ctx: Dictionary) -> void:
 				rig.play_anim("attack")
 				_attack_cd = 2.0
 				_shot_pending = true
+				Snd.play_at("qi", center(), {"gain": 0.9, "rate": 1.35, "prio": 3})
 		elif _shot_pending and rig.anim_time() >= float(rig._attack_moments()[2]):
 			_shot_pending = false
 			var muzzle: Transform3D = rig._compute_muzzle(float(rig._attack_moments()[2]))
 			var origin: Vector3 = muzzle.origin
 			var aim := at + Vector3.UP * 1.8
 			if _has_clear_shot(origin, aim):
-				projectiles.spawn_shard(origin, (aim - origin).normalized(),
+				var shot: Dictionary = projectiles.spawn_shard(origin, (aim - origin).normalized(),
 					P.getf("archer.arrow_speed") * 0.7, P.getf("archer.arrow_damage"), self)
-				Snd.play_at("swing_light", origin, {"gain": 0.44})
+				var fly_snd := int(shot.get("snd", 0))
+				if fly_snd != 0:
+					Snd.set_gain(fly_snd, 1.15)
+				_active_shards.append(shot)
+				Snd.play_at("laser", origin, {"gain": 1.15, "rate": 1.45, "prio": 3})
+				Snd.play_at("swing_light", origin, {"gain": 0.95, "rate": 1.25, "prio": 3})
 	rig._process(dt)
 
 
