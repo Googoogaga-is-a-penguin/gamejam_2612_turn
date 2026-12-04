@@ -4,9 +4,12 @@ const MENU := "res://ui/menu/menu.tscn"
 const Catalog = preload("res://core/level_catalog.gd")
 const LevelProgress = preload("res://core/level_progress.gd")
 const LevelLoading = preload("res://ui/loading/level_loading.gd")
+const CgSkipPrompt = preload("res://ui/cg_skip_prompt.gd")
 const PauseMenu = preload("res://ui/pause/pause_menu.gd")
 const NavDebugView = preload("res://core/nav_debug_view.gd")
 const ShaderPrewarmer = preload("res://core/shader_prewarmer.gd")
+const CookedAssets = preload("res://core/cooked_assets.gd")
+const DeathFractureRef = preload("res://core/death_fracture.gd")
 const Style = preload("res://ui/turn_style.gd")
 const OPTIONS_PATH := "user://turn_options.cfg"
 
@@ -29,6 +32,9 @@ var _mode_before_minimize := Window.MODE_MINIMIZED
 var _home_settings: PauseMenu
 var _home_focus: Control
 var _loading: LevelLoading
+var _cg_skip_prompt: CgSkipPrompt
+var _cg_skip_frame := -10
+var _shared_cooked_warmed := false
 var shader_prewarmer: TurnShaderPrewarmer
 var _debug_hud: CanvasLayer
 var _debug_panel: PanelContainer
@@ -61,6 +67,9 @@ func _ready() -> void:
 	_apply_render_options()
 	_build_debug_hud()
 	_build_god_mode_badge()
+	_cg_skip_prompt = CgSkipPrompt.new()
+	_cg_skip_prompt.name = "CgSkipPrompt"
+	add_child(_cg_skip_prompt)
 	shader_prewarmer = ShaderPrewarmer.new()
 	shader_prewarmer.name = "ShaderPrewarmer"
 	shader_prewarmer.process_mode = Node.PROCESS_MODE_ALWAYS
@@ -300,6 +309,16 @@ func active_level_index() -> int:
 	return _active
 
 
+## 当前关卡的音频总线（音频服务实例）。UI 等没有服务引用的脚本用它播放 2D 音效。
+func sound_service() -> Node:
+	if _services == null:
+		return null
+	var snd_node: Variant = _services.get("snd")
+	if snd_node is Node:
+		return snd_node as Node
+	return null
+
+
 func advance_level() -> void:
 	if _active < 0 or _changing:
 		return
@@ -342,6 +361,24 @@ func _update_save_status(result: Error) -> void:
 		push_warning("TURN could not write the level progress: " + error_string(result))
 
 
+func was_cg_just_skipped() -> bool:
+	return Engine.get_process_frames() <= _cg_skip_frame + 1
+
+
+func _active_cg_level() -> Node:
+	if _changing or _active < 0 or _pause_menu != null or get_tree().paused:
+		return null
+	var current := get_tree().current_scene
+	if not is_instance_valid(current):
+		return null
+	if current.has_method("_menus_open") and bool(current.call("_menus_open")):
+		return null
+	var level: Node = current.get("level")
+	if level != null and is_instance_valid(level) and level.has_method("is_in_cinematic") and bool(level.call("is_in_cinematic")):
+		return level
+	return null
+
+
 func _input(event: InputEvent) -> void:
 	if is_instance_valid(_loading):
 		get_viewport().set_input_as_handled()
@@ -351,6 +388,21 @@ func _input(event: InputEvent) -> void:
 	var key: Key = KEY_NONE
 	if event is InputEventKey:
 		key = event.keycode if event.keycode != 0 else event.physical_keycode
+	var cg_level := _active_cg_level()
+	if cg_level != null and key != KEY_ESCAPE and key != KEY_F1 and key != KEY_F5 and key != KEY_F6 and key != KEY_F7 and key != KEY_F8 and key != KEY_F11:
+		if event is InputEventKey:
+			if key == KEY_TAB:
+				get_viewport().set_input_as_handled()
+				_cg_skip_frame = Engine.get_process_frames()
+				if _cg_skip_prompt != null:
+					_cg_skip_prompt.hide_immediate()
+				if cg_level.has_method("skip_cinematic"):
+					cg_level.call("skip_cinematic")
+				return
+			elif _cg_skip_prompt != null:
+				_cg_skip_prompt.poke()
+		elif event is InputEventMouseButton and _cg_skip_prompt != null:
+			_cg_skip_prompt.poke()
 	if (key == KEY_F8 or (event is InputEventKey and event.physical_keycode == KEY_F8)) \
 		and _active >= 0 and not _changing and _services != null:
 		get_viewport().set_input_as_handled()
@@ -462,6 +514,9 @@ func _resume_level() -> void:
 func _restart_paused_level() -> void:
 	if _pause_menu == null or _changing:
 		return
+	TurnEnemyAudio.stop_voice()
+	if _cg_skip_prompt != null:
+		_cg_skip_prompt.hide_immediate()
 	var current := get_tree().current_scene
 	current.call("restart_level")
 	_resume_level()
@@ -528,6 +583,11 @@ func _set_option(key: String, value: Variant) -> void:
 		_apply_render_options()
 	elif _services != null:
 		_services.get("p").set_value(key, value)
+		# 音量类参数要立刻生效，而不是等下一次重开关卡。
+		if key.begins_with("audio."):
+			var snd: Variant = _services.get("snd")
+			if snd is Node and (snd as Node).has_method("sync_params"):
+				(snd as Node).call("sync_params")
 	_options.set_value("game", key, value)
 	var error := _options.save(OPTIONS_PATH)
 	var panel := _pause_menu if _pause_menu != null else _home_settings
@@ -607,7 +667,8 @@ func _find_env() -> Environment:
 
 func _apply_level_options() -> void:
 	var parameters: Node = _services.get("p")
-	for key in ["audio.master", "audio.spatial", "cam.shake_scale", "cam.sensitivity"]:
+	for key in ["audio.master", "audio.fg_volume", "audio.bg_volume", "audio.spatial",
+			"cam.shake_scale", "cam.sensitivity"]:
 		if _options.has_section_key("game", key):
 			parameters.set_value(key, _options.get_value("game", key))
 	parameters.set_value("rules.god_mode", _god_mode)
@@ -623,6 +684,8 @@ func _on_level_param_changed(key: String, _value: Variant) -> void:
 
 func _process(delta: float) -> void:
 	_update_debug_hud(delta)
+	if _cg_skip_prompt != null:
+		_cg_skip_prompt.set_cg_active(_active_cg_level() != null)
 	if _changing or _active < 0 or get_tree().paused:
 		return
 	var current := get_tree().current_scene
@@ -708,6 +771,9 @@ func _switch(index: int) -> void:
 		return
 
 	_close_pause()
+	TurnEnemyAudio.stop_voice()
+	if _cg_skip_prompt != null:
+		_cg_skip_prompt.hide_immediate()
 	tree.current_scene = null
 	if is_instance_valid(old):
 		old.process_mode = Node.PROCESS_MODE_DISABLED
@@ -742,6 +808,8 @@ func _switch(index: int) -> void:
 		if is_instance_valid(_loading):
 			await get_tree().process_frame
 	var _tp2 := Time.get_ticks_usec()
+	if index >= 0 and not _shared_cooked_warmed and is_instance_valid(_loading):
+		await _prewarm_shared_cooked_async()
 	if is_instance_valid(_loading):
 		_loading.set_stage("正在装配场景与角色", 0.58)
 		await get_tree().process_frame
@@ -910,6 +978,31 @@ func _load_resource_threaded(path: String, type_hint: String, stage_text: String
 	if status != ResourceLoader.THREAD_LOAD_LOADED:
 		return load(path)
 	return ResourceLoader.load_threaded_get(path)
+
+
+func _prewarm_shared_cooked_async() -> void:
+	if _shared_cooked_warmed or not CookedAssets.enabled():
+		_shared_cooked_warmed = true
+		return
+	if is_instance_valid(_loading):
+		_loading.set_stage("正在后台预载角色与材质资产", 0.55)
+		await get_tree().process_frame
+	var paths: Array[String] = [
+		CookedAssets.character_scene_path("vesper"),
+		CookedAssets.character_meta_path("vesper"),
+	]
+	for ename in ["arc_sentinel", "mech_duelist", "wheel_sentry", "phase_boss"]:
+		paths.append(CookedAssets.enemy_scene_path(ename))
+		paths.append(CookedAssets.enemy_meta_path(ename))
+	var task_id := WorkerThreadPool.add_task(func() -> void:
+		for p in paths:
+			CookedAssets.load_cached(p)
+		DeathFractureRef.preload_cooked_geo()
+	)
+	while not WorkerThreadPool.is_task_completed(task_id):
+		await get_tree().process_frame
+	WorkerThreadPool.wait_for_task_completion(task_id)
+	_shared_cooked_warmed = true
 
 
 func _instantiate_threaded(packed: PackedScene) -> Node:

@@ -10,8 +10,68 @@ const ENEMIES := {
 }
 const FORMATS := ["wav", "ogg", "mp3"]
 const EMITTER_GROUP := &"turn_enemy_audio_emitter"
+## 统一响度基线：所有录音都按 RMS 拉到同一条响度线，峰值上限只是防削顶。
+## 原始素材峰值差 10 倍以上（信标 0.041、着陆 1.009），不归一化就只能靠
+## 每个音色手工写 5×~14× 的补偿增益，换个素材就失效。
+const TARGET_RMS := 0.22
+const PEAK_CEIL := 0.92
+## AudioStreamPlayer3D 直接并到 Master 总线、没有软限幅，归一化时得留出
+## 后续音色/前景总线增益的余量，否则 0.92 峰值再乘 ~1.3 就硬削顶。
+const STREAM_PEAK_CEIL := 0.7
+const MEASURE_SECONDS := 1.0
 var _streams: Dictionary = {}
 var _waves: Dictionary = {}
+var _norm_gain: Dictionary = {}
+var _voice_player: AudioStreamPlayer
+
+
+## 某个录音流应乘的响度补偿（按 RMS 归一化，再受峰值上限约束）。
+## 结果按流实例缓存：AudioStreamPlayer3D 的 volume_db 在每次 mix() 时套用。
+func loudness_gain(recording: AudioStream) -> float:
+	if recording == null:
+		return 1.0
+	var key := recording.get_instance_id()
+	if _norm_gain.has(key):
+		return _norm_gain[key]
+	var m := _measure(recording)
+	var g := 1.0
+	if float(m.peak) > 1e-6 and float(m.rms) > 1e-6:
+		g = minf(TARGET_RMS / float(m.rms), STREAM_PEAK_CEIL / float(m.peak))
+	_norm_gain[key] = g
+	return g
+
+
+## 测量一段录音的 RMS 与峰值（最多取前 MEASURE_SECONDS 秒）。
+## 用和混音器相同的 12 kHz 单声道重采样（_decode_wave 同一口径），
+## 这样两条播放路径对同一素材的响度判断一致。
+func _measure(recording: AudioStream) -> Dictionary:
+	if recording == null:
+		return {"rms": 0.0, "peak": 0.0}
+	var playback := recording.instantiate_playback()
+	if playback == null:
+		return {"rms": 0.0, "peak": 0.0}
+	var rate := 12000.0
+	var rate_scale := AudioServer.get_mix_rate() / rate
+	var frames := mini(ceili(recording.get_length() * rate), ceili(MEASURE_SECONDS * rate))
+	var sum := 0.0
+	var peak := 0.0
+	var count := 0
+	playback.start()
+	while frames > 0:
+		var chunk := playback.mix_audio(rate_scale, mini(frames, 4096))
+		if chunk.is_empty():
+			break
+		for i in chunk.size():
+			var s := (chunk[i].x + chunk[i].y) * 0.5
+			var a := absf(s)
+			if a > peak:
+				peak = a
+			sum += s * s
+		count += chunk.size()
+		frames -= chunk.size()
+	playback.stop()
+	return {"rms": sqrt(sum / maxf(1.0, float(count))), "peak": peak}
+
 
 
 func stream(enemy: String, cue: String, loop := false) -> AudioStream:
@@ -61,7 +121,31 @@ func _decode_wave(recording: AudioStream, sample_rate: int) -> PackedFloat32Arra
 			samples[offset + i] = (chunk[i].x + chunk[i].y) * 0.5
 		frames_left -= chunk.size()
 	playback.stop()
-	return samples
+	return _normalize_wave(samples)
+
+
+## 把解码出来的单声道波形拉到统一 RMS 基线（与合成音色的 Synth.normalize_wave 同一公式）。
+func _normalize_wave(buf: PackedFloat32Array) -> PackedFloat32Array:
+	var n := buf.size()
+	if n <= 0:
+		return buf
+	var sum := 0.0
+	var peak := 0.0
+	for v in buf:
+		var a := absf(v)
+		if a > peak:
+			peak = a
+		sum += v * v
+	var rms := sqrt(sum / float(n))
+	if peak < 1e-6 or rms < 1e-6:
+		return buf
+	var k := TARGET_RMS / rms
+	var k_peak := PEAK_CEIL / peak
+	if k > k_peak:
+		k = k_peak
+	for i in n:
+		buf[i] = buf[i] * k
+	return buf
 
 
 func _cached_stream(folder: String, cue: String, loop: bool) -> AudioStream:
@@ -115,6 +199,8 @@ func make_level_loop(source: Node3D, cue: String) -> AudioStreamPlayer3D:
 		return null
 	var player := AudioStreamPlayer3D.new()
 	player.stream = sample
+	# 循环在 update_level_loop() 里每帧重新 mix，需要知道自己属于哪个音色（前景/背景）。
+	player.set_meta(&"turn_audio_kind", cue)
 	source.add_child(player)
 	return player
 
@@ -147,7 +233,14 @@ func _play_one_shot(owner: Node3D, sample: AudioStream, kind: String, at: Vector
 
 
 func mix(player: AudioStreamPlayer3D, sound_bus: Node, kind: String, gain: float, rate: float) -> void:
-	player.volume_db = linear_to_db(maxf(0.00001, gain * sound_bus.master * sound_bus._kind_gain(kind)))
+	if player == null:
+		return
+	if kind.is_empty():
+		kind = String(player.get_meta(&"turn_audio_kind", ""))
+	# 录音先做响度归一化，再叠音色增益与前景/背景总线增益。
+	var norm := loudness_gain(player.stream)
+	player.volume_db = linear_to_db(maxf(0.00001,
+		gain * norm * sound_bus.master * sound_bus._kind_gain(kind)))
 	player.pitch_scale = rate
 	player.max_distance = sound_bus.max_dist if sound_bus.spatial else 0.0
 	player.panning_strength = 1.0 if sound_bus.spatial else 0.0
@@ -160,3 +253,68 @@ func stop_one_shots(owner: Node3D) -> void:
 		if child.is_in_group(EMITTER_GROUP):
 			child.stop()
 			child.queue_free()
+
+
+func _ensure_voice_player() -> AudioStreamPlayer:
+	if _voice_player == null or not is_instance_valid(_voice_player):
+		_voice_player = AudioStreamPlayer.new()
+		_voice_player.name = "VoicePlayer"
+		_voice_player.process_mode = Node.PROCESS_MODE_PAUSABLE
+		add_child(_voice_player)
+	return _voice_player
+
+
+func voice_stream(cue: String) -> AudioStream:
+	if cue.strip_edges().is_empty():
+		return null
+	var rel := cue.strip_edges()
+	if not rel.ends_with(".wav") and not rel.ends_with(".ogg") and not rel.ends_with(".mp3"):
+		rel += ".wav"
+	var key := "voice:" + rel
+	if _streams.has(key):
+		return _streams[key]
+	var path := AUDIO_ROOT + "voice/" + rel
+	var asset: AudioStream = null
+	if ResourceLoader.exists(path, "AudioStream"):
+		asset = ResourceLoader.load(path, "AudioStream") as AudioStream
+	if asset == null and rel.ends_with(".wav") and FileAccess.file_exists(path):
+		asset = AudioStreamWAV.load_from_file(path)
+	if asset != null and asset.get_length() > 0.0:
+		_streams[key] = asset
+		return asset
+	return null
+
+
+func voice_duration(cue: String) -> float:
+	var s := voice_stream(cue)
+	return s.get_length() if s != null else 0.0
+
+
+func play_voice(cue: String, gain := 1.0) -> float:
+	var sample := voice_stream(cue)
+	if sample == null:
+		return 0.0
+	var vp := _ensure_voice_player()
+	vp.stop()
+	var master := 1.0
+	var sess := get_node_or_null("/root/TurnSession")
+	if sess != null:
+		if sess.has_method("sound_service"):
+			var snd = sess.call("sound_service")
+			if snd != null and snd.get("master") != null:
+				master = float(snd.get("master"))
+			elif sess.has_method("get_option"):
+				master = float(sess.call("get_option", "audio.master", 1.0))
+		elif sess.has_method("get_option"):
+			master = float(sess.call("get_option", "audio.master", 1.0))
+	if master > 0.001:
+		var norm := loudness_gain(sample)
+		vp.stream = sample
+		vp.volume_db = linear_to_db(maxf(0.00001, gain * norm * master))
+		vp.play()
+	return sample.get_length()
+
+
+func stop_voice() -> void:
+	if _voice_player != null and is_instance_valid(_voice_player):
+		_voice_player.stop()

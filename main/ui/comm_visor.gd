@@ -10,6 +10,7 @@ var _wave: _WaveMeter
 var _emergency := false
 var _tween: Tween
 var _showing := false
+var _ping_at := -1000
 
 
 class _WaveMeter extends Control:
@@ -83,7 +84,9 @@ func _ready() -> void:
 	hide()
 
 
-func show_message(speaker: String, text: String, emergency := false) -> void:
+func show_message(speaker: String, text: String, emergency := false, cue := "ui_ping") -> void:
+	if not text.strip_edges().is_empty():
+		_play_popup_ping(cue)
 	_emergency = emergency
 	_showing = true
 	if _speaker_label != null:
@@ -103,6 +106,23 @@ func show_message(speaker: String, text: String, emergency := false) -> void:
 	_tween = create_tween().set_parallel(true).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
 	_tween.tween_property(self, "modulate:a", 1.0, 0.24)
 	_tween.tween_property(self, "scale", Vector2.ONE, 0.26)
+
+
+## 所有消息弹窗共用一声提示音；同帧/连续多弹窗去抖一次。
+func _play_popup_ping(cue: String) -> void:
+	var now := Time.get_ticks_msec()
+	if now - _ping_at < 120:
+		return
+	_ping_at = now
+	# UI 脚本不直接引用关卡服务：走 TurnSession 拿到当前关卡的音频总线
+	var snd: Node = null
+	var sess := get_node_or_null("/root/TurnSession")
+	if sess != null and sess.has_method("sound_service"):
+		snd = sess.call("sound_service")
+	if snd == null:
+		snd = get_node_or_null("/root/Snd")
+	if snd != null and snd.has_method("play_2d"):
+		snd.call("play_2d", cue, {"gain": 0.55})
 
 
 func hide_animated() -> void:

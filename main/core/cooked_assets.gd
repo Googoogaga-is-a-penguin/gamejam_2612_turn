@@ -17,6 +17,7 @@ const TAG_OBJ_DICT := "__cdict__"
 const TAG_TYPED_ARRAY := "__ctarr__"
 
 static var _res_cache: Dictionary = {}
+static var _cache_mutex := Mutex.new()
 static var _disabled_checked := false
 static var _disabled := false
 
@@ -29,7 +30,9 @@ static func enabled() -> bool:
 
 
 static func clear_cache() -> void:
+	_cache_mutex.lock()
 	_res_cache.clear()
+	_cache_mutex.unlock()
 
 
 static func audio_path(episode: String) -> String:
@@ -61,13 +64,22 @@ static func enemy_meta_path(name: String) -> String:
 
 
 static func load_cached(path: String) -> Resource:
+	_cache_mutex.lock()
 	if _res_cache.has(path):
-		return _res_cache[path]
+		var cached: Resource = _res_cache[path]
+		_cache_mutex.unlock()
+		return cached
+	_cache_mutex.unlock()
 	if not ResourceLoader.exists(path):
 		return null
 	var res := ResourceLoader.load(path)
 	if res != null:
-		_res_cache[path] = res
+		_cache_mutex.lock()
+		if _res_cache.has(path):
+			res = _res_cache[path]
+		else:
+			_res_cache[path] = res
+		_cache_mutex.unlock()
 	return res
 
 

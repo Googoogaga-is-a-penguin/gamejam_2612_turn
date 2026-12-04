@@ -25,18 +25,28 @@ static var _dbg := {}
 static var _protected := {}
 
 
+static func _rel_transform(node: Node3D, root: Node3D) -> Transform3D:
+	var xf := Transform3D.IDENTITY
+	var cur: Node = node
+	while cur != null and cur != root:
+		if cur is Node3D:
+			xf = (cur as Node3D).transform * xf
+		cur = cur.get_parent()
+	return xf
+
+
 static func apply(root: Node3D, verbose := false, protected := {}, immediate_free := false) -> Dictionary:
 	if "--no-batch" in OS.get_cmdline_user_args():
 		return {}
 	if root.has_meta(&"turn_already_batched"):
 		return {"skipped_already_batched": true}
 	var t0 := Time.get_ticks_usec()
+	var in_tree := root.is_inside_tree()
 	var list: Array[MeshInstance3D] = []
-	_dbg = {}
-	_protected = protected
-	_collect(root, list)
+	var dbg := {}
+	_collect(root, list, protected, dbg)
 	var stats := {"instances": list.size()}
-	print("[batch] %s: %d candidates, skipped=%s" % [root.name, list.size(), str(_dbg)])
+	print("[batch] %s: %d candidates, skipped=%s" % [root.name, list.size(), str(dbg)])
 	if list.size() < 4:
 		return stats
 
@@ -53,7 +63,7 @@ static func apply(root: Node3D, verbose := false, protected := {}, immediate_fre
 		by_pair[key].append(mi)
 
 	var used := {}
-	var root_inv := root.global_transform.affine_inverse()
+	var root_inv := root.global_transform.affine_inverse() if in_tree else Transform3D.IDENTITY
 	var made_mm := 0
 	for key in by_pair:
 		var group: Array = by_pair[key]
@@ -75,12 +85,16 @@ static func apply(root: Node3D, verbose := false, protected := {}, immediate_fre
 		mmi.layers = first.layers
 		mmi.gi_mode = first.gi_mode
 		mmi.material_override = first.material_override
-		mmi.top_level = true
-		root.add_child(mmi)
-		mmi.global_transform = root.global_transform
+		if in_tree:
+			mmi.top_level = true
+			root.add_child(mmi)
+			mmi.global_transform = root.global_transform
+		else:
+			root.add_child(mmi)
 		for i in group.size():
 			var src: MeshInstance3D = group[i]
-			mm.set_instance_transform(i, root_inv * src.global_transform)
+			var rel_xf := (root_inv * src.global_transform) if in_tree else _rel_transform(src, root)
+			mm.set_instance_transform(i, rel_xf)
 			used[src] = true
 		made_mm += 1
 	stats["multimesh_groups"] = made_mm
@@ -129,7 +143,7 @@ static func apply(root: Node3D, verbose := false, protected := {}, immediate_fre
 		for part in parts:
 			var src_mi: MeshInstance3D = part["mi"]
 			var si: int = part["s"]
-			var xf := root_inv * src_mi.global_transform
+			var xf := (root_inv * src_mi.global_transform) if in_tree else _rel_transform(src_mi, root)
 			st.append_from(src_mi.mesh, si, xf)
 		var am: ArrayMesh = st.commit()
 		if am == null or am.get_surface_count() == 0:
@@ -142,9 +156,12 @@ static func apply(root: Node3D, verbose := false, protected := {}, immediate_fre
 		out.cast_shadow = ref.cast_shadow
 		out.layers = ref.layers
 		out.gi_mode = ref.gi_mode
-		out.top_level = true
-		root.add_child(out)
-		out.global_transform = root.global_transform
+		if in_tree:
+			out.top_level = true
+			root.add_child(out)
+			out.global_transform = root.global_transform
+		else:
+			root.add_child(out)
 		for part in parts:
 			used[part["mi"]] = true
 		made_merge += 1
@@ -157,9 +174,9 @@ static func apply(root: Node3D, verbose := false, protected := {}, immediate_fre
 	# of it. Chunking keeps identical geometry/materials but restores culling.
 	var split_chunks := 0
 	var giant: Array[MeshInstance3D] = []
-	_collect_giants(root, giant)
+	_collect_giants(root, giant, protected, dbg)
 	for gi in giant:
-		split_chunks += _split_instance(gi, root, immediate_free)
+		split_chunks += _split_instance(gi, root, immediate_free, in_tree)
 	stats["split_chunks"] = split_chunks
 
 	# ---------- drop originals
@@ -173,7 +190,6 @@ static func apply(root: Node3D, verbose := false, protected := {}, immediate_fre
 			else:
 				mi.queue_free()
 			removed += 1
-	_protected = {}
 	root.set_meta(&"turn_already_batched", true)
 	stats["batched_nodes"] = removed
 	stats["usec"] = Time.get_ticks_usec() - t0
@@ -188,10 +204,10 @@ const SPLIT_MIN_TRIS := 40000
 const SPLIT_CELL := 10.0
 
 
-static func _collect_giants(node: Node, out: Array[MeshInstance3D]) -> void:
+static func _collect_giants(node: Node, out: Array[MeshInstance3D], protected := {}, dbg := {}) -> void:
 	for child in node.get_children():
 		if child is MeshInstance3D:
-			if _protected.has(child):
+			if protected.has(child):
 				continue
 			var mi: MeshInstance3D = child
 			var tris := 0
@@ -205,16 +221,16 @@ static func _collect_giants(node: Node, out: Array[MeshInstance3D]) -> void:
 				out.append(mi)
 
 			continue
-		if _skip_subtree(child):
+		if _skip_subtree(child, protected, dbg):
 			continue
-		_collect_giants(child, out)
+		_collect_giants(child, out, protected, dbg)
 
 
-static func _split_instance(mi: MeshInstance3D, root: Node3D, immediate_free := false) -> int:
+static func _split_instance(mi: MeshInstance3D, root: Node3D, immediate_free := false, in_tree := true) -> int:
 	var mesh: Mesh = mi.mesh
 	var out_chunks := 0
-	var root_inv := root.global_transform.affine_inverse()
-	var base_xf := root_inv * mi.global_transform
+	var root_inv := root.global_transform.affine_inverse() if in_tree else Transform3D.IDENTITY
+	var base_xf := (root_inv * mi.global_transform) if in_tree else _rel_transform(mi, root)
 	var parent := mi.get_parent()
 	for s in mesh.get_surface_count():
 		var src := mesh.surface_get_arrays(s)
@@ -275,7 +291,7 @@ static func _split_instance(mi: MeshInstance3D, root: Node3D, immediate_free := 
 								remap[v] = nv
 								order.push_back(v)
 							new_idx[j * 3 + k] = nv
-					_make_chunk(mi, parent, root, base_xf, src, order, new_idx, vcount, mat)
+					_make_chunk(mi, parent, root, base_xf, src, order, new_idx, vcount, mat, in_tree)
 					out_chunks += 1
 					prev_order = order
 				run_start = r
@@ -292,7 +308,7 @@ static func _split_instance(mi: MeshInstance3D, root: Node3D, immediate_free := 
 
 static func _make_chunk(mi: MeshInstance3D, parent: Node, root: Node3D,
 		base_xf: Transform3D, src: Array, order: PackedInt32Array,
-		new_idx: PackedInt32Array, vcount: int, mat: Material) -> void:
+		new_idx: PackedInt32Array, vcount: int, mat: Material, in_tree := true) -> void:
 	# rebuild every vertex attribute array with the compaction
 	var arrays := []
 	arrays.resize(Mesh.ARRAY_MAX)
@@ -313,9 +329,16 @@ static func _make_chunk(mi: MeshInstance3D, parent: Node, root: Node3D,
 	nmi.cast_shadow = mi.cast_shadow
 	nmi.layers = mi.layers
 	nmi.gi_mode = mi.gi_mode
-	nmi.top_level = true
-	parent.add_child(nmi)
-	nmi.global_transform = root.global_transform * base_xf
+	if in_tree:
+		nmi.top_level = true
+		parent.add_child(nmi)
+		nmi.global_transform = root.global_transform * base_xf
+	else:
+		parent.add_child(nmi)
+		if parent == root:
+			nmi.transform = base_xf
+		else:
+			nmi.transform = _rel_transform(parent as Node3D, root).affine_inverse() * base_xf
 
 
 ## Copy the elements at indices `order` out of a source array whose element
@@ -376,21 +399,21 @@ static func _remap_array(sarr, order: PackedInt32Array, vcount: int):
 	return null
 
 
-static func _collect(node: Node, out: Array[MeshInstance3D]) -> void:
+static func _collect(node: Node, out: Array[MeshInstance3D], protected := {}, dbg := {}) -> void:
 	for child in node.get_children():
 		if child is MeshInstance3D:
 			var mi: MeshInstance3D = child
-			if _mesh_instance_ok(mi):
+			if _mesh_instance_ok(mi, protected, dbg):
 				out.append(mi)
 			continue
-		if _skip_subtree(child):
+		if _skip_subtree(child, protected, dbg):
 			continue
-		_collect(child, out)
+		_collect(child, out, protected, dbg)
 
 
-static func _skip_subtree(n: Node) -> bool:
+static func _skip_subtree(n: Node, protected := {}, dbg := {}) -> bool:
 	var why := ""
-	if _protected.has(n):
+	if protected.has(n):
 		why = "protected"
 	elif n is Light3D or n is Camera3D or n is GPUParticles3D or n is CPUParticles3D \
 			or n is SubViewport or n is NavigationRegion3D:
@@ -406,14 +429,14 @@ static func _skip_subtree(n: Node) -> bool:
 				why = "name:" + tag
 				break
 	if why != "":
-		_dbg[why] = int(_dbg.get(why, 0)) + 1
+		dbg[why] = int(dbg.get(why, 0)) + 1
 		return true
 	return false
 
 
-static func _mesh_instance_ok(mi: MeshInstance3D) -> bool:
+static func _mesh_instance_ok(mi: MeshInstance3D, protected := {}, dbg := {}) -> bool:
 	var why := ""
-	if _protected.has(mi):
+	if protected.has(mi):
 		why = "mi:protected"
 	elif not mi.visible or mi.mesh == null:
 		why = "mi:invisible_or_null"
@@ -433,6 +456,6 @@ static func _mesh_instance_ok(mi: MeshInstance3D) -> bool:
 				why = "mi:group_parent"
 				break
 	if why != "":
-		_dbg[why] = int(_dbg.get(why, 0)) + 1
+		dbg[why] = int(dbg.get(why, 0)) + 1
 		return false
 	return true

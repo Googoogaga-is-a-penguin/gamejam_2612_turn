@@ -264,14 +264,19 @@ func _settings() -> void:
 			_toggle("后期特效", bool(_option("display.post_fx", true)), "display.post_fx")
 			_slider("镜头震动", "cam.shake_scale", 0.0, 4.0, 0.05, 100.0)
 		Section.AUDIO:
-			_slider("总音量", "audio.master", 0.0, 1.5, 0.01, 100.0)
+			_slider("总音量", "audio.master", 0.0, 1.5, 0.01, 100.0, 1.0)
+			_slider("前景音量 · 动作 / 车辆", "audio.fg_volume", 0.0, 1.0, 0.01, 100.0, 0.9)
+			_slider("背景音量 · 环境 / 底噪", "audio.bg_volume", 0.0, 1.0, 0.01, 100.0, 0.6)
+			_body.add_child(_label("前景 = 脚步 / 挥剑 / 命中 / 警笛 / 履带；背景 = 雨声 / 引擎 / 氛围底噪。两者独立调节。",
+				16, MUTED))
 			_toggle("空间音效", bool(_option("audio.spatial", true)), "audio.spatial")
 		Section.CONTROLS:
 			_slider("鼠标灵敏度", "cam.sensitivity", 0.0002, 0.02, 0.0001, 0.0)
 			_binding_rows()
 
 
-func _slider(title: String, key: String, low: float, high: float, step_size: float, percent: float) -> void:
+func _slider(title: String, key: String, low: float, high: float, step_size: float, percent: float,
+		fallback := NAN) -> void:
 	var section := VBoxContainer.new()
 	section.add_theme_constant_override("separation", 4)
 	_body.add_child(section)
@@ -293,7 +298,10 @@ func _slider(title: String, key: String, low: float, high: float, step_size: flo
 	slider.min_value = low
 	slider.max_value = high
 	slider.step = step_size
-	slider.value = float(_option(key, 0.0022 if key == "cam.sensitivity" else 1.0))
+	var dflt := fallback
+	if is_nan(dflt):
+		dflt = 0.0022 if key == "cam.sensitivity" else 1.0
+	slider.value = float(_option(key, dflt))
 	label_value.call(slider.value)
 	slider.value_changed.connect(func(v: float) -> void:
 		label_value.call(v)

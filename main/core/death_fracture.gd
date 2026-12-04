@@ -41,8 +41,29 @@ const GRAVITY_SCALE := 1.9          # 视觉重力 ≈ 游戏手感（1u ≈ 0.5
 static var _templates := {}
 static var _geo := {}               # sig -> [重几何 parts]：同型敌人共享，跨实例复用
 static var _cooked_geo_loaded := false
+static var _geo_mutex := Mutex.new()
 static var _cap_mat: StandardMaterial3D
 static var _phys: PhysicsMaterial
+
+
+static func preload_cooked_geo() -> void:
+	_geo_mutex.lock()
+	if _cooked_geo_loaded:
+		_geo_mutex.unlock()
+		return
+	_geo_mutex.unlock()
+	var cb: Resource = null
+	if TurnCookedAssets.enabled():
+		cb = TurnCookedAssets.load_cached("res://runtime/cooked/enemies/death_fracture_geo.res")
+	_geo_mutex.lock()
+	if not _cooked_geo_loaded:
+		_cooked_geo_loaded = true
+		if cb != null and cb.get("data") is Dictionary:
+			var cg: Dictionary = cb.get("data").get("geo", {})
+			for sk in cg.keys():
+				if not _geo.has(sk):
+					_geo[sk] = cg[sk]
+	_geo_mutex.unlock()
 
 ## parts[i] 里随实例变化的字段（节点引用/父级/武器/mod 标记）；
 ## 其余字段（tris/uvs/mats/aabb/whole/axis_*/tri_count）全部在 _geo 中共享。
@@ -318,15 +339,7 @@ static func _build_template(rig: Node3D, sig := "") -> Dictionary:
 	# 同型敌人第二只起只做树遍历建轻绑定（node/parent/is_weapon），
 	# 不再有 ~140ms 的逐实例 _build_part_data。几何键 = 各部位网格资源 id，
 	# 不一致（同 sig 不同网格）会整体重建 geo，保证正确性。
-	if not _cooked_geo_loaded:
-		_cooked_geo_loaded = true
-		if TurnCookedAssets.enabled():
-			var _cb := TurnCookedAssets.load_cached("res://runtime/cooked/enemies/death_fracture_geo.res")
-			if _cb != null and _cb.get("data") is Dictionary:
-				var _cg: Dictionary = _cb.get("data").get("geo", {})
-				for _sk in _cg.keys():
-					if not _geo.has(_sk):
-						_geo[_sk] = _cg[_sk]
+	preload_cooked_geo()
 	var geo_parts: Array = _geo.get(sig, []) if sig != "" else []
 	var geo_ok := geo_parts.size() == parts.size()
 	var rebind := false

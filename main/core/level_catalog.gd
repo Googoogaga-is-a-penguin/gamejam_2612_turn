@@ -9,7 +9,7 @@ const LEVELS := [
 	["楼顶", "乘货梯抵达屋面，在设备区迎战人形刀客。", "roof_entry", "", [], "roof_entry", "room_shared"],
 	["楼顶跑酷", "在雨夜楼顶与悬浮车流间跳跃穿行，击破警车防线，乘目标蓝灯警车穿云登顶。", "rooftop_parkour", "", [], "rooftop_parkour", "room_shared", "rooftop_parkour"],
 	["天线广场", "从中心塔落客台进入数据中心天线广场。", "shadow_chamber", "", ["--earth-antenna"], "antenna_plaza", "shadow_chamber"],
-	["自由号 · 外壳", "零重力外层空间：Z/X 滚转，WASD+Shift 推进，空格向上推进。摧毁桁架能量枢纽关闭防空激光，飞往船尾船坞。", "space_hull", "", [], "space_hull", "room_shared"],
+	["自由号 · 外壳", "零重力外层空间：Z 左滚 / X 右滚，WASD+Shift 推进，空格向上推进。摧毁桁架能量枢纽关闭防空激光，飞往船尾船坞。", "space_hull", "", [], "space_hull", "room_shared"],
 	["三号船坞", "一阶段格挡触手后反击斩断；二阶段移开视线，直视核心 1 秒触发致死激光，斩中红眼击败 Leviathan 并摧毁逃生飞行器。", "hangar", "", [], "hangar", "room_shared"],
 ]
 

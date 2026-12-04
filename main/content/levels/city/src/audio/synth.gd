@@ -358,15 +358,41 @@ static func samples(kind: String, variant: int) -> PackedFloat32Array:
 	return _normalize(buf)
 
 
-## 峰值归一化（不用 RMS：RMS 会把瞬态推到峰值削平，听起来全像鼓）
-static func _normalize(buf: PackedFloat32Array, peak_target := 0.88) -> PackedFloat32Array:
+## 统一响度基线：所有波形都按 **RMS** 拉到同一条响度线，而不是按峰值。
+## 峰值上限只是一道保险（不削顶），不是目标 —— 录音素材的峰值差 10 倍以上
+## （雨声峰值 0.08、着陆 1.0），按峰值归一化会让安静素材被系统性地压低。
+const RMS_TARGET := 0.22
+const PEAK_CEIL := 0.92
+
+
+static func _normalize(buf: PackedFloat32Array, rms_target := RMS_TARGET,
+		peak_ceil := PEAK_CEIL) -> PackedFloat32Array:
+	return normalize_wave(buf, rms_target, peak_ceil)
+
+
+## 把任意波形（合成或录音解码结果）拉到统一 RMS 基线，返回新的数组。
+## 峰值太尖的音色（脚步、警报这种 crest factor 很大）会在峰值上限处停住，
+## 因此不会为了凑 RMS 而削顶炸麦；其余平滑音色精确落到 `rms_target`。
+static func normalize_wave(buf: PackedFloat32Array, rms_target := RMS_TARGET,
+		peak_ceil := PEAK_CEIL) -> PackedFloat32Array:
+	var n := buf.size()
+	if n <= 0:
+		return buf
+	var sum := 0.0
 	var peak := 0.0
 	for v in buf:
-		peak = maxf(peak, absf(v))
-	if peak < 1e-5:
+		var a := absf(v)
+		if a > peak:
+			peak = a
+		sum += v * v
+	var rms := sqrt(sum / float(n))
+	if peak < 1e-6 or rms < 1e-6:
 		return buf
-	var k := peak_target / peak
-	for i in buf.size():
+	var k := rms_target / rms
+	var k_peak := peak_ceil / peak
+	if k > k_peak:
+		k = k_peak
+	for i in n:
 		buf[i] = buf[i] * k
 	return buf
 

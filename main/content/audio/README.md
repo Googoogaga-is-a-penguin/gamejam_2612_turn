@@ -17,3 +17,14 @@ ARC Sentinel、Shard Phantom 和三号船坞的 Leviathan 使用通用或关卡�
 **例子**　用 `levels/cargo_hold_02/cargo_alarm.wav` 替换货舱警报，用 `common/parry.ogg` 替换通用弹反声。只想修改货舱的弹反声，也可以放在 `levels/cargo_hold_02/parry.ogg`。
 
 关卡 ID 见 [关卡清单](../../core/level_catalog.gd)。项目启动时会把录音收进本地运行资源。提交 `main/content/audio/` 里的原件即可。
+
+## 本轮新增的录音清单
+
+| 目录 | 文件 |
+| --- | --- |
+| `common/` | `arrow_whistle`、`shuriken_fly`、`death`、`land`、`jump`、`dash`、`parry_ready`、`player_death`、`ui_ping`、`victory` |
+| `levels/rooftop_parkour/` | `rain`、`thunder`、`hover_engine`、`car_horn`、`police_siren`、`target_beacon`、`board_cue`、`target_ascent` |
+| `levels/space_hull/` | `airlock_burst`、`airlock_wind`、`thruster_jet`、`hub_hum`、`aa_lock`、`aa_offline`、`stern_rumble`、`dock_beacon` |
+| `levels/hangar/` | `wind_shear`、`sword_scrape`、`broadcast_ping`、`ship_ignite`、`blade_charge`、`low_energy_alarm`、`sword_whistle`、`ship_boom`、`reactor_alarm`、`whiteout_boom` |
+
+混音总线把 2D / 全局环境音与空间音分开处理：远到听不见的空间音不再占用声部（循环音转休眠，靠近后自动恢复）。

@@ -45,6 +45,18 @@ const POOL_CHUNK_TARGET := 64         # 池化碎块体数量（覆盖一次击�
 
 ## ================================================================ 安装
 static func install(level: Node) -> Node3D:
+	var field := _ensure_field(level)
+	field.call("reset")
+	return field
+
+
+static func install_async(level: Node, loading: Node = null) -> Node3D:
+	var field := _ensure_field(level)
+	await field.call("reset_async", loading)
+	return field
+
+
+static func _ensure_field(level: Node) -> Node3D:
 	var field: Node3D = null
 	for c in level.get_children():
 		if c != null and c.get_script() == load("res://core/death_field.gd"):
@@ -55,7 +67,6 @@ static func install(level: Node) -> Node3D:
 		field.name = "DeathField"
 		level.add_child(field)
 	level.set_meta(&"death_field", field)
-	field.call("reset")
 	return field
 
 
@@ -81,6 +92,53 @@ static func try_kill(enemy: Node, info := {}) -> bool:
 
 ## ================================================================ 复位
 func reset() -> void:
+	_reset_begin()
+	var pl_node: Node = _level.get("player")
+	if pl_node != null and is_instance_valid(pl_node) and pl_node.get("rig") != null and pl_node.get("rig").has_method("hit_parts"):
+		pl_node.get("rig").hit_parts()
+	for e in _level.get("enemies") if _level.get("enemies") is Array else []:
+		if e != null and is_instance_valid(e):
+			e.set_meta(&"death_done", false)
+			if e.has_method("hit_parts"):
+				e.hit_parts()
+			if e.get("rig") != null:
+				var t := Fracture.prepare(e, e.get("rig"))
+				_prime_whole_pool(t)
+	for i in POOL_CHUNK_TARGET - _pool_chunks.size():
+		_pool_chunks.append(_make_chunk())
+
+
+func reset_async(loading: Node = null) -> void:
+	_reset_begin()
+	var tree := get_tree()
+	if tree != null:
+		await tree.process_frame
+	var pl_node: Node = _level.get("player")
+	if pl_node != null and is_instance_valid(pl_node) and pl_node.get("rig") != null and pl_node.get("rig").has_method("hit_parts"):
+		pl_node.get("rig").hit_parts()
+	var slice_t0 := Time.get_ticks_usec()
+	var enemy_list: Array = _level.get("enemies") if _level.get("enemies") is Array else []
+	for e in enemy_list:
+		if e != null and is_instance_valid(e):
+			e.set_meta(&"death_done", false)
+			if e.has_method("hit_parts"):
+				e.hit_parts()
+			if e.get("rig") != null:
+				var t := Fracture.prepare(e, e.get("rig"))
+				_prime_whole_pool(t)
+		if tree != null and (Time.get_ticks_usec() - slice_t0) > 8000:
+			if is_instance_valid(loading):
+				loading.call("set_stage", "正在预热破坏物理", 0.77)
+			await tree.process_frame
+			slice_t0 = Time.get_ticks_usec()
+	var needed := maxi(0, POOL_CHUNK_TARGET - _pool_chunks.size())
+	for i in needed:
+		_pool_chunks.append(_make_chunk())
+		if tree != null and ((i + 1) % 16 == 0):
+			await tree.process_frame
+
+
+func _reset_begin() -> void:
 	_level = get_parent()
 	if _statics == null:
 		_statics = Node3D.new()
@@ -127,19 +185,6 @@ func reset() -> void:
 	# 队列而不是摊到战斗帧——同型敌人的切割几何已按 rig 签名共享
 	# （death_fracture._geo），第二只起只做轻绑定，排空总耗 ≈ 每类型一次。
 	_warm_queue.clear()
-	var pl_node: Node = _level.get("player")
-	if pl_node != null and is_instance_valid(pl_node) and pl_node.get("rig") != null and pl_node.get("rig").has_method("hit_parts"):
-		pl_node.get("rig").hit_parts()
-	for e in _level.get("enemies") if _level.get("enemies") is Array else []:
-		if e != null and is_instance_valid(e):
-			e.set_meta(&"death_done", false)
-			if e.has_method("hit_parts"):
-				e.hit_parts()
-			if e.get("rig") != null:
-				var t := Fracture.prepare(e, e.get("rig"))
-				_prime_whole_pool(t)
-	for i in POOL_CHUNK_TARGET - _pool_chunks.size():
-		_pool_chunks.append(_make_chunk())
 
 
 ## ================================================================ 静态体

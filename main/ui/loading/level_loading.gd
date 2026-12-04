@@ -51,6 +51,7 @@ class _SegmentedBar extends Control:
 	func _init() -> void:
 		custom_minimum_size = Vector2(TRACK_WIDTH, 16)
 		mouse_filter = Control.MOUSE_FILTER_IGNORE
+		clip_contents = true
 
 	func _draw() -> void:
 		draw_rect(Rect2(Vector2.ZERO, size), Color(0.05, 0.08, 0.14, 0.36))
@@ -68,7 +69,10 @@ class _SegmentedBar extends Control:
 			else:
 				draw_rect(r, Color(0.80, 0.90, 1.0, 0.07))
 		var sx := lerpf(-64.0, size.x + 64.0, sweep)
-		draw_rect(Rect2(sx - 28.0, 1.0, 56.0, size.y - 2.0), Color(1.0, 1.0, 1.0, 0.26))
+		var inner := Rect2(1.0, 1.0, maxf(0.0, size.x - 2.0), maxf(0.0, size.y - 2.0))
+		var sweep_rect := Rect2(sx - 28.0, 1.0, 56.0, size.y - 2.0).intersection(inner)
+		if sweep_rect.size.x > 0.0 and sweep_rect.size.y > 0.0:
+			draw_rect(sweep_rect, Color(1.0, 1.0, 1.0, 0.26))
 
 
 func _ready() -> void:

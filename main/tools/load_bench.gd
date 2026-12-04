@@ -52,11 +52,18 @@ func _run() -> void:
 		var entry := Catalog.get_entry(idx)
 		var lid := Catalog.level_id(idx)
 		var t0 := Time.get_ticks_usec()
+		var last_tick := t0
+		var max_gap_ms := 0.0
 		var ui_frames := 0
 		TurnSession.open_level(idx)
 		while TurnSession._changing:
+			var now := Time.get_ticks_usec()
+			max_gap_ms = maxf(max_gap_ms, float(now - last_tick) / 1000.0)
+			last_tick = now
 			ui_frames += 1
 			await get_tree().process_frame
+		var end_tick := Time.get_ticks_usec()
+		max_gap_ms = maxf(max_gap_ms, float(end_tick - last_tick) / 1000.0)
 		await get_tree().process_frame
 		var elapsed_ms := (Time.get_ticks_usec() - t0) / 1000.0
 		total_ms += elapsed_ms
@@ -68,11 +75,12 @@ func _run() -> void:
 			"episode": String(entry[2]),
 			"load_ms": snappedf(elapsed_ms, 0.1),
 			"ui_frames": ui_frames,
+			"max_gap_ms": snappedf(max_gap_ms, 0.1),
 			"nodes": nodes,
 		}
 		results.append(row)
-		print("[load_bench] #%02d %-22s (%-14s)  %8.1f ms  ui_frames=%d  nodes=%d" % [
-			idx, lid, String(entry[2]), elapsed_ms, ui_frames, nodes])
+		print("[load_bench] #%02d %-22s (%-14s)  %8.1f ms  ui_frames=%d  max_gap=%.1f ms  nodes=%d" % [
+			idx, lid, String(entry[2]), elapsed_ms, ui_frames, max_gap_ms, nodes])
 
 		TurnSession.return_to_menu()
 		while TurnSession._changing:

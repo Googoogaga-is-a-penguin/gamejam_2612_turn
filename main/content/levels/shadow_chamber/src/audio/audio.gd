@@ -20,15 +20,50 @@ const SynthKit = preload("res://src/audio/synth.gd")
 
 const SR := 12000
 const BLK := 64
-const MAX_VOICES := 14
-const FULL_TIER := 6          # 音量大/近的 6 个声部走完整双耳处理，其余走廉价通道
+const MAX_VOICES := 32
+const FULL_TIER := 12         # 音量大/近的 12 个声部走完整双耳处理，其余走廉价通道
+## 听阈：远场衰减后的有效振幅低于此值的声部**不进入混音**。
+## 单发音在生成前就被拒绝（不占声部），循环音转入 dormant（只推进播放位置、
+## 零采样成本、优先被抢占），进入可听范围后立刻无缝恢复。
+const AUDIBLE_MIN_GAIN := 0.012
+## 输出级软限幅：只在峰值超过膝盖时收一点，保证 Master 总线不因多声部叠加硬削。
+const OUT_KNEE := 0.72
+const OUT_CEIL := 0.985
 const VARIANTS := 4
 const UNIT_DIST := 4.0
 const SOUND_SPEED := 343.0
 const ITD_MAX_SMP := 8.0
 
 const PRIO := {"step": 1, "hit": 2, "swing": 2, "arrow": 3, "clang": 3, "qi": 2, "laser": 3, "shuriken": 3,
-	"slam": 3, "death": 2, "player_death": 4, "parry": 3, "chime": 2, "ping": 3}
+	"slam": 3, "death": 2, "player_death": 4, "parry": 3, "chime": 2, "ping": 3, "gaze_alert": 4,
+	# 玩家动作 / UI / 胜利：绝不被环境循环抢占
+	"jump": 3, "land": 3, "dash": 3, "parry_ready": 4, "ui_ping": 4, "victory": 5, "broadcast_ping": 4,
+	# 环境与机械循环：低优先级，只占空闲声部
+	"rain": 1, "thunder": 3, "hover_engine": 1, "car_horn": 2, "police_siren": 1,
+	"target_beacon": 2, "board_cue": 2, "target_ascent": 4,
+	"airlock_burst": 3, "airlock_wind": 1, "thruster_jet": 1, "hub_hum": 1,
+	"aa_lock": 3, "aa_offline": 3, "stern_rumble": 1, "dock_beacon": 2,
+	"wind_shear": 2, "sword_scrape": 3, "ship_ignite": 4, "blade_charge": 3, "low_energy_alarm": 3,
+	"sword_whistle": 3, "ship_boom": 4, "reactor_alarm": 4, "whiteout_boom": 5}
+
+## 前景音色：动作、战斗、载具、演出与 UI 反馈 —— 近处必须清楚、默认压过环境。
+const FG_KINDS := {"step": true, "swing_light": true, "swing_heavy": true, "hit": true,
+	"clang": true, "parry": true, "parry_ready": true, "land": true, "jump": true, "dash": true,
+	"qi": true, "qi_loop": true, "slam": true, "death": true, "player_death": true,
+	"arrow_whistle": true, "arrow_hit": true, "shuriken_fly": true, "laser": true, "gaze_alert": true,
+	"police_siren": true, "car_horn": true, "thruster_jet": true, "target_beacon": true,
+	"board_cue": true, "sentry_charge": true, "sentry_break": true, "armor_snap": true,
+	"ui_ping": true, "broadcast_ping": true, "victory": true, "chime": true,
+	"aa_lock": true, "aa_offline": true, "airlock_burst": true, "sword_scrape": true,
+	"blade_charge": true, "low_energy_alarm": true, "sword_whistle": true, "ship_boom": true,
+	"reactor_alarm": true, "whiteout_boom": true,
+	"cargo_radio": true, "cargo_alarm": true, "fabricator_servo": true,
+	"fabricator_contact": true, "fabricator_transfer": true}
+## 背景音色：环境底噪 / 持续氛围 —— 默认被压在前景之下，不抢脚步与刀风。
+## 未列出的音色一律按前景处理（反馈类音效占多数）。
+const BG_KINDS := {"rain": true, "thunder": true, "hover_engine": true, "hub_hum": true,
+	"stern_rumble": true, "dock_beacon": true, "airlock_wind": true, "target_ascent": true,
+	"ship_ignite": true, "wind_shear": true, "crane_motor_loop": true, "energy_eye_hum_loop": true}
 
 
 class V:
@@ -38,8 +73,11 @@ class V:
 	var n := 0
 	var idx := 0.0
 	var rate := 1.0
+	var base_rate := 1.0        # 调用方给定的基准播放速率（多普勒/距离音高在其上叠加）
 	var loop := false
 	var alive := true
+	var global_sound := false   # 2D / UI / 环境底噪：不参与距离衰减与听阈剔除
+	var dormant := false        # 循环音在听阈之外：只推进播放位置，不混音
 	var gain := 1.0
 	var prio := 1
 	var pos := Vector3.ZERO
@@ -77,6 +115,14 @@ var spatial := true
 var occlusion := true
 var doppler_scale := 1.0
 var muted := false
+
+## 前景 / 背景两条独立总线（设置里各有一条滑块）。
+## fg = 动作 / 战斗 / 车辆 / UI 反馈；bg = 环境底噪与持续氛围。
+## 常量是"默认混音比例"，滑杆是玩家自己的 0..1 倍率。
+const FG_MIX := 1.45
+const BG_MIX := 0.52
+var fg_volume := 0.9
+var bg_volume := 0.6
 
 var last_mix_usec := 0
 var last_peak := 0.0
@@ -146,6 +192,10 @@ func _start_prewarm() -> void:
 		var shared: Variant = sess.get_meta(&"snd_wave_cache")
 		if shared is Dictionary and (shared as Dictionary).size() >= 60:
 			_cache = shared as Dictionary
+			# 烘焙音色库是旧的峰值归一化结果：后台线程里按 RMS 重拉一遍，
+			# 免得首次触发某个变体时才在帧内归一化、造成卡顿。
+			_prewarm_thread = Thread.new()
+			_prewarm_thread.start(_normalize_bank_worker.bind(_cache.duplicate()))
 			return
 	for k in ["step", "swing_light", "hit", "clang"]:
 		_wave(k, 0)
@@ -163,6 +213,7 @@ func finish_prewarm() -> void:
 		_prewarm_thread = null
 		for key in _prewarm_result:
 			_cache[key] = _prewarm_result[key]
+			_normalized[key] = true
 		_prewarm_result.clear()
 		var sess := get_node_or_null("/root/TurnSession")
 		if sess != null:
@@ -175,6 +226,18 @@ func _prewarm_worker() -> void:
 	for k in _prewarm_kinds:
 		for v in VARIANTS:
 			out["%s#%d" % [k, v]] = SynthKit.samples(k, v)
+	_prewarm_result = out
+
+
+## 烘焙音色库的归一化：与 _prewarm_worker 共用同一条后台线程通道。
+func _normalize_bank_worker(bank: Dictionary) -> void:
+	var out: Dictionary = {}
+	for key in bank:
+		var buf = bank[key]
+		if buf is PackedFloat32Array and not (buf as PackedFloat32Array).is_empty():
+			out[key] = SynthKit.normalize_wave(buf)
+		else:
+			out[key] = buf
 	_prewarm_result = out
 
 
@@ -202,28 +265,65 @@ func sync_params() -> void:
 	spatial = P.getb("audio.spatial")
 	occlusion = P.getb("audio.occlusion")
 	doppler_scale = P.getf("audio.doppler")
+	fg_volume = _param_volume("audio.fg_volume", fg_volume)
+	bg_volume = _param_volume("audio.bg_volume", bg_volume)
 	muted = master <= 0.001
+
+
+## 读 0..1 的音量参数；参数表里没有这一项时（旧存档 / 旧运行时）退回默认值。
+func _param_volume(path: String, fallback: float) -> float:
+	if P == null or not P.has_method("value"):
+		return clampf(fallback, 0.0, 1.0)
+	var v: Variant = P.value(path)
+	if v == null:
+		return clampf(fallback, 0.0, 1.0)
+	return clampf(float(v), 0.0, 1.0)
+
+
+## 总线增益：前景默认明显高于背景（约 3 倍），两条滑块各自独立缩放。
+func _bus_gain(kind: String) -> float:
+	if BG_KINDS.has(kind):
+		return BG_MIX * bg_volume
+	return FG_MIX * fg_volume
 
 
 # ------------------------------------------------------------------ 波形缓存
 func _wave(kind: String, variant: int) -> PackedFloat32Array:
 	var key := "%s#%d" % [kind, variant]
 	if _cache.has(key):
+		_normalize_cached(key)
 		return _cache[key]
+	# 预热线程还在跑：绝不在帧内合成。用同 kind 的其它变体顶上（音色同族）。
 	for v in VARIANTS:
 		var alt := "%s#%d" % [kind, v]
 		if _cache.has(alt):
+			_normalize_cached(alt)
 			_cache[key] = _cache[alt]
 			return _cache[alt]
+	# 连这个 kind 都没预热到：后台线程刚启动的极早期才走这里。
+	# 返回一小段静音，避免卡 300ms；该 kind 的第一次播放无声但只占一声部。
 	if _prewarm_thread != null:
 		var silent := PackedFloat32Array()
 		silent.resize(64)
 		return silent
 	var buf: PackedFloat32Array = SynthKit.samples(kind, variant)
 	_cache[key] = buf
+	_normalized[key] = true
 	return buf
 
 
+## 统一响度基线：烘焙音色库（cooked bank）是旧的峰值归一化结果，不能直接信；
+## 取用时按 RMS 再拉一次（幂等，已归一化的波形增益 ≈ 1）。
+var _normalized: Dictionary = {}
+
+
+func _normalize_cached(key: String) -> void:
+	if _normalized.has(key):
+		return
+	var buf: PackedFloat32Array = _cache[key]
+	if not buf.is_empty():
+		_cache[key] = SynthKit.normalize_wave(buf)
+	_normalized[key] = true
 func _pick_variant() -> int:
 	_var_counter += 1
 	return _var_counter % VARIANTS
@@ -233,6 +333,13 @@ func _pick_variant() -> int:
 func play_at(kind: String, pos: Vector3, opts := {}) -> int:
 	if muted:
 		return 0
+	# 听阈剔除：远到（乘上增益后）已经听不见的单发音根本不该占声部。
+	# global=true（UI / 环境底噪 / 过场演出）不受距离影响，也永远不会被剔除。
+	var is_global := bool(opts.get("global", false))
+	if not is_global:
+		var amp := _distance_atten(pos) * float(opts.get("gain", 1.0)) * _kind_gain(kind)
+		if amp < AUDIBLE_MIN_GAIN:
+			return 0
 	var v := _alloc(kind, opts)
 	if v == null:
 		return 0
@@ -243,6 +350,13 @@ func play_at(kind: String, pos: Vector3, opts := {}) -> int:
 	v.buf = _wave(kind, _pick_variant())
 	v.n = v.buf.size()
 	return v.id
+
+
+## 2D / UI 音效：固定以听者为位置播放，不做距离衰减。
+func play_2d(kind: String, opts := {}) -> int:
+	var o: Dictionary = opts.duplicate()
+	o["global"] = true
+	return play_at(kind, listener_pos, o)
 
 
 func loop_on(kind: String, node: Node3D, opts := {}) -> int:
@@ -258,6 +372,34 @@ func loop_on(kind: String, node: Node3D, opts := {}) -> int:
 	v.pos = node.global_position
 	v.prev_pos = v.pos
 	return v.id
+
+
+## 运行中调整某个声部的音量（环境循环随强度/威胁度变化）。
+func set_gain(id: int, gain: float) -> void:
+	var v: V = _by_id.get(id)
+	if v != null:
+		v.gain = maxf(gain, 0.0)
+
+
+## 声部是否还在混音（被抢占/自然结束后循环音需要重新挂载）。
+func is_playing(id: int) -> bool:
+	var v: V = _by_id.get(id)
+	return v != null and v.alive
+
+
+## 运行中调整某个声部的基准播放速率（能量枢纽频率、慢动作剑啸等）。
+func set_rate(id: int, rate: float) -> void:
+	var v: V = _by_id.get(id)
+	if v != null:
+		v.base_rate = clampf(rate, 0.25, 4.0)
+
+
+## 距离衰减（与 _update_spatial 同一公式），用于生成前的听阈判断。
+func _distance_atten(pos: Vector3) -> float:
+	var d := pos.distance_to(listener_pos)
+	if d > max_dist:
+		return 0.0
+	return pow(UNIT_DIST / (UNIT_DIST + d), 1.25)
 
 
 func set_pos(id: int, pos: Vector3) -> void:
@@ -302,14 +444,16 @@ func _alloc(kind: String, opts: Dictionary) -> V:
 	var prio: int = int(opts.get("prio", PRIO.get(kind, 1)))
 	if alive_n >= MAX_VOICES:
 		var worst: V = null
+		var worst_key := 1e9
 		for q in _voices:
 			if not q.alive:
 				continue
-			if worst == null or q.prio < worst.prio:
+			# 听阈外的循环音优先被抢占（-8），其次才看优先级与音量
+			var key: float = float(q.prio) - (8.0 if q.dormant else 0.0)
+			if key < worst_key or (is_equal_approx(key, worst_key) and q.gain < worst.gain):
 				worst = q
-			elif q.prio == worst.prio and q.gain < worst.gain:
-				worst = q
-		if worst == null or prio <= worst.prio:
+				worst_key = key
+		if worst == null or float(prio) <= worst_key:
 			return null
 		worst.alive = false
 		_by_id.erase(worst.id)
@@ -322,6 +466,8 @@ func _alloc(kind: String, opts: Dictionary) -> V:
 	v.prev_pos = v.pos
 	v.gain = float(opts.get("gain", 1.0))
 	v.rate = float(opts.get("rate", 1.0))
+	v.base_rate = v.rate
+	v.global_sound = bool(opts.get("global", false))
 	v.hist = PackedFloat32Array()
 	v.hist.resize(32)
 	_voices.append(v)
@@ -334,6 +480,9 @@ func _alloc(kind: String, opts: Dictionary) -> V:
 func _process(delta: float) -> void:
 	if _prewarm_thread != null:
 		_collect_prewarm()
+	# 两条音量滑块要能实时生效：每帧重新读（两次字典查表，成本可忽略）。
+	fg_volume = _param_volume("audio.fg_volume", fg_volume)
+	bg_volume = _param_volume("audio.bg_volume", bg_volume)
 	if _pb == null or muted:
 		return
 	var t0 := Time.get_ticks_usec()
@@ -401,6 +550,8 @@ func _process(delta: float) -> void:
 			r = dry_r + ap_out * rv
 		l = l / (1.0 + 0.35 * absf(l))
 		r = r / (1.0 + 0.35 * absf(r))
+		l = _soft_knee(l)
+		r = _soft_knee(r)
 		peak = maxf(peak, maxf(absf(l), absf(r)))
 		_out[i] = Vector2(l, r)
 	last_peak = peak
@@ -446,9 +597,26 @@ func _update_spatial(v: V, dt: float) -> void:
 	v.vel = (p - v.prev_pos) / maxf(dt, 1e-4)
 	v.prev_pos = p
 	v.pos = p
+	# 2D / UI / 环境底噪：固定以听者为参照，永不衰减、永不被听阈剔除
+	if v.global_sound:
+		v.dormant = false
+		v.atend = 1.0
+		v.g_l = 0.85
+		v.g_r = 0.85
+		v.c_l = 0.6
+		v.c_r = 0.6
+		v.cf = 0.6
+		v.itd = 0.0
+		v.d_l = 0.0
+		v.d_r = 0.0
+		v.shadow_l = 1.0
+		v.shadow_r = 1.0
+		v.rate = v.base_rate
+		return
 	var rel := p - listener_pos
 	var d := rel.length()
 	if d > max_dist:
+		v.dormant = true
 		v.atend = 0.0
 		v.g_l = 0.0
 		v.g_r = 0.0
@@ -458,6 +626,17 @@ func _update_spatial(v: V, dt: float) -> void:
 	var dir := rel / maxf(d, 0.001)
 	var att := pow(UNIT_DIST / (UNIT_DIST + d), 1.25)
 	v.atend = att
+	# 听阈剔除：衰减 + 音量 + 该音色的基础增益都算上，听不见就不占混音预算
+	if att * v.gain * _kind_gain(v.kind) < AUDIBLE_MIN_GAIN:
+		v.dormant = true
+		v.atend = 0.0
+		v.g_l = 0.0
+		v.g_r = 0.0
+		v.d_l = 0.0
+		v.d_r = 0.0
+		v.rate = v.base_rate
+		return
+	v.dormant = false
 	if not spatial:
 		v.g_l = 0.577 * att * 1.4
 		v.g_r = 0.577 * att * 1.4
@@ -466,6 +645,7 @@ func _update_spatial(v: V, dt: float) -> void:
 		v.d_l = 0.0
 		v.d_r = 0.0
 		v.itd = 0.0
+		v.rate = v.base_rate
 		return
 	var pan: float = clampf(dir.dot(listener_basis.x), -1.0, 1.0)
 	v.g_l = sqrt((1.0 - pan) * 0.5) * att
@@ -502,7 +682,9 @@ func _update_spatial(v: V, dt: float) -> void:
 		if absf(denom) > 0.001:
 			var f: float = SOUND_SPEED / denom
 			if is_finite(f):
-				v.rate = clampf(lerpf(1.0, f, clampf(doppler_scale, 0.0, 1.0)), 0.5, 2.0)
+				v.rate = v.base_rate * clampf(lerpf(1.0, f, clampf(doppler_scale, 0.0, 1.0)), 0.5, 2.0)
+	else:
+		v.rate = v.base_rate
 	# 远处持续音（飞行物呼啸等）音高随距离下降：越远越低闷，配合气吸低通。
 	# 只在循环音上叠加，单发音（爆炸/脚步）保持原样。
 	if v.loop:
@@ -511,6 +693,15 @@ func _update_spatial(v: V, dt: float) -> void:
 
 ## 把播放位置绕回 [0, n)。循环音长期「听不到」时 idx 会一直累加，
 ## 不绕回一个周期内就会取到缓冲区外面（曾经直接让引擎报越界并崩掉）。
+## 软膝限幅：|x| <= OUT_KNEE 时原样通过，之上平滑逼近 OUT_CEIL（C1 连续，无咔哒）。
+static func _soft_knee(x: float) -> float:
+	var a := absf(x)
+	if a <= OUT_KNEE:
+		return x
+	var span := OUT_CEIL - OUT_KNEE
+	return signf(x) * (OUT_KNEE + span * (1.0 - exp(-(a - OUT_KNEE) / span)))
+
+
 static func _wrap_idx(idx: float, n: int) -> float:
 	if n <= 0 or not is_finite(idx):
 		return 0.0
@@ -599,13 +790,30 @@ func _render(v: V, n: int, base: int) -> void:
 	v.lp_l = lp
 
 
-const BASE_GAIN := {"step": 0.55, "swing_light": 0.75, "swing_heavy": 0.85, "arrow_whistle": 0.6,
-	"arrow_hit": 0.8, "clang": 0.9, "parry": 1.0, "hit": 0.9, "qi": 0.8, "qi_loop": 0.7, "shuriken_fly": 0.62,
-	"laser": 0.95, "slam": 1.0, "death": 1.0, "player_death": 1.0, "chime": 0.7, "ping": 0.5}
+## 每个音色的相对音量。波形已经统一归一化到同一 RMS 基线，
+## 这里只表达"这个音色在混音里该比别的重多少"，不再承担补偿录音响度的职责
+## （以前雨声 5×、能量枢纽 10×、信标 14× 的补偿全部删掉）。
+const BASE_GAIN := {"step": 1.25, "swing_light": 1.3, "swing_heavy": 1.25, "arrow_whistle": 1.0,
+	"arrow_hit": 1.0, "clang": 1.0, "parry": 1.15, "hit": 1.0, "qi": 1.0, "qi_loop": 0.85,
+	"shuriken_fly": 0.95, "laser": 1.1, "slam": 1.2, "death": 1.2, "player_death": 1.25,
+	"chime": 0.8, "ping": 0.75,
+	# 玩家动作 / UI：单发，保持清晰
+	"jump": 1.0, "land": 1.15, "dash": 1.05, "parry_ready": 1.0,
+	"ui_ping": 1.0, "broadcast_ping": 0.9, "victory": 1.1,
+	# 载具 / 机械前景：警笛与汽笛比普通动作音更突出
+	"police_siren": 1.35, "car_horn": 1.1, "thruster_jet": 1.15, "target_beacon": 1.2,
+	"board_cue": 1.1, "sentry_charge": 1.0, "sentry_break": 1.0,
+	# 环境 / 机械循环与提示（背景总线会再统一压一道）
+	"rain": 1.0, "thunder": 1.0, "hover_engine": 1.0, "target_ascent": 1.0,
+	"airlock_burst": 1.0, "airlock_wind": 1.0, "hub_hum": 1.0,
+	"aa_lock": 1.0, "aa_offline": 1.0, "stern_rumble": 1.0, "dock_beacon": 1.1,
+	"wind_shear": 1.0, "sword_scrape": 1.0, "ship_ignite": 1.0, "blade_charge": 1.0,
+	"low_energy_alarm": 1.0, "sword_whistle": 1.0, "ship_boom": 1.1, "reactor_alarm": 1.0,
+	"whiteout_boom": 1.1, "crane_motor_loop": 1.0, "energy_eye_hum_loop": 1.0}
 
 
 func _kind_gain(kind: String) -> float:
-	var base: float = float(BASE_GAIN.get(kind, 1.0))
+	var base: float = float(BASE_GAIN.get(kind, 1.0)) * _bus_gain(kind)
 	if kind.begins_with("step"):
 		return vol_step * base
 	if kind.begins_with("swing") or kind.begins_with("qi") or kind.begins_with("slam"):

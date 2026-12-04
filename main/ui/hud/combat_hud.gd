@@ -172,13 +172,13 @@ func set_boss_phase(title: String, value: String, progress: float, active: bool)
 	_phase_active = active
 
 
-func show_message(speaker: String, text: String, emergency := false, seconds := 6.0) -> void:
+func show_message(speaker: String, text: String, emergency := false, seconds := 6.0, cue := "ui_ping") -> void:
 	if _visor == null or not is_instance_valid(_visor):
 		return
 	if text.strip_edges().is_empty():
 		clear_message()
 		return
-	_visor.show_message(speaker if not speaker.strip_edges().is_empty() else "NOVA", text, emergency)
+	_visor.show_message(speaker if not speaker.strip_edges().is_empty() else "NOVA", text, emergency, cue)
 	_visor_left = maxf(seconds, 0.6)
 
 
@@ -288,16 +288,10 @@ func flash_death(cause: String) -> void:
 	column.add_child(Style.label("行动中断", 58, Style.DANGER))
 	if cause in ["你死了", "你被击中", ""]:
 		cause = "阵亡"
-	column.add_child(Style.label("在又一条时间线上, Sivi " + cause, 23, Style.MUTED))
-	var retry := Style.button("重试", _restart)
-	retry.add_theme_stylebox_override("normal", Style.active_surface())
-	column.add_child(retry)
+	var prefix := "在又一条时间线上 Sivi" if cause.begins_with("死于") else "在又一条时间线上 Sivi "
+	column.add_child(Style.label(prefix + cause, 23, Style.MUTED))
+	column.add_child(Style.label("按R重生到新的时间线", 20, Style.TEXT))
 	column.add_child(Style.button("返回关卡选择", TurnSession.return_to_menu))
-	retry.grab_focus()
-
-
-func _restart() -> void:
-	get_parent().call_deferred("restart_level")
 
 
 func clear_death() -> void:
