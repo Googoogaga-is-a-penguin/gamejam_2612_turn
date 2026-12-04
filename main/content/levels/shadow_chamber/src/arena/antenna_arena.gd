@@ -48,12 +48,14 @@ static func mount_docked_car(arena: Dictionary, landing: Dictionary) -> Node3D:
 	var root: Node3D = arena["node"]
 	var car := DockCar.new()
 	car.name = "DockedBluePolice"
-	car.combat_scale = 1.35
+	car.combat_scale = landing.get("car_scale", DockCar.TARGET_POLICE_SCALE)
 	car.car_id = "target"
 	car.group = "target"
-	root.add_child(car)
-	car.configure("police", PoliceScene)
 	car.set_target(true)
+	root.add_child(car)
+	var kind: String = landing.get("car_kind", "police_car")
+	car.configure(kind, PoliceScene if kind == "police" else null)
+	car.set_headlight_beam_strength(0.0)
 	car.set_alert_color(Color(0.05, 0.35, 1.0))
 	car.set_engine(0.35)
 	car.apply_marker_palette()

@@ -265,6 +265,42 @@ func set_night_mood(mood: String, instant := false) -> void:
 	_log("mood -> %s" % key)
 
 
+func landing_weather() -> Dictionary:
+	return {
+		"palette": _pal_cur.duplicate(),
+		"mood": _mood,
+		"rain": _rain,
+		"rain_target": _rain_target,
+		"rain_override": _rain_override,
+		"lens_scale": _lens_scale,
+		"flash": _flash,
+		"flash_time": _flash_t,
+		"flash_pulses": _flash_pulses.duplicate(),
+		"next_flash": _next_flash,
+	}
+
+
+func apply_landing_weather(weather: Dictionary) -> void:
+	if weather.is_empty():
+		return
+	_mood = weather.mood
+	_pal_cur = weather.palette
+	_pal_target = MOODS[_mood].duplicate()
+	_rain = weather.rain
+	_rain_target = weather.rain_target
+	_rain_override = weather.rain_override
+	_lens_scale = weather.lens_scale
+	_lens_enabled = _lens_scale > 0.001
+	_flash = weather.flash
+	_flash_t = weather.flash_time
+	_flash_pulses = weather.flash_pulses
+	_next_flash = weather.next_flash
+	_update_camera(0.0)
+	_update_palette(0.0)
+	_apply_environment()
+	_apply_rain()
+
+
 func get_environment() -> Environment:
 	return _env
 

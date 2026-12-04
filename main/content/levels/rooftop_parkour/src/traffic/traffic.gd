@@ -1595,6 +1595,8 @@ func _update_target_ascent(dt: float) -> void:
 	var basis := _clamped_pitch_basis(fwd, MAX_CLIMB_PITCH_DEG, bank)
 	basis = basis.slerp(_target_landing.basis, smoothstep(0.86, 0.99, t))
 	var pos_m: Vector3 = sm["pos"]
+	if is_instance_valid(_target_car):
+		_target_car.set_headlight_beam_strength(1.0 - smoothstep(0.90, 0.975, t))
 	if pos_m.y < 528.0 and _target_car != null and is_instance_valid(_target_car):
 		pos_m = _push_clear_of_buildings_m(pos_m, _target_car.deck_half_m.length() + 2.0, _get_city_boxes_m(pos_m, 80.0))
 	_target_frame_curr = Transform3D(basis, pos_m * U)
@@ -1799,7 +1801,7 @@ func spawn_target_car(force := false) -> Node3D:
 		_target_spawn_pending = true
 		print("[traffic] target spawn deferred until upper city (main z=%.0fm)" % get_main_car_z_m())
 		return null
-	var car = _spawn_car("police_car", "target", 2.15, true)
+	var car = _spawn_car("police_car", "target", CarScript.TARGET_POLICE_SCALE, true)
 	car.is_target = true
 	car.set_target(true)
 	car.set_alert_color(Color(0.05, 0.35, 1.0))
@@ -1988,6 +1990,7 @@ func return_target_to_convoy() -> void:
 		return
 	if _target_state == "ascent" or _target_state == "arrived":
 		return
+	_target_car.set_headlight_beam_strength(1.0)
 	if _target_state == "lane":
 		return
 	_target_return_from = _target_frame_curr
