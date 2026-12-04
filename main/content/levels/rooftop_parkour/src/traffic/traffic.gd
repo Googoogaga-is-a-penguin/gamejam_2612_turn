@@ -43,74 +43,30 @@ const MAX_CLIMB_PITCH_DEG := 18.0
 
 # ---------------------------------------------------------------- routes (m)
 const LOWER_POINTS := [
-	Vector3(-2200.0, 62.0, 2016.0), Vector3(-1600.0, 62.0, 2016.0), Vector3(-900.0, 62.0, 2016.0),
-	Vector3(-820.0, 62.0, 2016.0), Vector3(-777.9, 62.0, 2016.0), Vector3(-735.9, 62.0, 2016.0), Vector3(-693.8, 62.0, 2016.0),
-	Vector3(-651.7, 62.0, 2016.0), Vector3(-609.7, 62.0, 2016.0), Vector3(-567.6, 62.0, 2016.0), Vector3(-525.5, 62.0, 2016.0),
-	Vector3(-483.4, 62.0, 2016.0), Vector3(-441.4, 62.0, 2016.0), Vector3(-399.3, 62.0, 2016.0), Vector3(-357.2, 62.0, 2016.0),
-	Vector3(-315.2, 62.0, 2016.0), Vector3(-273.1, 62.0, 2016.0), Vector3(-231.0, 62.0, 2016.0), Vector3(-189.0, 62.0, 2016.0),
-	Vector3(-146.9, 62.0, 2016.0), Vector3(-104.8, 62.0, 2016.0), Vector3(-62.8, 62.0, 2016.0), Vector3(-20.7, 62.0, 2016.0),
-	Vector3(21.4, 62.0, 2016.0), Vector3(63.4, 62.0, 2016.0), Vector3(105.5, 62.0, 2016.0), Vector3(147.6, 62.0, 2016.0),
-	Vector3(189.7, 62.0, 2016.0), Vector3(231.7, 62.0, 2016.0), Vector3(273.8, 62.0, 2016.0), Vector3(315.9, 62.0, 2016.0),
-	Vector3(357.9, 62.0, 2016.0), Vector3(400.0, 62.0, 2016.0), Vector3(444.5, 62.0, 2021.0), Vector3(486.8, 62.01, 2035.8),
-	Vector3(524.7, 62.03, 2059.6), Vector3(556.4, 62.1, 2091.3), Vector3(580.2, 62.23, 2129.2), Vector3(595.0, 62.4, 2171.5),
-	Vector3(600.0, 62.62, 2216.0), Vector3(601.9, 62.84, 2255.0), Vector3(607.6, 63.05, 2293.7), Vector3(617.1, 63.27, 2331.6),
-	Vector3(630.2, 63.46, 2368.4), Vector3(646.8, 63.63, 2403.8), Vector3(665.0, 63.77, 2438.1), Vector3(683.3, 63.88, 2472.4),
-	Vector3(701.5, 63.96, 2506.7), Vector3(719.8, 64.0, 2541.0), Vector3(738.0, 64.0, 2575.3), Vector3(754.8, 64.0, 2610.4),
-	Vector3(767.9, 64.0, 2647.2), Vector3(777.4, 64.0, 2685.1), Vector3(783.1, 64.0, 2723.8), Vector3(785.0, 64.0, 2762.8),
-	Vector3(785.0, 64.0, 2806.0), Vector3(785.0, 64.0, 2849.2), Vector3(785.0, 64.0, 2892.5), Vector3(785.0, 64.0, 2935.7),
-	Vector3(785.0, 64.0, 2978.9), Vector3(785.0, 64.0, 3022.1), Vector3(785.0, 64.0, 3065.3), Vector3(785.0, 64.0, 3108.6),
-	Vector3(785.0, 64.0, 3151.8), Vector3(785.0, 64.0, 3190.0), Vector3(785.0, 64.0, 3230.0), Vector3(785.0, 64.0, 3270.0),
-	Vector3(776.2, 64.0, 3314.0), Vector3(751.3, 64.0, 3351.3), Vector3(714.0, 64.0, 3376.2), Vector3(670.0, 64.0, 3385.0),
-	Vector3(625.0, 64.3, 3385.0), Vector3(575.0, 65.4, 3385.0), Vector3(529.1, 67.5, 3394.1), Vector3(490.1, 70.3, 3420.1),
-	Vector3(464.1, 73.1, 3459.1), Vector3(455.0, 75.0, 3505.0), Vector3(455.0, 75.5, 3547.0), Vector3(447.9, 75.5, 3590.9),
-	Vector3(427.5, 75.5, 3630.3), Vector3(407.1, 75.5, 3669.8), Vector3(400.0, 75.5, 3713.7), Vector3(400.0, 75.0, 3753.7),
-	Vector3(400.0, 73.1, 3793.7), Vector3(400.0, 70.3, 3833.7), Vector3(400.0, 67.5, 3873.7), Vector3(400.0, 65.4, 3913.7),
-	Vector3(400.0, 64.3, 3953.7), Vector3(400.0, 64.0, 3993.7), Vector3(400.0, 64.0, 4033.7),
+	Vector3(-2200, 62, 2016), Vector3(-1600, 62, 2016), Vector3(-900, 62, 2016),
+	Vector3(-300, 62, 2016), Vector3(-100, 62, 2016), Vector3(100, 62, 2016),
+	Vector3(300, 62, 2016), Vector3(560, 62.6, 2025),
+	Vector3(660, 63.4, 2100), Vector3(700, 64, 2250), Vector3(720, 64, 2500),
+	Vector3(765, 64, 2750), Vector3(805, 64, 2960), Vector3(805, 64, 3075),
+	Vector3(765, 64, 3140), Vector3(650, 64, 3150),
 ]
 
 const LOOP_POINTS := [
-	Vector3(550.0, 64.0, 3305.0), Vector3(505.0, 64.0, 3305.0), Vector3(464.8, 64.0, 3313.0), Vector3(430.8, 64.0, 3335.8),
-	Vector3(408.0, 64.0, 3369.8), Vector3(400.0, 64.0, 3410.0), Vector3(400.0, 64.0, 3452.4), Vector3(400.0, 64.0, 3494.7),
-	Vector3(400.0, 64.0, 3537.1), Vector3(400.0, 64.0, 3579.4), Vector3(400.0, 64.0, 3621.8), Vector3(400.0, 64.0, 3664.1),
-	Vector3(400.0, 64.0, 3706.5), Vector3(400.0, 64.0, 3748.8), Vector3(400.0, 64.0, 3791.2), Vector3(400.0, 64.0, 3833.5),
-	Vector3(400.0, 64.0, 3875.9), Vector3(400.0, 64.0, 3918.2), Vector3(400.0, 64.0, 3960.6), Vector3(400.0, 64.0, 4002.9),
-	Vector3(400.0, 64.0, 4045.3), Vector3(400.0, 64.0, 4087.6), Vector3(400.0, 64.0, 4130.0), Vector3(395.5, 64.0, 4170.1),
-	Vector3(382.2, 64.0, 4208.1), Vector3(360.7, 64.0, 4242.2), Vector3(332.2, 64.0, 4270.7), Vector3(298.1, 64.0, 4292.2),
-	Vector3(260.1, 64.0, 4305.5), Vector3(220.0, 64.0, 4310.0), Vector3(176.0, 64.0, 4310.0), Vector3(132.0, 64.0, 4310.0),
-	Vector3(88.0, 64.0, 4310.0), Vector3(44.0, 64.0, 4310.0), Vector3(0.0, 64.0, 4310.0), Vector3(-44.0, 64.0, 4310.0),
-	Vector3(-88.0, 64.0, 4310.0), Vector3(-132.0, 64.0, 4310.0), Vector3(-176.0, 64.0, 4310.0), Vector3(-220.0, 64.0, 4310.0),
-	Vector3(-260.1, 64.0, 4305.5), Vector3(-298.1, 64.0, 4292.2), Vector3(-332.2, 64.0, 4270.7), Vector3(-360.7, 64.0, 4242.2),
-	Vector3(-382.2, 64.0, 4208.1), Vector3(-395.5, 64.0, 4170.1), Vector3(-400.0, 64.0, 4130.0), Vector3(-400.0, 64.0, 4087.6),
-	Vector3(-400.0, 64.0, 4045.3), Vector3(-400.0, 64.0, 4002.9), Vector3(-400.0, 64.0, 3960.6), Vector3(-400.0, 64.0, 3918.2),
-	Vector3(-400.0, 64.0, 3875.9), Vector3(-400.0, 64.0, 3833.5), Vector3(-400.0, 64.0, 3791.2), Vector3(-400.0, 64.0, 3748.8),
-	Vector3(-400.0, 64.0, 3706.5), Vector3(-400.0, 64.0, 3664.1), Vector3(-400.0, 64.0, 3621.8), Vector3(-400.0, 64.0, 3579.4),
-	Vector3(-400.0, 64.0, 3537.1), Vector3(-400.0, 64.0, 3494.7), Vector3(-400.0, 64.0, 3452.4), Vector3(-400.0, 64.0, 3410.0),
-	Vector3(-408.0, 64.0, 3369.8), Vector3(-430.8, 64.0, 3335.8), Vector3(-464.8, 64.0, 3313.0), Vector3(-505.0, 64.0, 3305.0),
-	Vector3(-546.7, 64.0, 3305.0), Vector3(-588.3, 64.0, 3305.0), Vector3(-630.0, 64.0, 3305.0), Vector3(-673.4, 64.0, 3295.1),
-	Vector3(-708.2, 64.0, 3267.3), Vector3(-727.5, 64.0, 3227.3), Vector3(-727.5, 64.0, 3182.7), Vector3(-708.2, 64.0, 3142.7),
-	Vector3(-673.4, 64.0, 3114.9), Vector3(-630.0, 64.0, 3105.0), Vector3(-587.9, 64.0, 3105.0), Vector3(-545.7, 64.0, 3105.0),
-	Vector3(-503.6, 64.0, 3105.0), Vector3(-461.4, 64.0, 3105.0), Vector3(-419.3, 64.0, 3105.0), Vector3(-377.1, 64.0, 3105.0),
-	Vector3(-335.0, 64.0, 3105.0), Vector3(-292.9, 64.0, 3105.0), Vector3(-250.7, 64.0, 3105.0), Vector3(-208.6, 64.0, 3105.0),
-	Vector3(-166.4, 64.0, 3105.0), Vector3(-124.3, 64.0, 3105.0), Vector3(-82.1, 64.0, 3105.0), Vector3(-40.0, 64.0, 3105.0),
-	Vector3(2.1, 64.0, 3105.0), Vector3(44.3, 64.0, 3105.0), Vector3(86.4, 64.0, 3105.0), Vector3(128.6, 64.0, 3105.0),
-	Vector3(170.7, 64.0, 3105.0), Vector3(212.9, 64.0, 3105.0), Vector3(255.0, 64.0, 3105.0), Vector3(297.1, 64.0, 3105.0),
-	Vector3(339.3, 64.0, 3105.0), Vector3(381.4, 64.0, 3105.0), Vector3(423.6, 64.0, 3105.0), Vector3(465.7, 64.0, 3105.0),
-	Vector3(507.9, 64.0, 3105.0), Vector3(550.0, 64.0, 3105.0), Vector3(593.4, 64.0, 3114.9), Vector3(628.2, 64.0, 3142.7),
-	Vector3(647.5, 64.0, 3182.7), Vector3(647.5, 64.0, 3227.3), Vector3(628.2, 64.0, 3267.3), Vector3(593.4, 64.0, 3295.1),
+	Vector3(650, 64, 3150), Vector3(560, 64, 3205), Vector3(470, 64, 3235),
+	Vector3(350, 64, 3250), Vector3(400, 64, 3380), Vector3(450, 64, 3500),
+	Vector3(440, 64, 3750), Vector3(420, 64, 4000), Vector3(300, 64, 4180),
+	Vector3(150, 64, 4300), Vector3(-50, 64, 4325), Vector3(-250, 64, 4330),
+	Vector3(-400, 64, 4230), Vector3(-480, 64, 4100), Vector3(-470, 64, 3850),
+	Vector3(-450, 64, 3600), Vector3(-420, 64, 3420), Vector3(-380, 64, 3280),
+	Vector3(-500, 64, 3240), Vector3(-600, 64, 3210), Vector3(-660, 64, 3175),
+	Vector3(-680, 64, 3130), Vector3(-650, 64, 3105), Vector3(-300, 64, 3105),
+	Vector3(0, 64, 3105), Vector3(300, 64, 3105), Vector3(650, 64, 3105),
+	Vector3(680, 64, 3125),
 ]
 
 const TARGET_POINTS := [
-	Vector3(115.0, 94.0, 3335.0), Vector3(115.0, 94.0, 3447.5), Vector3(115.0, 94.0, 3560.0), Vector3(115.0, 94.0, 3672.5),
-	Vector3(115.0, 94.0, 3785.0), Vector3(115.0, 94.0, 3897.5), Vector3(115.0, 94.0, 4010.0), Vector3(115.0, 94.0, 4122.5),
-	Vector3(115.0, 94.0, 4235.0),
-	Vector3(111.1, 94.0, 4264.8), Vector3(99.6, 94.0, 4292.5), Vector3(81.3, 94.0, 4316.3), Vector3(57.5, 94.0, 4334.6),
-	Vector3(29.8, 94.0, 4346.1), Vector3(0.0, 94.0, 4350.0), Vector3(-29.8, 94.0, 4346.1), Vector3(-57.5, 94.0, 4334.6),
-	Vector3(-81.3, 94.0, 4316.3), Vector3(-99.6, 94.0, 4292.5), Vector3(-111.1, 94.0, 4264.8), Vector3(-115.0, 94.0, 4235.0),
-	Vector3(-115.0, 94.0, 4122.5), Vector3(-115.0, 94.0, 4010.0), Vector3(-115.0, 94.0, 3897.5), Vector3(-115.0, 94.0, 3785.0),
-	Vector3(-115.0, 94.0, 3672.5), Vector3(-115.0, 94.0, 3560.0), Vector3(-115.0, 94.0, 3447.5), Vector3(-115.0, 94.0, 3335.0),
-	Vector3(-111.1, 94.0, 3305.2), Vector3(-99.6, 94.0, 3277.5), Vector3(-81.3, 94.0, 3253.7), Vector3(-57.5, 94.0, 3235.4),
-	Vector3(-29.8, 94.0, 3223.9), Vector3(0.0, 94.0, 3220.0), Vector3(29.8, 94.0, 3223.9), Vector3(57.5, 94.0, 3235.4),
-	Vector3(81.3, 94.0, 3253.7), Vector3(99.6, 94.0, 3277.5), Vector3(111.1, 94.0, 3305.2),
+	Vector3(0, 120, 4700), Vector3(250, 120, 4500), Vector3(350, 120, 4200),
+	Vector3(0, 120, 4000), Vector3(-350, 120, 4200), Vector3(-250, 120, 4500),
 ]
 
 const PARALLEL_POINTS := [
@@ -234,10 +190,12 @@ var _target_nav_stall_t := 0.0
 var _target_ascent_total_m := 1.0
 var _target_ascent_progress := 0.0
 
-const TARGET_LOOP_Y_M := 94.0
-const TARGET_LOOP_SPEED_MPS := 30.0
+const TARGET_LOOP_Y_M := 120.0
+const TARGET_LOOP_SPEED_MPS := 32.0
 const TARGET_LOOP_TURN_R_M := 115.0
 const TARGET_RISE_DUR_S := 5.0
+
+var _target_high_wp_idx := 0
 
 var _target_trans_segs: Array = []
 var _target_high_segs: Array = []
@@ -893,13 +851,13 @@ func _push_clear_of_buildings_m(pos_m: Vector3, radius_m: float, boxes: Array, c
 			var py_dn := p.y - (y0 - Planner3D.STATIC_TOP_MARGIN_M)
 			var min_h := minf(px, pz)
 			if py_up > 0.0 and py_up < min_h and py_up < 6.0:
-				p.y += py_up + 0.05
+				p.y += py_up + 0.12
 			elif py_dn > 0.0 and py_dn < min_h and py_dn < 6.0 and (p.y - py_dn) >= Planner3D.MIN_SAFE_WORLD_Y_M:
-				p.y -= py_dn + 0.05
+				p.y -= py_dn + 0.12
 			elif px < pz:
-				p.x = cx + hx * (1.0 if dx >= 0.0 else -1.0)
+				p.x = cx + (hx + 0.08) * (1.0 if dx >= 0.0 else -1.0)
 			else:
-				p.z = cz + hz * (1.0 if dz >= 0.0 else -1.0)
+				p.z = cz + (hz + 0.08) * (1.0 if dz >= 0.0 else -1.0)
 			moved = true
 		if not moved:
 			break
@@ -1583,6 +1541,8 @@ func _update_target_arrow() -> void:
 
 # ================================================================== environmental SFX
 func _update_sfx(dt: float) -> void:
+	if Snd == null:
+		return
 	_update_engine_sfx()
 	_update_siren_sfx()
 	_update_target_beacon_sfx()
@@ -2074,7 +2034,10 @@ func _step_aerial_car(car: Node3D, wp_m: Vector3, goal_vel_m: Vector3, goal_fwd:
 	var bob_off := 0.0 if holding_dock else sin(_convoy_time * 1.5 + float(car.get_instance_id() % 97)) * 0.010
 	var prev_bob := float(car.get_meta("bob_off", 0.0))
 	car.set_meta("bob_off", bob_off)
-	var next_xf := Transform3D(basis, (next_m + Vector3(0.0, bob_off - prev_bob, 0.0)) * U)
+	var final_m_pos := next_m + Vector3(0.0, bob_off - prev_bob, 0.0)
+	if absf(bob_off - prev_bob) > 1e-4:
+		final_m_pos = _push_clear_of_buildings_m(final_m_pos, static_r, boxes, car_h)
+	var next_xf := Transform3D(basis, final_m_pos * U)
 	car.set_motion(next_xf, prev_xf, dt)
 	return emergency_hit
 
@@ -2377,8 +2340,10 @@ func _step_pursuer_car(car: Node3D, comp: Dictionary, pcar: Node3D, avoid_list: 
 
 	var target_wp_w := Planner3D.local_to_world(wps[wp_idx], apos, aright, afwd)
 	var final_goal_w := Planner3D.local_to_world(wps[wps.size() - 1], apos, aright, afwd)
-	var is_final := (wp_idx == wps.size() - 1) and (not bool(state.get("macro_mode", false)))
-	var hit_guard := _step_aerial_car(car, target_wp_w, avel, afwd, dt, false, is_final, final_goal_w)
+	var is_macro := bool(state.get("macro_mode", false))
+	var is_final := (wp_idx == wps.size() - 1) and (not is_macro)
+	var approach_max_h := 48.0 if is_macro else -1.0
+	var hit_guard := _step_aerial_car(car, target_wp_w, avel, afwd, dt, false, is_final, final_goal_w, false, approach_max_h)
 	if hit_guard:
 		state["replan_req"] = true
 
@@ -4137,62 +4102,71 @@ func _build_target_ascent_segs(start_m: Vector3, landing_m: Vector3) -> Array:
 func _update_target_high(dt: float) -> void:
 	if _target_car == null or not is_instance_valid(_target_car):
 		return
-	if _target_high_segs.is_empty():
-		_build_target_high_segs()
-	_target_high_t = fposmod(_target_high_t + dt, _target_high_dur)
-	var st := _eval_target_segs(_target_high_segs, _target_high_t)
-	var pos_m: Vector3 = st["pos"]
-	var fwd: Vector3 = st["fwd"]
-	var basis := _clamped_pitch_basis(fwd, 20.0, float(st["bank"]))
-	_target_frame_curr = Transform3D(basis, pos_m * U)
-	_target_car.set_motion(_target_frame_curr, _target_frame_prev, dt)
-	_target_car.set_meta("pilot_vel_m", st["vel"])
+	if _target_nav_goals.is_empty():
+		_target_high_wp_idx = clampi(_target_high_wp_idx, 0, TARGET_POINTS.size() - 1)
+		_target_nav_goals = [TARGET_POINTS[_target_high_wp_idx]]
+		_target_nav_goal_idx = 0
+		_target_nav_wps.clear()
+		_target_nav_idx = 1
+	var cur_goal: Vector3 = _target_nav_goals[_target_nav_goals.size() - 1]
+	var next_idx := (_target_high_wp_idx + 1) % TARGET_POINTS.size()
+	var pos_cur_m: Vector3 = _target_car.curr_transform.origin / U
+	var leg_dir: Vector3 = cur_goal - pos_cur_m
+	leg_dir.y = 0.0
+	var fin_fwd: Vector3 = leg_dir.normalized() if leg_dir.length_squared() > 1.0 else (TARGET_POINTS[next_idx] - cur_goal).normalized()
+	var reached := _step_target_nav(dt, TARGET_LOOP_SPEED_MPS, 14.0, fin_fwd, false, true, 160.0)
+	var pos_m: Vector3 = _target_car.curr_transform.origin / U
+	if reached or pos_m.distance_to(cur_goal) <= 28.0:
+		_target_high_wp_idx = next_idx
+		_target_nav_goals = [TARGET_POINTS[_target_high_wp_idx]]
+		_target_nav_goal_idx = 0
+		_target_nav_wps.clear()
+		_target_nav_idx = 1
+		_target_nav_stall_ref = INF
+		_target_nav_stall_t = 0.0
 	_target_s = _routes["target"].closest_s(pos_m)
-	_record_target_accel_telemetry(dt, st["vel"])
+	_record_target_accel_telemetry(dt, Vector3(_target_car.get_meta("pilot_vel_m", Vector3.ZERO)))
 
 
 func _update_target_transition(dt: float) -> void:
 	if _target_car == null or not is_instance_valid(_target_car):
 		return
 	_target_transition_t += dt
-	var st: Dictionary
-	var finished := _target_transition_t >= _target_transition_dur
-	if finished:
-		var overshoot := _target_transition_t - _target_transition_dur
+	var leg_goal: Vector3 = _target_nav_goals[_target_nav_goals.size() - 1] if not _target_nav_goals.is_empty() else TARGET_POINTS[0]
+	var pos0: Vector3 = _target_car.curr_transform.origin / U
+	var fin_dir := leg_goal - pos0
+	fin_dir.y = 0.0
+	var fin_fwd := fin_dir.normalized() if fin_dir.length_squared() > 1.0 else Vector3.BACK
+	var arrived_high := _step_target_nav(dt, 36.0, 16.0, fin_fwd, false, true, 180.0)
+	var pos_m: Vector3 = _target_car.curr_transform.origin / U
+	_target_s = _routes["target"].closest_s(pos_m)
+	_record_target_accel_telemetry(dt, Vector3(_target_car.get_meta("pilot_vel_m", Vector3.ZERO)))
+	if arrived_high or pos_m.distance_to(leg_goal) <= 24.0:
 		_clear_target_nav()
 		_target_state = "high"
 		_target_route_kind = "high"
-		_target_high_t = fposmod(_target_entry_high_t + overshoot, _target_high_dur)
-		st = _eval_target_segs(_target_high_segs, _target_high_t)
-	else:
-		st = _eval_target_segs(_target_trans_segs, _target_transition_t)
-	var pos_m: Vector3 = st["pos"]
-	var fwd: Vector3 = st["fwd"]
-	var basis := _clamped_pitch_basis(fwd, 20.0, float(st["bank"]))
-	_target_frame_curr = Transform3D(basis, pos_m * U)
-	_target_car.set_motion(_target_frame_curr, _target_frame_prev, dt)
-	_target_car.set_meta("pilot_vel_m", st["vel"])
-	_target_s = _routes["target"].closest_s(pos_m)
-	_record_target_accel_telemetry(dt, st["vel"])
+		_target_high_wp_idx = (_target_high_wp_idx + 1) % TARGET_POINTS.size()
+		_target_nav_goals = [TARGET_POINTS[_target_high_wp_idx]]
+		_target_nav_goal_idx = 0
+		print("[traffic] target entered upper-city skyscraper loop (idx=%d pos=%s)" % [_target_high_wp_idx, str(pos_m)])
 
 
 func _update_target_ascent(dt: float) -> void:
 	if _target_car == null or not is_instance_valid(_target_car):
 		return
 	_target_ascent_t += dt
-	var finished_a := _target_ascent_t >= _target_ascent_dur
-	var t_a := clampf(_target_ascent_t / maxf(_target_ascent_dur, 0.001), 0.0, 1.0)
-	var st := _eval_target_segs(_target_ascent_segs, _target_ascent_dur if finished_a else _target_ascent_t)
-	var pos_m: Vector3 = st["pos"]
-	var fwd: Vector3 = st["fwd"]
-	var basis := _clamped_pitch_basis(fwd, 20.0, 0.0).slerp(_target_landing.basis, smoothstep(0.86, 0.99, t_a))
+	var land_m := _target_landing.origin / U
+	var land_fwd := Vector3(-_target_landing.basis.z.x, 0.0, -_target_landing.basis.z.z).normalized()
+	if land_fwd.length_squared() < 1e-4:
+		land_fwd = Vector3.BACK
+	var finished_a := _step_target_nav(dt, 44.0, 22.0, land_fwd, true, false, 260.0)
+	var pos_m: Vector3 = _target_car.curr_transform.origin / U
+	var d_rem := pos_m.distance_to(land_m)
+	var prog := 1.0 if finished_a else clampf(1.0 - d_rem / maxf(_target_ascent_total_m, 10.0), 0.0, 0.995)
+	_target_ascent_progress = maxf(_target_ascent_progress, prog)
 	if is_instance_valid(_target_car):
-		_target_car.set_headlight_beam_strength(1.0 - smoothstep(0.90, 0.975, t_a))
-	_target_frame_curr = Transform3D(basis, pos_m * U)
-	_target_car.set_motion(_target_frame_curr, _target_frame_prev, dt)
-	_target_car.set_meta("pilot_vel_m", st["vel"])
-	_target_ascent_progress = 1.0 if finished_a else clampf(_target_ascent_t / maxf(_target_ascent_dur, 1.0), 0.0, 1.0)
-	_record_target_accel_telemetry(dt, st["vel"])
+		_target_car.set_headlight_beam_strength(1.0 - smoothstep(0.90, 0.975, _target_ascent_progress))
+	_record_target_accel_telemetry(dt, Vector3(_target_car.get_meta("pilot_vel_m", Vector3.ZERO)))
 	if finished_a:
 		_clear_target_nav()
 		_target_ascent_progress = 1.0
@@ -4200,6 +4174,7 @@ func _update_target_ascent(dt: float) -> void:
 		_target_frame_curr = _target_landing
 		_target_car.set_motion(_target_frame_curr, _target_frame_prev, dt)
 		_target_car.set_meta("pilot_vel_m", Vector3.ZERO)
+		_target_car.set_headlight_beam_strength(0.0)
 		_target_snap = true
 		if _target_car.has_method("set_engine"):
 			_target_car.set_engine(0.35)
@@ -4333,6 +4308,24 @@ func _update_retiring(dt: float) -> void:
 			car.queue_free()
 
 
+func _sample_distant_route_point(rt: RefCounted, apos_m: Vector3, base_back_m: float, min_horiz_m := 180.0) -> Dictionary:
+	var as_m := float(rt.closest_s(apos_m))
+	var best_sm: Dictionary = rt.sample_at(as_m)
+	var best_d := -1.0
+	for k in 8:
+		var back_dist := base_back_m + float(k) * 75.0
+		var cand_s := fposmod(as_m - back_dist, rt.total_length) if rt.closed else maxf(0.0, as_m - back_dist)
+		var sm: Dictionary = rt.sample_at(cand_s)
+		var p: Vector3 = sm["pos"]
+		var d := Vector2(p.x - apos_m.x, p.z - apos_m.z).length()
+		if d > best_d:
+			best_d = d
+			best_sm = sm
+		if d >= min_horiz_m:
+			return sm
+	return best_sm
+
+
 # ================================================================== waves
 func spawn_escort_police(kind := "police") -> Node3D:
 	if not _built:
@@ -4356,25 +4349,23 @@ func spawn_escort_police(kind := "police") -> Node3D:
 		var axf: Transform3D = anchor.curr_transform if "curr_transform" in anchor else anchor.global_transform
 		var apos := axf.origin / U
 		var rt: RefCounted = _routes["loop"] if apos.z > 3020.0 else _routes["lower"]
-		var as_m: float = rt.closest_s(apos)
-		var spawn_back := 34.0 + float((_escort_serial - 1) / 2) * 18.0
-		var back_s: float = fposmod(as_m - spawn_back, rt.total_length) if rt.closed else maxf(0.0, as_m - spawn_back)
-		var sm: Dictionary = rt.sample_at(back_s)
+		var spawn_back := 190.0 + float((_escort_serial - 1) / 2) * 34.0
+		var sm: Dictionary = _sample_distant_route_point(rt, apos, spawn_back, 185.0)
 		fwd = Vector3(sm["tangent"].x, 0.0, sm["tangent"].z).normalized()
 		if fwd.length_squared() < 1e-4:
 			fwd = Vector3.RIGHT
 		var right := Vector3(-fwd.z, 0.0, fwd.x).normalized()
 		# Near the riverfront (z < 2100), prefer the open river side (+right) so the escort
-		# never spawns behind downtown buildings and catches up promptly during river crossing.
+		# sweeps visibly in from far down the river channel; uptown spawns far back along the canyon.
 		var side_eff := 1.0 if apos.z < 2100.0 else lane_sign
 		car.set_meta("escort_side", side_eff)
-		pos_m = sm["pos"] + right * (side_eff * 12.0) + Vector3(0.0, 8.0, 0.0)
+		pos_m = sm["pos"] + right * (side_eff * 16.0) + Vector3(0.0, 28.0, 0.0)
 		if placement == "ahead":
-			pos_m = apos + fwd * 65.0 + Vector3(0.0, 10.0, 0.0)
-		pos_m = _push_clear_of_buildings_m(pos_m, Planner3D.static_radius_for_car(_car_half_m(car)), _get_static_obstacles_m(pos_m, 75.0), _car_height_m(car))
+			pos_m = apos + fwd * 210.0 + Vector3(0.0, 32.0, 0.0)
+		pos_m = _push_clear_of_buildings_m(pos_m, Planner3D.static_radius_for_car(_car_half_m(car)), _get_static_obstacles_m(pos_m, 110.0), _car_height_m(car))
 	var spawn_xf := Transform3D(Basis.looking_at(fwd, Vector3.UP), pos_m * U)
 	car.set_motion(spawn_xf, spawn_xf, 1.0 / 60.0)
-	car.set_meta("pilot_vel_m", fwd * CRUISE_LOOP)
+	car.set_meta("pilot_vel_m", fwd * 72.0)
 	car.set_meta("docked", false)
 	car.set_meta("ever_docked", false)
 	car.remove_meta("dock_anchor")
@@ -4459,15 +4450,15 @@ func spawn_target_car(force := false) -> Node3D:
 				spawn_m = _pick_clear_dock_m(anchor, 1.0 if prefer_inner else -1.0, 0.0, car_half_sp, avoid_spawn, car)
 		else:
 			var rt: RefCounted = _routes["loop"] if apos.z > 3020.0 else _routes["lower"]
-			var back_s := fposmod(rt.closest_s(apos) - 105.0, rt.total_length) if rt.closed else maxf(0.0, rt.closest_s(apos) - 105.0)
-			var sm: Dictionary = rt.sample_at(back_s)
+			var sm: Dictionary = _sample_distant_route_point(rt, apos, 210.0, 195.0)
 			fwd = Vector3(sm["tangent"].x, 0.0, sm["tangent"].z).normalized()
 			var right := Vector3(-fwd.z, 0.0, fwd.x).normalized()
-			spawn_m = _push_clear_of_buildings_m(sm["pos"] + right * 14.0 + Vector3(0, 18, 0), Planner3D.static_radius_for_car(_car_half_m(car)), _get_static_obstacles_m(sm["pos"], 75.0), _car_height_m(car))
+			var cand_t: Vector3 = (sm["pos"] as Vector3) + right * 14.0 + Vector3(0, 30, 0)
+			spawn_m = _push_clear_of_buildings_m(cand_t, Planner3D.static_radius_for_car(_car_half_m(car)), _get_static_obstacles_m(cand_t, 110.0), _car_height_m(car))
 	_target_frame_curr = Transform3D(Basis.looking_at(fwd, Vector3.UP), spawn_m * U)
 	_target_frame_prev = _target_frame_curr
 	car.set_motion(_target_frame_curr, _target_frame_curr, 1.0 / 60.0)
-	car.set_meta("pilot_vel_m", fwd * CRUISE_LOOP)
+	car.set_meta("pilot_vel_m", fwd * 68.0)
 	car.set_meta("docked", false)
 	car.set_meta("ever_docked", false)
 	car.remove_meta("dock_anchor")
@@ -4501,7 +4492,8 @@ func spawn_target_car(force := false) -> Node3D:
 	_target_ascent_accel_periods = 0
 	_target_in_ascent_accel = false
 	_target_serial += 1
-	Snd.play_at("target_beacon", car.curr_transform.origin, {"gain": 1.4, "prio": 2})
+	if Snd != null:
+		Snd.play_at("target_beacon", car.curr_transform.origin, {"gain": 1.4, "prio": 2})
 	target_spawned.emit(car)
 	print("[traffic] target car spawned at %s (anchor z=%.0fm)" % [str(spawn_m), get_main_car_z_m()])
 	return car
@@ -4535,45 +4527,56 @@ func spawn_final_wave_car(stage_idx: int, enemy_plan: String) -> Node3D:
 	if tfwd.length_squared() < 1e-4:
 		tfwd = Vector3.RIGHT
 	var tright := Vector3(-tfwd.z, 0.0, tfwd.x).normalized()
-	var boxes := _get_static_obstacles_m(tpos_m, 160.0)
 	var car_half := _car_half_m(car)
 	var car_h := _car_height_m(car)
 	var car_r := car_half.length() + 2.5
 	var side := -1.0 if stage_idx % 3 == 0 else (1.0 if stage_idx % 3 == 1 else 0.0)
 	var separated_now := (_target_state in ["transition", "high", "ascent"])
+	var back_dist_m := 185.0 + float(stage_idx) * 32.0
 	var sp_m: Vector3
-	if separated_now:
-		var slot_x := -12.0 if stage_idx % 3 == 0 else (12.0 if stage_idx % 3 == 1 else 0.0)
-		var slot_z := -4.0 if stage_idx % 3 != 2 else -19.0
-		var target_y := maxf(tpos_m.y, TARGET_LOOP_Y_M) if tpos_m.y >= 76.0 else (tpos_m.y + 6.0)
-		sp_m = tpos_m + tright * slot_x + tfwd * (slot_z - (34.0 + float(stage_idx) * 8.0))
-		sp_m.y = target_y
-		sp_m = _push_clear_of_buildings_m(sp_m, car_r, boxes, car_h)
-		sp_m.y = maxf(sp_m.y, target_y - 1.0)
+	if separated_now and _routes.has("target") and _target_state == "high":
+		var trt: RefCounted = _routes["target"]
+		var bsm: Dictionary = _sample_distant_route_point(trt, tpos_m, back_dist_m, 185.0)
+		var bfwd := Vector3(bsm["tangent"].x, 0.0, bsm["tangent"].z).normalized()
+		if bfwd.length_squared() > 1e-4:
+			tfwd = bfwd
+			tright = Vector3(-tfwd.z, 0.0, tfwd.x).normalized()
+		sp_m = (bsm["pos"] as Vector3) + tright * (side * 22.0) + Vector3(0.0, 28.0, 0.0)
+		sp_m.y = maxf(sp_m.y, maxf(tpos_m.y + 18.0, TARGET_LOOP_Y_M + 12.0))
+	elif separated_now:
+		sp_m = tpos_m - tfwd * back_dist_m + tright * (side * 22.0) + Vector3(0.0, 28.0, 0.0)
+		sp_m.y = maxf(sp_m.y, maxf(tpos_m.y + 16.0, TARGET_LOOP_Y_M))
 	else:
-		var min_sp_y := tpos_m.y - 6.0
-		sp_m = tpos_m - tfwd * (95.0 + float(stage_idx) * 18.0) + tright * (side * 16.0) + Vector3(0.0, 14.0, 0.0)
-		sp_m.y = maxf(sp_m.y, min_sp_y)
-		sp_m = _push_clear_of_buildings_m(sp_m, car_r, boxes, car_h)
-		sp_m.y = maxf(sp_m.y, min_sp_y)
-		var offsets := [
-			Vector3.ZERO, -tfwd * 24.0, -tfwd * 48.0, tright * (24.0 if side <= 0.0 else -24.0),
-			-tfwd * 24.0 + tright * (24.0 if side <= 0.0 else -24.0), -tfwd * 72.0,
-			Vector3(0.0, 16.0, 0.0), -tfwd * 24.0 + Vector3(0.0, 16.0, 0.0),
-		]
-		for off in offsets:
-			var cand: Vector3 = sp_m + off
-			cand.y = maxf(cand.y, min_sp_y)
-			cand = _push_clear_of_buildings_m(cand, car_r, boxes, car_h)
-			cand.y = maxf(cand.y, min_sp_y)
-			if Planner3D.is_point_clear_cars(cand, tright, tfwd, car_half.x, car_half.y, car_h,
-					_collect_nearby_car_boxes(cand, 42.0, car)) \
-					and _is_spot_clear_m(cand, car_r * 0.9, boxes, car_h):
-				sp_m = cand
-				break
+		var rrt: RefCounted = _routes["loop"] if tpos_m.z > 3020.0 else _routes["lower"]
+		var rsm: Dictionary = _sample_distant_route_point(rrt, tpos_m, back_dist_m, 185.0)
+		var rfwd := Vector3(rsm["tangent"].x, 0.0, rsm["tangent"].z).normalized()
+		if rfwd.length_squared() > 1e-4:
+			tfwd = rfwd
+			tright = Vector3(-tfwd.z, 0.0, tfwd.x).normalized()
+		sp_m = (rsm["pos"] as Vector3) + tright * (side * 20.0) + Vector3(0.0, 28.0, 0.0)
+	var boxes := _get_static_obstacles_m(sp_m, 140.0)
+	var min_sp_y := maxf(tpos_m.y - 6.0, 72.0)
+	sp_m.y = maxf(sp_m.y, min_sp_y)
+	sp_m = _push_clear_of_buildings_m(sp_m, car_r, boxes, car_h)
+	sp_m.y = maxf(sp_m.y, min_sp_y)
+	var offsets := [
+		Vector3.ZERO, -tfwd * 24.0, -tfwd * 48.0, tright * (24.0 if side <= 0.0 else -24.0),
+		Vector3(0.0, 18.0, 0.0), -tfwd * 24.0 + Vector3(0.0, 18.0, 0.0),
+	]
+	for off in offsets:
+		var cand: Vector3 = sp_m + off
+		cand.y = maxf(cand.y, min_sp_y)
+		var cboxes := _get_static_obstacles_m(cand, 90.0)
+		cand = _push_clear_of_buildings_m(cand, car_r, cboxes, car_h)
+		cand.y = maxf(cand.y, min_sp_y)
+		if Planner3D.is_point_clear_cars(cand, tright, tfwd, car_half.x, car_half.y, car_h,
+				_collect_nearby_car_boxes(cand, 42.0, car)) \
+				and _is_spot_clear_m(cand, car_r * 0.9, cboxes, car_h):
+			sp_m = cand
+			break
 	var sp_xf := Transform3D(Basis.looking_at(tfwd, Vector3.UP), sp_m * U)
 	car.set_motion(sp_xf, sp_xf, 1.0 / 60.0)
-	car.set_meta("pilot_vel_m", tfwd * 34.0)
+	car.set_meta("pilot_vel_m", tfwd * 70.0)
 	car.remove_meta("dock_anchor")
 	car.remove_meta("dock_rel_m")
 	car.remove_meta("stationary_hold")
@@ -4652,14 +4655,27 @@ func begin_target_high_loop() -> void:
 		return
 	_clear_target_nav()
 	_clear_pilot_state(_target_car)
-	if _target_high_segs.is_empty():
-		_build_target_high_segs()
 	var start_m: Vector3 = _target_car.curr_transform.origin / U
 	_target_lane_m = 0.0
-	_target_trans_segs = _build_target_transition_segs(start_m)
-	_target_transition_dur = _finalize_segs(_target_trans_segs)
+	var best_idx := 0
+	var best_d2 := INF
+	for i in range(TARGET_POINTS.size()):
+		var tp: Vector3 = TARGET_POINTS[i]
+		var d2 := start_m.distance_squared_to(tp)
+		if d2 < best_d2:
+			best_d2 = d2
+			best_idx = i
+	_target_high_wp_idx = best_idx
+	var entry_pt: Vector3 = TARGET_POINTS[best_idx]
+	_target_nav_goals.clear()
+	if start_m.z < 3300.0 and _routes.has("loop"):
+		var exit_m := Vector3(400.0, 92.0, 3410.0) if start_m.x >= -150.0 else Vector3(-420.0, 92.0, 3410.0)
+		_target_nav_goals.append_array(_build_corridor_arc_goals(_routes["loop"], start_m, exit_m, start_m.y, 92.0, 190.0, 92.0))
+	_target_nav_goals.append(entry_pt)
+	_target_nav_goal_idx = 0
+	_target_transition = _make_path([start_m] + _target_nav_goals, false)
+	_target_transition_dur = maxf(_target_transition.total_length / TARGET_LOOP_SPEED_MPS, 4.0)
 	_target_transition_t = 0.0
-	_target_transition = _sample_segs_to_path(_target_trans_segs, _target_transition_dur)
 	_target_state = "transition"
 	_target_route_kind = "high"
 	_target_waiting = false
@@ -4673,8 +4689,7 @@ func begin_target_high_loop() -> void:
 	_target_in_loop_accel = false
 	_target_loop_coast_t = 0.0
 	_target_ascent_coast_t = 0.0
-	print("[traffic] target -> smooth 30m separation climb (T_rise=%.1fs, dur=%.2fs, y->%.0fm)" % [
-		TARGET_RISE_DUR_S, _target_transition_dur, TARGET_LOOP_Y_M])
+	print("[traffic] target -> 3D A* climb to deep upper-city skyscraper loop (entry_idx=%d target=%s)" % [best_idx, str(entry_pt)])
 
 
 func begin_target_ascent() -> void:
@@ -4687,13 +4702,27 @@ func begin_target_ascent() -> void:
 	_target_landing = _get_landing_transform()
 	var start_m: Vector3 = _target_car.curr_transform.origin / U
 	var landing_m: Vector3 = _target_landing.origin / U
-	_target_ascent_segs = _build_target_ascent_segs(start_m, landing_m)
-	var total_dur := _finalize_segs(_target_ascent_segs)
-	_target_ascent_dur = total_dur
+	_target_nav_goals.clear()
+	if start_m.z < 3300.0 and _routes.has("loop"):
+		var exit_m := Vector3(400.0, 92.0, 3410.0) if start_m.x >= -150.0 else Vector3(-420.0, 92.0, 3410.0)
+		_target_nav_goals.append_array(_build_corridor_arc_goals(_routes["loop"], start_m, exit_m, start_m.y, 92.0, 190.0, 92.0))
+	if start_m.z < 4620.0 and _routes.has("target"):
+		var from_t: Vector3 = _target_nav_goals[_target_nav_goals.size() - 1] if not _target_nav_goals.is_empty() else start_m
+		_target_nav_goals.append_array(_build_corridor_arc_goals(_routes["target"], from_t, Vector3(0.0, 145.0, 4700.0), from_t.y, 145.0, 190.0, -1.0))
+	_target_nav_goals.append_array([
+		Vector3(0.0, 215.0, 4880.0),
+		Vector3(0.0, 330.0, 5060.0),
+		Vector3(0.0, 465.0, 5220.0),
+		Vector3(0.0, 595.0, 5350.0),
+		Vector3(0.0, landing_m.y + 3.0, landing_m.z - 45.0),
+		landing_m,
+	])
+	_target_nav_goal_idx = 0
+	_target_ascent = _make_path([start_m] + _target_nav_goals, false)
+	_target_ascent_total_m = maxf(start_m.distance_to(landing_m), 10.0)
+	_target_ascent_dur = maxf(_target_ascent.total_length / 36.0, 12.0)
 	_target_ascent_t = 0.0
 	_target_ascent_progress = 0.0
-	_target_ascent = _sample_segs_to_path(_target_ascent_segs, total_dur)
-	_target_ascent_total_m = maxf(_target_ascent.total_length, 10.0)
 	_target_state = "ascent"
 	_target_route_kind = "ascent"
 	_target_waiting = false
@@ -4706,8 +4735,8 @@ func begin_target_ascent() -> void:
 	for car in _target_wave:
 		if is_instance_valid(car):
 			car.set_engine(1.0)
-	print("[traffic] target smooth sky-ramp ascent started: dur=%.2fs path=%.0fm (%.0fm rise)" % [
-		_target_ascent_dur, _target_ascent.total_length, landing_m.y - start_m.y])
+	print("[traffic] target 3D A* tower ascent started: path=%.0fm (%.0fm rise)" % [
+		_target_ascent.total_length, landing_m.y - start_m.y])
 
 
 func wait_for_player() -> void:
@@ -5222,20 +5251,19 @@ func reset_active_wave_cars_for_respawn(anchor_car: Node3D, cp_phase: String) ->
 		if car == null or not is_instance_valid(car) or not car.visible:
 			continue
 		var lane_sign := float(car.get_meta("escort_side", -1.0 if i % 2 == 0 else 1.0))
-		var back_dist := 62.0 + float(i) * 14.0
+		var back_dist := 185.0 + float(i) * 30.0
 		var back_s := fposmod(as_m - back_dist, rt.total_length) if rt.closed else maxf(0.0, as_m - back_dist)
 		var sm: Dictionary = rt.sample_at(back_s)
 		var fwd := Vector3(sm["tangent"].x, 0.0, sm["tangent"].z).normalized()
 		if fwd.length_squared() < 1e-4:
 			fwd = Vector3.RIGHT
 		var right := Vector3(-fwd.z, 0.0, fwd.x).normalized()
-		# 优先在街道走廊中心线附近安全复位，避免大横向偏移直接落进楼体
-		var eboxes := _get_static_obstacles_m(sm["pos"], 85.0)
+		var eboxes := _get_static_obstacles_m(sm["pos"], 110.0)
 		var erad: float = float(car.deck_half_m.length()) + 2.5
 		var side_eff := 1.0 if apos.z < 2100.0 else lane_sign
-		var pos_m: Vector3 = sm["pos"] + right * (side_eff * 8.0) + Vector3(0.0, 8.0, 0.0)
+		var pos_m: Vector3 = sm["pos"] + right * (side_eff * 12.0) + Vector3(0.0, 26.0, 0.0)
 		if not _is_spot_clear_m(pos_m, erad, eboxes):
-			pos_m = sm["pos"] + Vector3(0.0, 8.0, 0.0)
+			pos_m = sm["pos"] + Vector3(0.0, 26.0, 0.0)
 		pos_m = _push_clear_of_buildings_m(pos_m, erad, eboxes)
 		var sp_xf := Transform3D(Basis.looking_at(fwd, Vector3.UP), pos_m * U)
 		car.set_motion(sp_xf, sp_xf, 1.0 / 60.0)
@@ -5274,13 +5302,11 @@ func redeploy_escort_behind_player(car: Node3D) -> void:
 	var axf: Transform3D = anchor.curr_transform if "curr_transform" in anchor else anchor.global_transform
 	var apos := axf.origin / U
 	var rt: RefCounted = _routes["loop"] if apos.z > 3020.0 else _routes["lower"]
-	var as_m := float(rt.closest_s(apos))
-	var back_s := fposmod(as_m - 60.0, rt.total_length) if rt.closed else maxf(0.0, as_m - 60.0)
-	var sm: Dictionary = rt.sample_at(back_s)
+	var sm: Dictionary = _sample_distant_route_point(rt, apos, 185.0, 180.0)
 	var fwd := Vector3(sm["tangent"].x, 0.0, sm["tangent"].z).normalized()
 	if fwd.length_squared() < 1e-4:
 		fwd = Vector3.RIGHT
-	var pos_m: Vector3 = _push_clear_of_buildings_m(sm["pos"] + Vector3(0.0, 8.0, 0.0), Planner3D.static_radius_for_car(_car_half_m(car)), _get_static_obstacles_m(sm["pos"], 75.0), _car_height_m(car))
+	var pos_m: Vector3 = _push_clear_of_buildings_m(sm["pos"] + Vector3(0.0, 26.0, 0.0), Planner3D.static_radius_for_car(_car_half_m(car)), _get_static_obstacles_m(sm["pos"], 110.0), _car_height_m(car))
 	var sp_xf := Transform3D(Basis.looking_at(fwd, Vector3.UP), pos_m * U)
 	car.set_motion(sp_xf, sp_xf, 1.0 / 60.0)
 	car.set_meta("pilot_vel_m", fwd * 76.0)

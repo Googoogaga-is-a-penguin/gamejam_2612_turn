@@ -27,59 +27,29 @@ const KIND_PATTERN := [
 ]
 
 const FEEDER_POINTS := [
-	Vector3(-820.0, 62.0, 2016.0), Vector3(-777.9, 62.0, 2016.0), Vector3(-735.9, 62.0, 2016.0), Vector3(-693.8, 62.0, 2016.0),
-	Vector3(-651.7, 62.0, 2016.0), Vector3(-609.7, 62.0, 2016.0), Vector3(-567.6, 62.0, 2016.0), Vector3(-525.5, 62.0, 2016.0),
-	Vector3(-483.4, 62.0, 2016.0), Vector3(-441.4, 62.0, 2016.0), Vector3(-399.3, 62.0, 2016.0), Vector3(-357.2, 62.0, 2016.0),
-	Vector3(-315.2, 62.0, 2016.0), Vector3(-273.1, 62.0, 2016.0), Vector3(-231.0, 62.0, 2016.0), Vector3(-189.0, 62.0, 2016.0),
-	Vector3(-146.9, 62.0, 2016.0), Vector3(-104.8, 62.0, 2016.0), Vector3(-62.8, 62.0, 2016.0), Vector3(-20.7, 62.0, 2016.0),
-	Vector3(21.4, 62.0, 2016.0), Vector3(63.4, 62.0, 2016.0), Vector3(105.5, 62.0, 2016.0), Vector3(147.6, 62.0, 2016.0),
-	Vector3(189.7, 62.0, 2016.0), Vector3(231.7, 62.0, 2016.0), Vector3(273.8, 62.0, 2016.0), Vector3(315.9, 62.0, 2016.0),
-	Vector3(357.9, 62.0, 2016.0), Vector3(400.0, 62.0, 2016.0), Vector3(444.5, 62.0, 2021.0), Vector3(486.8, 62.01, 2035.8),
-	Vector3(524.7, 62.03, 2059.6), Vector3(556.4, 62.1, 2091.3), Vector3(580.2, 62.23, 2129.2), Vector3(595.0, 62.4, 2171.5),
-	Vector3(600.0, 62.62, 2216.0), Vector3(601.9, 62.84, 2255.0), Vector3(607.6, 63.05, 2293.7), Vector3(617.1, 63.27, 2331.6),
-	Vector3(630.2, 63.46, 2368.4), Vector3(646.8, 63.63, 2403.8), Vector3(665.0, 63.77, 2438.1), Vector3(683.3, 63.88, 2472.4),
-	Vector3(701.5, 63.96, 2506.7), Vector3(719.8, 64.0, 2541.0), Vector3(738.0, 64.0, 2575.3), Vector3(754.8, 64.0, 2610.4),
-	Vector3(767.9, 64.0, 2647.2), Vector3(777.4, 64.0, 2685.1), Vector3(783.1, 64.0, 2723.8), Vector3(785.0, 64.0, 2762.8),
-	Vector3(785.0, 64.0, 2806.0), Vector3(785.0, 64.0, 2849.2), Vector3(785.0, 64.0, 2892.5), Vector3(785.0, 64.0, 2935.7),
-	Vector3(785.0, 64.0, 2978.9), Vector3(785.0, 64.0, 3022.1), Vector3(785.0, 64.0, 3065.3), Vector3(785.0, 64.0, 3108.6),
-	Vector3(785.0, 64.0, 3151.8), Vector3(785.0, 64.0, 3190.0), Vector3(785.0, 64.0, 3230.0), Vector3(785.0, 64.0, 3270.0),
-	Vector3(776.2, 64.0, 3314.0), Vector3(751.3, 64.0, 3351.3), Vector3(714.0, 64.0, 3376.2), Vector3(670.0, 64.0, 3385.0),
-	Vector3(625.0, 64.3, 3385.0), Vector3(575.0, 65.4, 3385.0), Vector3(529.1, 67.5, 3394.1), Vector3(490.1, 70.3, 3420.1),
-	Vector3(464.1, 73.1, 3459.1), Vector3(455.0, 75.0, 3505.0), Vector3(455.0, 75.5, 3547.0), Vector3(447.9, 75.5, 3590.9),
-	Vector3(427.5, 75.5, 3630.3), Vector3(407.1, 75.5, 3669.8), Vector3(400.0, 75.5, 3713.7), Vector3(400.0, 75.0, 3753.7),
-	Vector3(400.0, 73.1, 3793.7), Vector3(400.0, 70.3, 3833.7), Vector3(400.0, 67.5, 3873.7), Vector3(400.0, 65.4, 3913.7),
-	Vector3(400.0, 64.3, 3953.7), Vector3(400.0, 64.0, 3993.7), Vector3(400.0, 64.0, 4033.7),
+	Vector3(-820, 62, 2016), Vector3(-550, 62, 2016), Vector3(-300, 62, 2016),
+	Vector3(-100, 62, 2016), Vector3(100, 62, 2016), Vector3(300, 62, 2016),
+	Vector3(560, 62.6, 2025), Vector3(660, 63.4, 2100), Vector3(700, 64, 2250),
+	Vector3(720, 64, 2500), Vector3(765, 67.5, 2750), Vector3(805, 74.5, 2960),
+	Vector3(805, 81.0, 3075), Vector3(765, 81.0, 3140), Vector3(655, 81.0, 3162),
+	Vector3(560, 81.0, 3205), Vector3(470, 81.0, 3235), Vector3(385, 81.0, 3258),
+	Vector3(365, 81.0, 3305), Vector3(405, 81.0, 3380), Vector3(450, 81.0, 3500),
+	Vector3(445, 72.5, 3625), Vector3(440, 64.0, 3750), Vector3(420, 64.0, 4000),
 ]
 
 const LOOP_POINTS := [
-	Vector3(550.0, 64.0, 3305.0), Vector3(505.0, 64.0, 3305.0), Vector3(464.8, 64.0, 3313.0), Vector3(430.8, 64.0, 3335.8),
-	Vector3(408.0, 64.0, 3369.8), Vector3(400.0, 64.0, 3410.0), Vector3(400.0, 64.0, 3452.4), Vector3(400.0, 64.0, 3494.7),
-	Vector3(400.0, 64.0, 3537.1), Vector3(400.0, 64.0, 3579.4), Vector3(400.0, 64.0, 3621.8), Vector3(400.0, 64.0, 3664.1),
-	Vector3(400.0, 64.0, 3706.5), Vector3(400.0, 64.0, 3748.8), Vector3(400.0, 64.0, 3791.2), Vector3(400.0, 64.0, 3833.5),
-	Vector3(400.0, 64.0, 3875.9), Vector3(400.0, 64.0, 3918.2), Vector3(400.0, 64.0, 3960.6), Vector3(400.0, 64.0, 4002.9),
-	Vector3(400.0, 64.0, 4045.3), Vector3(400.0, 64.0, 4087.6), Vector3(400.0, 64.0, 4130.0), Vector3(395.5, 64.0, 4170.1),
-	Vector3(382.2, 64.0, 4208.1), Vector3(360.7, 64.0, 4242.2), Vector3(332.2, 64.0, 4270.7), Vector3(298.1, 64.0, 4292.2),
-	Vector3(260.1, 64.0, 4305.5), Vector3(220.0, 64.0, 4310.0), Vector3(176.0, 64.0, 4310.0), Vector3(132.0, 64.0, 4310.0),
-	Vector3(88.0, 64.0, 4310.0), Vector3(44.0, 64.0, 4310.0), Vector3(0.0, 64.0, 4310.0), Vector3(-44.0, 64.0, 4310.0),
-	Vector3(-88.0, 64.0, 4310.0), Vector3(-132.0, 64.0, 4310.0), Vector3(-176.0, 64.0, 4310.0), Vector3(-220.0, 64.0, 4310.0),
-	Vector3(-260.1, 64.0, 4305.5), Vector3(-298.1, 64.0, 4292.2), Vector3(-332.2, 64.0, 4270.7), Vector3(-360.7, 64.0, 4242.2),
-	Vector3(-382.2, 64.0, 4208.1), Vector3(-395.5, 64.0, 4170.1), Vector3(-400.0, 64.0, 4130.0), Vector3(-400.0, 64.0, 4087.6),
-	Vector3(-400.0, 64.0, 4045.3), Vector3(-400.0, 64.0, 4002.9), Vector3(-400.0, 64.0, 3960.6), Vector3(-400.0, 64.0, 3918.2),
-	Vector3(-400.0, 64.0, 3875.9), Vector3(-400.0, 64.0, 3833.5), Vector3(-400.0, 64.0, 3791.2), Vector3(-400.0, 64.0, 3748.8),
-	Vector3(-400.0, 64.0, 3706.5), Vector3(-400.0, 64.0, 3664.1), Vector3(-400.0, 64.0, 3621.8), Vector3(-400.0, 64.0, 3579.4),
-	Vector3(-400.0, 64.0, 3537.1), Vector3(-400.0, 64.0, 3494.7), Vector3(-400.0, 64.0, 3452.4), Vector3(-400.0, 64.0, 3410.0),
-	Vector3(-408.0, 64.0, 3369.8), Vector3(-430.8, 64.0, 3335.8), Vector3(-464.8, 64.0, 3313.0), Vector3(-505.0, 64.0, 3305.0),
-	Vector3(-546.7, 64.0, 3305.0), Vector3(-588.3, 64.0, 3305.0), Vector3(-630.0, 64.0, 3305.0), Vector3(-673.4, 64.0, 3295.1),
-	Vector3(-708.2, 64.0, 3267.3), Vector3(-727.5, 64.0, 3227.3), Vector3(-727.5, 64.0, 3182.7), Vector3(-708.2, 64.0, 3142.7),
-	Vector3(-673.4, 64.0, 3114.9), Vector3(-630.0, 64.0, 3105.0), Vector3(-587.9, 64.0, 3105.0), Vector3(-545.7, 64.0, 3105.0),
-	Vector3(-503.6, 64.0, 3105.0), Vector3(-461.4, 64.0, 3105.0), Vector3(-419.3, 64.0, 3105.0), Vector3(-377.1, 64.0, 3105.0),
-	Vector3(-335.0, 64.0, 3105.0), Vector3(-292.9, 64.0, 3105.0), Vector3(-250.7, 64.0, 3105.0), Vector3(-208.6, 64.0, 3105.0),
-	Vector3(-166.4, 64.0, 3105.0), Vector3(-124.3, 64.0, 3105.0), Vector3(-82.1, 64.0, 3105.0), Vector3(-40.0, 64.0, 3105.0),
-	Vector3(2.1, 64.0, 3105.0), Vector3(44.3, 64.0, 3105.0), Vector3(86.4, 64.0, 3105.0), Vector3(128.6, 64.0, 3105.0),
-	Vector3(170.7, 64.0, 3105.0), Vector3(212.9, 64.0, 3105.0), Vector3(255.0, 64.0, 3105.0), Vector3(297.1, 64.0, 3105.0),
-	Vector3(339.3, 64.0, 3105.0), Vector3(381.4, 64.0, 3105.0), Vector3(423.6, 64.0, 3105.0), Vector3(465.7, 64.0, 3105.0),
-	Vector3(507.9, 64.0, 3105.0), Vector3(550.0, 64.0, 3105.0), Vector3(593.4, 64.0, 3114.9), Vector3(628.2, 64.0, 3142.7),
-	Vector3(647.5, 64.0, 3182.7), Vector3(647.5, 64.0, 3227.3), Vector3(628.2, 64.0, 3267.3), Vector3(593.4, 64.0, 3295.1),
+	Vector3(560, 64.0, 3205), Vector3(470, 64.0, 3235), Vector3(385, 64.0, 3258),
+	Vector3(365, 64.0, 3305), Vector3(405, 64.0, 3380), Vector3(450, 64, 3500),
+	Vector3(445, 64, 3625), Vector3(440, 64, 3750), Vector3(420, 64, 4000),
+	Vector3(300, 64, 4180), Vector3(150, 64, 4300), Vector3(-50, 64, 4325),
+	Vector3(-250, 64, 4330), Vector3(-400, 64, 4230), Vector3(-480, 64, 4100),
+	Vector3(-470, 64, 3850), Vector3(-450, 64, 3600), Vector3(-420, 64, 3420),
+	Vector3(-395, 64, 3335), Vector3(-395, 64, 3285), Vector3(-450, 64, 3255),
+	Vector3(-520, 64, 3238), Vector3(-605, 64, 3212), Vector3(-665, 64, 3180),
+	Vector3(-685, 64, 3142), Vector3(-670, 64, 3112), Vector3(-615, 64, 3105),
+	Vector3(-300, 64, 3105), Vector3(0, 64, 3105), Vector3(300, 64, 3105),
+	Vector3(540, 64, 3105), Vector3(635, 64, 3107), Vector3(678, 64.0, 3120),
+	Vector3(684, 64.0, 3142), Vector3(655, 64.0, 3162),
 ]
 
 const LANES := [
@@ -106,6 +76,7 @@ var _loop_lanes: Array = []
 var _target_feeder_counts: Array = []
 var _feeder_path: RefCounted = null
 var _loop_path: RefCounted = null
+var _feeder_handoff_s := 0.0
 var _loop_handoff_s := 0.0
 var _player_car = null
 var _built := false
@@ -178,14 +149,16 @@ func _build_paths_and_clear() -> void:
 	_feeder_path.setup(FEEDER_POINTS, false, 2.5)
 	_loop_path = TrafficPath.new()
 	_loop_path.setup(LOOP_POINTS, true, 2.5)
-	_loop_handoff_s = float(_loop_path.closest_s(FEEDER_POINTS[FEEDER_POINTS.size() - 1]))
+	var handoff_pt := Vector3(440.0, 64.0, 3750.0)
+	_feeder_handoff_s = float(_feeder_path.closest_s(handoff_pt))
+	_loop_handoff_s = float(_loop_path.closest_s(handoff_pt))
 	_feeder_lanes.clear()
 	_loop_lanes.clear()
 	_target_feeder_counts.clear()
 
 
 func _build_lane(lane_i: int, serial: int, rng: RandomNumberGenerator) -> int:
-	var feeder_len: float = float(_feeder_path.total_length)
+	var feeder_len: float = _feeder_handoff_s if _feeder_handoff_s > 100.0 else float(_feeder_path.total_length)
 	var loop_len: float = float(_loop_path.total_length)
 	var lane: Dictionary = LANES[lane_i]
 	var lat := float(lane["lat"])
@@ -204,6 +177,7 @@ func _build_lane(lane_i: int, serial: int, rng: RandomNumberGenerator) -> int:
 		var car = FlowCar.new()
 		car.auto_wrap = false
 		car.route_kind = "feeder"
+		car.just_teleported = true
 		car.setup(kind, lane_i, lat + rng.randf_range(-0.10, 0.10), y_off + rng.randf_range(-0.20, 0.20), s_m, dir, serial, _feeder_path, lane_speed)
 		add_child(car)
 		cars.append(car)
@@ -220,6 +194,7 @@ func _build_lane(lane_i: int, serial: int, rng: RandomNumberGenerator) -> int:
 		var car2 = FlowCar.new()
 		car2.auto_wrap = false
 		car2.route_kind = "loop"
+		car2.just_teleported = true
 		car2.setup(kind2, lane_i, lat + rng.randf_range(-0.10, 0.10), y_off + rng.randf_range(-0.20, 0.20), s_m2, dir, serial, _loop_path, lane_speed)
 		add_child(car2)
 		cars.append(car2)
@@ -236,7 +211,7 @@ func _enforce_initial_lane_clearance(arr: Array, path: RefCounted, span: float, 
 		return
 	_sort_lane(arr, span)
 	var limit := n if closed else n - 1
-	for _pass in 3:
+	for _pass in 4:
 		var changed := false
 		for i in limit:
 			var c1 = arr[i]
@@ -244,9 +219,9 @@ func _enforce_initial_lane_clearance(arr: Array, path: RefCounted, span: float, 
 			var ds: float = c2.flow_s - c1.flow_s
 			if ds <= 0.0:
 				ds += span
-			var curv: float = float(path.sample_at(c1.flow_s).get("curvature", 0.0)) * float(c1.direction)
-			var scale: float = clampf(1.0 + float(c1.lateral_m) * curv, 0.55, 1.50)
-			var req_ds: float = (float(c1.deck_size_m.y) * 0.5 + float(c2.deck_size_m.y) * 0.5 + MIN_GAP_M + 3.0) / scale
+			var scale: float = minf(_lane_scale_at(path, c1.flow_s, c1.lateral_m, c1.direction),
+				_lane_scale_at(path, c2.flow_s, c2.lateral_m, c2.direction))
+			var req_ds: float = (float(c1.deck_size_m.y) * 0.5 + float(c2.deck_size_m.y) * 0.5 + MIN_GAP_M + 4.5) / maxf(scale, 0.25)
 			if ds < req_ds:
 				var shift: float = req_ds - ds
 				c1.flow_s = fposmod(c1.flow_s - shift, span) if closed else maxf(10.0, c1.flow_s - shift)
@@ -612,14 +587,14 @@ func _lane_scale_at(path: RefCounted, s_m: float, lat_m: float, dir: float) -> f
 	if path == null or not path.is_ready():
 		return 1.0
 	var curv: float = float(path.curvature_at(s_m)) * dir
-	return clampf(1.0 + lat_m * curv, 0.55, 1.50)
+	return clampf(1.0 + lat_m * curv, 0.25, 1.55)
 
 
 func _lookahead_min_scale(path: RefCounted, s_m: float, lat_m: float, dir: float) -> float:
-	var s0 := _lane_scale_at(path, s_m, lat_m, dir)
-	var s1 := _lane_scale_at(path, s_m + dir * 24.0, lat_m, dir)
-	var s2 := _lane_scale_at(path, s_m + dir * 48.0, lat_m, dir)
-	return minf(s0, minf(s1, s2))
+	var best := _lane_scale_at(path, s_m, lat_m, dir)
+	for step_m in [14.0, 28.0, 42.0, 56.0, 70.0]:
+		best = minf(best, _lane_scale_at(path, s_m + dir * step_m, lat_m, dir))
+	return best
 
 
 func _cars_vertically_clear(car_a, pos_a_y: float, car_b, pos_b_y: float, margin_y := 0.8) -> bool:
@@ -710,7 +685,7 @@ func _step_lane_follow(arr: Array, path: RefCounted, span: float, dt: float, is_
 	for i in n:
 		var car = arr[i]
 		var scale_here := scales[i]
-		var min_scale := minf(scale_here, _lane_scale_at(path, car.flow_s + car.direction * 30.0, car.lateral_m, car.direction))
+		var min_scale := _lookahead_min_scale(path, car.flow_s, car.lateral_m, car.direction)
 		var target_world: float = car.desired_speed_mps
 
 		if n >= 2 and (not is_feeder or i < n - 1):
@@ -721,7 +696,8 @@ func _step_lane_follow(arr: Array, path: RefCounted, span: float, dt: float, is_
 			if ds <= 0.0:
 				ds += span
 			var a_scale := scales[(i + 1) % n]
-			var eff_scale := minf(min_scale, a_scale)
+			var a_min := _lookahead_min_scale(path, ahead.flow_s, ahead.lateral_m, ahead.direction)
+			var eff_scale := minf(min_scale, minf(a_scale, a_min))
 			var world_gap: float = ds * eff_scale - (car.deck_size_m.y * 0.5 + ahead.deck_size_m.y * 0.5)
 			var skip_brake := false
 			if car.avoid_active or ahead.avoid_active:
@@ -729,12 +705,12 @@ func _step_lane_follow(arr: Array, path: RefCounted, span: float, dt: float, is_
 				var y_b := float(ahead.curr_transform.origin.y / U)
 				if _cars_vertically_clear(car, y_a, ahead, y_b, 0.8):
 					skip_brake = true
-			if not skip_brake and world_gap < 22.0:
+			if not skip_brake and world_gap < 24.0:
 				var ahead_world: float = ahead.current_speed_mps * a_scale
-				if world_gap < MIN_GAP_M:
-					target_world = minf(target_world, maxf(2.0, ahead_world - (MIN_GAP_M - world_gap) * 3.5))
+				if world_gap < MIN_GAP_M + 1.5:
+					target_world = minf(target_world, maxf(1.5, ahead_world - (MIN_GAP_M + 1.5 - world_gap) * 4.2))
 				else:
-					target_world = minf(target_world, ahead_world + maxf(0.0, (world_gap - MIN_GAP_M) * 1.4))
+					target_world = minf(target_world, ahead_world + maxf(0.0, (world_gap - (MIN_GAP_M + 1.5)) * 1.4))
 
 		if is_feeder:
 			var rem: float = span - car.flow_s
@@ -765,7 +741,7 @@ func _step_lane_follow(arr: Array, path: RefCounted, span: float, dt: float, is_
 		else:
 			var rem_l: float = fposmod(_loop_handoff_s - float(car.flow_s), loop_len)
 			if rem_l < 300.0 and lane_i < _feeder_lanes.size():
-				var f_len: float = float(_feeder_path.total_length) if _feeder_path != null else 3500.0
+				var f_len: float = _feeder_handoff_s if _feeder_handoff_s > 100.0 else (float(_feeder_path.total_length) if _feeder_path != null else 3500.0)
 				var f_arr2: Array = _feeder_lanes[lane_i]
 				for fc in f_arr2:
 					var rem_f: float = f_len - float(fc.flow_s)
@@ -779,7 +755,7 @@ func _step_lane_follow(arr: Array, path: RefCounted, span: float, dt: float, is_
 							target_world = minf(target_world, maxf(1.0, fc_spd - (req2 - sep2) * 2.8))
 						else:
 							target_world = minf(target_world, fc_spd + (sep2 - req2) * 1.2)
-		var target_s := target_world / scale_here
+		var target_s := minf(target_world / maxf(scale_here, 0.55), float(car.desired_speed_mps) * 1.08)
 		var rate := 22.0 if target_s < car.current_speed_mps else 14.0
 		car.current_speed_mps = move_toward(car.current_speed_mps, target_s, rate * dt)
 
@@ -839,7 +815,7 @@ func _verify_avoidance_obb_clear(car, path: RefCounted, lat_amp: float, y_amp: f
 func _maybe_trigger_avoidances() -> void:
 	if _time < 1.5:
 		return
-	var feeder_len: float = float(_feeder_path.total_length) if _feeder_path != null else 2800.0
+	var feeder_len: float = _feeder_handoff_s if _feeder_handoff_s > 100.0 else (float(_feeder_path.total_length) if _feeder_path != null else 2800.0)
 	var loop_len: float = float(_loop_path.total_length) if _loop_path != null else 4700.0
 	var tick_mod := _step_tick & 7
 	for lane_set in [[_feeder_lanes, _feeder_path, feeder_len, false], [_loop_lanes, _loop_path, loop_len, true]]:
@@ -920,11 +896,13 @@ func _separate_lane(arr: Array, path: RefCounted, span: float, closed_lane: bool
 		var gp: float = c2.flow_s - c1.flow_s
 		if gp <= 0.0:
 			gp += span
-		var scale := _lane_scale_at(path, c1.flow_s, c1.lateral_m, c1.direction)
-		var edge: float = gp * scale - (c1.deck_size_m.y * 0.5 + c2.deck_size_m.y * 0.5)
-		if edge < 2.2:
-			var target_spd := maxf(1.0, c2.current_speed_mps * (0.85 if edge < 0.8 else 0.92))
-			c1.current_speed_mps = move_toward(c1.current_speed_mps, target_spd, 28.0 * maxf(dt, 0.0001))
+		var scale := minf(_lane_scale_at(path, c1.flow_s, c1.lateral_m, c1.direction),
+			_lane_scale_at(path, c2.flow_s, c2.lateral_m, c2.direction))
+		var half_sum := float(c1.deck_size_m.y) * 0.5 + float(c2.deck_size_m.y) * 0.5
+		var edge: float = gp * scale - half_sum
+		if edge < 3.5:
+			var target_spd := maxf(1.0, c2.current_speed_mps * (0.65 if edge < 1.2 else 0.85))
+			c1.current_speed_mps = move_toward(c1.current_speed_mps, target_spd, 34.0 * maxf(dt, 0.0001))
 
 
 func _audit_step_collisions_and_accel() -> void:
@@ -1005,7 +983,7 @@ func _audit_step_collisions_and_accel() -> void:
 
 func _step(dt: float) -> void:
 	_step_tick += 1
-	var feeder_len: float = float(_feeder_path.total_length) if _feeder_path != null else 2800.0
+	var feeder_len: float = _feeder_handoff_s if _feeder_handoff_s > 100.0 else (float(_feeder_path.total_length) if _feeder_path != null else 2800.0)
 	var loop_len: float = float(_loop_path.total_length) if _loop_path != null else 4700.0
 	for lane_i in _feeder_lanes.size():
 		_step_lane_follow(_feeder_lanes[lane_i], _feeder_path, feeder_len, dt, true, lane_i)
@@ -1025,6 +1003,10 @@ func _step(dt: float) -> void:
 			var car = f_arr[fi]
 			if car.flow_s >= feeder_len:
 				var dst_s := fposmod(_loop_handoff_s + (car.flow_s - feeder_len), loop_len)
+				if not _is_pose_obb_clear(car, _loop_path, dst_s, 1.8):
+					car.flow_s = feeder_len - 0.5
+					car.current_speed_mps = minf(car.current_speed_mps, 8.0)
+					continue
 				car.switch_path(_loop_path, dst_s, "loop")
 				car.just_teleported = true
 				f_arr.remove_at(fi)
