@@ -257,12 +257,22 @@ def inject_cooked_hooks(text, episode, relative):
     if rel == "src/audio/audio.gd":
         needle = "func _start_prewarm() -> void:\n"
         if needle in text and "TurnCookedAssets.load_audio_bank" not in text:
-            inject = (
-                f'\tvar _cooked_waves := TurnCookedAssets.load_audio_bank("{episode}")\n'
-                f'\tif not _cooked_waves.is_empty():\n'
-                f'\t\t_cache = _cooked_waves\n'
-                f'\t\treturn\n'
-            )
+            if "func _normalize_bank_worker" in text:
+                inject = (
+                    f'\tvar _cooked_waves := TurnCookedAssets.load_audio_bank("{episode}")\n'
+                    f'\tif not _cooked_waves.is_empty():\n'
+                    f'\t\t_cache = _cooked_waves\n'
+                    f'\t\t_prewarm_thread = Thread.new()\n'
+                    f'\t\t_prewarm_thread.start(_normalize_bank_worker.bind(_cache.duplicate()))\n'
+                    f'\t\treturn\n'
+                )
+            else:
+                inject = (
+                    f'\tvar _cooked_waves := TurnCookedAssets.load_audio_bank("{episode}")\n'
+                    f'\tif not _cooked_waves.is_empty():\n'
+                    f'\t\t_cache = _cooked_waves\n'
+                    f'\t\treturn\n'
+                )
             text = text.replace(needle, needle + inject, 1)
 
     # 2) Pre-cooked & pre-batched 3D level arenas

@@ -212,7 +212,8 @@ var _prewarm_thread: Thread = null
 var _prewarm_result: Dictionary = {}
 var _prewarm_kinds: Array = ["step", "swing_light", "swing_heavy", "arrow_whistle",
 	"arrow_hit", "clang", "parry", "hit", "qi", "qi_loop", "shuriken_fly", "sentry_charge",
-	"laser", "slam", "death", "player_death", "chime", "ping", "gaze_alert"]
+	"laser", "slam", "death", "player_death", "chime", "ping", "gaze_alert",
+	"hover_engine", "police_siren", "car_horn", "target_beacon", "target_ascent", "board_cue"]
 
 
 func _start_prewarm() -> void:
@@ -267,6 +268,10 @@ func _normalize_bank_worker(bank: Dictionary) -> void:
 			out[key] = SynthKit.normalize_wave(buf)
 		else:
 			out[key] = buf
+	for k in _prewarm_kinds:
+		var k0: String = "%s#0" % k
+		if not out.has(k0):
+			out[k0] = SynthKit.samples(k, 0)
 	_prewarm_result = out
 
 
