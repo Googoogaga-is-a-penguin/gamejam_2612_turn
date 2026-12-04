@@ -111,9 +111,11 @@ static func _build(tree: SceneTree) -> void:
 		_building = false
 		return
 
+	var is_sw := RenderingServer.get_video_adapter_name().to_lower().find("llvmpipe") >= 0
+	var vp_scale := 0.25 if is_sw else 1.0
 	var vp := SubViewport.new()
 	vp.name = "PosterAtlasViewport"
-	vp.size = ATLAS_SIZE
+	vp.size = Vector2i(int(ATLAS_SIZE.x * vp_scale), int(ATLAS_SIZE.y * vp_scale))
 	vp.transparent_bg = false
 	vp.disable_3d = true
 	vp.render_target_update_mode = SubViewport.UPDATE_ONCE
@@ -121,6 +123,7 @@ static func _build(tree: SceneTree) -> void:
 	var painter := Control.new()
 	painter.name = "PosterPainter"
 	painter.size = Vector2(ATLAS_SIZE)
+	painter.scale = Vector2(vp_scale, vp_scale)
 	painter.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	painter.draw.connect(_paint.bind(painter))
 	vp.add_child(painter)

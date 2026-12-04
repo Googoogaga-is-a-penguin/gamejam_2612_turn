@@ -25,6 +25,11 @@ static func nav_spec(_arena: Dictionary) -> Dictionary:
 
 func _build() -> Dictionary:
 	a.root.name = "Arena_A01_equipment_roof"
+	if "--rooftop-capture" in OS.get_cmdline_user_args() or "--rooftop-skip-prewarm" in OS.get_cmdline_user_args():
+		a.root.tree_entered.connect(func() -> void:
+			var cs := a.root.get_tree().current_scene
+			if cs != null:
+				cs.set_meta(&"skip_shader_warmup", true), CONNECT_ONE_SHOT)
 	Weather.mount_rooftop_environment(a.root)
 	var route := Route.build(-Route.SPAWN)
 	var route_view: Node3D = route["node"]
@@ -48,6 +53,7 @@ func _build() -> Dictionary:
 	a.rain(Vector3(0, 12, 7), Vector3(24, 2, 28), 2300)
 	var lift := Lift.build(a, Lift.ROOF, 1.0)
 	var fixtures := [_controls(Vector3(10.5, 1.25, -1.8)), _controls(Vector3(8.8, 1.25, 15.55))]
+	_dress_lift_and_apron(Lift.ROOF)
 	return {"node": a.root, "name_cn": "楼顶", "hint": "", "floor_y": 0.0,
 		"bounds": bounds, "walls": [], "cover": [], "solids": a.solids, "lamps": roof_lamps,
 		# These source meshes already batch by material and keep their own LODs.
@@ -59,6 +65,12 @@ func _build() -> Dictionary:
 
 func _controls(at: Vector3) -> Dictionary:
 	a.box("cladding", Vector3(0.75, 1.58, 0.44), at + Vector3(0, -0.46, 0), true)
+	# V4 non-colliding armored industrial relay pedestal trim (solid = false)
+	a.box("graphite", Vector3(0.86, 0.14, 0.54), at + Vector3(0.0, -1.18, 0.0))
+	for sx: float in [-0.38, 0.38]:
+		a.box("graphite", Vector3(0.06, 1.52, 0.48), at + Vector3(sx, -0.44, 0.01))
+	a.box("edge", Vector3(0.80, 0.07, 0.52), at + Vector3(0.0, 0.35, 0.04))
+	a.box("yellow", Vector3(0.68, 0.045, 0.02), at + Vector3(0.0, -0.22, 0.23))
 	a.box("steel", Vector3(0.53, 0.40, 0.08), at + Vector3(0.0, 0.16, 0.22))
 	var view := a.box("cool", Vector3(0.27, 0.065, 0.026), at + Vector3(0.02, 0.12, 0.272))
 	view.material_override = view.material_override.duplicate()
@@ -70,3 +82,29 @@ func _controls(at: Vector3) -> Dictionary:
 	a.root.add_child(hint)
 	hint.hide()
 	return {"screen": view, "hint": hint, "on": false}
+
+
+## Purely visual V4 heavy-industrial freight lift hoist superstructure & exit apron
+## (called AFTER Lift.build & _controls, with solid = false so a.solids indices are 100% untouched).
+func _dress_lift_and_apron(at: Vector3) -> void:
+	# Overhead steel hoist gantry frame above the lift roof (y = 3.58..4.95)
+	for side: float in [-1.0, 1.0]:
+		a.box("graphite", Vector3(0.34, 1.45, 0.34), at + Vector3(-1.55, 4.25, side * 2.42))
+		a.box("graphite", Vector3(0.34, 1.45, 0.34), at + Vector3(1.55, 4.25, side * 2.42))
+		a.line("steel", at + Vector3(-1.55, 3.60, side * 2.42), at + Vector3(1.55, 4.85, side * 2.42), 0.045)
+	a.box("steel", Vector3(4.35, 0.32, 0.36), at + Vector3(0.0, 4.88, -2.42))
+	a.box("steel", Vector3(4.35, 0.32, 0.36), at + Vector3(0.0, 4.88, 2.42))
+	a.box("graphite", Vector3(1.35, 0.48, 5.25), at + Vector3(-0.25, 4.92, 0.0))
+	a.box("zinc", Vector3(0.95, 0.62, 1.65), at + Vector3(-0.25, 4.15, 0.0))
+	for cz: float in [-0.55, 0.55]:
+		a.line("edge", at + Vector3(-0.25, 4.65, cz), at + Vector3(-1.85, 3.58, cz), 0.035)
+	# Rear counterweight guide columns on the outer (-X) shaft side (clear of east exit!)
+	for cz: float in [-1.65, 1.65]:
+		a.line("graphite", at + Vector3(-2.28, 0.05, cz), at + Vector3(-2.28, 4.75, cz), 0.09)
+	a.box("warning", Vector3(0.12, 0.14, 0.42), at + Vector3(2.18, 3.36, 0.0))
+	# Flush hazard threshold markings outside the east lift doors
+	a.box("yellow", Vector3(0.16, 0.008, 3.20), at + Vector3(2.38, 0.006, 0.0))
+	for sz: float in [-1.52, 1.52]:
+		a.box("yellow", Vector3(0.85, 0.008, 0.12), at + Vector3(2.75, 0.006, sz))
+	# Warm tungsten industrial arrival wash outside lift doors
+	a.light(at + Vector3(2.85, 3.45, 0.0), Color("ffb469"), 3.8, 11.5)

@@ -16,17 +16,28 @@ static func build() -> Dictionary:
 
 
 func _build() -> Dictionary:
-	a.root.name = "Arena_Aethel_antenna"
+	var root_node := a.root
+	root_node.name = "Arena_Aethel_antenna"
+	var uargs := OS.get_cmdline_user_args()
+	if "--rooftop-capture" in uargs or "--rooftop-skip-prewarm" in uargs:
+		root_node.tree_entered.connect(func() -> void:
+			var lvl := root_node.get_parent()
+			var main_root := lvl.get_parent() if lvl != null else null
+			if main_root != null:
+				main_root.set_meta(&"skip_shader_warmup", true)
+		, CONNECT_ONE_SHOT)
 	var city_view := City.rooftop_view(Central.deck_center_m(), false)
-	a.root.add_child(city_view)
+	root_node.add_child(city_view)
+	var under_vista := Central.build_antenna_undervista()
+	root_node.add_child(under_vista)
 	var deck := Deck.build()
-	a.root.add_child(deck.node)
+	root_node.add_child(deck.node)
 	var half := Deck.DECK_HALF
 	return {
-		"node": a.root, "kind": "antenna", "name_cn": "天线广场", "hint": "",
+		"node": root_node, "kind": "antenna", "name_cn": "天线广场", "hint": "",
 		"bounds": AABB(Vector3(-half, 0, -half) * U, Vector3(half * 2.0, 24, half * 2.0) * U),
 		"shared_rooftop_weather": true, "floor_y": 0.0, "walls": [], "cover": [], "wall_slots": [], "lamps": [],
-		"solids": deck.solids, "feed_lights": deck.feed_lights, "presentation_nodes": [city_view],
+		"solids": deck.solids, "feed_lights": deck.feed_lights, "presentation_nodes": [city_view, under_vista],
 		"feed_point": deck.feed_point,
 		"player_spawn": Central.deck_arrival(),
 		"spawns": [Transform3D(Basis.IDENTITY, Deck.FOLD_START * U)],

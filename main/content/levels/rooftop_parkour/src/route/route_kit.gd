@@ -123,7 +123,7 @@ func quad_nv(mat: String, a: Vector3, b: Vector3, c: Vector3, d: Vector3,
 	_tally(mat, 2)
 
 
-# ------------------------------------------------------------------ boxes
+# ------------------------------------------------------------------ boxes & brutalist buttresses
 func box(mat: String, size: Vector3, center: Vector3, basis := Basis.IDENTITY,
 		col := Color.WHITE) -> void:
 	var h := size * 0.5
@@ -157,7 +157,56 @@ func box_rot(mat: String, size: Vector3, center: Vector3, euler: Vector3,
 	box(mat, size, center, Basis.from_euler(euler), col)
 
 
-# ------------------------------------------------------------------ cylinders
+## Sloped / battered Neo-Brutalist concrete buttress or plinth.
+## base_center sits at the bottom face (y = base_center.y), rising +height to top face
+## shifted horizontally by lean_xz.
+func tapered_box(mat: String, base_center: Vector3, bot_xz: Vector2, top_xz: Vector2,
+		height: float, lean_xz := Vector2.ZERO, yaw := 0.0, col := Color.WHITE) -> void:
+	if height <= 0.001:
+		return
+	var hb := bot_xz * 0.5
+	var ht := top_xz * 0.5
+	var rot := Basis(Vector3.UP, yaw)
+	var p := [
+		Vector3(-hb.x, 0.0, -hb.y), Vector3(hb.x, 0.0, -hb.y),
+		Vector3(hb.x, 0.0, hb.y), Vector3(-hb.x, 0.0, hb.y),
+		Vector3(lean_xz.x - ht.x, height, lean_xz.y - ht.y),
+		Vector3(lean_xz.x + ht.x, height, lean_xz.y - ht.y),
+		Vector3(lean_xz.x + ht.x, height, lean_xz.y + ht.y),
+		Vector3(lean_xz.x - ht.x, height, lean_xz.y + ht.y),
+	]
+	for k in p.size():
+		p[k] = rot * (p[k] as Vector3) + base_center
+	# +X, -X, +Y, -Y, +Z, -Z (exact per-face outward normals for sloped sides)
+	quad(mat, p[1], p[5], p[6], p[2], col)
+	quad(mat, p[3], p[7], p[4], p[0], col)
+	quad(mat, p[4], p[7], p[6], p[5], col)
+	quad(mat, p[3], p[0], p[1], p[2], col)
+	quad(mat, p[2], p[6], p[7], p[3], col)
+	quad(mat, p[0], p[4], p[5], p[1], col)
+
+
+## Structural rolled H-beam / I-beam between endpoints a and b.
+func i_beam(mat: String, a: Vector3, b: Vector3, depth: float, flange_w: float,
+		web_t := 0.06, col := Color.WHITE) -> void:
+	var d := b - a
+	var length := d.length()
+	if length < 0.01:
+		return
+	var dir := d / length
+	var up_ref := Vector3.UP if absf(dir.dot(Vector3.UP)) < 0.92 else Vector3.FORWARD
+	var side := dir.cross(up_ref).normalized()
+	var ortho := side.cross(dir).normalized()
+	var basis := Basis(side, ortho, dir)
+	var mid := (a + b) * 0.5
+	var ft := maxf(web_t * 1.15, depth * 0.14)
+	# Web + two flanges
+	box(mat, Vector3(web_t, maxf(depth - ft * 1.8, 0.04), length), mid, basis, col)
+	box(mat, Vector3(flange_w, ft, length), mid + ortho * ((depth - ft) * 0.5), basis, col)
+	box(mat, Vector3(flange_w, ft, length), mid - ortho * ((depth - ft) * 0.5), basis, col)
+
+
+# ------------------------------------------------------------------ cylinders & flanged steam pipes
 ## Y-axis cylinder (optionally rotated by basis).  bottom_r / top_r in meters.
 func cyl(mat: String, bottom_r: float, top_r: float, height: float, center: Vector3,
 		basis := Basis.IDENTITY, segs := 16, col := Color.WHITE, caps := true) -> void:
@@ -174,7 +223,6 @@ func cyl(mat: String, bottom_r: float, top_r: float, height: float, center: Vect
 		var a := TAU * float(i) / float(segs)
 		var ca := cos(a)
 		var sa := sin(a)
-		var d := Vector3(ca, 0.0, sa)
 		ring0.append(basis * (Vector3(ca * br, y0, sa * br)) + center)
 		ring1.append(basis * (Vector3(ca * tr, y1, sa * tr)) + center)
 		var slope := (br - tr) / maxf(height, 0.0001)
@@ -225,6 +273,43 @@ func tube(mat: String, a: Vector3, b: Vector3, r: float, segs := 8, col := Color
 		return
 	var q := Quaternion(Vector3.UP, d / length)
 	cyl(mat, r, r, length, (a + b) * 0.5, Basis(q), segs, col, true)
+
+
+## Heavy black-iron geothermal steam pipe with bolted flange collars every `flange_step` m.
+func flanged_pipe(mat_pipe: String, mat_flange: String, a: Vector3, b: Vector3,
+		r: float, flange_step: float, segs := 10, col_pipe := Color.WHITE, col_flange := Color.WHITE) -> void:
+	var d := b - a
+	var length := d.length()
+	if length < 0.01:
+		return
+	var q := Basis(Quaternion(Vector3.UP, d / length))
+	cyl(mat_pipe, r, r, length, (a + b) * 0.5, q, segs, col_pipe, true)
+	if flange_step > 0.2:
+		var count := maxi(2, int(floor(length / flange_step)) + 1)
+		var fr := r * 1.32 + 0.025
+		var fh := clampf(r * 0.55, 0.08, 0.22)
+		for i in count:
+			var t := clampf((float(i) + 0.15) / float(count), 0.03, 0.97) if count == 2 else float(i) / float(count - 1)
+			if i == 0:
+				t = minf(0.35 / length, 0.2)
+			elif i == count - 1:
+				t = maxf(1.0 - 0.35 / length, 0.8)
+			cyl(mat_flange, fr, fr, fh, a.lerp(b, t), q, segs, col_flange, true)
+
+
+## Crossed vertical quads for rising geothermal steam plumes (4 tris total).
+func steam_plume(mat: String, base_pos: Vector3, width: float, height: float,
+		phase := 0.25, col := Color.WHITE) -> void:
+	var hw := width * 0.5
+	var c_tint := Color(col.r, col.g, col.b, phase)
+	for yaw in [0.26, 0.26 + PI * 0.5]:
+		var dx := cos(yaw) * hw
+		var dz := sin(yaw) * hw
+		var a := base_pos + Vector3(-dx, 0.0, -dz)
+		var b := base_pos + Vector3(dx, 0.0, dz)
+		var c := base_pos + Vector3(dx, height, dz)
+		var d := base_pos + Vector3(-dx, height, -dz)
+		quad_uv(mat, a, b, c, d, Vector2(0, 0), Vector2(1, 0), Vector2(1, 1), Vector2(0, 1), c_tint)
 
 
 # ------------------------------------------------------------------ rings / discs
@@ -278,7 +363,8 @@ func disc(mat: String, radius: float, center: Vector3, segs := 32,
 
 # ------------------------------------------------------------------ commit
 func commit(cast_off := ["glass", "glass_warm", "glass_rail", "neon", "lamp", "sign",
-		"puddle", "ao", "paint_white", "paint_yellow", "paint_red"]) -> void:
+		"furnace", "puddle", "ao", "steam_warm", "steam_cool",
+		"paint_white", "paint_yellow", "paint_red"]) -> void:
 	for key in _order:
 		var entry: Dictionary = _batches[key]
 		var mat_name := String(entry["mat"])
