@@ -795,7 +795,7 @@ func spawn_final_wave() -> Array:
 	# 调试/自动验收捷径：一次性刷满 3 段，标记分段派发已完成，避免 _tick_final_wave
 	# 再用 10s 延迟重开一遍。正常游玩不会走到这里（走 begin_final_encounter）。
 	_final_active = true
-	_final_stage = 3
+	_final_stage = mini(FINAL_STAGE_PLANS.size(), _final_stage_enemies.size())
 	_final_delay_t = FINAL_WAVE_SPAWN_DELAY_S
 	print("[waves][debug] spawn_final_wave registered current=%s" % _current)
 	return group
@@ -922,14 +922,13 @@ func _tick_final_wave(dt: float) -> void:
 			pass
 
 
-## 本段推进条件：该段波车已停靠 (traffic.is_car_docked) 或该段敌人全灭。
+## 本段推进条件：该段已刷出敌人且该段敌人全灭（必须清完当前段才刷下一段）。
 func _final_stage_ready(idx: int) -> bool:
-	if idx >= 0 and idx < _final_stage_cars.size():
-		var car = _final_stage_cars[idx]
-		var traffic = _get_traffic()
-		if car != null and is_instance_valid(car) and traffic != null \
-				and traffic.has_method("is_car_docked") and bool(traffic.is_car_docked(car)):
-			return true
+	if idx < 0 or idx >= _final_stage_enemies.size():
+		return false
+	var arr = _final_stage_enemies[idx]
+	if not (arr is Array) or (arr as Array).is_empty():
+		return false
 	return _stage_enemies_alive(idx) == 0
 
 
@@ -963,6 +962,16 @@ func _spawn_final_stage(idx: int) -> void:
 			enemies = _layout_duelist(car)
 		_:
 			enemies = _layout_2wheels(car)
+	if enemies.is_empty():
+		print("[waves] final stage %d enemies spawn empty (plan=%s); retry next tick" % [idx + 1, plan])
+		return
+	for e in enemies:
+		if e != null and is_instance_valid(e):
+			e.set("alive", true)
+			if e is Node3D:
+				(e as Node3D).visible = true
+			if e is Node:
+				(e as Node).process_mode = Node.PROCESS_MODE_INHERIT
 	_final_stage_cars.append(car)
 	_final_stage_enemies.append(enemies)
 	_final_stage = idx + 1
@@ -1018,6 +1027,20 @@ func wave_alive(wave_name := "") -> int:
 	return n
 
 
+func _all_final_stages_cleared() -> bool:
+	if not _final_active or _final_stage < FINAL_STAGE_PLANS.size():
+		return false
+	if _final_stage_enemies.size() < FINAL_STAGE_PLANS.size():
+		return false
+	for s in range(FINAL_STAGE_PLANS.size()):
+		var arr = _final_stage_enemies[s]
+		if not (arr is Array) or (arr as Array).is_empty():
+			return false
+		if _stage_enemies_alive(s) > 0:
+			return false
+	return wave_alive("final") == 0
+
+
 func current_wave_clear() -> bool:
 	if _current == "" or not _groups.has(_current):
 		return false
@@ -1026,9 +1049,9 @@ func current_wave_clear() -> bool:
 		return false
 	if _current == "upper" and not _upper_pending_plans.is_empty():
 		return false
-	# 分段最终波：第 3 段刷出来之前永远不算清场（哪怕玩家提前把第 1 段敌人杀光）。
-	if _current == "final" and _final_stage < 3:
-		return false
+	# 分段最终波：全部 3 段都刷出且全部清空之前，绝不算清场。
+	if _current == "final":
+		return _all_final_stages_cleared()
 	return wave_alive(_current) == 0
 
 
@@ -1043,8 +1066,8 @@ func poll_cleared_wave() -> String:
 		return ""
 	if _current == "upper" and not _upper_pending_plans.is_empty():
 		return ""
-	# 分段最终波：第 3 段刷出来之前绝不允许清场（防止 1/2 段提前杀光就推进 ascent）。
-	if _current == "final" and _final_stage < 3:
+	# 分段最终波：全部 3 段刷出并全灭之前，绝不允许清场推进 ascent。
+	if _current == "final" and not _all_final_stages_cleared():
 		return ""
 	if wave_alive(_current) > 0:
 		return ""
@@ -1431,6 +1454,12 @@ func _on_phase_changed(phase: String) -> void:
 			spawn_upper_waves()
 		"target_appears":
 			clear_previous_waves(["final"])
+			if not _groups.has("final"):
+				_final_active = false
+				_final_stage = 0
+				_final_delay_t = 0.0
+				_final_stage_cars.clear()
+				_final_stage_enemies.clear()
 			_ensure_target_car()
 		"ascent", "finish":
 			clear_previous_waves([])
