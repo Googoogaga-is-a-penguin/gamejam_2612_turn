@@ -1,11 +1,14 @@
 extends Node
 
+const Catalog = preload("res://core/level_catalog.gd")
+
 func _ready() -> void:
 	_run.call_deferred()
 
 func _run() -> void:
-	TurnSession.open_level(9)
-	while TurnSession.active_level_index() != 9 or get_tree().current_scene == null:
+	var index := Catalog.index_for_id("galleria")
+	TurnSession.open_level(index)
+	while TurnSession.active_level_index() != index or get_tree().current_scene == null:
 		await get_tree().process_frame
 	for i in 30:
 		await get_tree().process_frame

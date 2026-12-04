@@ -3,6 +3,10 @@ extends RefCounted
 const Catalog = preload("res://core/level_catalog.gd")
 const SAVE_PATH := "user://turn_progress.cfg"
 const SECTION := "levels"
+const LEGACY_RESUME := {
+	"neon_alley": "city_street", "rain_plaza": "city_street", "neon_district": "city_street",
+	"shadow_chamber": "antenna_plaza", "night_ward": "space_hull", "galleria_height_test": "galleria",
+}
 
 var _cleared := PackedStringArray()
 var _resume_id := ""
@@ -19,11 +23,8 @@ func load_progress() -> void:
 	if story in ["flashback", "airlock"]:
 		panopticon_story = story
 	if panopticon_story == "flashback":
-		var chapter := str(save.get_value(SECTION, "flashback_resume", "warehouse"))
-		if chapter in ["neon_alley", "rain_plaza"]:
-			chapter = "city_street"
-		elif chapter == "shadow_chamber":
-			chapter = "antenna_plaza"
+		var previous := str(save.get_value(SECTION, "flashback_resume", "warehouse"))
+		var chapter: String = LEGACY_RESUME.get(previous, previous)
 		_flashback_resume_id = chapter if _is_flashback_level(Catalog.index_for_id(chapter)) else "warehouse"
 	var cleared: Variant = save.get_value(SECTION, "cleared", PackedStringArray())
 	if cleared is PackedStringArray:
@@ -31,8 +32,9 @@ func load_progress() -> void:
 			if Catalog.index_for_id(id) >= 0 and not _cleared.has(id):
 				_cleared.append(id)
 	var resume: Variant = save.get_value(SECTION, "resume", "")
-	if resume is String and Catalog.index_for_id(resume) >= 0 and not _cleared.has(resume):
-		_resume_id = resume
+	var chapter: String = LEGACY_RESUME.get(resume, resume) if resume is String else ""
+	if Catalog.index_for_id(chapter) >= 0 and not _cleared.has(chapter):
+		_resume_id = chapter
 	elif not _cleared.is_empty():
 		_resume_id = _next_unfinished_id(-1)
 

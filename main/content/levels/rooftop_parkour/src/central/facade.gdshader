@@ -1,28 +1,39 @@
 shader_type spatial;
 render_mode blend_mix, depth_draw_opaque, cull_back, diffuse_burley, specular_schlick_ggx;
 
-// Procedural curtain-wall facade for the central megatower.
-// Everything is driven from model-space metres, so it stays stable at 660 m.
+// V5 Deep-Sea Sapphire Coated Curtain Wall + Champagne-Titanium Mullions
+// Features 3D Ray-Box Interior Mapping on lit suites and STRICTLY ZERO fake ambient emission
+// on unlit glass, spandrels, caps, and metallic frames.
 
-uniform vec3 u_glass : source_color = vec3(0.040, 0.055, 0.074);
-uniform vec3 u_frame : source_color = vec3(0.085, 0.094, 0.108);
-uniform vec3 u_warm : source_color = vec3(0.86, 0.70, 0.50);
-uniform vec3 u_cool : source_color = vec3(0.48, 0.64, 0.82);
-uniform vec3 u_mint : source_color = vec3(0.62, 0.82, 0.74);
-uniform vec3 u_sky_tint : source_color = vec3(0.05, 0.09, 0.14);
-uniform float u_bay = 3.0;
+uniform vec3 u_glass : source_color = vec3(0.032, 0.068, 0.155);
+uniform vec3 u_frame : source_color = vec3(0.38, 0.37, 0.34);
+uniform vec3 u_spandrel : source_color = vec3(0.085, 0.115, 0.185);
+uniform vec3 u_warm : source_color = vec3(1.00, 0.80, 0.54);
+uniform vec3 u_cool : source_color = vec3(0.42, 0.82, 1.00);
+uniform vec3 u_mint : source_color = vec3(0.96, 0.34, 0.68);
+uniform vec3 u_sky_tint : source_color = vec3(0.055, 0.095, 0.185);
+uniform float u_bay = 2.4;
 uniform float u_floor = 4.0;
-uniform float u_lit : hint_range(0.0, 1.0) = 0.42;
+uniform float u_lit : hint_range(0.0, 1.0) = 0.34;
 uniform float u_seed = 0.0;
 uniform float u_detail : hint_range(0.0, 1.0) = 1.0;
-uniform float u_emissive : hint_range(0.0, 4.0) = 1.0;
+uniform float u_emissive : hint_range(0.0, 4.0) = 1.15;
 uniform sampler2D u_normal : hint_normal, filter_linear_mipmap, repeat_enable;
 uniform float u_normal_scale = 3.5;
-uniform float u_normal_depth : hint_range(0.0, 2.0) = 0.45;
+uniform float u_normal_depth : hint_range(0.0, 2.0) = 0.42;
 
 varying vec3 v_local;
+varying vec3 v_world;
 varying vec3 v_nrm;
+varying vec3 v_wnrm;
 varying vec4 v_col;
+
+float hash11(float p) {
+	p = fract(p * 0.1031);
+	p *= p + 33.33;
+	p += p * p;
+	return fract(p);
+}
 
 float hash12(vec2 p) {
 	vec3 p3 = fract(vec3(p.xyx) * 0.1031);
@@ -31,30 +42,30 @@ float hash12(vec2 p) {
 }
 
 float vnoise(vec2 p) {
-	vec2 _fwv = fwidth(p);
-	float _fade = 1.0 - smoothstep(0.40, 1.40, max(_fwv.x, _fwv.y));
+	vec2 fw = fwidth(p);
+	float fade = 1.0 - smoothstep(0.40, 1.40, max(fw.x, fw.y));
 	vec2 i = floor(p);
 	vec2 f = fract(p);
 	f = f * f * (3.0 - 2.0 * f);
-	float a = hash12(i);
-	float b = hash12(i + vec2(1.0, 0.0));
-	float c = hash12(i + vec2(0.0, 1.0));
-	float d = hash12(i + vec2(1.0, 1.0));
-	return mix(0.5, mix(mix(a, b, f.x), mix(c, d, f.x), f.y), _fade);
-}
-
-float fbm2(vec2 p) {
-	return vnoise(p) * 0.62 + vnoise(p * 2.13 + 7.1) * 0.27 + vnoise(p * 4.37 + 3.3) * 0.11;
+	return mix(
+		0.5,
+		mix(mix(hash12(i), hash12(i + vec2(1.0, 0.0)), f.x),
+		    mix(hash12(i + vec2(0.0, 1.0)), hash12(i + vec2(1.0, 1.0)), f.x), f.y),
+		fade
+	);
 }
 
 void vertex() {
 	v_local = VERTEX;
+	v_world = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
 	v_nrm = NORMAL;
+	v_wnrm = normalize((MODEL_MATRIX * vec4(NORMAL, 0.0)).xyz);
 	v_col = COLOR;
 }
 
 void fragment() {
 	vec3 nrm = normalize(v_nrm);
+	vec3 wnrm = normalize(v_wnrm);
 	bool cap = abs(nrm.y) > 0.55;
 	bool side_x = abs(nrm.x) > abs(nrm.z);
 	float u = side_x ? v_local.z : v_local.x;
@@ -64,87 +75,124 @@ void fragment() {
 	vec2 f = fract(cell);
 	vec2 id = floor(cell);
 
-	// ---- per-window data -------------------------------------------------
-	float h1 = hash12(id + vec2(u_seed * 13.17, u_seed * 7.71));
-	float h2 = hash12(id.yx + vec2(u_seed * 3.31, 41.7));
-	float h3 = hash12(id * 1.37 + 8.2);
-	// office lighting is correlated: whole floors / groups of bays are dark or
-	// lit, not independent random pixels
-	float fh = hash12(vec2(id.y, 3.7 + u_seed));
-	float fh2 = hash12(vec2(floor(id.x / 4.0), id.y * 1.7 + 5.0));
-	float lit_base = (0.08 + 0.58 * step(0.44, fh) + 0.20 * step(0.78, fh2)) * (u_lit * 2.4);
-	float lit = step(1.0 - clamp(lit_base, 0.0, 0.92), h1);
-	float bright = 0.20 + 0.62 * fract(h1 * 13.37);
-	vec3 wc = mix(u_warm, u_cool, step(0.80, h2));
-	wc = mix(wc, u_mint, step(0.96, fract(h2 * 7.13)));
-	wc *= (0.82 + 0.30 * fract(h3 * 21.0)) * (0.86 + 0.22 * fract(fh * 9.0));
-
-	// ---- analytic window mask (anti-aliased even at km distance) ----------
-	vec2 aa = fwidth(f) * 0.80 + vec2(0.0012);
-	float mx0 = smoothstep(0.140 - aa.x, 0.140 + aa.x, f.x);
-	float mx1 = 1.0 - smoothstep(0.860 - aa.x, 0.860 + aa.x, f.x);
-	float my0 = smoothstep(0.340 - aa.y, 0.340 + aa.y, f.y);
-	float my1 = 1.0 - smoothstep(0.820 - aa.y, 0.820 + aa.y, f.y);
-	float win = mx0 * mx1 * my0 * my1;
-
-	// ---- distance LOD: fade the cell pattern into its average -----------
 	float px = max(fwidth(cell.x), fwidth(cell.y));
-	float lod = smoothstep(0.16, 0.80, px);
-	float lod2 = smoothstep(1.2, 3.4, px);
+	float lod_near = (1.0 - smoothstep(0.10, 0.48, px)) * u_detail;
+	float lod_far = smoothstep(0.22, 0.95, px);
 
-	// vertical blind / interior falloff
-	float blind = 0.70 + 0.30 * smoothstep(0.30, 0.85, fract(f.y * 8.0 + h3));
-	float grad = 0.62 + 0.38 * (1.0 - f.y);
-	vec3 per_win = wc * (lit * bright * blind * grad * 0.72);
-	// at distance the window grid averages to the real office occupancy of
-	// that floor, keeping dark floors dark instead of turning the tower beige
-	vec3 avg_win = mix(u_warm, u_cool, 0.55) * (lit_base * 0.62);
-	vec3 emis = mix(per_win, avg_win, lod);
-	// thin continuous slab line on every floor: gives the facade body mass at
-	// 1 km instead of reading as a wireframe of isolated windows
-	float slab_glow = smoothstep(0.075, 0.0, f.y) * (0.35 + 0.65 * step(0.5, hash12(vec2(id.y, 5.0))));
-	emis += mix(u_warm, u_cool, 0.3) * slab_glow * 0.30;
-	// when the whole bay is subpixel, keep a dim continuous interior glow
-	emis += mix(vec3(0.0), u_sky_tint * 0.18, lod2);
+	// Analytic anti-aliased mullion & spandrel masks
+	vec2 aa = fwidth(f) * 0.85 + vec2(0.0015);
+	float mx = smoothstep(0.065 - aa.x, 0.065 + aa.x, f.x) * (1.0 - smoothstep(0.935 - aa.x, 0.935 + aa.x, f.x));
+	float my = smoothstep(0.220 - aa.y, 0.220 + aa.y, f.y) * (1.0 - smoothstep(0.930 - aa.y, 0.930 + aa.y, f.y));
+	float win = mx * my;
+	float spandrel_band = (1.0 - smoothstep(0.215 - aa.y, 0.215 + aa.y, f.y)) * mx;
 
-	// occasional lit spandrel strip (mechanical / retail floors)
-	float retail = step(0.972, hash12(vec2(floor(y / 26.0), 8.0 + u_seed)));
-	emis += u_warm * retail * 0.55 * (1.0 - lod);
+	// Correlated suite & floor occupancy so the supertall tower reads as real architecture
+	float floor_h = hash11(id.y * 1.37 + u_seed * 19.3);
+	float suite_id = floor(id.x / 4.0);
+	float suite_h = hash12(vec2(suite_id, id.y) + vec2(u_seed * 11.7, 23.1));
+	float bay_h = hash12(id + vec2(u_seed * 5.3, 41.9));
+	float active_floor = mix(0.28, 1.38, step(0.36, floor_h));
+	float occ_prob = clamp(u_lit * active_floor, 0.0, 0.86);
+	float room_on = step(1.0 - occ_prob, suite_h) * step(0.14, bay_h);
 
-	// wet vertical streaks on glass
-	float streak = smoothstep(0.55, 1.0, fbm2(vec2(u * 0.14 + u_seed, y * 0.018)));
-	vec3 glass_col = u_glass * (0.72 + 0.55 * h2) * (1.0 - 0.35 * streak);
-	vec3 frame_col = u_frame * (0.80 + 0.35 * h2) * v_col.rgb;
+	// Suite color palette: champagne executive warm, cool sapphire-cyan data bay, occasional magenta quantum lab
+	float pal_sel = hash12(vec2(suite_id * 2.1, id.y * 0.7) + 9.4);
+	vec3 suite_col = mix(u_warm, u_cool, smoothstep(0.42, 0.78, pal_sel));
+	suite_col = mix(suite_col, u_mint, step(0.95, pal_sel) * 0.55);
 
-	// spandrel panels / mullions / slab edge
-	vec3 solid = frame_col;
-	float slab_line = smoothstep(0.055, 0.0, f.y) * smoothstep(0.0, 0.012, f.y);
-	solid = mix(solid, frame_col * 1.45, slab_line * 0.65);
+	vec3 emis = vec3(0.0);
+	if (!cap && win > 0.01 && room_on > 0.5) {
+		float room_lum = 0.55;
+		if (lod_near > 0.02) {
+			// True 3D Ray-Box Interior Mapping in local metre tangent frame
+			vec3 T_w = normalize(cross(vec3(0.0, 1.0, 0.0), wnrm));
+			if (length(cross(vec3(0.0, 1.0, 0.0), wnrm)) < 0.05) {
+				T_w = vec3(1.0, 0.0, 0.0);
+			}
+			vec3 B_w = normalize(cross(wnrm, T_w));
+			vec3 V_in = normalize(v_world - CAMERA_POSITION_WORLD);
+			vec3 rd = vec3(dot(V_in, T_w), dot(V_in, B_w), max(dot(V_in, -wnrm), 0.14));
 
-	// fin / floor-line shadow so the facade has depth even without shadows
-	float fin_shadow = smoothstep(0.055, 0.0, abs(fract(u / 6.0 + 0.5) - 0.5));
-	float slab_shadow = smoothstep(0.035, 0.0, fract(y / 4.0));
-	solid = mix(solid, solid * 0.45, fin_shadow * 0.55 + slab_shadow * 0.35);
-	vec3 albedo = cap ? frame_col * 0.55 : mix(glass_col, solid, 1.0 - win);
-	float metal = cap ? 0.55 : mix(0.94, 0.28, 1.0 - win);
-	float rough = cap ? 0.42 : mix(0.055 + 0.06 * fract(h3 * 17.0), 0.34, 1.0 - win);
+			vec2 wuv = vec2(
+				clamp((f.x - 0.065) / 0.87, 0.0, 1.0),
+				clamp((f.y - 0.220) / 0.71, 0.0, 1.0)
+			);
+			float depth = 1.25;
+			float tx = ((rd.x >= 0.0) ? (1.0 - wuv.x) : -wuv.x) / (abs(rd.x) > 1e-4 ? rd.x : 1e-4);
+			float ty = ((rd.y >= 0.0) ? (1.0 - wuv.y) : -wuv.y) / (abs(rd.y) > 1e-4 ? rd.y : 1e-4);
+			float tz = depth / rd.z;
+			float t_hit = min(min(max(tx, 0.0), max(ty, 0.0)), tz);
+			vec3 rpos = vec3(wuv, 0.0) + rd * t_hit;
 
-	// sky reflection on the glass (cheap, no SSR required)
-	float fres = pow(1.0 - clamp(dot(NORMAL, VIEW), 0.0, 1.0), 3.0);
-	albedo += u_sky_tint * fres * (0.75 + 0.55 * win);
-	rough = mix(rough, 0.16, fres * win);
+			bool hit_ceil = (ty <= tx && ty <= tz && rd.y > 0.0);
+			bool hit_back = (tz <= tx && tz <= ty);
+			if (hit_ceil) {
+				vec2 trof = fract(rpos.xz * 2.0);
+				float led = smoothstep(0.16, 0.24, trof.x) * (1.0 - smoothstep(0.76, 0.84, trof.x))
+				          * smoothstep(0.16, 0.24, trof.y) * (1.0 - smoothstep(0.76, 0.84, trof.y));
+				room_lum = 0.42 + 1.35 * led;
+			} else if (hit_back) {
+				float wall_g = 0.28 + 0.62 * smoothstep(0.08, 0.92, rpos.y);
+				float rack_led = step(0.62, bay_h) * smoothstep(0.32, 0.38, rpos.y) * (1.0 - smoothstep(0.68, 0.74, rpos.y))
+				               * step(0.45, fract(rpos.x * 6.0));
+				room_lum = wall_g + rack_led * 0.55;
+			} else {
+				room_lum = 0.22 + 0.42 * smoothstep(0.10, 0.92, rpos.y);
+			}
 
-	ALBEDO = albedo;
-	METALLIC = metal;
-	ROUGHNESS = clamp(rough, 0.03, 0.85);
-	// faint continuous sky bounce keeps the tower a solid blue-grey mass at
-	// night instead of a hollow neon cage
-	vec3 body_glow = u_sky_tint * 0.95;
-	EMISSION = cap ? vec3(0.0) : (emis * u_emissive + body_glow);
-	AO = mix(0.72, 1.0, win);
-	AO_LIGHT_AFFECT = 0.35;
+			// Mid-room desk / server rack silhouette
+			float t_mid = (0.54 * depth) / rd.z;
+			if (t_mid < t_hit) {
+				vec2 mp = wuv + rd.xy * t_mid;
+				if (mp.y < 0.34 && mp.x > 0.14 && mp.x < 0.86) {
+					room_lum *= 0.24;
+				}
+			}
+			// Venetian blinds on 30% of lit bays
+			if (bay_h > 0.70 && wuv.y > (0.38 + 0.40 * fract(bay_h * 9.3))) {
+				room_lum *= mix(0.28, 0.92, step(0.46, fract(wuv.y * 15.0)));
+			}
+		}
+
+		float suite_bright = 0.52 + 0.62 * fract(suite_h * 13.7);
+		float near_e = room_lum * suite_bright;
+		float far_e = 0.56 * suite_bright;
+		emis = suite_col * mix(near_e, far_e, lod_far) * win;
+	} else if (!cap && lod_far > 0.25) {
+		// Smooth anti-aliased subpixel occupancy integration at >1.2km distance ONLY on window panes
+		vec3 avg_col = mix(u_warm, u_cool, 0.52);
+		emis = avg_col * (occ_prob * 0.38 * lod_far) * mix(win, 0.58, lod_far);
+	}
+
+	// Subtle recessed crown/horizon architectural LED hairline every 12 floors (only on horizontal spandrel groove)
+	float accent_floor = step(0.915, fract(id.y / 12.0));
+	float groove_line = smoothstep(0.032, 0.0, abs(f.y - 0.10));
+	emis += mix(u_cool, u_warm, step(0.5, fract(id.y * 0.17))) * (accent_floor * groove_line * 0.65);
+
+	// Rain streaks & deep sapphire glass vs champagne-titanium mullions
+	float rain = smoothstep(0.62, 0.96, vnoise(vec2(u * 3.2, y * 0.22 + TIME * 0.35)));
+	float panel_var = 0.88 + 0.24 * fract(bay_h * 7.7);
+	vec3 glass_col = u_glass * panel_var * (1.0 - 0.18 * rain);
+	vec3 spandrel_col = u_spandrel * panel_var;
+	vec3 champagne_frame = u_frame * v_col.rgb * (0.88 + 0.22 * fract(suite_h * 5.1));
+
+	vec3 wall_albedo = mix(champagne_frame, spandrel_col, spandrel_band);
+	wall_albedo = mix(wall_albedo, glass_col, win);
+
+	// Crisp physical Fresnel reflection tint on sapphire coated glass (into ALBEDO/SPECULAR, NOT EMISSION!)
+	float fres = pow(1.0 - clamp(dot(NORMAL, VIEW), 0.0, 1.0), 3.2);
+	wall_albedo += u_sky_tint * fres * win * 1.15;
+
+	ALBEDO = cap ? (champagne_frame * 0.48) : wall_albedo;
+	METALLIC = cap ? 0.68 : mix(0.88, mix(0.76, 0.92, win), max(win, spandrel_band));
+	ROUGHNESS = cap ? 0.42 : clamp(mix(0.28, mix(0.22, 0.045 + rain * 0.10, win), max(win, spandrel_band)), 0.035, 0.82);
+	SPECULAR = mix(0.62, 0.94, win);
+	// Strictly ZERO fake body_glow on caps, mullions, spandrels, or dark glass!
+	EMISSION = cap ? vec3(0.0) : (emis * u_emissive);
+	AO = mix(0.74, 1.0, win);
+	AO_LIGHT_AFFECT = 0.45;
 
 	vec3 ntex = texture(u_normal, UV * u_normal_scale + vec2(u_seed * 0.13)).rgb;
-	NORMAL_MAP = mix(vec3(0.5), ntex, 0.65 + 0.35 * win);
+	NORMAL_MAP = mix(vec3(0.5, 0.5, 1.0), ntex, 0.35 + 0.35 * (1.0 - win));
 	NORMAL_MAP_DEPTH = u_normal_depth;
 }

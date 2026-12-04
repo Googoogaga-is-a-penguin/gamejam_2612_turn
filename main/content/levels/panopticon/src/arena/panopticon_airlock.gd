@@ -9,6 +9,35 @@ const OUTER_Z := -12.35
 const HALF_OPENING := 3.05
 const PASSABLE := 0.43
 
+const EJECT_CORRIDOR_START := Vector3(0.0, 1.65, 27.0)
+const EJECT_CORRIDOR_EXIT := Vector3(0.0, 2.25, -15.5)
+const EJECT_CORRIDOR_DURATION := 1.55
+const EJECT_HANDOFF := 1.24
+const SIGN_CLEARANCE := 4.34
+const EXIT_BEACON_POSITION := Vector3(0.0, 3.4, -14.5)
+const EXIT_BEACON_ENERGY := 16.0
+
+
+static func make_exit_beacon() -> OmniLight3D:
+	var light := OmniLight3D.new()
+	light.light_color = Color(1.0, 0.32, 0.12)
+	light.light_energy = EXIT_BEACON_ENERGY
+	light.omni_range = 55.0 / 0.547
+	light.position = EXIT_BEACON_POSITION
+	return light
+
+
+static func ejection_corridor_pose(elapsed: float, start: Vector3, exit: Vector3) -> Transform3D:
+	var fraction := clampf(elapsed / EJECT_CORRIDOR_DURATION, 0.0, 1.0)
+	var pitch := lerpf(-0.02, 0.04, smoothstep(0.35, 1.0, fraction))
+	var roll := sin(fraction * PI) * 0.05
+	var aim := Basis(Vector3.RIGHT, pitch) * Basis(Vector3.FORWARD, roll)
+	return Transform3D(aim.orthonormalized(), start.lerp(exit, pow(fraction, 1.55)))
+
+
+static func ejection_pressure(elapsed: float) -> float:
+	return clampf(elapsed / 2.25, 0.0, 1.0)
+
 var inner_fraction := 0.0
 var outer_fraction := 0.0
 var _palette: Dictionary

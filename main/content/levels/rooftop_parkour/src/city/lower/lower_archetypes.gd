@@ -292,7 +292,10 @@ static func _residential_slab(g, w: float, d: float, h: float, near: bool,
 	var hooks := Common.bridge_hooks(g, w, d, h, 1, 1 if near else 0)
 	info["platforms"].append_array(hooks)
 	if near:
+		Common.v4_buttress_ribs(g, w, d, h1, pal["trim"])
+		Common.v4_furnace_grille(g, w, d, 1.8, rng)
 		Common.roof_deck(g, w, d, h, pal["trim"], rng, 1, 0)
+		Common.v4_twin_smokestacks(g, Vector3(-w * 0.22, h + 0.12, -d * 0.14), 4.0, 0.95, clampf(h * 0.24, 14.0, 24.0))
 	else:
 		Common.parapet(g, w - 3.0, d - 2.0, h, pal["trim"])
 
@@ -305,11 +308,11 @@ static func _narrow_tower(g, w: float, d: float, h: float, near: bool,
 	Common.ground_floor(g, w, d, pal["a"], pal["trim"], rng, true, 4.6, pal["neon"])
 	var t1 := h * 0.52
 	var t2 := h * 0.8
-	Common.tier_box(g, 0, 0, 4.6, t1, w, d, pal["a"], 0.22, "facade_glass")
+	Common.tier_box(g, 0, 0, 4.6, t1, w, d, pal["a"], 0.22, "facade_a")
 	Common.setback_ledge(g, 0, 0, t1, w, d, pal["trim"])
-	Common.tier_box(g, 0, 0, t1, t2, w - 2.4, d - 2.2, pal["a"].darkened(0.05), 0.22, "facade_glass")
+	Common.tier_box(g, 0, 0, t1, t2, w - 2.4, d - 2.2, pal["b"], 0.22, "facade_b")
 	Common.setback_ledge(g, 0, 0, t2, w - 2.4, d - 2.2, pal["trim"])
-	Common.tier_box(g, 0, 0, t2, h, w - 4.2, d - 3.0, pal["a"].darkened(0.1), 0.22, "facade_glass")
+	Common.tier_box(g, 0, 0, t2, h, w - 4.2, d - 3.0, pal["a"].darkened(0.08), 0.22, "facade_a")
 	Common.floor_bands(g, 0, 0, w, d, 4.6, t1, 3.2, pal["trim"], 1)
 	Common.floor_bands(g, 0, 0, w - 2.4, d - 2.2, t1, t2, 3.2, pal["trim"], 2)
 	Common.pilasters(g, 0, 0, w, d, 4.6, t1, 3.4, pal["trim"], 0x5)
@@ -370,8 +373,10 @@ static func _narrow_tower(g, w: float, d: float, h: float, near: bool,
 	var hooks := Common.bridge_hooks(g, w, d, h, 3, 1 if near else 0)
 	info["platforms"].append_array(hooks)
 	if near:
+		Common.v4_buttress_ribs(g, w, d, t1, pal["trim"])
+		Common.v4_furnace_grille(g, w, d, 1.8, rng)
 		Common.roof_deck(g, w - 4.2, d - 3.0, h, pal["trim"], rng, 1, 1)
-		Common.antenna(g, Vector3(0, h + 0.2, 0), 22.0 + 14.0 * rng.randf(), rng)
+		Common.v4_radome_turret(g, Vector3(0, h + 0.15, 0), minf(w - 4.2, d - 3.0) * 0.28)
 	else:
 		Common.parapet(g, w - 4.2, d - 3.0, h, pal["trim"])
 
@@ -529,8 +534,9 @@ static func _parking_garage(g, w: float, d: float, h: float, near: bool,
 		# rooftop equipment on the top deck
 		Common.parapet(g, w, d, top, pal["trim"])
 		if near:
+			Common.v4_furnace_grille(g, w, d, 1.6, rng)
 			Common.equipment_room(g, Vector3(w * 0.24, top + 0.1, -d * 0.15), Vector3(3.2, 2.6, 2.6), pal["trim"])
-			Common.solar_array(g, Vector3(-w * 0.18, top + 0.15, d * 0.12), rng, 5, Vector2(12, 8))
+			Common.v4_cooling_tower(g, Vector3(-w * 0.18, top + 0.12, d * 0.10), minf(w, d) * 0.19, clampf(top * 0.42, 13.0, 20.0))
 			Common.antenna(g, Vector3(w * 0.34, top + 0.1, d * 0.3), 7.0, rng)
 			Common.water_tanks(g, Vector3(-w * 0.28, top + 0.1, -d * 0.25), 1, rng)
 			Common.roof_clutter(g, 0, 0, w, d, top, rng, 1)
@@ -678,7 +684,7 @@ static func _market_podium(g, w: float, d: float, h: float, near: bool,
 	var tx := 0.0
 	var tz := 0.0
 	var ttop := h
-	Common.tier_box(g, tx, tz, podium_h, ttop, tw, td, pal["a"].darkened(0.04), 0.22, "facade_glass")
+	Common.tier_box(g, tx, tz, podium_h, ttop, tw, td, pal["a"].darkened(0.04), 0.22, "facade_a")
 	Common.setback_ledge(g, tx, tz, podium_h, tw, td, pal["trim"])
 	Common.floor_bands(g, tx, tz, tw, td, podium_h, ttop, 3.2, pal["trim"], 2)
 	Common.pilasters(g, tx, tz, tw, td, podium_h, ttop, 4.2, pal["trim"], 0x5)
@@ -725,7 +731,9 @@ static func _market_podium(g, w: float, d: float, h: float, near: bool,
 		var f := Common.face_frame(tw, td, 0)
 		Props.billboard(g, Vector3(tx, 0, tz) + f["wall"], f["n"], ttop - 12.0,
 			minf(tw * 0.7, 11.0), 4.5, pal["neon"], Color(1.0, 0.45, 0.1))
+		Common.v4_furnace_grille(g, w, d, 1.6, rng)
 		Common.roof_deck(g, tw, td, ttop, pal["trim"], rng, 1, 3)
+		Common.v4_cooling_tower(g, Vector3(-tw * 0.16, ttop + 0.12, -td * 0.12), minf(tw, td) * 0.22, clampf(h * 0.18, 14.0, 24.0))
 		Common.pipes(g, tw, td, ttop, rng)
 		Common.rain_streaks(g, tw, td, ttop, 0, rng, 8)
 	else:
@@ -775,14 +783,14 @@ static func _corner_tower(g, w: float, d: float, h: float, near: bool,
 		Vector2(-w * 0.5, d * 0.5),
 	])
 	var h1 := h * 0.82
-	g.use("facade_glass", pal["a"])
+	g.use("facade_b", pal["a"])
 	g.prism(poly, 4.6, h1, true, false)
 	# upper crown, inset polygon
 	var sh := minf(2.5, minf(w, d) * 0.08)
 	var poly2 := PackedVector2Array()
 	for p in poly:
 		poly2.append(Vector2(p.x * (1.0 - sh / (w * 0.5)), p.y * (1.0 - sh / (d * 0.5))))
-	g.use("facade_glass", pal["a"].darkened(0.06))
+	g.use("facade_a", pal["a"].darkened(0.06))
 	g.prism(poly2, h1, h, true, false)
 	# ledges at the setback
 	g.use("concrete", pal["trim"])
@@ -833,8 +841,9 @@ static func _corner_tower(g, w: float, d: float, h: float, near: bool,
 	var hooks := Common.bridge_hooks(g, w, d, h, 3, 1 if near else 0)
 	info["platforms"].append_array(hooks)
 	if near:
+		Common.v4_furnace_grille(g, w, d, 1.8, rng)
 		Common.roof_deck(g, w - 2.0, d - 2.0, h, pal["trim"], rng, 1, 4)
-		Common.antenna(g, Vector3(0, h + 0.2, 0), 18.0, rng)
+		Common.v4_twin_smokestacks(g, Vector3(-w * 0.12, h + 0.15, -d * 0.12), 3.8, 0.90, clampf(h * 0.22, 15.0, 25.0))
 	else:
 		Common.parapet(g, w - 2.0, d - 2.0, h, pal["trim"])
 
@@ -880,6 +889,9 @@ static func _roof_addition(g, w: float, d: float, h: float, near: bool,
 	var hooks := Common.bridge_hooks(g, w, d, base_top, 1, 1 if near else 0)
 	info["platforms"].append_array(hooks)
 	if near:
+		Common.v4_buttress_ribs(g, w, d, base_top, pal["trim"])
+		Common.v4_furnace_grille(g, w, d, 1.8, rng)
+		Common.v4_cooling_tower(g, Vector3(w * 0.18, base_top + 0.15, -d * 0.12), minf(w, d) * 0.20, clampf(h * 0.24, 12.0, 20.0))
 		Common.parapet(g, w, d, base_top + 0.0, pal["trim"])
 
 
@@ -1100,14 +1112,27 @@ static func _far_roof(g, w: float, d: float, h: float, kind: int,
 	elif kind == 5:
 		g.use("metal", Color(0.34, 0.35, 0.33))
 		g.box(Vector3(w * 0.3, h + 2.4, d * 0.2), Vector3(2.6, 3.6, 2.2))
-	if kind == 1 or kind == 4:
-		g.use("metal", Color(0.32, 0.34, 0.36))
-		g.box(Vector3(0, h + 8.0, 0), Vector3(0.7, 16.0, 0.7))
-		g.use("neon", Color(1.0, 0.12, 0.08))
-		g.box(Vector3(0, h + 16.0, 0), Vector3(0.4, 0.4, 0.4))
+	if kind == 0 or kind == 4:
+		var sh_f := clampf(h * 0.22, 14.0, 24.0)
+		for sxf in [-2.0, 2.0]:
+			g.use("metal", Color(0.24, 0.26, 0.30))
+			g.cyl(Vector3(-w * 0.16 + float(sxf), h, -d * 0.12), 0.92, sh_f, 8, false, false)
+			g.use("neon", Color(1.0, 0.48, 0.14))
+			g.cyl(Vector3(-w * 0.16 + float(sxf), h + sh_f - 0.5, -d * 0.12), 1.0, 0.4, 8, true, false)
+	elif kind == 1:
+		var rr_f := minf(w, d) * 0.26
+		g.use("concrete", Color(0.58, 0.59, 0.63))
+		g.sphere(Vector3(0, h + rr_f * 0.9, 0), rr_f * 0.88, 4, 8)
+		g.use("neon", Color(1.0, 0.16, 0.20))
+		g.box(Vector3(0, h + rr_f * 2.2, 0), Vector3(0.5, 0.5, 0.5))
 	else:
-		g.use("metal", Color(0.32, 0.34, 0.36))
-		g.box(Vector3(-w * 0.36, h + 4.0, -d * 0.3), Vector3(0.4, 8.0, 0.4))
+		var cr_f := minf(w, d) * 0.20
+		var ch_f := clampf(h * 0.20, 12.0, 22.0)
+		g.use("concrete", Color(0.48, 0.47, 0.50))
+		g.cyl(Vector3(-w * 0.15, h, -d * 0.12), cr_f, ch_f * 0.55, 10, false, false)
+		g.cyl(Vector3(-w * 0.15, h + ch_f * 0.55, -d * 0.12), cr_f * 0.82, ch_f * 0.45, 10, false, false)
+		g.use("neon", Color(1.0, 0.48, 0.14))
+		g.cyl(Vector3(-w * 0.15, h + ch_f - 0.4, -d * 0.12), cr_f * 0.85, 0.35, 10, true, false)
 	g.use("neon", pal_neon(rng))
 	g.box(Vector3(w * 0.3, h + 3.0, d * 0.25), Vector3(0.5, 0.8, 0.5))
 

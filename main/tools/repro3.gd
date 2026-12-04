@@ -6,7 +6,7 @@ func _ready() -> void:
 	_run.call_deferred()
 
 func _run() -> void:
-	for id in ["rain_plaza", "cargo_hold_02", "warehouse", "neon_district", "galleria_height_test"]:
+	for id in ["galleria", "cargo_hold_02", "warehouse", "city_street", "roof_entry"]:
 		var idx := Catalog.index_for_id(id)
 		TurnSession.open_level(idx)
 		while TurnSession.active_level_index() != idx or get_tree().current_scene == null:

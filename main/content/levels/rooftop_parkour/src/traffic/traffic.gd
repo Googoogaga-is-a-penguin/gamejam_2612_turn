@@ -4181,10 +4181,13 @@ func _update_target_ascent(dt: float) -> void:
 		return
 	_target_ascent_t += dt
 	var finished_a := _target_ascent_t >= _target_ascent_dur
+	var t_a := clampf(_target_ascent_t / maxf(_target_ascent_dur, 0.001), 0.0, 1.0)
 	var st := _eval_target_segs(_target_ascent_segs, _target_ascent_dur if finished_a else _target_ascent_t)
 	var pos_m: Vector3 = st["pos"]
 	var fwd: Vector3 = st["fwd"]
-	var basis := _clamped_pitch_basis(fwd, 20.0, 0.0)
+	var basis := _clamped_pitch_basis(fwd, 20.0, 0.0).slerp(_target_landing.basis, smoothstep(0.86, 0.99, t_a))
+	if is_instance_valid(_target_car):
+		_target_car.set_headlight_beam_strength(1.0 - smoothstep(0.90, 0.975, t_a))
 	_target_frame_curr = Transform3D(basis, pos_m * U)
 	_target_car.set_motion(_target_frame_curr, _target_frame_prev, dt)
 	_target_car.set_meta("pilot_vel_m", st["vel"])
@@ -4401,7 +4404,7 @@ func spawn_target_car(force := false) -> Node3D:
 		_target_spawn_pending = true
 		print("[traffic] target spawn deferred until upper city (main z=%.0fm)" % get_main_car_z_m())
 		return null
-	var car = _spawn_car("police_car", "target", 2.15, true)
+	var car = _spawn_car("police_car", "target", CarScript.TARGET_POLICE_SCALE, true)
 	car.is_target = true
 	car.set_target(true)
 	car.set_alert_color(Color(0.05, 0.35, 1.0))

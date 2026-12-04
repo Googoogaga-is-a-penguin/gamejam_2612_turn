@@ -47,7 +47,9 @@ static func merge(parts: Array, origin_m: Vector3, material: Material,
 		var xf: Transform3D = part.get("xf", Transform3D.IDENTITY)
 		var key := String(part.get("mat", "concrete"))
 		var mid := int(MAT_IDS.get(key, 3))
-		var code := Vector2(float(mid) * 16.0 + st, sd)
+		var pst := float(part.get("_style", st))
+		var psd := fposmod(float(part.get("_seed", sd)), 1.0)
+		var code := Vector2(float(mid) * 16.0 + pst, psd)
 		var surf_count := m.get_surface_count()
 		for s in surf_count:
 			var arr := m.surface_get_arrays(s)
@@ -73,8 +75,6 @@ static func merge(parts: Array, origin_m: Vector3, material: Material,
 			var has_n := n.size() == vc
 			var has_uv := uv.size() == vc
 			var has_col := col.size() == vc
-			# Packed array append_array copies in C++; per-vertex append() in
-			# GDScript is the dominant cost for archetype-heavy chunks.
 			var vs := PackedVector3Array()
 			var ns := PackedVector3Array()
 			vs.resize(vc)
@@ -109,7 +109,7 @@ static func merge(parts: Array, origin_m: Vector3, material: Material,
 					fc.resize(vc)
 					for i in vc:
 						var c := col[i] * tint
-						c.a = 1.0
+						c.a = col[i].a
 						fc[i] = c
 					cols.append_array(fc)
 			else:
@@ -151,8 +151,7 @@ static func merge(parts: Array, origin_m: Vector3, material: Material,
 
 ## Multi-surface variant for near chunks: one surface per material family
 ## (facade / glass / struct / ground / emissive), all sharing one cheap
-## ShaderMaterial.  This removes the 9-way per-pixel family divergence that
-## dominated the uber shader, at the cost of <=5 draw calls for a near chunk.
+## ShaderMaterial.
 static func merge_groups(parts: Array, origin_m: Vector3, material: Material,
 		style := 0, seed := 0.0) -> Dictionary:
 	var buckets := {}
@@ -184,8 +183,8 @@ static func merge_groups(parts: Array, origin_m: Vector3, material: Material,
 		var bi: PackedInt32Array = b["i"]
 		var btris: int = int(b["tris"])
 		var mid := int(MAT_IDS.get(key, 3))
-		var pst := float(part.get("_style", style))
-		var psd := fposmod(float(part.get("_seed", seed)), 1.0)
+		var pst := float(part.get("_style", st))
+		var psd := fposmod(float(part.get("_seed", sd)), 1.0)
 		var code := Vector2(float(mid) * 16.0 + pst, psd)
 		var tint: Color = Color.WHITE
 		var surf_count := m.get_surface_count()

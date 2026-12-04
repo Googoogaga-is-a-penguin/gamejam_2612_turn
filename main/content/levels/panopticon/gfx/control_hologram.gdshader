@@ -3,6 +3,7 @@ render_mode unshaded, cull_disabled, depth_draw_never, shadows_disabled;
 
 uniform int channel = 0;
 uniform float armed = 0.0;
+uniform float emergency = 0.0;
 uniform float override_mode = 0.0;
 uniform float recall = 0.0;
 
@@ -129,5 +130,20 @@ void fragment() {
 		float rays = 0.62 + 0.38 * sin(p.x * 39.0 + p.y * 6.0 - TIME * 1.9);
 		ALBEDO = vec3(0.081, 0.58, 0.96);
 		ALPHA = fan * (0.070 + rays * 0.14);
+	}
+	if (emergency > 0.5) {
+		float pulse = 0.76 + 0.24 * sin(TIME * 5.0);
+		if (channel == 3) {
+			ALBEDO = vec3(1.8, 0.035, 0.014) * pulse;
+			ALPHA *= 1.16;
+		} else {
+			float rail = trim * 0.9 + top_bar * 0.65;
+			float band = rect(p, vec2(0.05, 0.11), vec2(0.95, 0.18));
+			float hatch = smoothstep(0.40, 0.54, fract(p.x * 25.0 - p.y * 13.0 - TIME * 0.5));
+			float scan = exp(-abs(p.y - fract(TIME * 0.32)) * 57.0);
+			ALBEDO = vec3(0.19, 0.012, 0.008) + vec3(2.15, 0.046, 0.021) * pulse
+				* (rail + band * hatch * 0.57 + scan * 0.30 + grid * 0.8 + highlight * 0.13);
+			ALPHA = crop * clamp(0.49 + rail * 0.38 + band * 0.20 + scan * 0.12, 0.0, 0.94);
+		}
 	}
 }

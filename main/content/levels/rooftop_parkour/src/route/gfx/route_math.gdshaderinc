@@ -1,8 +1,10 @@
 // ============================================================================
-//  route_math.gdshaderinc — procedural surface math for the rooftop route.
-//  Everything is analytic: hashes, value noise, fbm, panels, derivative bump.
-//  Kept self-contained so the route module owns no other level's shader code.
+//  route_math.gdshaderinc — procedural surface math for the V4 rooftop route.
+//  Analytic hashes, anti-aliased value noise, FBM, staggered iron/concrete
+//  panels, running-bond refractory brick, rivet rows, and derivative bump.
 // ============================================================================
+
+const float R_WORLD_TO_M = 0.547;
 
 float r_sat(float x) { return clamp(x, 0.0, 1.0); }
 
@@ -44,7 +46,7 @@ float r_noise2_raw(vec2 p) {
 
 float r_noise2(vec2 p) {
 	vec2 fwv = fwidth(p);
-	float fade = 1.0 - smoothstep(0.40, 1.40, max(fwv.x, fwv.y));
+	float fade = 1.0 - smoothstep(0.38, 1.35, max(fwv.x, fwv.y));
 	return mix(0.5, r_noise2_raw(p), fade);
 }
 
@@ -55,7 +57,7 @@ float r_fbm2(vec2 p, int oct) {
 	float s = 0.0;
 	float n = 0.0;
 	for (int i = 0; i < oct; i++) {
-		float fade = 1.0 - smoothstep(0.40, 1.40, fw);
+		float fade = 1.0 - smoothstep(0.38, 1.35, fw);
 		s += a * mix(0.5, r_noise2_raw(p), fade);
 		n += a;
 		p = p * 2.03 + vec2(11.7, 5.1);
@@ -72,7 +74,7 @@ float r_turb2(vec2 p, int oct) {
 	float s = 0.0;
 	float n = 0.0;
 	for (int i = 0; i < oct; i++) {
-		float fade = 1.0 - smoothstep(0.40, 1.40, fw);
+		float fade = 1.0 - smoothstep(0.38, 1.35, fw);
 		s += a * abs(mix(0.5, r_noise2_raw(p), fade) * 2.0 - 1.0);
 		n += a;
 		p = p * 2.05 + vec2(4.3, 9.1);
@@ -82,8 +84,8 @@ float r_turb2(vec2 p, int oct) {
 	return s / max(n, 0.0001);
 }
 
-// Panel seam mask.  uv/metric p in meters, cell size in meters.
-// Returns 1 at seams (already footprint-faded), 0 inside cells.
+// Panel seam mask. p in meters, cell_size in meters.
+// Returns 1 at seams (footprint-faded), 0 inside cells.
 float r_panels(vec2 p, vec2 cell_size, float stagger, float seed,
 		out vec2 cell, out vec2 f, out float rnd) {
 	vec2 s = p / cell_size;
@@ -94,19 +96,54 @@ float r_panels(vec2 p, vec2 cell_size, float stagger, float seed,
 	vec2 d = min(f, 1.0 - f) * cell_size;
 	float dist = min(d.x, d.y);
 	rnd = r_hash21(cell + seed * 17.0);
-	float footprint = max(length(fwidth(p)), 0.0001);
-	float coverage = 1.0 - smoothstep(0.002, 0.014 + footprint * 0.7, dist);
-	return coverage * min(1.0, 0.014 / footprint);
+	float footprint = max(length(fwidth(p)), 0.0002);
+	float coverage = 1.0 - smoothstep(0.003, 0.018 + footprint * 0.75, dist);
+	return coverage * min(1.0, 0.022 / footprint);
 }
 
-// Derivative-based bump.  N and P (view space) are the fragment normal / position.
+// Running-bond brick mask. p in meters, brick_sz in meters (e.g. 0.32 x 0.095).
+// Returns mortar mask (1 in mortar joint, 0 on brick face).
+float r_brick(vec2 p, vec2 brick_sz, float seed, out vec2 bid, out float rnd) {
+	vec2 g = p / brick_sz;
+	float row = floor(g.y);
+	g.x += mod(row, 2.0) * 0.5;
+	bid = floor(g);
+	rnd = r_hash21(bid + seed * 11.3);
+	vec2 bf = abs(fract(g) - 0.5);
+	vec2 fw = max(fwidth(g), vec2(0.0005));
+	float lod = 1.0 - smoothstep(0.16, 0.58, max(fw.x, fw.y));
+	float mx = smoothstep(0.45 - fw.x * 0.8, 0.49 + fw.x * 0.8, bf.x);
+	float my = smoothstep(0.40 - fw.y * 0.8, 0.48 + fw.y * 0.8, bf.y);
+	return max(mx, my) * lod;
+}
+
+// Rivet heads inset along a panel's perimeter. f in [0..1]^2 cell UV.
+float r_panel_rivets(vec2 f, vec2 cell_size, vec2 counts, float footprint) {
+	float lod = 1.0 - smoothstep(0.008, 0.036, footprint);
+	if (lod <= 0.001) {
+		return 0.0;
+	}
+	vec2 margin = vec2(0.045, 0.055) / max(cell_size, vec2(0.35));
+	vec2 d_edge = min(f, 1.0 - f);
+	float near_x = 1.0 - smoothstep(0.012, 0.032, abs(d_edge.x - margin.x));
+	float near_y = 1.0 - smoothstep(0.012, 0.032, abs(d_edge.y - margin.y));
+	float rx = length(vec2((d_edge.x - margin.x) * cell_size.x, (fract(f.y * counts.y) - 0.5) * (cell_size.y / counts.y)));
+	float ry = length(vec2((fract(f.x * counts.x) - 0.5) * (cell_size.x / counts.x), (d_edge.y - margin.y) * cell_size.y));
+	float dome_x = (1.0 - smoothstep(0.006, 0.016, rx)) * step(margin.y * 0.7, d_edge.y) * near_x;
+	float dome_y = (1.0 - smoothstep(0.006, 0.016, ry)) * step(margin.x * 0.7, d_edge.x) * near_y;
+	return max(dome_x, dome_y) * lod;
+}
+
+// Derivative-based bump in view space (Godot spatial NORMAL & VERTEX are view-space).
+// Calibrated for U = 1 / 0.547 world units so formwork, mortar, rivets & ripples
+// hold crisp directional specular out to 45+ metres without distant shimmer.
 vec3 r_bump(vec3 N, vec3 P, float h, float strength) {
 	vec3 dpdx = dFdx(P);
 	vec3 dpdy = dFdy(P);
 	float foot = max(length(dpdx), length(dpdy));
-	float foot_fade = 1.0 - smoothstep(0.015, 0.09, foot);
+	float foot_fade = 1.0 - smoothstep(0.14, 0.68, foot);
 	float ndv = abs(dot(N, normalize(-P)));
-	float view_fade = smoothstep(0.08, 0.35, ndv);
+	float view_fade = smoothstep(0.05, 0.26, ndv);
 	float w = strength * foot_fade * view_fade;
 	if (w <= 0.001) {
 		return N;
@@ -118,24 +155,24 @@ vec3 r_bump(vec3 N, vec3 P, float h, float strength) {
 	float det = dot(dpdx, r1);
 	float inv_det = det / (det * det + 1e-6);
 	vec3 slope = (dhdx * r1 + dhdy * r2) * inv_det;
-	slope *= smoothstep(1e-6, 1e-4, abs(det));
+	slope *= smoothstep(1e-6, 5e-5, abs(det));
 	float sl = length(slope);
-	slope /= (1.0 + sl / 0.45);
+	slope /= (1.0 + sl / 0.82);
 	return normalize(N - slope);
 }
 
-// Anti-aliased grid line on a metric coordinate (1 at cell boundary).
+// Anti-aliased grid line on a unit-interval coordinate (1 at integer boundary).
 float r_grid_line(float x, float width) {
 	float fw = max(fwidth(x), 1e-4);
 	float w = clamp(width, 0.0, 1.0);
 	float f = abs(fract(x) - 0.5) * 2.0;
 	float aa = smoothstep(1.0 - w - fw, 1.0 - w + fw, f);
-	float fade = 1.0 - smoothstep(0.28, 0.85, fw);
-	return mix(w * 0.5, aa, fade);
+	float fade = 1.0 - smoothstep(0.26, 0.82, fw);
+	return mix(w * 0.4, aa, fade);
 }
 
 float r_streaks(vec2 p, float scale, float seed) {
-	return r_turb2(vec2(p.x * scale, p.y * scale * 0.07) + seed, 3);
+	return r_turb2(vec2(p.x * scale, p.y * scale * 0.08) + seed, 3);
 }
 
 float r_scratches(vec2 p, float scale, float seed) {

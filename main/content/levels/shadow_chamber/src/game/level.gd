@@ -10,6 +10,7 @@ const LevelGeometry = preload("res://core/level_geometry.gd")
 const ArenaKit = preload("res://src/arena/arena.gd")
 const Fold = preload("res://src/game/enemy_phase_boss.gd")
 const AntennaStory := preload("res://src/arena/antenna_story.gd")
+const RooftopWeather := preload("res://rooftop_parkour/src/fx/fx.gd")
 const WallShadow = preload("res://src/fx/wall_shadow.gd")
 const StaticBatch = preload("res://core/static_batch.gd")
 const Cooked = preload("res://core/cooked_assets.gd")
@@ -52,6 +53,17 @@ var _preloaded_kind := ""
 var _preloaded_arena: Dictionary = {}
 var _preloaded_nav: RefCounted
 var _preloaded_geometry: RefCounted
+var _rooftop_weather: RooftopWeather
+
+
+func _take_antenna_landing() -> Dictionary:
+	var parent := get_parent()
+	if parent == null:
+		return {}
+	var landing: Dictionary = parent.get_meta(&"antenna_landing", {})
+	if not landing.is_empty():
+		parent.remove_meta(&"antenna_landing")
+	return landing
 
 
 func prepare_arena_async(loading: Node = null) -> void:
@@ -90,6 +102,8 @@ func start_level_async(loading: Node = null) -> void:
 		return
 	var tree := get_tree()
 	index = clampi(index, 0, LEVELS.size() - 1)
+	var landing := _take_antenna_landing()
+	var docked_car: Node3D
 	var target_kind := "antenna" if antenna_variant else String(LEVELS[index]["kind"])
 	_clear_arena()
 	_clear_enemies()
@@ -107,6 +121,8 @@ func start_level_async(loading: Node = null) -> void:
 		geometry = LevelGeometry.build(arena)
 	arena_node = arena["node"]
 	add_child(arena_node)
+	if antenna_variant:
+		docked_car = ArenaKit.Antenna.mount_docked_car(arena, landing)
 	if tree != null:
 		await tree.process_frame
 	if not arena_node.has_meta(&"turn_already_batched"):
@@ -116,12 +132,12 @@ func start_level_async(loading: Node = null) -> void:
 		StaticBatch.apply(arena_node, false, protected)
 		if tree != null:
 			await tree.process_frame
-	_finalize_arena_setup(false)
+	_finalize_arena_setup(false, landing)
 	_spawn_enemies()
 	if tree != null:
 		await tree.process_frame
 	await LevelDeath.install_async(self, loading)
-	_finalize_level_state()
+	_finalize_level_state(false, landing, docked_car)
 
 
 func setup(p_player: PlayerUnit, p_proj: Projectiles, p_cam: GameCam) -> void:
@@ -133,6 +149,8 @@ func setup(p_player: PlayerUnit, p_proj: Projectiles, p_cam: GameCam) -> void:
 func start_level(idx: int) -> void:
 	index = clampi(idx, 0, LEVELS.size() - 1)
 	var reuse := _can_reuse()
+	var docked_car: Node3D
+	var landing := _take_antenna_landing()
 	if not reuse:
 		_clear_arena()
 		_clear_enemies()
@@ -151,19 +169,21 @@ func start_level(idx: int) -> void:
 			geometry = LevelGeometry.build(arena)
 		arena_node = arena["node"]
 		add_child(arena_node)
+		if antenna_variant:
+			docked_car = ArenaKit.Antenna.mount_docked_car(arena, landing)
 		if not arena_node.has_meta(&"turn_already_batched"):
 			var protected := {}
 			if antenna_variant:
 				Cooked.collect_referenced_nodes(arena, arena_node, protected)
 			StaticBatch.apply(arena_node, false, protected)
-	_finalize_arena_setup(reuse)
+	_finalize_arena_setup(reuse, landing)
 	if not reuse:
 		_spawn_enemies()
 	LevelDeath.install(self)
-	_finalize_level_state()
+	_finalize_level_state(reuse, landing, docked_car)
 
 
-func _finalize_arena_setup(reuse: bool) -> void:
+func _finalize_arena_setup(reuse: bool, landing: Dictionary = {}) -> void:
 	if not reuse:
 		if shadow != null and is_instance_valid(shadow):
 			shadow.queue_free()
@@ -175,10 +195,10 @@ func _finalize_arena_setup(reuse: bool) -> void:
 			var target := boss_spawn.origin
 			target.y = spawn.origin.y
 			arena["player_spawn"] = spawn.looking_at(target)
-	player.reset(arena["player_spawn"])
+	player.reset(landing.get("feet", arena["player_spawn"]))
 	player.rig.arena_bounds = Vector2.ZERO
 	if cam != null:
-		cam.first_height_offset = FOLD_EYE_RISE if phase_demo else 0.0
+		cam.first_height_offset = FOLD_EYE_RISE if phase_demo and landing.is_empty() else 0.0
 		cam.snap(arena)
 	if reuse:
 		for e in enemies:
@@ -187,7 +207,7 @@ func _finalize_arena_setup(reuse: bool) -> void:
 			projectiles.clear_all()
 
 
-func _finalize_level_state() -> void:
+func _finalize_level_state(reuse: bool, landing: Dictionary = {}, docked_car: Node3D = null) -> void:
 	total_enemies = enemies.size()
 	state = "antenna_arrival" if antenna_variant else "intro"
 	state_t = 0.0
@@ -198,17 +218,38 @@ func _finalize_level_state() -> void:
 			_antenna_story = AntennaStory.new()
 			add_child(_antenna_story)
 			_antenna_story.setup(self)
-		P.set_value("cam.mode", "first")
-		cam.set_first_person(true)
-		cam.camera.far = 20000.0
-		cam.yaw = player.rig.heading
-		cam.snap(arena)
 		_antenna_story.reset()
+		enemies[0].controller.begin_intro(true)
+		for key in landing.get("look_settings", {}):
+			P.set_value(key, landing.look_settings[key])
+		var first := bool(landing.get("first", true))
+		P.set_value("cam.mode", "first" if first else "third")
+		cam.set_first_person(first)
+		cam.camera.far = 20000.0
+		cam.camera.near = landing.get("near", 0.06)
+		cam.yaw = landing.get("yaw", player.rig.heading)
+		cam.pitch = landing.get("pitch", cam.pitch)
+		cam.snap(arena)
+		if not landing.is_empty():
+			cam.match_landing_view(landing.camera, landing.fov)
+		if not reuse:
+			_rooftop_weather = RooftopWeather.new()
+			_rooftop_weather.name = "RooftopWeather"
+			arena_node.add_child(_rooftop_weather)
+			_rooftop_weather.setup({"player": player, "cam": cam})
+		if docked_car != null:
+			_antenna_story.begin_dock_departure(docked_car)
+		_antenna_story.advance_greeting()
 	elif phase_demo:
 		enemies[0].controller.begin_intro()
 	Snd.set_arena(arena)
 	if on_level_changed.is_valid():
 		on_level_changed.call(index, String(arena.get("name_cn", "")), String(arena.get("hint", "")))
+
+
+func apply_landing_weather(weather: Dictionary) -> void:
+	if is_instance_valid(_rooftop_weather):
+		_rooftop_weather.apply_landing_weather(weather)
 
 
 ## 竞技场与 boss 阵容固定：重生时原地复活 boss（controller.reset_at 全量

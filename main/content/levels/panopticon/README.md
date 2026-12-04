@@ -13,4 +13,4 @@
 
 [三篇档案](assets/archive/lab_records.json)依次对应团队故事文档中的 SIVI 员工档案、NOVA 开发记录和麦克斯韦之瞳研究日志。阅读器支持滚轮和 Page Up / Page Down 滚动，交互键翻到下一篇或结束阅读。图形源文件也在 [assets/archive](assets/archive)。
 
-[关尾演出](src/arena/panopticon_ending.gd)从题解波形引出「闪回 · 地球 · 快递柜」。打完现有的折相关后回到实验室，Sivi 在演出中转向控制台并启动眼球自毁，随后企业解除[气闸](src/arena/panopticon_airlock.gd)联锁。内外门的实体随门叶移动，压差将 Sivi 沿大厅后方通道拉过闸门。外壳镜头衔接现有三号船坞。
+[关尾演出](src/arena/panopticon_ending.gd)从题解波形引出「闪回 · 地球」。打完现有的折相关后回到实验室，Sivi 在演出中转向控制台并启动眼球自毁，随后企业解除[气闸](src/arena/panopticon_airlock.gd)联锁。内外门的实体随门叶移动，压差将 Sivi 沿大厅后方通道拉过闸门。外壳镜头衔接现有三号船坞。

@@ -100,6 +100,15 @@ func _ready() -> void:
 	_build_fx()
 
 
+func fracture_part_roots() -> Array[Node3D]:
+	var anchors: Array[Node3D] = []
+	for key in ["body", "trackL", "trackR", "eye_aim", "optic_shell", "sh", "elb", "wr", "tool"]:
+		var joint: Node3D = rig.J.get(key) if rig != null else null
+		if joint != null:
+			anchors.append(joint)
+	return anchors
+
+
 # ================================================================== lifecycle
 
 func _process(dt: float) -> void:

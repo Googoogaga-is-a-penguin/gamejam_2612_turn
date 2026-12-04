@@ -8,6 +8,7 @@ extends Node3D
 ## Provides the per-car platform data + prev/curr transforms used by the level.
 
 const U := 1.0 / 0.547
+const TARGET_POLICE_SCALE := 2.15
 const PlaceholderScript := preload("res://rooftop_parkour/src/traffic/traffic_placeholder.gd")
 const VehicleFactory := preload("res://rooftop_parkour/src/vehicles/vehicle_factory.gd")
 
@@ -55,6 +56,8 @@ var _emissive: ShaderMaterial
 var _alert_mat: ShaderMaterial
 var _target_arrow: MeshInstance3D
 var _target_arrow_mat: ShaderMaterial
+var _headlight_beams: Array[Node]
+var _headlight_beam_mat: ShaderMaterial
 
 # 目标车顶悬浮指引箭头（世界单位）；几何在本地按米建模后再 * U。
 const ARROW_HOVER_M := 5.6
@@ -418,6 +421,23 @@ func set_engine(power: float) -> void:
 		var em = vehicle.get("_emissive")
 		if em is ShaderMaterial:
 			em.set_shader_parameter("engine", engine_power)
+
+
+func set_headlight_beam_strength(strength: float) -> void:
+	if vehicle == null:
+		return
+	if _headlight_beam_mat == null:
+		if is_equal_approx(strength, 1.0):
+			return
+		_headlight_beams = vehicle.find_children("HeadlightBeam_*", "MeshInstance3D", false, false)
+		if _headlight_beams.is_empty():
+			return
+		_headlight_beam_mat = _headlight_beams[0].material_override.duplicate()
+		for beam in _headlight_beams:
+			beam.material_override = _headlight_beam_mat
+	_headlight_beam_mat.set_shader_parameter("intensity", strength)
+	for beam in _headlight_beams:
+		beam.visible = strength > 0.001
 
 
 func set_lod(level: int) -> void:

@@ -1,21 +1,32 @@
 extends RefCounted
-## Automatic multi-level skybridges between neighbouring towers.
+## Automatic multi-level cross-street bridges between neighbouring buildings:
+##   - V5 Upper City ("upper"): Sleek champagne-titanium & sapphire-glass glazed
+##     skybridges with dual flowing neon edge ribbons.
+##   - V4 Lower City ("lower"): Heavy black-iron Warren truss geothermal steam-pipe
+##     bridges (`跨街黑铁蒸汽管廊桥`) with twin insulated main pipes, flange collars,
+##     diagonal web struts, and a glowing molten-orange valve manifold!
 ##
-## Bridges are generated inside each 250 m chunk from the final lot list, so
-## they never depend on loading order.  Deck, side rails, underside truss and a
-## neon light strip are accumulated per material (3 meshes per chunk).
-## Heights are chosen 30–200 m but keep 20 m clearance from the player's main
-## route height, and never cut the traffic corridors published in ARCH.md.
+## Strictly respects `ROUTE_RECT` and `Lots.is_segment_clear_of_corridors`.
 
 const Kit = preload("res://rooftop_parkour/src/city/city_kit.gd")
 const Geo = preload("res://rooftop_parkour/src/city/city_geo.gd")
 const Lots = preload("res://rooftop_parkour/src/city/city_lots.gd")
 const IDENTITY := Transform3D.IDENTITY
-const NEON := [
-	Color(0.26, 0.58, 1.00), Color(0.64, 0.34, 1.00), Color(1.00, 0.26, 0.68),
+
+const UPPER_NEON := [
+	Color(0.14, 0.86, 1.00), # Ice Cyan
+	Color(1.00, 0.24, 0.66), # Cyber Magenta
+	Color(1.00, 0.76, 0.34), # Champagne Gold
+	Color(0.14, 0.94, 0.78), # Emerald Teal
 ]
+const LOWER_NEON := [
+	Color(1.00, 0.48, 0.14), # Molten Furnace Orange
+	Color(1.00, 0.22, 0.24), # Crimson Warning
+	Color(1.00, 0.70, 0.28), # Sodium Amber
+]
+
 const ROUTE_CLEAR_Y := 77.0
-const ROUTE_CLEAR_HALF := 20.0
+const ROUTE_CLEAR_HALF := 22.0
 static var last_actual := 0
 static var last_records: Array = []
 
@@ -27,7 +38,7 @@ static func build(lots: Array, detail: int, neighbors: Array = [], focus_m := Ve
 	if lots.size() < 2:
 		return []
 	var made := 0
-	var limit := 8 if detail == 1 else 2
+	var limit := 9 if detail == 1 else 3
 	var pairs: Array = []
 	for i in lots.size():
 		var a: Dictionary = lots[i]
@@ -42,11 +53,9 @@ static func build(lots: Array, detail: int, neighbors: Array = [], focus_m := Ve
 				continue
 			var dir2 := Vector2(cb.x - ca.x, cb.z - ca.z) / maxf(d, 0.001)
 			var gap := d - (_ray_half(ca, fa, Vector3(dir2.x, 0, dir2.y)) + _ray_half(cb, fb, Vector3(dir2.x, 0, dir2.y)))
-			if gap < -1.0 or gap > 82.0:
+			if gap < -1.0 or gap > 86.0:
 				continue
 			pairs.append([d, i, j, 0])
-	# Cross-chunk street bridges.  `neighbors` only contains lots from the
-	# east/south chunks so each pair is owned by exactly one chunk.
 	for ni in neighbors.size():
 		var nb: Dictionary = neighbors[ni]
 		var b: Dictionary = nb["lot"]
@@ -61,7 +70,7 @@ static func build(lots: Array, detail: int, neighbors: Array = [], focus_m := Ve
 				continue
 			var dir2 := Vector2(cb.x - ca.x, cb.z - ca.z) / maxf(d, 0.001)
 			var gap := d - (_ray_half(ca, fa, Vector3(dir2.x, 0, dir2.y)) + _ray_half(cb, fb, Vector3(dir2.x, 0, dir2.y)))
-			if gap < -1.0 or gap > 82.0:
+			if gap < -1.0 or gap > 86.0:
 				continue
 			pairs.append([d, i, -1 - ni, 1])
 	pairs.sort_custom(func(x, y):
@@ -77,8 +86,8 @@ static func build(lots: Array, detail: int, neighbors: Array = [], focus_m := Ve
 		var cb: Vector3 = b["center"]
 		var ha: float = a["height"]
 		var hb: float = b["height"]
-		var hmax := minf(ha, hb) - 14.0
-		if hmax < 34.0:
+		var hmax := minf(ha, hb) - 12.0
+		if hmax < 28.0:
 			continue
 		var dir := Vector3(cb.x - ca.x, 0, cb.z - ca.z).normalized()
 		var ya := _ray_half(ca, a["footprint"], dir)
@@ -86,20 +95,23 @@ static func build(lots: Array, detail: int, neighbors: Array = [], focus_m := Ve
 		var start := ca + dir * (ya + 1.0)
 		var end := cb - dir * (yb + 1.0)
 		var length := start.distance_to(end)
-		if length < 6.0 or length > 108.0:
+		if length < 6.0 or length > 110.0:
 			continue
-		var mid := (start + end) * 0.5
-		var levels := 1 if detail == 0 else 2 + int(abs(int(a["seed"]) + int(b["seed"])) % 3)
-		var base_y := clampf(rng_height(a, b), 32.0, minf(200.0, hmax))
-		var step := 26.0 if detail == 0 else clampf(hmax * 0.13, 22.0, 38.0)
+		var is_upper := String(a.get("zone", "lower")) == "upper"
+		var levels := 1 if detail == 0 else (2 + int(absi(int(a["seed"]) + int(b["seed"])) % 2))
+		var base_y := clampf(rng_height(a, b, is_upper), 22.0 if not is_upper else 34.0, minf(205.0, hmax))
+		var step := 26.0 if detail == 0 else clampf(hmax * 0.16, 20.0, 38.0)
 		var built := 0
 		for k in levels:
 			var y := base_y + step * float(k)
-			if y > hmax or y > 200.0:
+			if y > hmax or y > 205.0:
 				break
 			if not _clear(start, end, y):
 				continue
-			_add_bridge(geos, start, end, y, length, detail, a, b)
+			if is_upper:
+				_add_upper_skybridge(geos, start, end, y, length, detail, a, b)
+			else:
+				_add_lower_steampipe_bridge(geos, start, end, y, length, detail, a, b)
 			built += 1
 		if built > 0:
 			made += built
@@ -124,49 +136,107 @@ static func _ray_half(c: Vector3, fp: Vector2, dir: Vector3) -> float:
 	return maxf(tx, tz) + 0.6
 
 
-static func rng_height(a: Dictionary, b: Dictionary) -> float:
+static func rng_height(a: Dictionary, b: Dictionary, is_upper: bool) -> float:
 	var s := int(a["seed"]) ^ (int(b["seed"]) << 7)
 	var f := float(absi(s % 997)) / 997.0
-	return 34.0 + f * 120.0
+	if is_upper:
+		return 36.0 + f * 124.0
+	return 20.0 + f * 66.0
 
 
 static func _clear(start: Vector3, end: Vector3, y: float) -> bool:
 	var mid := (start + end) * 0.5
-	if absf(y - ROUTE_CLEAR_Y) < ROUTE_CLEAR_HALF and Lots.ROUTE_RECT.grow(60.0).has_point(Vector2(mid.x, mid.z)):
+	if absf(y - ROUTE_CLEAR_Y) < ROUTE_CLEAR_HALF and Lots.ROUTE_RECT.grow(64.0).has_point(Vector2(mid.x, mid.z)):
 		return false
-	return Lots.is_segment_clear_of_corridors(Vector2(start.x, start.z), Vector2(end.x, end.z), y, 10.0, 18.0)
+	return Lots.is_segment_clear_of_corridors(Vector2(start.x, start.z), Vector2(end.x, end.z), y, 11.0, 19.0)
 
 
-static func _add_bridge(geos: Dictionary, start: Vector3, end: Vector3, y: float,
+static func _add_upper_skybridge(geos: Dictionary, start: Vector3, end: Vector3, y: float,
 		length: float, detail: int, a: Dictionary, b: Dictionary) -> void:
 	var mid := (start + end) * 0.5
-	var dir := (end - start)
+	var dir := end - start
 	dir.y = 0.0
 	dir = dir.normalized()
 	var yaw := atan2(-dir.z, dir.x)
 	var basis := Basis(Vector3.UP, yaw)
-	var width := 3.6 + float(absi(int(a["seed"]) + int(b["seed"])) % 5) * 0.7
+	var width := 4.4 + float(absi(int(a["seed"]) + int(b["seed"])) % 5) * 0.75
 	last_records.append({"start": start, "end": end, "y": y, "width": width})
-	_geo(geos, "metal").add_box(Vector3(length + 3.0, 1.25, width), mid + Vector3(0, y, 0), yaw)
+
+	var champ := Color(0.80, 0.76, 0.68)
+	var sapph := Color(0.58, 0.84, 1.00)
+	var tint: Color = UPPER_NEON[absi(int(a["seed"]) + int(b["seed"])) % UPPER_NEON.size()]
+
+	_geo(geos, "metal").add_box(Vector3(length + 3.2, 0.95, width + 0.5), mid + Vector3(0, y - 0.45, 0), yaw, champ)
+	_geo(geos, "facade_glass").add_box(Vector3(length + 1.6, 3.2, width - 0.5), mid + Vector3(0, y + 1.55, 0), yaw, sapph)
 	if detail == 0:
-		_geo(geos, "neon").add_box(Vector3(length, 0.16, 0.16),
-			mid + basis * Vector3(0, 0, width * 0.5) + Vector3(0, y - 0.8, 0),
-			yaw, NEON[absi(int(a["seed"])) % NEON.size()])
+		for s in [-1.0, 1.0]:
+			_geo(geos, "neon").add_box(Vector3(length, 0.28, 0.24),
+				mid + basis * Vector3(0, 0, float(s) * (width * 0.5 + 0.28)) + Vector3(0, y - 0.45, 0), yaw, tint)
 		return
+	_geo(geos, "metal").add_box(Vector3(length + 2.4, 0.55, width + 0.4), mid + Vector3(0, y + 3.35, 0), yaw, champ)
+	# Champagne structural arch ribs + dual flowing neon edge ribbons
+	var ribs := clampi(int(length / 7.5), 3, 12)
+	for ri in ribs:
+		var t_r := -0.44 + 0.88 * float(ri) / float(maxi(1, ribs - 1))
+		_geo(geos, "metal").add_box(Vector3(0.42, 3.9, width + 0.65),
+			mid + basis * Vector3(length * t_r, 0, 0) + Vector3(0, y + 1.45, 0), yaw, champ)
 	for s in [-1.0, 1.0]:
-		var off := basis * Vector3(0, 0, s * (width * 0.5 - 0.08))
-		_geo(geos, "metal").add_box(Vector3(length + 2.0, 1.05, 0.16), mid + off + Vector3(0, y + 1.05, 0), yaw)
-		_geo(geos, "metal").add_box(Vector3(length + 2.0, 0.10, 0.30), mid + off + Vector3(0, y + 1.62, 0), yaw)
-	for s in [-0.36, 0.0, 0.36]:
-		var off := basis * Vector3(0, 0, s * width)
-		_geo(geos, "metal").add_box(Vector3(length, 0.45, 0.36), mid + off + Vector3(0, y - 0.9, 0), yaw)
+		var off := basis * Vector3(0, 0, float(s) * (width * 0.5 + 0.30))
+		_geo(geos, "neon").add_box(Vector3(length + 1.2, 0.26, 0.22), mid + off + Vector3(0, y - 0.45, 0), yaw, tint)
+		_geo(geos, "neon").add_box(Vector3(length + 1.2, 0.18, 0.18), mid + off + Vector3(0, y + 3.35, 0), yaw, tint)
 	for e in [start, end]:
 		var ep: Vector3 = e
-		_geo(geos, "concrete").add_box(Vector3(2.2, 3.4, width + 1.0), ep + Vector3(0, y, 0), yaw)
-	var tint: Color = NEON[absi(int(b["seed"])) % NEON.size()]
-	_geo(geos, "neon").add_box(Vector3(length + 1.0, 0.16, 0.16),
-		mid + basis * Vector3(0, 0, width * 0.5 + 0.02) + Vector3(0, y - 0.55, 0), yaw, tint)
+		_geo(geos, "metal").add_box(Vector3(2.4, 4.8, width + 1.4), ep + Vector3(0, y + 1.4, 0), yaw, champ)
+
+
+static func _add_lower_steampipe_bridge(geos: Dictionary, start: Vector3, end: Vector3, y: float,
+		length: float, detail: int, a: Dictionary, b: Dictionary) -> void:
+	# V4 Heavy Black-Iron Geothermal Steam-Pipe Warren Truss Bridge!
+	var mid := (start + end) * 0.5
+	var dir := end - start
+	dir.y = 0.0
+	dir = dir.normalized()
+	var yaw := atan2(-dir.z, dir.x)
+	var basis := Basis(Vector3.UP, yaw)
+	var width := 4.2 + float(absi(int(a["seed"]) ^ int(b["seed"])) % 4) * 0.55
+	var truss_h := 2.8
+	var iron := Color(0.24, 0.26, 0.30)
+	var pipe_steel := Color(0.38, 0.39, 0.42)
+	var con_col := Color(0.52, 0.51, 0.54)
+	var fcol: Color = LOWER_NEON[absi(int(a["seed"]) + int(b["seed"])) % LOWER_NEON.size()]
+
+	# Catwalk deck & upper/lower black-iron truss chords
+	_geo(geos, "metal").add_box(Vector3(length + 2.8, 0.42, width), mid + Vector3(0, y, 0), yaw, iron)
+	for s in [-1.0, 1.0]:
+		var off := basis * Vector3(0, 0, float(s) * (width * 0.5 - 0.16))
+		_geo(geos, "metal").add_box(Vector3(length + 2.4, 0.32, 0.32), mid + off + Vector3(0, y + truss_h, 0), yaw, iron)
+		# Twin heavy geothermal steam pipes carried along bridge flanks!
+		_geo(geos, "metal").add_box(Vector3(length + 3.6, 1.15, 1.15),
+			mid + basis * Vector3(0, 0, float(s) * (width * 0.30)) + Vector3(0, y + 1.15, 0), yaw, pipe_steel)
+
+	# Glowing molten-orange central pressure valve manifold box!
+	_geo(geos, "metal").add_box(Vector3(3.6, 2.2, width + 0.8), mid + Vector3(0, y + 1.2, 0), yaw, iron)
+	_geo(geos, "neon").add_box(Vector3(2.8, 0.85, width + 1.0), mid + Vector3(0, y + 1.2, 0), yaw, fcol)
+
+	if detail == 0:
+		return
+
+	# Warren truss vertical posts, flange collars on steam pipes, and anchor bastions!
+	var bays := clampi(int(length / 5.5), 3, 14)
+	for bi in bays:
+		var t_b := -0.46 + 0.92 * float(bi) / float(maxi(1, bays - 1))
+		var bx_off := basis * Vector3(length * t_b, 0, 0)
+		for s in [-1.0, 1.0]:
+			var z_off := basis * Vector3(0, 0, float(s) * (width * 0.5 - 0.16))
+			_geo(geos, "metal").add_box(Vector3(0.28, truss_h, 0.28), mid + bx_off + z_off + Vector3(0, y + truss_h * 0.5, 0), yaw, iron)
+			# Pipe flange collar
+			_geo(geos, "metal").add_box(Vector3(0.36, 1.48, 1.48),
+				mid + bx_off + basis * Vector3(0, 0, float(s) * (width * 0.30)) + Vector3(0, y + 1.15, 0), yaw, iron)
+		# Cross tie beam on top of truss
+		if bi % 2 == 0:
+			_geo(geos, "metal").add_box(Vector3(0.28, 0.26, width), mid + bx_off + Vector3(0, y + truss_h, 0), yaw, iron)
+
 	for e in [start, end]:
 		var ep: Vector3 = e
-		var inward := (mid - ep).normalized()
-		_geo(geos, "metal").add_box(Vector3(1.2, 2.8, 2.0), ep + inward * 1.2 + Vector3(0, y, 0), yaw)
+		_geo(geos, "concrete").add_box(Vector3(2.6, 4.4, width + 1.6), ep + Vector3(0, y + 1.0, 0), yaw, con_col)
+		_geo(geos, "neon").add_box(Vector3(0.45, 0.35, width + 1.8), ep + Vector3(0, y - 0.6, 0), yaw, fcol)

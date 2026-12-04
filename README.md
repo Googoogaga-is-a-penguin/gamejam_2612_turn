@@ -10,7 +10,7 @@
 
 | 目录 | 内容 |
 | --- | --- |
-| `main/content/levels/` | 霓虹窄巷、雨夜广场、灯墙之厅、货舱 02、霓虹街区、坠击中庭、仓库、回廊实验舱、病房、自由号 · 外壳、三号船坞和楼顶跑酷的源文件 |
+| `main/content/levels/` | 主线关卡、旧测试地图与共用关卡组件的源码 |
 | `main/content/enemies/mobs/` | [人形刀客](main/content/enemies/mobs/mech_duelist/README.md)、[ARC Sentinel](main/content/enemies/mobs/arc_sentinel/README.md)、[单轮巡射机甲](main/content/enemies/mobs/wheel_sentry/README.md)、[Shard Phantom](main/content/enemies/mobs/shard_phantom/README.md) |
 | `main/content/enemies/bosses/` | [折相](main/content/enemies/bosses/phase_boss/README.md)、[Leviathan](main/content/enemies/bosses/leviathan/README.md) |
 | `main/content/characters/` | [VESPER 主角](main/content/characters/vesper/README.md) |
@@ -25,35 +25,34 @@
 
 ### 正式关卡源文件
 
-| 关卡 | 维护位置 |
-| --- | --- |
-| 霓虹窄巷、雨夜广场 | [levels/actdemo](main/content/levels/actdemo/README.md) |
-| 灯墙之厅 | [levels/shadow_chamber](main/content/levels/shadow_chamber/README.md) |
-| 货舱 02 | [levels/cargo_hold2](main/content/levels/cargo_hold2/README.md) |
-| 霓虹街区 | [levels/city](main/content/levels/city/README.md) |
-| 坠击中庭、坠击中庭 · 高低差 | [levels/galleria](main/content/levels/galleria/README.md) |
-| 仓库 | [levels/warehouse](main/content/levels/warehouse/README.md) |
-| 回廊实验舱 | [levels/panopticon](main/content/levels/panopticon/README.md) |
-| 病房 · 夜班 | [levels/ward](main/content/levels/ward/README.md) |
-| 自由号 · 外壳 | [levels/space_hull](main/content/levels/space_hull/) |
-| 三号船坞 | [levels/hangar](main/content/levels/hangar/README.md) |
-| 楼顶跑酷 | [levels/rooftop_parkour](main/content/levels/rooftop_parkour/README.md) |
+| 顺序 | 关卡 | 维护位置 |
+| --- | --- | --- |
+| 1 | 货舱 02 | [levels/cargo_hold2](main/content/levels/cargo_hold2/) |
+| 2 | 坠击中庭 | [levels/galleria](main/content/levels/galleria/) |
+| 3 | 回廊实验舱 | [levels/panopticon](main/content/levels/panopticon/) |
+| 4 | 黑市 | [levels/warehouse](main/content/levels/warehouse/) |
+| 5 | 城市街道 | [levels/city_street](main/content/levels/city_street/) |
+| 6 | 楼顶 | [levels/roof_entry](main/content/levels/roof_entry/) |
+| 7 | 楼顶跑酷 | [levels/rooftop_parkour](main/content/levels/rooftop_parkour/) |
+| 8 | 天线广场 | [levels/shadow_chamber](main/content/levels/shadow_chamber/) |
+| 9 | 自由号 · 外壳 | [levels/space_hull](main/content/levels/space_hull/) |
+| 10 | 三号船坞 | [levels/hangar](main/content/levels/hangar/) |
 
-仓库、回廊实验舱、病房、自由号 · 外壳、三号船坞和楼顶跑酷的玩家控制、界面与公用材质工具放在 [levels/shared](main/content/levels/shared/README.md)。十三个关卡都从「关卡选择」进入。楼顶跑酷从 80 m 写字楼顶出发，跨停车坪、连廊和车流，穿过云层抵达中心塔平台。回廊实验舱设有三台 Shard Phantom，清场后可操作舱尾控制台。仓库和病房暂未配置敌人，可停留走动，按 **N** 继续到下一关。三号船坞设有 Leviathan 首领战。
+打通天线广场后，闪回结束。主角回到回廊实验舱完成自毁及失压演出，随后进入自由号 · 外壳。共享的玩家控制、界面与材质工具放在 [levels/shared](main/content/levels/shared/)。旧测试地图的源码仍可供团队预览和复用。
 
 各关卡自带的合成音效源码在对应关卡的 `src/audio/`，构建时归到 `main/runtime/audio/`。编辑请从 `main/content/` 的原件开始。正式关卡使用 `main/project.godot` 启动。敌人与其他独立素材可以用各自的 `project.godot` 预览。
 
-十二个关卡共用 [VESPER v2](main/content/characters/vesper/README.md) 的机体、武器和动作。主角修改提交到 `main/content/characters/vesper/`，关卡自己的按键、相机和战斗参数随该关卡维护。
+主线关卡共用 [VESPER v2](main/content/characters/vesper/README.md) 的机体、武器和动作。主角修改提交到 `main/content/characters/vesper/`，关卡自己的按键、相机和战斗参数随该关卡维护。
 
 ## 正式关卡敌人
 
 | 敌人 | 关卡中的数量和用途 |
 | --- | --- |
-| ARC Sentinel | 12，基础近战小兵 |
-| 单轮巡射机甲 | 6，远程射手 |
-| Shard Phantom | 1，霓虹街区的相位位移怪 |
-| 人形刀客 | 1，坠击中庭 · 高低差，可试验击倒慢放 |
-| 折相 | 1，灯墙之厅首领 |
+| ARC Sentinel | 基础近战小兵 |
+| 单轮巡射机甲 | 远程射手 |
+| Shard Phantom | 回廊实验舱等关卡的相位位移怪 |
+| 人形刀客 | 楼顶战斗等关卡的近战精英 |
+| 折相 | 天线广场首领 |
 | Leviathan | 1，三号船坞首领 |
 
 构建工具提取各关卡需要的敌人依赖。普通敌人使用原设计工程的模型、动画和专用脚本，折相使用自身的完整战斗控制器。

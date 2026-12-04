@@ -14,7 +14,7 @@ const FX = preload("res://src/preview/phase_boss_motion_fx.gd")
 const METERS_PER_UNIT := 0.547
 const WORLD_MASK := 1
 const PLAYER_RADIUS := 0.75
-const BOSS_SCALE := 1.35
+const BOSS_SCALE := Motion.ARENA_SCALE
 const MAX_HP := 300.0
 const CLOSE_REPOSITION_METERS := 5.2
 const FRONT_MELEE_MAX_METERS := 10.3
@@ -114,6 +114,8 @@ var _previous_feet := PackedVector3Array()
 var _previous_pose: Motion.Pose
 var _pose: Motion.Pose
 var _blend_time := 0.0
+var _intro_held := false
+var _intro_breath_time := 0.0
 var _last_player := Vector3.INF
 var _player_velocity := Vector3.ZERO
 
@@ -171,19 +173,31 @@ func activity_label() -> String:
 	return NAMES[action]
 
 
-func begin_intro() -> void:
+func begin_intro(hold_asleep := false) -> void:
 	_begin("wake_intro", model.global_rotation.y)
+	_intro_held = hold_asleep
+	_intro_breath_time = 0.0
 	_blend_time = 0.22
 	_apply_pose(ground_position(), 0.0)
+
+
+func release_intro() -> void:
+	if action != "wake_intro" or not _intro_held:
+		return
+	_intro_held = false
+	_fx.advance_audio(action, action_time, Motion.INTRO_SLEEP_TIME)
+	action_time = Motion.INTRO_SLEEP_TIME
 
 
 func advance_intro(delta: float) -> void:
 	if action != "wake_intro":
 		return
-	var previous := action_time
-	action_time = minf(action_time + delta, Motion.INTRO_DURATION)
-	_clock += delta
-	_fx.advance_audio(action, previous, action_time)
+	_intro_breath_time += delta
+	if not _intro_held:
+		var previous := action_time
+		action_time = minf(action_time + delta, Motion.INTRO_DURATION)
+		_clock += delta
+		_fx.advance_audio(action, previous, action_time)
 	_apply_pose(ground_position(), delta)
 
 
@@ -927,6 +941,8 @@ func _apply_pose(player: Vector3, delta: float) -> void:
 			p = _motion.sample_aimed_pounce(action, action_time, _pounce_turn_degrees)
 		"back_cannon":
 			p = _motion.sample_cannon(action_time, _cannon_turn_degrees)
+		"wake_intro":
+			p = _motion.sample(action, action_time, _intro_breath_time)
 		_:
 			p = _motion.sample(action, action_time)
 	if action in POUNCE_CLIPS:

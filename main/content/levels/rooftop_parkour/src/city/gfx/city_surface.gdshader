@@ -1,16 +1,14 @@
-// Rooftop city uber-surface.
+// Rooftop city physically-based uber-surface (V4 Furnace Undercity + V5 Twin-Star Sapphire Skyport).
 //
-// One ShaderMaterial draws a whole 250 m chunk.  The material family of every
-// vertex is baked into UV2.x by the streamer (mat_id * 16 + style), and UV2.y
-// carries a per-building seed.  Vertex COLOR is a tint (linear).
-//
-// Families: 0 facade_a, 1 facade_b, 2 facade_glass, 3 concrete, 4 metal,
-//           5 roof, 6 neon, 7 billboard_frame, 8 ground_wet.
-//
-// Everything is evaluated from metre-scaled UVs and generated procedural PNG
-// maps (albedo / roughness / normal).  Screen-footprint fwidth fades kill
-// moire on distant facades; all specular is fake (low metallic) so unlit walls
-// never turn black.
+// Strict PBR contract:
+//   - Zero flat ambient emission on unlit concrete, metal mullions, roofs, or unlit glass (EMISSION = 0).
+//   - V5 Upper City (upper_mode > 0.5): Deep-sea sapphire coated curtain-wall glass (roughness 0.07..0.15,
+//     per-pane micro-tilt normals + directional Fresnel sky/city sheen) framed by champagne-titanium
+//     silver anodized mullions & louvers, 3D interior parallax multi-color rooms, mechanical louver
+//     interruption floors, and TIME-driven flowing neon channels (vertical comets, horizontal waves,
+//     diagonal helical rails).
+//   - V4 Lower City (upper_mode < 0.5): Raw architectural poured concrete with formwork seams & tie-holes,
+//     dark refractory brick, black-iron armor plates, rainwater grime streaks, and warm tungsten/furnace rooms.
 shader_type spatial;
 render_mode diffuse_burley, specular_schlick_ggx;
 
@@ -27,19 +25,20 @@ uniform sampler2D tex_glass_a : source_color, repeat_enable;
 uniform sampler2D tex_glass_n : hint_normal, repeat_enable;
 uniform sampler2D tex_glass_r : hint_default_white, repeat_enable;
 
-uniform float wetness : hint_range(0.0, 1.0) = 0.86;
+uniform float wetness : hint_range(0.0, 1.0) = 0.85;
 uniform float rain_amount : hint_range(0.0, 1.0) = 0.0;
 uniform float emissive_boost = 1.0;
 uniform int force_mat = -1;
 uniform float far_lod = 0.0;
-uniform vec3 neon_a : source_color = vec3(0.24, 0.56, 1.00);
-uniform vec3 neon_b : source_color = vec3(1.00, 0.24, 0.68);
-uniform vec3 neon_c : source_color = vec3(0.64, 0.34, 1.00);
+uniform vec3 neon_a : source_color = vec3(0.16, 0.84, 1.00);
+uniform vec3 neon_b : source_color = vec3(1.00, 0.24, 0.66);
+uniform vec3 neon_c : source_color = vec3(1.00, 0.76, 0.36);
 uniform float ground_pool_gain = 1.0;
 uniform float upper_mode = 0.0;
 
 varying vec3 v_local_m;
 varying vec3 v_world;
+varying vec3 v_cam_pos;
 varying vec3 v_wn;
 varying vec2 v_uv;
 varying flat vec2 v_code;
@@ -101,12 +100,12 @@ float fbm3(vec2 p) {
 	return s * 1.33;
 }
 
-// Surface-gradient bump (no tangents required; stable on merged meshes).
+// Surface-gradient bump (tangent-free; stable on merged chunk meshes).
 vec3 bump_map(vec3 n_world, vec3 p, float hgt, float strength) {
 	vec3 dpx = dFdx(p);
 	vec3 dpy = dFdy(p);
 	float foot = max(length(dpx), length(dpy));
-	float foot_fade = 1.0 - smoothstep(0.02, 0.14, foot);
+	float foot_fade = 1.0 - smoothstep(0.02, 0.16, foot);
 	float w = strength * foot_fade;
 	if (w <= 0.001) {
 		return n_world;
@@ -122,7 +121,6 @@ vec3 bump_map(vec3 n_world, vec3 p, float hgt, float strength) {
 	return normalize(n_world - w * grad);
 }
 
-// Cotangent frame, used to bring generated normal maps into world space.
 vec3 normal_tex_world(vec3 n_world, vec3 p, vec2 uv, vec3 tn) {
 	vec3 dp1 = dFdx(p);
 	vec3 dp2 = dFdy(p);
@@ -137,61 +135,78 @@ vec3 normal_tex_world(vec3 n_world, vec3 p, vec2 uv, vec3 tn) {
 	if (lt < 1e-5 || lb < 1e-5) {
 		return n_world;
 	}
-	vec3 wn = normalize(T / lt * tn.x + B / lb * tn.y + n_world * tn.z);
-	return wn;
+	return normalize(T / lt * tn.x + B / lb * tn.y + n_world * tn.z);
 }
 
-// Procedural mirror-glass Tokyo Night exterior reflection (zero SSR cost).
-vec3 fake_glass_reflection(vec3 wn, vec3 world_pos, vec3 cam_pos, vec2 uv, vec2 bay, float seed) {
+// Per-pane coated curtain-wall glass reflection & normal perturbation (zero flat emission!).
+vec3 fake_glass_reflection(inout vec3 wn, vec3 world_pos, vec3 cam_pos, vec2 uv, vec2 bay, float seed, float pane_mask) {
 	vec3 view_d = normalize(cam_pos - world_pos);
 	vec2 pane_id = floor(uv / max(bay, vec2(0.5)));
-	vec2 pane_tilt = (vec2(h12(pane_id + seed * 11.0), h12(pane_id * 1.7 + seed * 19.0)) - 0.5) * 0.08;
-	vec3 n_pane = normalize(wn + vec3(pane_tilt.x, pane_tilt.y * 0.6, pane_tilt.x));
-	vec3 rdir = reflect(-view_d, n_pane);
-	float ndv = clamp(abs(dot(n_pane, view_d)), 0.0, 1.0);
-	float fres = pow(1.0 - ndv, 2.3);
-	float h_band = exp(-pow((rdir.y - 0.06) * 4.2, 2.0));
-	vec3 sky_grad = mix(vec3(0.014, 0.020, 0.075), vec3(0.08, 0.16, 0.42), smoothstep(-0.2, 0.4, rdir.y));
-	vec3 hor_col = mix(vec3(0.14, 0.34, 0.82), vec3(0.32, 0.14, 0.56), 0.5 + 0.5 * sin(atan(rdir.x, rdir.z) * 2.0));
+	vec2 pane_tilt = (vec2(h12(pane_id + seed * 11.0), h12(pane_id * 1.7 + seed * 19.0)) - 0.5) * 0.085;
+	vec3 t_axis = abs(wn.y) < 0.85 ? normalize(cross(vec3(0.0, 1.0, 0.0), wn)) : vec3(1.0, 0.0, 0.0);
+	vec3 b_axis = normalize(cross(wn, t_axis));
+	wn = normalize(wn + (t_axis * pane_tilt.x + b_axis * pane_tilt.y * 0.65) * pane_mask);
+	vec3 rdir = reflect(-view_d, wn);
+	float ndv = clamp(abs(dot(wn, view_d)), 0.0, 1.0);
+	float fres = pow(1.0 - ndv, 2.6);
+	float h_band = exp(-pow((rdir.y - 0.08) * 3.8, 2.0));
+	vec3 sky_grad = mix(vec3(0.018, 0.042, 0.115), vec3(0.09, 0.22, 0.48), smoothstep(-0.2, 0.5, rdir.y));
 	float az = atan(rdir.x, rdir.z);
-	float streak_wave = 0.5 + 0.5 * sin(az * 14.0 + rdir.y * 10.0);
-	float streak_mask = pow(streak_wave, 4.0) * smoothstep(0.35, 0.90, vnoise(vec2(az * 4.5, rdir.y * 9.0)));
-	vec3 streak_col = mix(vec3(0.24, 0.56, 1.00), mix(vec3(0.64, 0.34, 1.00), vec3(1.00, 0.24, 0.68), step(0.55, sin(az * 7.0) * 0.5 + 0.5)), 0.55);
-	vec3 env_col = sky_grad + hor_col * h_band * 0.95 + streak_col * streak_mask * (0.55 + 0.65 * h_band);
-	return env_col * mix(0.24, 0.96, fres);
+	vec3 hor_col = mix(vec3(0.12, 0.46, 0.86), vec3(0.46, 0.22, 0.64), 0.5 + 0.5 * sin(az * 2.0));
+	float streak_wave = 0.5 + 0.5 * sin(az * 12.0 + rdir.y * 8.0);
+	float streak_mask = pow(streak_wave, 4.0) * smoothstep(0.38, 0.90, vnoise(vec2(az * 4.2, rdir.y * 8.5)));
+	vec3 streak_col = mix(vec3(0.18, 0.72, 1.00), vec3(0.95, 0.74, 0.42), step(0.58, sin(az * 5.0) * 0.5 + 0.5));
+	vec3 env_col = sky_grad + hor_col * h_band * 0.75 + streak_col * streak_mask * 0.42;
+	return env_col * mix(0.12, 0.85, fres);
 }
 
 // ------------------------------------------------------------------- facades
 
-void facade_surface(vec2 uv, int st, float seed, vec3 tint,
+void facade_surface(vec2 uv, int st, int mid, float seed, vec3 tint,
 		out vec3 alb, out vec3 emis, out float rough, out float spec,
-		out float hgt, out float glass_m) {
+		out float metal_out, out float hgt, out float glass_m, out vec2 bay_out) {
 	vec2 bay;
 	vec2 open;
 	float sill;
-	float frame_w;
 	float lit_ratio;
-	int tex_kind = 0;  // 0 concrete, 1 metal, 2 glass
-	if (st == 0) {
-		bay = vec2(2.75, 3.60); open = vec2(0.46, 0.50); sill = 0.62; frame_w = 0.10; lit_ratio = 0.24;
-	} else if (st == 1) {
-		bay = vec2(1.70, 3.95); open = vec2(0.92, 0.78); sill = 0.24; frame_w = 0.055; lit_ratio = 0.27; tex_kind = 2;
-	} else if (st == 2) {
-		bay = vec2(3.30, 3.30); open = vec2(0.36, 0.42); sill = 0.82; frame_w = 0.14; lit_ratio = 0.23;
-	} else if (st == 3) {
-		bay = vec2(3.60, 3.92); open = vec2(0.60, 0.48); sill = 0.58; frame_w = 0.10; lit_ratio = 0.28; tex_kind = 1;
-	} else if (st == 4) {
-		bay = vec2(3.02, 3.70); open = vec2(0.86, 0.28); sill = 1.02; frame_w = 0.06; lit_ratio = 0.28; tex_kind = 1;
-	} else if (st == 5) {
-		bay = vec2(1.45, 3.82); open = vec2(0.80, 0.62); sill = 0.46; frame_w = 0.22; lit_ratio = 0.24;
-	} else if (st == 6) {
-		bay = vec2(6.20, 5.10); open = vec2(0.26, 0.18); sill = 3.20; frame_w = 0.08; lit_ratio = 0.28; tex_kind = 1;
-	} else {
-		bay = vec2(1.12, 3.90); open = vec2(0.96, 0.88); sill = 0.20; frame_w = 0.030; lit_ratio = 0.29; tex_kind = 2;
-	}
+	int tex_kind = 0;  // 0 concrete/brick, 1 metal/armor, 2 curtain-wall glass
 	float is_up = step(0.5, upper_mode);
-	float lower_lit = clamp(lit_ratio - 0.07 + (h11(seed * 7.7) - 0.5) * 0.06, 0.08, 0.22);
-	float upper_lit = clamp(lit_ratio + 0.04 + (h11(seed * 7.7) - 0.5) * 0.08, 0.22, 0.34);
+
+	if (is_up > 0.5) {
+		// V5 Upper City: sleek sapphire curtain-wall bays & champagne-titanium louver frames
+		if (st == 0 || mid == 2) {
+			bay = vec2(2.20, 3.90); open = vec2(0.88, 0.82); sill = 0.32; lit_ratio = 0.30; tex_kind = 2;
+		} else if (st == 1) {
+			bay = vec2(1.85, 4.00); open = vec2(0.84, 0.78); sill = 0.38; lit_ratio = 0.29; tex_kind = 2;
+		} else if (st == 2 || st == 6) {
+			bay = vec2(2.80, 3.85); open = vec2(0.76, 0.72); sill = 0.52; lit_ratio = 0.28; tex_kind = 1;
+		} else if (st == 3) {
+			bay = vec2(2.40, 3.95); open = vec2(0.86, 0.80); sill = 0.34; lit_ratio = 0.31; tex_kind = 2;
+		} else if (st == 5) {
+			bay = vec2(2.60, 4.10); open = vec2(0.82, 0.76); sill = 0.44; lit_ratio = 0.32; tex_kind = 2;
+		} else {
+			bay = vec2(1.55, 3.95); open = vec2(0.90, 0.84); sill = 0.26; lit_ratio = 0.31; tex_kind = 2;
+		}
+	} else {
+		// V4 Lower City: heavy concrete, dark refractory brick & black-iron industrial bays
+		if (st == 0) {
+			bay = vec2(2.85, 3.55); open = vec2(0.46, 0.48); sill = 0.68; lit_ratio = 0.25; tex_kind = 0;
+		} else if (st == 1) {
+			bay = vec2(2.15, 3.75); open = vec2(0.66, 0.62); sill = 0.48; lit_ratio = 0.27; tex_kind = 0;
+		} else if (st == 2) {
+			bay = vec2(3.40, 3.40); open = vec2(0.38, 0.42); sill = 0.84; lit_ratio = 0.22; tex_kind = 0;
+		} else if (st == 3 || st == 4) {
+			bay = vec2(3.50, 3.80); open = vec2(0.56, 0.46); sill = 0.64; lit_ratio = 0.26; tex_kind = 1;
+		} else if (st == 5) {
+			bay = vec2(2.50, 3.45); open = vec2(0.52, 0.50); sill = 0.60; lit_ratio = 0.26; tex_kind = 0;
+		} else {
+			bay = vec2(4.20, 4.40); open = vec2(0.34, 0.28); sill = 1.55; lit_ratio = 0.22; tex_kind = 1;
+		}
+	}
+	bay_out = bay;
+
+	float lower_lit = clamp(lit_ratio - 0.02 + (h11(seed * 7.7) - 0.5) * 0.06, 0.16, 0.30);
+	float upper_lit = clamp(lit_ratio + 0.03 + (h11(seed * 7.7) - 0.5) * 0.08, 0.24, 0.38);
 	float lit_ratio2 = mix(lower_lit, upper_lit, is_up);
 
 	vec2 cell = uv / bay;
@@ -199,298 +214,344 @@ void facade_surface(vec2 uv, int st, float seed, vec3 tint,
 	vec2 f = fract(cell);
 	float px = max(fwidth(cell.x), fwidth(cell.y));
 	float pxm = max(fwidth(uv.x), fwidth(uv.y));
-	float fade = smoothstep(0.12, 0.55, px);
+	float fade = smoothstep(0.14, 0.58, px);
+	float detail = 1.0 - smoothstep(0.05, 0.32, px);
+
+	// Mechanical louver interruption floors every 8..11 storeys break monotonous grids!
+	float mech_period = floor(8.0 + 4.0 * h11(seed * 21.3));
+	float mech_row = step(abs(mod(id.y + floor(seed * 7.0), mech_period) - 4.0), 0.45)
+		* step(2.5, id.y);
 
 	vec2 lo = vec2(0.5 - open.x * 0.5, sill / bay.y);
-	vec2 hi = vec2(0.5 + open.x * 0.5, min(lo.y + open.y, 0.965));
+	vec2 hi = vec2(0.5 + open.x * 0.5, min(lo.y + open.y, 0.96));
 	vec2 d = max(lo - f, f - hi);
-	float inside = 1.0 - smoothstep(0.0, max(px * 1.15, 0.003), max(d.x, d.y));
-	float win_avg = open.x * open.y;
+	float inside = (1.0 - smoothstep(0.0, max(px * 1.15, 0.003), max(d.x, d.y))) * (1.0 - mech_row);
+	float win_avg = open.x * open.y * (1.0 - mech_row * 0.85);
 	float win = mix(inside, win_avg, fade);
 
-	// frame ring, sill band, floor line
-	float ring = 1.0 - smoothstep(0.0, max(px * 1.1, 0.004), abs(max(d.x, d.y)) + 0.003);
-	ring *= step(max(d.x, d.y), 0.0);
-	float border = 1.0 - smoothstep(0.0, max(px, 0.004), min(abs(f.x - lo.x), min(abs(f.x - hi.x), min(abs(f.y - lo.y), abs(f.y - hi.y)))));
-	float sill_band = 1.0 - smoothstep(0.0, max(px * 1.4, 0.005), abs(f.y - lo.y + 0.022));
-	sill_band *= smoothstep(lo.x - 0.12, lo.x, f.x) * smoothstep(hi.x + 0.12, hi.x, f.x);
-	float floor_line = 1.0 - smoothstep(0.0, max(px * 1.8, 0.018), min(f.y, 1.0 - f.y));
-	// Once a bay is only a few pixels wide, every distance-scaled line term
-	// saturates and the facade turns into a bright wireframe.  Fade ALL of
-	// them out with the same footprint LOD; the averaged window colour is
-	// what should survive at range.
-	float detail = 1.0 - smoothstep(0.045, 0.30, px);
-	ring *= detail;
-	border *= detail;
-	sill_band *= detail;
-	floor_line *= detail;
+	float border = (1.0 - smoothstep(0.0, max(px, 0.004),
+		min(abs(f.x - lo.x), min(abs(f.x - hi.x), min(abs(f.y - lo.y), abs(f.y - hi.y)))))) * detail;
+	float sill_band = (1.0 - smoothstep(0.0, max(px * 1.4, 0.005), abs(f.y - lo.y + 0.024)))
+		* smoothstep(lo.x - 0.10, lo.x, f.x) * smoothstep(hi.x + 0.10, hi.x, f.x) * detail;
+	float floor_line = (1.0 - smoothstep(0.0, max(px * 1.6, 0.016), min(f.y, 1.0 - f.y))) * detail;
+	float v_mullion = (1.0 - smoothstep(0.0, max(px * 1.4, 0.012), min(f.x, 1.0 - f.x))) * detail;
 
-	// Window lighting is grouped into small individual office bays so glass shafts stay crisp,
-	// never merging into large white blocks.
-	float office_w = (st == 7 || st == 1) ? 2.0 : 1.0;
-	vec2 oid = vec2(floor(id.x / office_w), id.y);
-	float r = h12(oid + vec2(seed * 91.7, seed * 37.1));
-	float floor_on = step(0.10, h11(id.y * 1.31 + seed * 13.7));
-	float office_lit = step(1.0 - lit_ratio2, r) * floor_on;
-	float cell_on = step(0.15, h12(id * 1.93 + seed * 23.0));
-	float lit = office_lit * cell_on;
-	float inten = 0.42 + 0.58 * h11(r * 37.0 + seed * 5.0);
-	inten *= mix(0.56, 1.0, h12(id * 5.7 + seed * 41.0));
-	float floor_dim = mix(0.58, 1.0, step(0.24, h11(id.y * 0.71 + seed * 37.0)));
-	inten *= floor_dim;
-	float curtain = smoothstep(0.35, 0.95, h12(id * 3.7 + seed * 19.0));
-	inten *= mix(1.0, 0.42, curtain);
-	// Office interiors: Building B tungsten/cool-white in Lower City; royal violet & electric blue in Uptown.
-	vec3 warm = mix(vec3(1.00, 0.68, 0.42), vec3(0.48, 0.22, 1.00), is_up);
-	vec3 cool = mix(vec3(0.58, 0.76, 1.00), vec3(0.16, 0.48, 1.00), is_up);
-	vec3 teal = mix(vec3(0.58, 0.76, 1.00), vec3(0.36, 0.30, 1.00), is_up);
-	vec3 wcol = mix(cool, warm, step(mix(0.35, 0.50, is_up), h12(oid * 1.37 + seed * 71.0)));
-	wcol = mix(wcol, teal, step(0.76, h12(oid * 0.77 + seed * 17.0)) * is_up);
-	wcol = mix(wcol, vec3(0.62, 0.44, 1.00), step(0.86, h12(oid * 0.53 + seed * 43.0)) * is_up);
-	wcol = mix(wcol, vec3(0.88, 0.92, 1.00), mix(0.06, 0.12, is_up));
-	float blind = mix(0.42, 1.0, step(0.62, h12(id * 2.11 + seed * 3.0)));
-	// blinds: horizontal bright bands inside the opening
-	float blind_band = smoothstep(0.30, 0.52, fract(f.y * 13.0 + r * 4.0));
-	blind = mix(blind, blind * (0.62 + 0.38 * blind_band), step(0.72, h12(id + seed * 8.0)));
+	// Horizontal sun-shading / intake louver slats on mechanical floors & spandrels
+	float louver_slat = (0.5 + 0.5 * sin(f.y * 42.0)) * detail;
 
-	// wall texture
-	vec3 wall;
-	vec3 wall_n;
+	// Base PBR wall textures (NO black crushing!)
+	vec3 wall_tex;
 	float wall_r;
-	vec2 tuv;
 	if (tex_kind == 2) {
-		tuv = uv / 4.0 + vec2(seed * 11.0, seed * 7.0);
-		wall = texture(tex_glass_a, tuv).rgb * tint;
-		wall_n = texture(tex_glass_n, tuv).rgb * 2.0 - 1.0;
+		vec2 tuv = uv / 4.0 + vec2(seed * 11.0, seed * 7.0);
+		wall_tex = texture(tex_glass_a, tuv).rgb;
 		wall_r = texture(tex_glass_r, tuv).r;
 	} else if (tex_kind == 1) {
-		tuv = uv / 2.0 + vec2(seed * 5.0, seed * 3.0);
-		wall = texture(tex_metal_a, tuv).rgb * tint;
-		wall_n = texture(tex_metal_n, tuv).rgb * 2.0 - 1.0;
+		vec2 tuv = uv / 2.0 + vec2(seed * 5.0, seed * 3.0);
+		wall_tex = texture(tex_metal_a, tuv).rgb;
 		wall_r = texture(tex_metal_r, tuv).r;
 	} else {
-		tuv = uv / 4.0 + vec2(seed * 3.0, seed * 9.0);
-		wall = texture(tex_concrete_a, tuv).rgb * tint;
-		wall_n = texture(tex_concrete_n, tuv).rgb * 2.0 - 1.0;
+		vec2 tuv = uv / 4.0 + vec2(seed * 3.0, seed * 9.0);
+		wall_tex = texture(tex_concrete_a, tuv).rgb;
 		wall_r = texture(tex_concrete_r, tuv).r;
 	}
 
-	// rain streaks: vertical grime columns and sill run-off
-	float streak = smoothstep(0.52, 0.95, vnoise(vec2(uv.x * 1.7 + seed * 29.0, uv.y * 0.11)));
-	streak *= 0.55 + 0.45 * smoothstep(0.0, 0.5, fract(uv.y * 0.37 + seed));
-	float runoff = smoothstep(0.0, 0.20, abs(f.x - 0.5)) * smoothstep(0.0, 0.9, f.y) * step(0.55, h12(id + seed * 4.0));
-	wall = wall * (1.0 - 0.16 * streak - 0.10 * runoff);
-	vec3 lower_obsidian = wall * vec3(0.08, 0.09, 0.11) + vec3(0.005, 0.006, 0.009);
-	vec3 upper_obsidian = wall * vec3(0.14, 0.16, 0.22) * 0.72 + vec3(0.008, 0.010, 0.016);
-	wall = mix(lower_obsidian, upper_obsidian, is_up);
-	wall = mix(wall, mix(vec3(0.005, 0.006, 0.009), vec3(0.008, 0.010, 0.018), is_up), win * 0.94);
-	// frames / sills match Building B black steel in Lower City and dark obsidian in Uptown
-	vec3 frame_col = mix(vec3(0.018, 0.020, 0.025), vec3(0.055, 0.062, 0.076), is_up) * tint;
-	vec3 sill_col = mix(vec3(0.022, 0.025, 0.030), vec3(0.062, 0.068, 0.082), is_up) * tint;
-	wall = mix(wall, frame_col, ring * 0.65 + border * 0.65);
-	wall = mix(wall, sill_col, sill_band * 0.72);
-	wall = mix(wall, frame_col * 0.72, floor_line * 0.55);
-	// AO around the window recess
-	wall = wall * (1.0 - (1.0 - win) * border * 0.28);
+	// Rain streaks & sill runoff stains
+	float streak = smoothstep(0.50, 0.94, vnoise(vec2(uv.x * 1.6 + seed * 29.0, uv.y * 0.11)));
+	streak *= 0.55 + 0.45 * smoothstep(0.0, 0.5, fract(uv.y * 0.35 + seed));
+	float runoff = smoothstep(0.0, 0.22, abs(f.x - 0.5)) * smoothstep(0.0, 0.9, f.y) * step(0.50, h12(id + seed * 4.0));
 
-	// Interior structure inside each pane: ceiling wash, a desk/partition band
-	// and a mullion/transom grid.  This is what stops a lit window from being
-	// a flat colour rectangle at close range.
-	vec2 wuv = vec2(
-		clamp((f.x - lo.x) / max(hi.x - lo.x, 0.001), 0.0, 1.0),
-		clamp((f.y - lo.y) / max(hi.y - lo.y, 0.001), 0.0, 1.0));
-	float mull = 1.0 - smoothstep(0.0, 0.020, abs(wuv.x - 0.5));
-	float transom = 1.0 - smoothstep(0.0, 0.015, abs(wuv.y - 0.62));
-	float ceil_wash = smoothstep(0.48, 1.0, wuv.y);
-	float desk_band = smoothstep(0.05, 0.16, wuv.y) * smoothstep(0.34, 0.22, wuv.y);
-	float interior = mix(0.42, 1.12, ceil_wash) - desk_band * 0.34;
-	interior = mix(interior, 0.78, fade);
-	float pane_core = smoothstep(0.0, 0.55, wuv.x) * smoothstep(1.0, 0.45, wuv.x);
-	float refl_sheen = pow(1.0 - abs(wuv.x * 2.0 - 1.0), 2.0)
-		* smoothstep(0.15, 0.9, wuv.y) * (0.18 + 0.22 * lit);
-	// Per-pane furniture / person silhouette and local tint shift.  Without
-	// this, a large lit office window is a single flat colour rectangle.
-	float sil_x = 0.24 + 0.52 * h12(id * 1.37 + seed * 29.0);
-	float sil = (1.0 - smoothstep(0.035, 0.075, abs(wuv.x - sil_x)))
-		* step(0.72, h12(id * 0.91 + seed * 7.0));
-	sil *= smoothstep(0.02, 0.18, wuv.y) * (1.0 - smoothstep(0.72, 0.98, wuv.y));
-	float pane_warm = 0.82 + 0.30 * h12(id * 2.71 + seed * 47.0);
-	float lower_dim = mix(0.62, 1.0, smoothstep(0.05, 0.55, wuv.y));
-	// Light spilling from the window onto the frame / surrounding wall.
-	float halo = exp(-max(max(d.x, d.y), 0.0) / max(px * 7.0, 0.020));
-	halo *= (1.0 - win) * step(0.0, max(d.x, d.y)) * detail;
+	// V4 Lower City wall material vs V5 Upper City champagne-titanium & sapphire spandrels
+	vec3 v4_conc = wall_tex * mix(vec3(0.32, 0.32, 0.35), tint * 0.72, 0.45);
+	vec3 v4_brick = wall_tex * vec3(0.36, 0.19, 0.16);
+	// Brick mortar joint pattern on Lower City facade_b
+	float brick_mx = 1.0 - smoothstep(0.0, max(pxm * 1.5, 0.012), abs(fract(uv.x / 0.48 + mod(floor(uv.y / 0.16), 2.0) * 0.5) - 0.5) * 0.48);
+	float brick_my = 1.0 - smoothstep(0.0, max(pxm * 1.5, 0.010), abs(fract(uv.y / 0.16) - 0.5) * 0.16);
+	float mortar = max(brick_mx, brick_my) * (1.0 - smoothstep(0.04, 0.18, pxm));
+	v4_brick = mix(v4_brick, vec3(0.24, 0.22, 0.21), mortar * 0.55);
+	vec3 v4_iron = wall_tex * vec3(0.32, 0.34, 0.39);
+	vec3 lower_wall = (mid == 1) ? ((tex_kind == 1) ? v4_iron : v4_brick) : v4_conc;
+	lower_wall *= (1.0 - 0.26 * streak - 0.16 * runoff) * (1.0 - wetness * 0.18);
 
-	// glass: dark obsidian slate in BOTH Lower City and Uptown (light comes from dense neon strips & dots).
-	float flow_tower = step(0.50, h11(seed * 19.3)) * is_up;
-	vec3 upper_glass = vec3(0.006, 0.008, 0.016) + wcol * ((0.03 + 0.09 * lit) * (1.0 - flow_tower * 0.85));
-	vec3 glass_col = mix(vec3(0.008, 0.012, 0.020) + wcol * (0.015 + 0.06 * lit), upper_glass, is_up);
-	glass_col = mix(glass_col, vec3(0.04, 0.05, 0.10), refl_sheen * 0.16);
-	vec3 upper_wall = mix(wall, vec3(0.008, 0.010, 0.018) * tint, is_up * 0.85);
-	alb = mix(upper_wall, glass_col, win * 0.94);
-	emis = wcol * pane_warm * lit * inten * win * blind * interior * lower_dim
-		* emissive_boost * (1.0 - mull * 0.50) * (1.0 - transom * 0.26);
-	emis *= 1.0 - sil * 0.62;
-	emis += wcol * lit * inten * win * halo * 0.52 * emissive_boost;
-	emis += wcol * lit * 0.20 * halo * emissive_boost;
-	emis *= mix(1.15, 0.92, is_up);
-	alb = mix(alb, alb * 0.55, sil * 0.55);
-	float is_vert_face = 1.0 - smoothstep(0.25, 0.55, abs(v_wn.y));
-	if (is_up > 0.5 && is_vert_face > 0.2) {
-		vec3 base_rc = h11(seed * 23.0) < 0.50 ? vec3(0.50, 0.20, 1.00)
-			: (h11(seed * 41.0) < 0.88 ? vec3(0.16, 0.46, 1.00) : vec3(0.62, 0.44, 1.00));
-		vec3 sec_rc = mix(vec3(0.16, 0.46, 1.00), vec3(0.50, 0.20, 1.00), step(0.5, h11(seed * 61.0)));
-		vec3 core_col = mix(base_rc, vec3(0.84, 0.88, 1.00), 0.36);
-		float lod_uv = 1.0 - smoothstep(0.15, 0.65, px);
-		// The neon lattice itself travels DOWN over TIME: only the vertical phase
-		// of the existing rails / dot rows is offset, so spacing, strip width and
-		// colours stay identical to the original pattern — it now flows on its own
-		// instead of only appearing to move through camera parallax.
-		vec2 uv_rail = vec2(uv.x, uv.y + TIME * 3.0);
-		vec2 uv_dot = vec2(uv.x, uv.y + TIME * 1.5);
-		// Dense dot-matrix LED grid on black facade panels
-		vec2 dcell = uv_dot / vec2(1.18, 1.18);
-		vec2 did = floor(dcell);
-		vec2 df = fract(dcell) - 0.5;
-		float dmask = (1.0 - smoothstep(0.14, 0.28, length(df))) * step(0.64, h12(did + seed * 17.3));
-		float dzone = step(0.46, h12(floor(uv_dot / vec2(9.5, 11.4)) + seed * 31.1));
-		float dtwink = 0.65 + 0.35 * sin(TIME * 3.1 + h12(did) * 19.0);
-		vec3 dcol = mix(base_rc, sec_rc, step(0.68, h12(floor(uv_dot / vec2(9.5, 11.4)) + seed * 7.3)));
-		// Dense linear neon rails (vertical & horizontal strips)
-		float v_sp = mix(6.2, 10.2, h11(seed * 11.3));
-		float h_sp = mix(10.5, 16.5, h11(seed * 29.7));
-		float v_dist = abs(fract(uv.x / v_sp + seed * 0.31) - 0.5);
-		float h_dist = abs(fract(uv_rail.y / h_sp + seed * 0.17) - 0.5);
-		float v_strip = 1.0 - smoothstep(0.0, max(0.024, pxm * 0.045), v_dist);
-		float h_strip = 1.0 - smoothstep(0.0, max(0.022, pxm * 0.045), h_dist);
-		float v_core = 1.0 - smoothstep(0.0, 0.010, v_dist);
-		float h_core = 1.0 - smoothstep(0.0, 0.010, h_dist);
-		// Continuous TIME-driven downward neon cascade on ALL Uptown towers (independent of camera/player motion)
-		float down_wave = 0.24 + 0.76 * pow(0.5 + 0.5 * sin(uv.y * 0.20 + TIME * 4.2 + seed * 13.0), 2.5);
-		float down_comet = exp(-pow(fract(uv.y / 38.0 + TIME * 0.52 + seed * 0.7) - 0.5, 2.0) * 26.0);
-		float pulse_h = 0.35 + 0.65 * pow(0.5 + 0.5 * sin(uv.x * 0.22 + TIME * 3.0 + seed * 7.0), 2.5);
-		if (flow_tower > 0.5) {
-			emis *= 0.05;
-			alb = vec3(0.007, 0.009, 0.016);
-			float f_keep_v = step(0.22, h11(floor(uv.x / v_sp) + seed * 5.0));
-			float f_keep_h = step(0.34, h11(floor(uv_rail.y / h_sp) + seed * 9.0));
-			vec3 v_lum = mix(base_rc, core_col, v_core) * v_strip * f_keep_v * (down_wave + down_comet * 1.65) * 1.60;
-			vec3 h_lum = mix(sec_rc, core_col, h_core) * h_strip * f_keep_h * pulse_h * 1.35;
-			vec3 dot_lum = dcol * dmask * dzone * dtwink * 2.40 * mix(0.40, 1.0, lod_uv);
-			emis += (v_lum + h_lum + dot_lum) * 2.15 * emissive_boost;
+	// V5 Upper City spandrel & champagne-titanium silver anodized frame
+	vec3 champ_silver = mix(vec3(0.34, 0.33, 0.31), vec3(0.28, 0.34, 0.44), h11(seed * 14.3));
+	vec3 upper_spandrel = mix(vec3(0.038, 0.062, 0.125), champ_silver * 0.52, mech_row * (0.45 + 0.45 * louver_slat));
+	upper_spandrel *= (0.85 + 0.30 * wall_tex.g);
+
+	vec3 wall = mix(lower_wall, upper_spandrel, is_up);
+	vec3 frame_col = mix(vec3(0.14, 0.15, 0.18), champ_silver, is_up);
+	vec3 sill_col = mix(vec3(0.22, 0.22, 0.24), champ_silver * 1.08, is_up);
+
+	wall = mix(wall, frame_col, clamp(border * 0.80 + v_mullion * mix(0.25, 0.85, is_up), 0.0, 1.0));
+	wall = mix(wall, sill_col, clamp(sill_band * 0.82 + floor_line * mix(0.35, 0.78, is_up), 0.0, 1.0));
+	if (mech_row > 0.5) {
+		wall = mix(wall * 0.48, frame_col * 0.72, louver_slat * 0.65);
+	}
+
+	// ---------------- 3D Interior Parallax Multi-Color Windows ----------------
+	float office_w = (is_up > 0.5) ? 2.0 : 1.0;
+	vec2 oid = vec2(floor(id.x / office_w), id.y);
+	float r = h12(oid + vec2(seed * 91.7, seed * 37.1));
+	float floor_on = step(0.12, h11(id.y * 1.31 + seed * 13.7));
+	float office_lit = step(1.0 - lit_ratio2, r) * floor_on;
+	float cell_on = step(0.14, h12(id * 1.93 + seed * 23.0));
+	float lit = office_lit * cell_on * (1.0 - mech_row);
+
+	float inten = (0.50 + 0.55 * h11(r * 37.0 + seed * 5.0))
+		* mix(0.62, 1.0, h12(id * 5.7 + seed * 41.0));
+	float curtain = smoothstep(0.45, 0.96, h12(id * 3.7 + seed * 19.0));
+	inten *= mix(1.0, 0.45, curtain);
+
+	// Rich diverse interior color palette!
+	vec3 wcol;
+	if (is_up > 0.5) {
+		float floor_theme = h11(id.y * 0.83 + seed * 53.0);
+		float room_pick = h12(oid * 1.37 + seed * 71.0);
+		// Cool sapphire-white corporate, warm champagne-gold executive, ice-cyan biotech lab, magenta sky-lounge
+		if (floor_theme > 0.84) {
+			wcol = mix(vec3(1.00, 0.78, 0.42), vec3(1.00, 0.88, 0.68), room_pick); // Champagne gold executive suite
+		} else if (floor_theme > 0.70) {
+			wcol = mix(vec3(0.14, 0.90, 0.96), vec3(0.38, 0.96, 0.86), room_pick); // Ice-cyan / emerald lab
+		} else if (floor_theme > 0.58) {
+			wcol = mix(vec3(1.00, 0.28, 0.68), vec3(0.68, 0.36, 1.00), room_pick); // Cyber-magenta sky-lounge
 		} else {
-			emis *= 0.55;
-			alb = vec3(0.008, 0.010, 0.018);
-			float rib_keep_v = step(0.54, h11(floor(uv.x / v_sp) + seed * 5.0));
-			float rib_keep_h = step(0.62, h11(floor(uv_rail.y / h_sp) + seed * 9.0));
-			vec3 rail_lum = (mix(base_rc, core_col, v_core) * v_strip * rib_keep_v * (down_wave + down_comet * 1.15) * 1.45
-				+ mix(sec_rc, core_col, h_core) * h_strip * rib_keep_h * pulse_h * 1.15) * 1.45;
-			vec3 dot_lum = dcol * dmask * dzone * dtwink * 2.25 * mix(0.35, 1.0, lod_uv);
-			emis += (rail_lum + dot_lum) * 1.35 * emissive_boost;
+			wcol = room_pick < 0.48 ? vec3(0.68, 0.85, 1.00)
+				: (room_pick < 0.78 ? vec3(0.30, 0.64, 1.00) : vec3(0.98, 0.82, 0.56));
+		}
+	} else {
+		float room_pick = h12(oid * 1.37 + seed * 71.0);
+		// V4 Lower City: warm tungsten, furnace amber, cool industrial fluorescent
+		wcol = room_pick < 0.56 ? vec3(1.00, 0.66, 0.32)
+			: (room_pick < 0.82 ? vec3(0.68, 0.84, 0.98) : vec3(1.00, 0.46, 0.16));
+		// Ground-level industrial furnace louver glow on some lower foundry bases
+		if (id.y < 2.5 && h11(seed * 67.0) > 0.62) {
+			wcol = vec3(1.00, 0.44, 0.12);
+			lit = max(lit, step(0.35, h12(id + seed * 9.0)) * (1.0 - mech_row));
 		}
 	}
 
-	// normal / height field: recessed glass, raised frame + sill + floor slab
-	hgt = win * -0.075 + ring * 0.020 + border * 0.014 + sill_band * 0.085 + floor_line * 0.022;
-	// combine the generated normal map with the procedural relief
-	vec3 tn = normalize(wall_n);
-	float shade = 0.55 + 0.45 * win;
-	float nstr = 0.55 * shade;
-	rough = mix(mix(wall_r + win * 0.10, 0.22, win * 0.35), mix(0.14, 0.08, win), is_up);
-	spec = mix(mix(0.28, 0.55, win), 0.75, is_up);
-	glass_m = max(win, is_up * 0.65);
-	// normal map is applied by the caller through a derivative frame
-	hgt += (tn.x + tn.y) * 0.006;
+	vec2 wuv = vec2(
+		clamp((f.x - lo.x) / max(hi.x - lo.x, 0.001), 0.0, 1.0),
+		clamp((f.y - lo.y) / max(hi.y - lo.y, 0.001), 0.0, 1.0));
+
+	// True 3D Parallax Room Ray-Offset using camera direction in wall plane
+	vec3 view_dir = normalize(v_cam_pos - v_world);
+	vec3 t_wall = abs(v_wn.y) < 0.85 ? normalize(cross(vec3(0.0, 1.0, 0.0), v_wn)) : vec3(1.0, 0.0, 0.0);
+	float vn = max(abs(dot(view_dir, v_wn)), 0.22);
+	vec2 par_shift = vec2(dot(view_dir, t_wall), view_dir.y) / vn * 0.28;
+	vec2 puv = clamp(wuv - par_shift, vec2(0.0), vec2(1.0));
+
+	// Parallax ceiling light fixtures, back-wall partition & desk/equipment depth
+	float ceil_grid = smoothstep(0.58, 0.96, puv.y) * (0.75 + 0.25 * sin(puv.x * 12.56));
+	float partition = 1.0 - smoothstep(0.02, 0.05, abs(puv.x - (0.35 + 0.35 * h12(oid + 5.1))));
+	float desk = smoothstep(0.0, 0.24, puv.y) * (1.0 - smoothstep(0.24, 0.34, puv.y));
+	float blind_has = step(0.64, h12(id * 2.11 + seed * 3.0));
+	float blind_drop = smoothstep(0.35 + 0.45 * h12(id + 9.3), 1.0, wuv.y);
+	float slats = 0.55 + 0.45 * sin(wuv.y * 44.0);
+	float blind_atten = mix(1.0, mix(1.0, 0.48 * slats, blind_drop), blind_has);
+
+	float sub_mull = (1.0 - smoothstep(0.0, 0.018, abs(wuv.x - 0.5))) * detail;
+	float sub_trans = (1.0 - smoothstep(0.0, 0.014, abs(wuv.y - 0.66))) * detail;
+
+	float room_lum = (0.48 + 0.72 * ceil_grid) * (1.0 - partition * 0.42) * (1.0 - desk * 0.48);
+	room_lum = mix(room_lum, 0.82, fade);
+
+	// Unlit glass albedo: rich deep-sea sapphire coating in V5 Upper City, dark smoky glass in V4 Lower City
+	vec3 unlit_glass = mix(vec3(0.020, 0.028, 0.042), vec3(0.026, 0.064, 0.158), is_up);
+	vec3 lit_glass_tint = mix(unlit_glass, wcol * 0.16, lit);
+	alb = mix(wall, lit_glass_tint, win * 0.94);
+
+	// Strict PBR: ONLY lit windows emit interior light! Unlit glass & walls emit 0!
+	emis = wcol * lit * inten * win * room_lum * blind_atten
+		* (1.0 - sub_mull * 0.65) * (1.0 - sub_trans * 0.45) * 1.45 * emissive_boost;
+
+	// Subtle light bounce onto the immediate window sill of LIT windows only
+	float halo = exp(-max(max(d.x, d.y), 0.0) / max(px * 5.0, 0.018))
+		* (1.0 - win) * step(0.0, max(d.x, d.y)) * detail;
+	emis += wcol * lit * inten * halo * 0.28 * emissive_boost;
+
+	// ---------------- V5 Upper City Diverse Flowing Neon Facade Themes ----------------
+	float is_vert_face = 1.0 - smoothstep(0.25, 0.55, abs(v_wn.y));
+	if (is_up > 0.5 && is_vert_face > 0.25) {
+		int theme = int(floor(h11(seed * 31.7) * 5.0));
+		float pal_pick = h11(seed * 19.1);
+		vec3 col1 = pal_pick < 0.34 ? vec3(0.14, 0.86, 1.00)
+			: (pal_pick < 0.67 ? vec3(1.00, 0.24, 0.66) : vec3(1.00, 0.76, 0.34));
+		vec3 col2 = pal_pick < 0.34 ? vec3(1.00, 0.76, 0.34)
+			: (pal_pick < 0.67 ? vec3(0.18, 0.78, 1.00) : vec3(0.96, 0.28, 0.70));
+		vec3 hot_white = vec3(0.94, 0.97, 1.00);
+
+		// Theme 0 & 3: High-speed vertical comet-chasing LED channels recessed in mullion grooves
+		if (theme == 0 || theme == 3) {
+			float v_sp = bay.x * floor(4.0 + 3.0 * h11(seed * 11.3));
+			float v_idx = floor(uv.x / v_sp);
+			float v_keep = step(0.42, h11(v_idx * 1.7 + seed * 5.0));
+			float v_d = abs(fract(uv.x / v_sp) - 0.5) * v_sp;
+			float v_line = (1.0 - smoothstep(0.04, max(0.11, pxm * 1.3), v_d)) * v_keep;
+			float dir_s = (mod(v_idx, 2.0) < 0.5) ? -1.0 : 1.0;
+			float c_phase = fract(uv.y / 44.0 + dir_s * TIME * 0.58 + h11(v_idx + seed * 9.0));
+			float comet = pow(smoothstep(0.15, 0.98, c_phase), 3.5) * smoothstep(1.0, 0.94, c_phase);
+			float base_glow = 0.16 + 0.84 * comet;
+			vec3 c_col = mix(col1, hot_white, comet * 0.55);
+			emis += c_col * v_line * base_glow * 2.35 * emissive_boost;
+		}
+		// Theme 1 & 3: Horizontal flowing wave / equalizer spectrum belts on setback & sky-lobby bands
+		if (theme == 1 || theme == 3) {
+			float h_sp = bay.y * floor(5.0 + 3.0 * h11(seed * 29.7));
+			float h_idx = floor(uv.y / h_sp);
+			float h_keep = step(0.38, h11(h_idx * 2.3 + seed * 9.0)) * step(2.0, id.y);
+			float h_d = abs(fract(uv.y / h_sp) - 0.04) * h_sp;
+			float h_line = (1.0 - smoothstep(0.05, max(0.13, pxm * 1.3), h_d)) * h_keep;
+			float wave = 0.25 + 0.75 * pow(0.5 + 0.5 * sin(uv.x * 0.28 - TIME * 3.8 + h_idx * 2.1), 2.5);
+			vec3 w_col = mix(col1, col2, 0.5 + 0.5 * sin(uv.x * 0.12 + TIME * 1.6));
+			emis += mix(w_col, hot_white, wave * 0.35) * h_line * wave * 2.15 * emissive_boost;
+		}
+		// Theme 2: Diagonal / helical cross-diagrid flowing light rails
+		if (theme == 2) {
+			float d_sp = 14.0 + 6.0 * h11(seed * 17.7);
+			float diag_a = abs(fract((uv.x + uv.y * 0.58) / d_sp + seed) - 0.5) * d_sp;
+			float diag_b = abs(fract((uv.x - uv.y * 0.58) / d_sp + seed * 1.7) - 0.5) * d_sp;
+			float d_line_a = 1.0 - smoothstep(0.05, max(0.14, pxm * 1.4), diag_a);
+			float d_line_b = 1.0 - smoothstep(0.05, max(0.14, pxm * 1.4), diag_b);
+			float pulse_a = 0.22 + 0.78 * pow(0.5 + 0.5 * sin(uv.y * 0.20 - TIME * 4.2 + seed * 13.0), 3.0);
+			float pulse_b = 0.22 + 0.78 * pow(0.5 + 0.5 * sin(uv.y * 0.20 + TIME * 3.6 + seed * 7.0), 3.0);
+			emis += (col1 * d_line_a * pulse_a + col2 * d_line_b * pulse_b * 0.85) * 1.95 * emissive_boost;
+		}
+		// Theme 4: Architectural mid-height animated cyber spectrum curtain zone (8 storeys tall)
+		if (theme == 4) {
+			float zone_center = 42.0 + 48.0 * h11(seed * 43.1);
+			float in_zone = smoothstep(zone_center - 14.0, zone_center - 11.0, uv.y)
+				* (1.0 - smoothstep(zone_center + 11.0, zone_center + 14.0, uv.y));
+			if (in_zone > 0.01) {
+				float col_id = floor(uv.x / (bay.x * 0.5));
+				float bar_h = 0.30 + 0.65 * (0.5 + 0.5 * sin(col_id * 0.75 + TIME * 3.4 + sin(col_id * 0.22 - TIME * 1.7) * 2.0));
+				float z_uv_y = clamp((uv.y - (zone_center - 12.5)) / 25.0, 0.0, 1.0);
+				float eq_on = smoothstep(bar_h + 0.04, bar_h - 0.04, abs(z_uv_y - 0.5) * 2.0);
+				vec3 eq_col = mix(col1, col2, z_uv_y);
+				emis = mix(emis, eq_col * eq_on * win * 2.25 * emissive_boost, in_zone * 0.88);
+			}
+		}
+	}
+
+	// Height relief & PBR outputs
+	hgt = win * -0.075 + border * 0.022 + v_mullion * mix(0.012, 0.045, is_up)
+		+ sill_band * 0.080 + floor_line * 0.028 - mech_row * louver_slat * 0.030;
+	float frame_mask = clamp(border + v_mullion * is_up + sill_band + floor_line * is_up + mech_row * 0.7, 0.0, 1.0) * (1.0 - win);
+	float lower_r = mix(wall_r * mix(1.0, 0.65, wetness), 0.14, win);
+	float upper_r = mix(mix(0.22, 0.19, frame_mask), 0.085, win);
+	rough = clamp(mix(lower_r, upper_r, is_up), 0.06, 0.95);
+	spec = mix(mix(0.32, 0.62, win), mix(0.68, 0.90, win), is_up);
+	metal_out = mix(mix((tex_kind == 1) ? 0.52 : 0.04, 0.12, win), mix(0.76, 0.34, win), is_up);
+	glass_m = win;
 }
 
 // --------------------------------------------------------------- billboards
 
 void billboard_surface(vec2 uv, float seed, vec3 tint, float n_up,
-		out vec3 alb, out vec3 emis, out float rough, out float hgt) {
-	// Some upstream backplates carry metre UVs on a box face.  Wrap those into
-	// a repeated panel so they can never become a pure-colour slab.
+		out vec3 alb, out vec3 emis, out float rough, out float metal_out, out float hgt) {
 	vec2 p0 = uv;
 	if (p0.x > 1.5 || p0.y > 1.5 || p0.x < -0.1 || p0.y < -0.1) {
-		p0 = fract(p0 / vec2(11.0, 6.5));
+		p0 = fract(p0 / vec2(14.0, 8.0));
 	}
 	uv = p0;
-	// frame border
 	vec2 b = min(uv, vec2(1.0) - uv);
 	float edge = min(b.x, b.y);
-	float frame = 1.0 - smoothstep(0.055, 0.075, edge);
-	float panel = (1.0 - smoothstep(0.075, 0.11, edge)) * (1.0 - step(0.75, abs(n_up)));
+	float frame = 1.0 - smoothstep(0.045, 0.068, edge);
+	float bezel_led = smoothstep(0.042, 0.052, edge) * (1.0 - smoothstep(0.062, 0.074, edge));
+	float panel = (1.0 - smoothstep(0.068, 0.095, edge)) * (1.0 - step(0.75, abs(n_up)));
 	vec2 p = uv;
-	// Clean holographic neon screen graphics: smooth cyan/violet/magenta gradient + animated scanlines + geometric emblem.
-	vec3 bg = mix(vec3(0.02, 0.06, 0.18), vec3(0.10, 0.04, 0.22), p.y);
-	vec3 pri = mix(neon_a, neon_b, step(0.48, h11(seed * 7.0)));
-	vec3 sec = mix(neon_c, vec3(0.26, 0.58, 1.00), step(0.5, h11(seed * 13.0)));
-	float hdr = smoothstep(0.74, 0.86, p.y) * (1.0 - smoothstep(0.90, 0.96, p.y));
-	float ring = 1.0 - smoothstep(0.015, 0.040, abs(length((p - vec2(0.5, 0.46)) * vec2(1.0, 1.35)) - 0.20));
-	float bars = (1.0 - smoothstep(0.02, 0.06, abs(p.y - 0.18))) * step(0.16, p.x) * step(p.x, 0.84);
-	float scan = 0.84 + 0.16 * sin(p.y * 160.0 - TIME * 5.0 + seed * 7.0);
-	float sweep = exp(-pow(fract(p.x * 0.65 + p.y * 0.25 - TIME * 0.08 + seed) - 0.5, 2.0) * 28.0);
-	vec3 sign_col = (bg * 0.55 + pri * (hdr * 0.95 + ring * 0.90) + sec * (bars * 0.70 + sweep * 0.45)) * scan;
-	emis = sign_col * panel * emissive_boost * 1.15;
-	alb = mix(vec3(0.03, 0.04, 0.08), sign_col * 0.22, panel);
-	alb = mix(alb, vec3(0.14, 0.18, 0.28), frame);
-	rough = mix(0.72, 0.16, panel);
-	hgt = frame * 0.10 + panel * 0.025;
+
+	// High-contrast animated cyber-billboard graphics (scrolling ticker + emblem + flowing border)
+	int layout = int(floor(h11(seed * 23.3) * 3.0));
+	vec3 pri = (tint.r + tint.g + tint.b > 0.25) ? tint : mix(neon_a, neon_b, step(0.5, h11(seed * 7.0)));
+	vec3 sec = mix(neon_c, vec3(0.16, 0.86, 1.00), step(0.5, h11(seed * 13.0)));
+	vec3 bg = mix(vec3(0.015, 0.032, 0.095), vec3(0.075, 0.025, 0.140), p.y);
+
+	float scan = 0.86 + 0.14 * sin(p.y * 190.0 - TIME * 6.0 + seed * 7.0);
+	float sweep = exp(-pow(fract(p.x * 0.55 + p.y * 0.30 - TIME * 0.18 + seed) - 0.5, 2.0) * 32.0);
+	// Scrolling bottom ticker
+	float in_ticker = step(0.08, p.y) * step(p.y, 0.20);
+	float tick_blocks = step(0.46, h12(floor(vec2(p.x * 18.0 + TIME * 2.4, p.y * 24.0)) + seed * 11.0)) * in_ticker;
+
+	vec3 graphic = bg * 0.75;
+	if (layout == 0) {
+		float ring = 1.0 - smoothstep(0.014, 0.036, abs(length((p - vec2(0.32, 0.56)) * vec2(1.0, 1.35)) - 0.20));
+		float core_d = 1.0 - smoothstep(0.06, 0.09, length((p - vec2(0.32, 0.56)) * vec2(1.0, 1.35)));
+		float hdr_bars = step(0.52, p.x) * step(p.x, 0.88) * step(0.38, p.y) * step(p.y, 0.78)
+			* step(0.42, sin(p.y * 38.0) * 0.5 + 0.5);
+		graphic += pri * (ring * 1.25 + hdr_bars * 0.95) + sec * (core_d * 1.15 + tick_blocks * 1.10);
+	} else if (layout == 1) {
+		float chevron = 1.0 - smoothstep(0.03, 0.08, abs(fract(p.x * 3.0 - abs(p.y - 0.56) * 1.8 - TIME * 0.45) - 0.5));
+		chevron *= step(0.26, p.y) * step(p.y, 0.86);
+		graphic += mix(pri, sec, p.x) * chevron * 1.15 + sec * tick_blocks * 1.10;
+	} else {
+		float col_x = floor(p.x * 20.0);
+		float eq_h = 0.24 + 0.52 * (0.5 + 0.5 * sin(col_x * 0.8 + TIME * 4.2 + seed * 9.0));
+		float eq = step(0.24, p.y) * step(p.y, 0.24 + eq_h) * step(0.18, fract(p.x * 20.0));
+		graphic += mix(pri, sec, (p.y - 0.24) / 0.65) * eq * 1.25 + pri * tick_blocks * 1.05;
+	}
+	graphic += vec3(0.85, 0.94, 1.0) * sweep * 0.35;
+	graphic *= scan;
+
+	float border_flow = 0.45 + 0.55 * sin((p.x + p.y) * 12.0 - TIME * 4.5 + seed * 15.0);
+	emis = (graphic * panel * 1.55 + pri * bezel_led * border_flow * 1.85) * emissive_boost;
+	alb = mix(vec3(0.16, 0.18, 0.22), graphic * 0.18, panel);
+	alb = mix(alb, vec3(0.24, 0.26, 0.32), frame);
+	rough = mix(0.36, 0.11, panel);
+	metal_out = mix(0.68, 0.12, panel);
+	hgt = frame * 0.08 + panel * 0.02;
 }
 
 // ------------------------------------------------------------------- ground
 
 void ground_surface(vec2 p, float seed, vec3 tint, out vec3 alb, out vec3 emis,
 		out float rough, out float spec, out float hgt) {
-	// paving / asphalt mix
 	float patch = fbm3(p * 0.055 + vec2(seed * 13.0, seed * 7.0));
 	float gravel = fbm(p * 1.7 + seed * 31.0);
-	vec2 tile = p / vec2(2.9, 2.9);
+	vec2 tile = p / vec2(3.0, 3.0);
 	vec2 tf = abs(fract(tile) - 0.5);
-	float joint = 1.0 - smoothstep(0.0, 0.028, min(0.5 - tf.x, 0.5 - tf.y));
+	float joint = 1.0 - smoothstep(0.0, 0.026, min(0.5 - tf.x, 0.5 - tf.y));
 	float asphalt = smoothstep(0.32, 0.68, patch);
-	vec3 pav = vec3(0.100, 0.106, 0.116);
-	vec3 asph = vec3(0.052, 0.057, 0.066);
+	float is_up = step(0.5, upper_mode);
+	vec3 pav = mix(vec3(0.14, 0.14, 0.16), vec3(0.18, 0.20, 0.26), is_up);
+	vec3 asph = mix(vec3(0.075, 0.080, 0.092), vec3(0.095, 0.110, 0.145), is_up);
 	alb = mix(pav, asph, asphalt) * tint;
-	alb *= 0.78 + gravel * 0.35;
-	alb *= 1.0 - joint * 0.38;
-	// wet film and puddles
-	float pud = smoothstep(0.54, 0.70, fbm3(p * 0.12 + vec2(seed * 5.0, 1.7)) + 0.10 * fbm(p * 0.7));
-	alb = alb * (1.0 - pud * 0.42) * (1.0 - wetness * 0.28);
-	// puddle ripples (only visible in the puddles, subtle)
+	alb *= 0.80 + gravel * 0.32;
+	alb *= 1.0 - joint * 0.36;
+
+	float pud = smoothstep(0.52, 0.70, fbm3(p * 0.12 + vec2(seed * 5.0, 1.7)) + 0.10 * fbm(p * 0.7));
+	alb = alb * (1.0 - pud * 0.38) * (1.0 - wetness * 0.24);
+
 	vec2 rc = fract(p / 3.1 + 0.5) - 0.5;
 	vec2 ripple_cell = floor(p / 3.1 + 0.5);
 	float rip_phase = fract(TIME * 0.55 + h12(ripple_cell + seed * 7.0));
-	float ring = smoothstep(0.045, 0.0, abs(length(rc) - rip_phase * 0.46));
-	ring *= (1.0 - rip_phase) * pud;
-	// manholes / drains
+	float ring = smoothstep(0.045, 0.0, abs(length(rc) - rip_phase * 0.46)) * (1.0 - rip_phase) * pud;
+
 	vec2 mc = fract(p / 19.0 + 0.5) - 0.5;
 	float manhole = 1.0 - smoothstep(0.035, 0.052, length(mc));
-	float manhole_ring = smoothstep(0.030, 0.040, length(mc)) * (1.0 - smoothstep(0.048, 0.060, length(mc)));
-	alb = mix(alb, vec3(0.045, 0.048, 0.052), manhole);
-	alb = mix(alb, vec3(0.16, 0.16, 0.15), manhole_ring * 0.5);
+	alb = mix(alb, vec3(0.08, 0.09, 0.10), manhole);
 
-	// neon light pools: clusters at 30–50 m cells, like storefront spill
-	vec2 pc = floor(p / 41.0);
+	// Subtle wet puddle reflection of storefront spill (zero dry-ground emission)
+	vec2 pc = floor(p / 42.0);
 	float ph = h12(pc + seed * 3.7);
-	vec2 pf = fract(p / 41.0) - 0.5;
+	vec2 pf = fract(p / 42.0) - 0.5;
 	vec2 wobble = vec2(h12(pc + 1.7), h12(pc + 9.1)) - 0.5;
 	float dist2 = dot((pf - wobble * 0.36) * vec2(1.0, 1.55), (pf - wobble * 0.36) * vec2(1.0, 1.55));
-	float pool = exp(-dist2 * 33.0) * step(0.42, ph);
-	vec3 pool_col = mix(neon_a, neon_b, step(0.62, h12(pc + 8.3)));
-	pool_col = mix(pool_col, neon_c, step(0.86, h12(pc + 2.2)));
-	// reflect the pool along the wet ground grain
-	float smear = exp(-abs(pf.x - wobble.x * 0.36) * 24.0) * smoothstep(0.5, 0.0, abs(pf.y)) * step(0.5, ph);
-	emis = pool_col * (pool * 0.22 + smear * 0.10) * ground_pool_gain * (0.55 + wetness * 0.7);
-	emis += pool_col * pool * joint * 0.05;
+	float pool = exp(-dist2 * 34.0) * step(0.44, ph);
+	vec3 pool_col = mix(neon_a, neon_b, step(0.55, h12(pc + 8.3)));
+	pool_col = mix(pool_col, neon_c, step(0.82, h12(pc + 2.2)));
+	emis = pool_col * pool * pud * 0.24 * ground_pool_gain * wetness;
 
-	rough = mix(0.72, 0.10, wetness * 0.72 + pud * 0.20);
+	rough = mix(0.76, 0.11, wetness * 0.70 + pud * 0.22);
 	rough = mix(rough, 0.035, pud * wetness);
-	spec = mix(0.18, 0.42, pud);
+	spec = mix(0.22, 0.55, pud);
 	hgt = -joint * 0.018 - pud * 0.035 + ring * 0.006 + manhole * 0.020;
 }
 
 // --------------------------------------------------------------- entry point
 
 void vertex() {
+	v_cam_pos = INV_VIEW_MATRIX[3].xyz;
 	v_local_m = VERTEX * 0.547;
 	v_world = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
 	v_wn = normalize((MODEL_MATRIX * vec4(NORMAL, 0.0)).xyz);
@@ -510,154 +571,126 @@ void fragment() {
 	if (tint.r + tint.g + tint.b < 0.001) {
 		tint = vec3(1.0);
 	}
+	float is_up = step(0.5, upper_mode);
 	vec3 N = normalize(v_wn);
-	vec3 alb = vec3(0.25);
+	vec3 alb = vec3(0.32);
 	vec3 emis = vec3(0.0);
-	float rough = 0.6;
+	float rough = 0.65;
 	float spec = 0.35;
 	float hgt = 0.0;
 	float metal = 0.04;
 	float glass_m = 0.0;
+	vec2 bay = vec2(2.4, 3.9);
 	vec3 wn = N;
 
 	if (mid <= 1) {
-		facade_surface(v_uv, int(style + 0.5), seed, tint, alb, emis, rough, spec, hgt, glass_m);
-		metal = 0.03;
+		facade_surface(v_uv, int(style + 0.5), mid, seed, tint, alb, emis, rough, spec, metal, hgt, glass_m, bay);
 		vec2 tuv = v_uv / 4.0 + vec2(seed * 3.0, seed * 9.0);
-		vec3 tn = texture(tex_concrete_n, tuv).rgb * 2.0 - 1.0;
+		vec3 tn = ((is_up > 0.5) ? texture(tex_glass_n, tuv).rgb : texture(tex_concrete_n, tuv).rgb) * 2.0 - 1.0;
 		wn = normal_tex_world(N, v_local_m, tuv, tn);
-		wn = bump_map(wn, v_local_m, hgt, 1.7);
+		wn = bump_map(wn, v_local_m, hgt, mix(1.85, 1.25, is_up));
 	} else if (mid == 2) {
-		// curtain-wall variants: force the full-glass grammar for most of the tower
-		int st = 7;
-		if (style > 4.5) { st = 1; }
-		facade_surface(v_uv, st, seed, tint, alb, emis, rough, spec, hgt, glass_m);
-		metal = 0.05;
-		spec = 0.62;
-		rough = mix(rough, 0.055, 0.55);
+		int st = (style > 4.5) ? 1 : 0;
+		facade_surface(v_uv, st, 2, seed, tint, alb, emis, rough, spec, metal, hgt, glass_m, bay);
+		rough = mix(rough, 0.08, glass_m * 0.65);
+		spec = max(spec, 0.78);
 		vec2 tuv = v_uv / 4.0 + vec2(seed * 11.0, seed * 7.0);
 		vec3 tn = texture(tex_glass_n, tuv).rgb * 2.0 - 1.0;
 		wn = normal_tex_world(N, v_local_m, tuv, tn);
-		wn = bump_map(wn, v_local_m, hgt, 1.1);
+		wn = bump_map(wn, v_local_m, hgt, 1.15);
 	} else if (mid == 3) {
+		// Raw architectural concrete (V4 poured concrete / V5 light limestone-basalt plinths). EMISSION = 0!
 		vec2 tuv = v_uv / 4.0 + vec2(seed * 3.0, seed * 9.0);
-		alb = texture(tex_concrete_a, tuv).rgb * tint;
+		vec3 c_tex = texture(tex_concrete_a, tuv).rgb;
 		rough = texture(tex_concrete_r, tuv).r;
 		vec3 tn = texture(tex_concrete_n, tuv).rgb * 2.0 - 1.0;
-		alb = alb * (0.86 + 0.28 * fbm(v_uv * 0.7 + seed * 8.0));
-		// water stains run down vertical concrete
-		float streak = smoothstep(0.55, 0.95, vnoise(vec2(v_uv.x * 1.3 + seed * 13.0, v_uv.y * 0.10)));
-		alb = alb * (1.0 - streak * 0.24) * (1.0 - wetness * 0.18);
-		hgt = (tn.x + tn.y) * 0.012;
+		vec3 base_c = mix(c_tex * mix(vec3(0.34, 0.34, 0.37), tint * 0.68, 0.50),
+			c_tex * mix(vec3(0.46, 0.49, 0.56), tint * 0.68, 0.48), is_up);
+		float streak = smoothstep(0.52, 0.94, vnoise(vec2(v_uv.x * 1.3 + seed * 13.0, v_uv.y * 0.10)));
+		alb = base_c * (0.88 + 0.24 * fbm(v_uv * 0.65 + seed * 8.0));
+		alb *= (1.0 - streak * mix(0.28, 0.12, is_up)) * (1.0 - wetness * 0.16);
+		hgt = (tn.x + tn.y) * 0.014;
 		wn = normal_tex_world(N, v_local_m, tuv, tn);
-		wn = bump_map(wn, v_local_m, hgt, 2.2);
-		rough = rough * mix(1.0, 0.62, wetness);
-		spec = 0.24;
+		wn = bump_map(wn, v_local_m, hgt, 2.3);
+		rough = clamp(rough * mix(1.0, 0.66, wetness), 0.34, 0.94);
+		metal = 0.03;
+		spec = 0.28;
+		emis = vec3(0.0);
 	} else if (mid == 4) {
+		// Structural metal: V4 black-iron armor & weathered steel vs V5 champagne-titanium silver! EMISSION = 0!
 		vec2 tuv = v_uv / 2.0 + vec2(seed * 5.0, seed * 3.0);
-		alb = texture(tex_metal_a, tuv).rgb * tint;
+		vec3 m_tex = texture(tex_metal_a, tuv).rgb;
 		rough = texture(tex_metal_r, tuv).r;
 		vec3 tn = texture(tex_metal_n, tuv).rgb * 2.0 - 1.0;
-		// rust / oil streaks on the lower parts of a face
-		float rust = smoothstep(0.60, 0.95, vnoise(vec2(v_uv.x * 2.2 + seed * 17.0, v_uv.y * 0.4)));
-		alb = mix(alb, vec3(0.30, 0.18, 0.10), rust * 0.22);
-		alb = alb * (1.0 - wetness * 0.22);
+		vec3 v4_iron = m_tex * mix(vec3(0.36, 0.38, 0.42), tint * 1.15, 0.55);
+		float rust = smoothstep(0.58, 0.95, vnoise(vec2(v_uv.x * 2.2 + seed * 17.0, v_uv.y * 0.4)));
+		v4_iron = mix(v4_iron, vec3(0.34, 0.18, 0.12), rust * 0.28);
+		vec3 v5_titanium = m_tex * mix(vec3(0.82, 0.79, 0.74), tint * 1.15, 0.45);
+		alb = mix(v4_iron, v5_titanium, is_up) * (1.0 - wetness * 0.12);
 		hgt = (tn.x + tn.y) * 0.010;
 		wn = normal_tex_world(N, v_local_m, tuv, tn);
 		wn = bump_map(wn, v_local_m, hgt, 1.5);
-		metal = 0.10;
-		rough = rough * mix(1.0, 0.55, wetness * 0.8);
-		spec = 0.34;
+		metal = mix(0.62, 0.80, is_up);
+		rough = clamp(mix(rough * 1.05, rough * 0.72, is_up) * mix(1.0, 0.72, wetness), 0.14, 0.68);
+		spec = mix(0.45, 0.78, is_up);
+		emis = vec3(0.0);
 	} else if (mid == 5) {
+		// Wet rooftop membrane & rain puddles. EMISSION = 0!
 		vec2 tuv = v_uv / 6.0 + vec2(seed * 2.0, seed * 6.0);
-		alb = texture(tex_roof_a, tuv).rgb * tint;
+		alb = texture(tex_roof_a, tuv).rgb * mix(vec3(0.75, 0.76, 0.80), tint, 0.45);
 		rough = texture(tex_roof_r, tuv).r;
 		vec3 tn = texture(tex_roof_n, tuv).rgb * 2.0 - 1.0;
-		float pud = smoothstep(0.55, 0.78, fbm3(v_uv * 0.16 + seed * 9.0));
-		alb = alb * (1.0 - pud * 0.45) * (1.0 - wetness * 0.25);
+		float pud = smoothstep(0.50, 0.76, fbm3(v_uv * 0.16 + seed * 9.0));
+		alb = alb * (1.0 - pud * 0.40) * (1.0 - wetness * 0.20);
 		rough = mix(rough, 0.045, pud * wetness);
 		hgt = (tn.x + tn.y) * 0.020 - pud * 0.03;
 		wn = normal_tex_world(N, v_local_m, tuv, tn);
-		wn = bump_map(wn, v_local_m, hgt, 2.6);
-		spec = 0.26;
+		wn = bump_map(wn, v_local_m, hgt, 2.4);
+		metal = 0.05;
+		spec = mix(0.28, 0.65, pud);
+		emis = vec3(0.0);
 	} else if (mid == 6) {
-		// neon tube / light strip: tinted emission with a hot core
+		// Active neon strips, furnace throats & flowing architectural light tubes (BOTH Lower & Upper City!)
 		vec3 c = tint;
-		if (c.r + c.g + c.b < 0.1) {
+		if (c.r + c.g + c.b < 0.08) {
 			c = mix(neon_a, neon_b, h11(seed * 3.0));
 		}
-		float pulse = 0.90 + 0.10 * sin(TIME * 1.7 + seed * 31.0);
-		float flick = step(0.975, h11(floor(TIME * 5.0) + seed * 71.0));
-		pulse *= 1.0 - flick * 0.55;
-		// wet-tube attenuation + a hot white core inside a coloured halo
-		float wet_noise = 0.82 + 0.18 * vnoise(vec2(v_uv.x * 2.4, TIME * 0.15 + seed * 11.0));
-		float core = 1.0 - smoothstep(0.0, 0.09, abs(fract(v_uv.y * 0.25 + TIME * 0.65 + seed) - 0.5));
-		vec3 hot = mix(c, vec3(1.0, 0.96, 0.90), 0.55);
-		alb = c * 0.06;
-		// Thin tubes are sub-pixel beyond ~1 km; leaving them at full power
-		// turns every tower into a bright wireframe.  Fade the emission out.
-		float cam_d = length(v_world - CAMERA_POSITION_WORLD);
-		float tube_near = 1.0 - smoothstep(520.0, 1350.0, cam_d);
-		emis = (c * 2.15 + hot * 1.10 * core) * pulse * wet_noise * emissive_boost
-			* max(tube_near, 0.08);
-		rough = 0.28;
-		spec = 0.5;
+		float pulse = 0.88 + 0.12 * sin(TIME * 2.2 + seed * 31.0);
+		// TIME-driven flowing comet pulse along both vertical & horizontal strip UVs
+		float flow_v = pow(0.5 + 0.5 * sin(v_uv.y * 0.32 - TIME * 4.4 + seed * 19.0), 2.5);
+		float flow_h = pow(0.5 + 0.5 * sin(v_uv.x * 0.32 - TIME * 3.8 + seed * 11.0), 2.5);
+		float flow = mix(0.55, 1.35, max(flow_v, flow_h));
+		vec3 hot = mix(c, vec3(1.0, 0.97, 0.93), 0.52);
+		alb = c * 0.12;
+		float cam_d = length(v_world - v_cam_pos);
+		float tube_near = 1.0 - smoothstep(650.0, 1800.0, cam_d);
+		emis = (c * 1.95 + hot * 0.95 * max(flow_v, flow_h)) * pulse * flow * emissive_boost
+			* max(tube_near, 0.18);
+		rough = 0.22;
+		spec = 0.55;
 		metal = 0.0;
 		wn = N;
 	} else if (mid == 7) {
 		float up = abs(dot(N, vec3(0.0, 1.0, 0.0)));
-		billboard_surface(v_uv, seed, tint, up, alb, emis, rough, hgt);
-		metal = 0.12;
-		spec = 0.34;
-		wn = bump_map(N, v_local_m, hgt, 1.7);
+		billboard_surface(v_uv, seed, tint, up, alb, emis, rough, metal, hgt);
+		spec = 0.50;
+		wn = bump_map(N, v_local_m, hgt, 1.5);
 	} else {
 		ground_surface(v_uv, seed, tint, alb, emis, rough, spec, hgt);
 		metal = 0.02;
-		wn = bump_map(N, v_local_m, hgt, 2.4);
-		// wet ground catches the sky at grazing angles; keep it dark and neutral
-		alb *= 1.02;
+		wn = bump_map(N, v_local_m, hgt, 2.2);
 	}
 
-	// Pure black architectural body matching Building B in Lower City; jet-black + dense blue-violet neon in Uptown.
-	float grazing = clamp(1.0 - abs(dot(normalize(VIEW_MATRIX * vec4(wn, 0.0)).xyz, vec3(0.0, 0.0, 1.0))), 0.0, 1.0);
-	float is_up = step(0.5, upper_mode);
-	float is_arch = step(2.5, float(mid)) * step(float(mid), 5.5);
-	if (is_arch > 0.5) {
-		alb = mix(vec3(0.006, 0.007, 0.010), alb * 0.22 + vec3(0.008, 0.010, 0.014), is_up);
-		rough = clamp(mix(rough, 0.46, 0.55), 0.28, 0.72);
-		metal = mix(metal, 0.38, 0.50);
-	}
-	if (mid == 6) {
-		emis *= mix(0.04, 1.0, is_up);
-	}
-	if (mid == 7) {
-		emis *= mix(0.06, 1.0, is_up);
-	}
-	float is_facade = step(float(mid), 2.5);
-	float glass_drive = clamp(is_up * 0.85 + glass_m * 0.5 * is_up, 0.0, 1.0) * is_facade;
-	spec = mix(spec + grazing * wetness * 0.10, 0.90, glass_drive);
-	rough = clamp(mix(rough - wetness * 0.10 * (1.0 - glass_m), 0.075, glass_drive), 0.035, 0.98);
-	metal = mix(mix(metal, 0.35, (1.0 - is_up) * is_facade), mix(metal, 0.65, glass_drive), is_up * is_facade);
-	CLEARCOAT = mix(0.06, 0.85, glass_drive);
-	CLEARCOAT_ROUGHNESS = 0.05;
-	if (mid <= 2 && is_up > 0.5) {
-		emis += fake_glass_reflection(wn, v_world, CAMERA_POSITION_WORLD, v_uv, vec2(2.6, 3.8), seed)
-			* 0.05 * (1.0 - min(length(emis) * 0.22, 0.65));
+	// Apply per-pane micro-tilt reflection ONLY to curtain-wall glass panes (zero flat wall glow!)
+	if (mid <= 2 && glass_m > 0.05) {
+		vec3 g_refl = fake_glass_reflection(wn, v_world, v_cam_pos, v_uv, bay, seed, glass_m);
+		alb += g_refl * glass_m * mix(0.22, 0.54, is_up);
 	}
 
-	// Lower City walls stay pure black (matching Building B); Uptown gets minimal seam lift only.
-	if (mid != 6) {
-		float up_amt = max(wn.y, 0.0);
-		float fill = mix(0.0, mix(0.015, 0.035, up_amt), is_up);
-		if (mid == 8) { fill *= 0.28; }
-		if (mid == 2) { fill *= 0.40; }
-		emis += alb * fill;
-	}
 	ALBEDO = max(alb, vec3(0.0));
-	ROUGHNESS = rough;
+	ROUGHNESS = clamp(rough, 0.04, 0.98);
 	SPECULAR = clamp(spec, 0.0, 1.0);
-	METALLIC = metal;
-	emis *= mix(1.0, 0.95, far_lod);
-	EMISSION = emis;
+	METALLIC = clamp(metal, 0.0, 1.0);
+	EMISSION = max(emis * mix(1.0, 0.95, far_lod), vec3(0.0));
 	NORMAL = normalize((VIEW_MATRIX * vec4(wn, 0.0)).xyz);
 }

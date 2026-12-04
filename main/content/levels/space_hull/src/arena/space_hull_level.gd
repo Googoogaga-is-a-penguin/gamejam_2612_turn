@@ -14,6 +14,8 @@ const PhantomMob = preload("res://src/game/shard_encounter.gd")
 const EnergyHub = preload("res://space_hull/src/arena/space_energy_hub.gd")
 const SpaceThruster = preload("res://space_hull/src/arena/space_thruster.gd")
 const SpaceArena = preload("res://space_hull/src/arena/space_hull_arena.gd")
+const Airlock = preload("res://panopticon/src/arena/panopticon_airlock.gd")
+const Style = preload("res://ui/turn_style.gd")
 const U := 1.0 / 0.547
 const AA_LAG_SECONDS := 0.30
 
@@ -32,7 +34,10 @@ var _dock_reached := false
 var _eject_active := false
 var _eject_t := 0.0
 var _eject_sfx_played := false
-const EJECT_CORRIDOR_DUR := 1.55
+var _eject_started := false
+var _eject_curtain: CanvasLayer
+var _eject_veil: ColorRect
+var _hide_eject_hud := false
 const EJECT_DURATION := 2.85
 const HUB1_GUIDE_TEXT := "那是前面激光防空武器的能量中枢 摧毁它你才能过去"
 const DOCK_GUIDE_TEXT := "继续往前,去后面的机库,那里有逃生飞船,可以赶在飞船爆炸前离开"
@@ -77,8 +82,11 @@ func _checkpoint_specs() -> Array:
 func _post_start_level() -> void:
 	_dock_reached = false
 	_eject_active = true
-	_eject_t = 0.0
-	_eject_sfx_played = false
+	var handoff := not _eject_started and "--continue-airlock-ejection" in TurnSession.level_arguments()
+	_eject_started = true
+	_eject_t = Airlock.EJECT_HANDOFF if handoff else 0.0
+	_eject_sfx_played = handoff
+	_clear_eject_curtain()
 	_stop_transient_sfx()
 	_hub1_dialogue_shown = false
 	_dock_dialogue_shown = false
@@ -122,6 +130,9 @@ func _post_start_level() -> void:
 	if Fx != null:
 		Fx.shake_amount = 0.0
 	var hud = get_parent().get("hud")
+	if _hide_eject_hud and hud != null:
+		hud.show()
+	_hide_eject_hud = false
 	var cps := _checkpoint_specs()
 	if _checkpoint_hub_idx >= 0 and _checkpoint_hub_idx < cps.size():
 		# 从最近已进入的下一交战区存档点重生：跳过开场气闸弹出 CG，直接进入战斗
@@ -154,12 +165,17 @@ func _post_start_level() -> void:
 		player.rig.global_transform = Transform3D(Basis.from_scale(player.rig.scale), start_pos)
 		player.rig.weapon_xf = player.rig.weapon_spin.global_transform
 		player.rig.weapon_prev_xf = player.rig.weapon_xf
-		cam.snap(arena)
-		# 零重力与 Z 左滚 / X 右滚 教学提示
-		if hud != null:
-			hud.show_banner("零重力外层空间",
-				"鼠标转向 · Z 左滚 / X 右滚 · WASD+Shift 推进 · 空格 向上推进 · 摧毁桁架能量枢纽关闭防空激光", 5.5)
-			hud.set_hint("Z 左滚 / X 右滚 · WASD+Shift 推进器冲刺 · 空格 向上推进 · 左键攻击枢纽与敌机")
+		if handoff:
+			var exit_pos: Vector3 = arena["airlock_exit"]
+			_apply_eject_pose(Airlock.ejection_corridor_pose(_eject_t, start_pos, exit_pos))
+			airlock.pressure_stream(Airlock.ejection_pressure(_eject_t))
+			_open_eject_curtain()
+			_hide_eject_hud = hud != null and hud.visible
+			if _hide_eject_hud:
+				hud.hide()
+		else:
+			cam.snap(arena)
+			_show_space_controls()
 	if hud != null and player != null and player.rig != null:
 		_update_hud_status(player.rig.global_position, 0.0)
 
@@ -208,44 +224,34 @@ func step_cinematic(real_dt: float) -> bool:
 	var exit_pos: Vector3 = arena.get("airlock_exit", start_pos + Vector3(0.0, 0.0, -40.0))
 	var airlock = arena.get("airlock")
 	if airlock != null and is_instance_valid(airlock) and airlock.has_method("pressure_stream"):
-		airlock.pressure_stream(clampf(_eject_t / 2.25, 0.0, 1.0))
+		airlock.pressure_stream(Airlock.ejection_pressure(_eject_t))
+
+	if is_instance_valid(_eject_veil):
+		var fade := smoothstep(Airlock.EJECT_HANDOFF, Airlock.EJECT_HANDOFF + 0.14, _eject_t)
+		_eject_veil.color.a = 1.0 - fade
+		if fade >= 1.0:
+			_clear_eject_curtain()
 
 	if not _eject_sfx_played and _eject_t >= 0.04:
 		_eject_sfx_played = true
 		Snd.play_at("airlock_burst", exit_pos, {"gain": 1.0, "prio": 3})
-	# 失压气流：长廊道内持续轰鸣，冲出外门（EJECT_CORRIDOR_DUR）后迅速淡出收尾。
-	if _eject_t <= EJECT_CORRIDOR_DUR:
-		_update_airlock_wind(clampf(_eject_t / EJECT_CORRIDOR_DUR, 0.0, 1.0))
+	# 失压气流：长廊道内持续轰鸣，冲出外门（Airlock.EJECT_CORRIDOR_DURATION）后迅速淡出收尾。
+	if _eject_t <= Airlock.EJECT_CORRIDOR_DURATION:
+		_update_airlock_wind(clampf(_eject_t / Airlock.EJECT_CORRIDOR_DURATION, 0.0, 1.0))
 	else:
 		_stop_airlock_wind()
 
-	var cur_pos := start_pos
-	var pitch := 0.0
-	var roll := 0.0
-	if _eject_t <= EJECT_CORRIDOR_DUR:
-		# 阶段 1：在实验室长廊道与双层气压门内被失压气流加速抛出
-		var u1 := clampf(_eject_t / EJECT_CORRIDOR_DUR, 0.0, 1.0)
-		var accel := pow(u1, 1.55)
-		cur_pos = start_pos.lerp(exit_pos, accel)
-		pitch = lerpf(-0.02, 0.04, smoothstep(0.35, 1.0, u1))
-		roll = sin(u1 * PI) * 0.05
+	if _eject_t <= Airlock.EJECT_CORRIDOR_DURATION:
+		_apply_eject_pose(Airlock.ejection_corridor_pose(_eject_t, start_pos, exit_pos))
 	else:
-		# 阶段 2：冲出气闸外门进入零重力深空，平稳拉升至船背航道并俯瞰 3km 舰身
-		var u2 := clampf((_eject_t - EJECT_CORRIDOR_DUR) / maxf(EJECT_DURATION - EJECT_CORRIDOR_DUR, 0.001), 0.0, 1.0)
+		# Continue the original zero-gravity ascent after crossing the outer door.
+		var u2 := clampf((_eject_t - Airlock.EJECT_CORRIDOR_DURATION) / (EJECT_DURATION - Airlock.EJECT_CORRIDOR_DURATION), 0.0, 1.0)
 		var ease_out := 1.0 - pow(1.0 - u2, 2.6)
-		cur_pos = exit_pos + Vector3(0.0, lerpf(0.0, 26.0, ease_out) * U, lerpf(0.0, -46.0, u2) * U)
-		pitch = lerpf(0.04, -0.08, smoothstep(0.0, 0.92, u2))
-		roll = sin(u2 * PI) * 0.13
-
-	# 相机与机甲使用完全同一正交基，保证剑身与第一人称视野严格同步无任何抖动
-	var b := (Basis(Vector3.RIGHT, pitch) * Basis(Vector3.FORWARD, roll)).orthonormalized()
-	cam.zero_g_basis = b
-	player.rig.global_transform = Transform3D(b * Basis.from_scale(player.rig.scale), cur_pos)
-	player.rig.weapon_xf = player.rig.weapon_spin.global_transform
-	player.rig.weapon_prev_xf = player.rig.weapon_xf
-	if cam.camera != null:
-		cam.camera.global_transform = cam.fp_transform()
-		cam.camera.fov = P.getf("cam.first_fov")
+		var at := exit_pos + Vector3(0.0, lerpf(0.0, 26.0, ease_out) * U, lerpf(0.0, -46.0, u2) * U)
+		var pitch := lerpf(0.04, -0.08, smoothstep(0.0, 0.92, u2))
+		var roll := sin(u2 * PI) * 0.13
+		var basis := (Basis(Vector3.RIGHT, pitch) * Basis(Vector3.FORWARD, roll)).orthonormalized()
+		_apply_eject_pose(Transform3D(basis, at))
 
 	if _eject_t >= EJECT_DURATION:
 		_eject_active = false
@@ -257,6 +263,10 @@ func step_cinematic(real_dt: float) -> bool:
 		cam.snap(arena)
 		state = "fight"
 		state_t = 0.0
+		if _hide_eject_hud:
+			get_parent().get("hud").show()
+			_hide_eject_hud = false
+			_show_space_controls()
 	return true
 
 
@@ -274,6 +284,43 @@ func _update_airlock_wind(pressure: float) -> void:
 	if _airlock_wind_voice != 0:
 		Snd.set_gain(_airlock_wind_voice, lerpf(0.95, 0.35, pressure))
 		Snd.set_rate(_airlock_wind_voice, lerpf(1.12, 0.92, pressure))
+
+
+func _apply_eject_pose(pose: Transform3D) -> void:
+	cam.zero_g_basis = pose.basis
+	player.rig.global_transform = Transform3D(pose.basis * Basis.from_scale(player.rig.scale), pose.origin)
+	player.rig.weapon_xf = player.rig.weapon_spin.global_transform
+	player.rig.weapon_prev_xf = player.rig.weapon_xf
+	if cam.camera != null:
+		cam.camera.global_transform = cam.fp_transform()
+		cam.camera.fov = P.getf("cam.first_fov")
+
+
+func _show_space_controls() -> void:
+	var hud = get_parent().get("hud")
+	if hud != null:
+		hud.show_banner("零重力外层空间",
+			"鼠标转向 · Z/X 滚转(Roll) · WASD+Shift 推进 · 空格 向上推进 · 摧毁桁架能量枢纽关闭防空激光", 5.5)
+		hud.set_hint("Z / X 控制滚转(Roll) · WASD+Shift 推进器冲刺 · 空格 向上推进 · 左键攻击枢纽与敌机")
+
+
+func _open_eject_curtain() -> void:
+	_eject_curtain = CanvasLayer.new()
+	_eject_curtain.layer = 58
+	add_child(_eject_curtain)
+	_eject_veil = ColorRect.new()
+	_eject_veil.color = Style.RECALL_DARK
+	_eject_veil.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_eject_veil.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_eject_curtain.add_child(_eject_veil)
+
+
+func _clear_eject_curtain() -> void:
+	if is_instance_valid(_eject_curtain):
+		_eject_curtain.hide()
+		_eject_curtain.queue_free()
+	_eject_curtain = null
+	_eject_veil = null
 
 
 func _spawn_enemies() -> void:

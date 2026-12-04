@@ -11,19 +11,19 @@ const Geom = preload("lower_geom.gd")
 const Props = preload("lower_props.gd")
 
 const C := {
-	"facade_a": "101217",
-	"facade_b": "0d0f13",
-	"facade_glass": "0c0e12",
-	"concrete": "14171d",
-	"metal": "12141a",
-	"roof": "0e1014",
-	"neon": "101218",
-	"billboard_frame": "0b0d11",
-	"ground_wet": "0a0c10",
+	"facade_a": "76747a",
+	"facade_b": "6c433a",
+	"facade_glass": "445464",
+	"concrete": "6e6c72",
+	"metal": "343842",
+	"roof": "3a3c42",
+	"neon": "ff7d26",
+	"billboard_frame": "181a20",
+	"ground_wet": "1c1f26",
 }
 
-# Pure dark obsidian Building-B aesthetic: exterior dark, warm/cool windows shine out.
-const NEON := ["12151c", "101319", "14171e", "0e1016"]
+# V4 Subterranean Furnace Steam City palette: molten orange, industrial crimson, sodium amber, steam cyan
+const NEON := ["ff7a24", "ff333d", "ffb042", "40cce6"]
 
 static func hex(s: String) -> Color:
 	return Color(s).srgb_to_linear()
@@ -39,30 +39,30 @@ static func facade_palette(rng: RandomNumberGenerator, style: int) -> Dictionary
 	var a: Color
 	var b: Color
 	match style:
-		0:
-			a = pick(rng, ["12151b", "0e1015", "14171e", "0c0e12"])
-			b = pick(rng, ["0e1015", "0b0d11", "11141a", "0a0c10"])
-		1:
-			a = pick(rng, ["11141a", "0d1015", "13161d", "0c0e13"])
-			b = pick(rng, ["0e1016", "0b0d12", "101319", "090b0f"])
-		2:
-			a = pick(rng, ["12151a", "0e1116", "14171c", "0c0e12"])
-			b = pick(rng, ["0e1014", "0b0d11", "111318"])
-		3:
-			a = pick(rng, ["101318", "0d1014", "13161c", "0b0d12"])
-			b = pick(rng, ["0e1015", "0b0d11", "111419"])
-		4:
-			a = pick(rng, ["0f1217", "13161c", "0c0e13", "14171d"])
-			b = pick(rng, ["0d0f14", "0a0c10", "101318"])
-		_:
-			a = pick(rng, ["101318", "0d1014", "13161b", "0c0e12"])
-			b = pick(rng, ["0d1014", "0a0c10", "101318"])
+		0: # Raw architectural poured concrete slab + dark foundry brick
+			a = pick(rng, ["7a787e", "706e74", "828086", "68666c"])
+			b = pick(rng, ["6a433a", "5e3c34", "724b42", "5a4c48"])
+		1: # Weathered basalt concrete + black-iron clad shaft
+			a = pick(rng, ["727178", "68676e", "7c7a80", "64636a"])
+			b = pick(rng, ["664038", "583832", "624840", "4e5058"])
+		2: # Heavy concrete industrial garage + refractory core
+			a = pick(rng, ["767478", "6c6a6e", "7e7c80", "666468"])
+			b = pick(rng, ["6e443b", "603a32", "68463e"])
+		3: # Dark refractory brick market podium + concrete residential tower
+			a = pick(rng, ["74483e", "6a4138", "7a5044", "6e6b70"])
+			b = pick(rng, ["643d34", "58362e", "6c696e"])
+		4: # Refractory brick & black-iron chamfered corner bastion
+			a = pick(rng, ["70453c", "663e36", "764c42", "6c6a70"])
+			b = pick(rng, ["583730", "4c4e56", "623c34"])
+		_: # Boiler-house masonry & raw formwork concrete
+			a = pick(rng, ["72473e", "6e6c72", "784e44", "66646a"])
+			b = pick(rng, ["5e3a32", "545358", "68423a"])
 	var neon := pick(rng, NEON)
-	var dim := rng.randf_range(0.25, 0.45)
+	var dim := rng.randf_range(0.76, 1.05)
 	neon = Color(neon.r * dim, neon.g * dim, neon.b * dim, 1.0)
-	return {"a": jitter(rng, a, 0.04), "b": jitter(rng, b, 0.04),
-		"trim": jitter(rng, hex("181b22"), 0.04),
-		"dark": jitter(rng, hex("0a0c10"), 0.04),
+	return {"a": jitter(rng, a, 0.05), "b": jitter(rng, b, 0.05),
+		"trim": jitter(rng, hex("68666c"), 0.04),
+		"dark": jitter(rng, hex("2d3038"), 0.04),
 		"neon": neon}
 
 
@@ -985,3 +985,105 @@ static func commercial_dressing(g, w: float, d: float, y_max: float, roof_h: flo
 			break
 		var bx := -w * 0.24 + w * 0.28 * float(i)
 		Props.light_box(g, Vector3(bx, roof_h + 0.2, d * 0.22), 1.7, 1.15, 0.42, cyl.call())
+
+
+# ------------------------------------------------ V4 Industrial Furnace Kit --
+
+static func v4_buttress_ribs(g, w: float, d: float, h1: float, col: Color) -> void:
+	if not g.budget_ok(160):
+		return
+	var bh := minf(h1 * 0.52, 34.0)
+	g.use("concrete", col.darkened(0.06))
+	for sx in [-0.36, 0.36]:
+		for sz in [-1.0, 1.0]:
+			g.box(Vector3(w * float(sx), bh * 0.5, float(sz) * (d * 0.5 + 0.42)),
+				Vector3(1.55, bh, 0.95))
+	g.use("metal", Color(0.22, 0.24, 0.28))
+	for sx in [-1.0, 1.0]:
+		for sz in [-1.0, 1.0]:
+			g.box(Vector3(float(sx) * (w * 0.5 + 0.16), h1 * 0.5, float(sz) * (d * 0.5 + 0.16)),
+				Vector3(0.68, h1 - 1.0, 0.68))
+
+
+static func v4_furnace_grille(g, w: float, d: float, y_base: float, rng: RandomNumberGenerator) -> void:
+	if w < 14.0 or not g.budget_ok(220):
+		return
+	var gw := minf(w * 0.48, 13.5)
+	var gh := 2.5
+	var gz := -d * 0.5 - 0.08
+	# Dark armor housing + glowing molten-orange blast-furnace core + heavy black-iron bars!
+	g.use("metal", Color(0.18, 0.20, 0.24))
+	g.box(Vector3(0.0, y_base + gh * 0.5, gz), Vector3(gw + 0.9, gh + 0.6, 0.42))
+	g.use("neon", Color(1.00, 0.46, 0.12))
+	g.box(Vector3(0.0, y_base + gh * 0.5, gz - 0.12), Vector3(gw, gh, 0.22))
+	g.use("metal", Color(0.20, 0.22, 0.26))
+	var n_bars := maxi(4, int(gw / 1.35))
+	for i in n_bars:
+		var bx := -gw * 0.47 + gw * 0.94 * float(i) / float(maxi(1, n_bars - 1))
+		g.box(Vector3(bx, y_base + gh * 0.5, gz - 0.24), Vector3(0.22, gh + 0.2, 0.18))
+	for li in 3:
+		var ly := y_base + gh * (0.22 + 0.28 * float(li))
+		g.box(Vector3(0.0, ly, gz - 0.22), Vector3(gw + 0.2, 0.12, 0.22))
+
+
+static func v4_cooling_tower(g, base: Vector3, radius: float, height: float) -> void:
+	if radius < 2.4 or not g.budget_ok(240):
+		return
+	# Authentic V4 3-stage waisted hyperbolic concrete geothermal cooling tower!
+	var h0 := height * 0.46
+	var h1 := height * 0.32
+	var h2 := height * 0.22
+	g.use("concrete", Color(0.50, 0.49, 0.52))
+	g.cyl(base, radius, h0, 12, true, false)
+	g.use("concrete", Color(0.46, 0.45, 0.48))
+	g.cyl(base + Vector3(0, h0, 0), radius * 0.76, h1, 12, true, false)
+	g.use("concrete", Color(0.52, 0.51, 0.54))
+	g.cyl(base + Vector3(0, h0 + h1, 0), radius * 0.88, h2, 12, false, false)
+	# Black-iron tension rings + molten-orange geothermal throat glow!
+	g.use("metal", Color(0.22, 0.24, 0.28))
+	g.cyl(base + Vector3(0, h0 - 0.2, 0), radius * 0.92, 0.38, 12, false, false)
+	g.cyl(base + Vector3(0, height - 0.35, 0), radius * 0.92, 0.42, 12, false, false)
+	g.use("neon", Color(1.00, 0.46, 0.12))
+	g.disc(base + Vector3(0, height - 0.25, 0), Vector3.UP, radius * 0.82, 12)
+	g.cyl(base + Vector3(0, height - 0.55, 0), radius * 0.90, 0.26, 12, false, false)
+
+
+static func v4_twin_smokestacks(g, base: Vector3, spacing: float, radius: float, height: float) -> void:
+	if not g.budget_ok(240):
+		return
+	var half_s := spacing * 0.5
+	for sx in [-1.0, 1.0]:
+		var p := base + Vector3(float(sx) * half_s, 0.0, 0.0)
+		g.use("concrete", Color(0.44, 0.43, 0.46))
+		g.cyl(p, radius * 1.32, height * 0.18, 10, true, false)
+		g.use("metal", Color(0.23, 0.25, 0.29))
+		g.cyl(p + Vector3(0, height * 0.16, 0), radius, height * 0.84, 10, false, false)
+		for rf in [0.45, 0.75, 0.95]:
+			g.cyl(p + Vector3(0, height * float(rf), 0), radius * 1.16, 0.32, 10, false, false)
+		g.use("neon", Color(1.00, 0.48, 0.14))
+		g.cyl(p + Vector3(0, height - 0.45, 0), radius * 1.06, 0.32, 10, true, false)
+		g.use("neon", Color(1.00, 0.16, 0.20))
+		g.box(p + Vector3(0, height + 0.35, 0), Vector3(0.42, 0.42, 0.42))
+	# Cross-braced steel tie frame between twin stacks
+	g.use("metal", Color(0.26, 0.28, 0.32))
+	for yf in [0.42, 0.72]:
+		var yy := base.y + height * float(yf)
+		g.box(Vector3(base.x, yy, base.z), Vector3(spacing, 0.28, 0.32))
+	g.tube(base + Vector3(-half_s, height * 0.42, 0), base + Vector3(half_s, height * 0.72, 0), 0.10, 5)
+	g.tube(base + Vector3(half_s, height * 0.42, 0), base + Vector3(-half_s, height * 0.72, 0), 0.10, 5)
+
+
+static func v4_radome_turret(g, base: Vector3, radius: float) -> void:
+	if radius < 1.8 or not g.budget_ok(200):
+		return
+	g.use("concrete", Color(0.46, 0.45, 0.48))
+	g.cyl(base, radius * 1.05, radius * 0.52, 10, true, false)
+	g.use("metal", Color(0.24, 0.26, 0.30))
+	g.cyl(base + Vector3(0, radius * 0.50, 0), radius * 1.12, 0.32, 10, true, false)
+	g.use("concrete", Color(0.60, 0.61, 0.65))
+	g.sphere(base + Vector3(0, radius * 0.88, 0), radius * 0.88, 5, 10)
+	g.use("metal", Color(0.22, 0.24, 0.28))
+	g.cyl(base + Vector3(0, radius * 0.86, 0), radius * 0.92, 0.18, 10, false, false)
+	g.tube(base + Vector3(0, radius * 1.72, 0), base + Vector3(0, radius * 2.55, 0), 0.10, 5)
+	g.use("neon", Color(1.00, 0.18, 0.22))
+	g.box(base + Vector3(0, radius * 2.62, 0), Vector3(0.38, 0.38, 0.38))

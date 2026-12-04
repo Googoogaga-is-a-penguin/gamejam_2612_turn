@@ -305,8 +305,10 @@ def inject_cooked_hooks(text, episode, relative):
             "static func build(origin := Vector3.ZERO) -> Dictionary:\n",
             '\tif origin.is_zero_approx():\n'
             '\t\tvar _cooked := TurnCookedAssets.load_arena("panopticon")\n'
+            '\t\tif _cooked.get("control", {}).has("warnings"):\n'
+            '\t\t\treturn _cooked\n'
             '\t\tif not _cooked.is_empty():\n'
-            '\t\t\treturn _cooked\n',
+            '\t\t\t_cooked["node"].free()\n',
         ),
         ("room_shared", "warehouse/src/arena/warehouse_arena.gd"): (
             "static func build(origin := Vector3.ZERO) -> Dictionary:\n",
@@ -345,8 +347,10 @@ def inject_cooked_hooks(text, episode, relative):
         indent = chr(9)
         accept_cooked = 'if not _cooked.is_empty():'
         discard_old = ()
-        if module in ("city_street", "roof_entry"):
-            accept_cooked = 'if _cooked.has("response_gate"):' if module == "city_street" else 'if _cooked.has("lift"):'
+        if module in ("city_street", "roof_entry", "antenna_plaza"):
+            marker = {"city_street": "response_gate", "roof_entry": "stable_rooftop_lights",
+                      "antenna_plaza": "stable_rooftop_surface"}[module]
+            accept_cooked = f'if _cooked.has("{marker}"):'
             discard_old = (indent + 'if not _cooked.is_empty():', indent * 2 + '_cooked["node"].free()')
         arena_hooks[owner, script] = (
             signature + line_end,

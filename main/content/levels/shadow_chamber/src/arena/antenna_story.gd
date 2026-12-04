@@ -2,6 +2,8 @@ extends Node
 
 const CommVisor := preload("res://ui/comm_visor.gd")
 const Style := preload("res://ui/turn_style.gd")
+const TAKEOFF_END := 3.75
+const FLIGHT_END := 8.5
 const U := 1.0 / 0.547
 const GREETING := [
 	{"speaker": "Sivi", "text": "这个意识信号?你是Nova?他们上传了你的意识?", "voice": "03_nova_boss/sivi_01", "dur": 3.6},
@@ -42,6 +44,10 @@ var _upload_dur1 := 2.45
 var _upload_end := 8.82
 var _start := Vector3.ZERO
 var _at := Vector3.ZERO
+var _dock_vehicle
+var _dock_start := Transform3D.IDENTITY
+var _dock_time := 0.0
+var _dock_hud_visible := true
 var _interaction := false
 
 
@@ -53,7 +59,7 @@ func setup(host) -> void:
 	_fade = ColorRect.new()
 	_fade.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_fade.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	_fade.color = Color(0.005, 0.007, 0.016, 0.0)
+	_fade.color = Color(Style.RECALL_DARK, 0.0)
 	_layer.add_child(_fade)
 	var frame := MarginContainer.new()
 	frame.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -95,6 +101,9 @@ func reset() -> void:
 	var hud = _host.get_parent().get("hud") if _host != null and _host.get_parent() != null else null
 	if hud != null and hud.has_method("clear_message"):
 		hud.clear_message()
+	if is_instance_valid(_dock_vehicle):
+		_dock_vehicle.queue_free()
+	_dock_vehicle = null
 	_fade.color.a = 0.0
 	if is_instance_valid(_shot):
 		_shot.queue_free()
@@ -106,27 +115,20 @@ func reset() -> void:
 		hud.show()
 	_host.cam.camera.far = 4500.0
 	_host.cam.camera.make_current()
-	for f: Dictionary in _host.arena.fixtures:
-		f.marker.hide()
-		f.lamp.hide()
-		f.screen.material_override.emission_energy_multiplier = 1.76
 	for strip: MeshInstance3D in _host.arena.feed_lights:
-		strip.material_override = strip.material_override.duplicate()
 		strip.material_override.emission_energy_multiplier = 1.76
 
 
 func step(dt: float) -> void:
-	if _speech > 0.0:
-		_speech = maxf(0.0, _speech - dt)
-		if _speech <= 0.0 and _visor != null and is_instance_valid(_visor):
-			_visor.hide_animated()
+	if is_instance_valid(_dock_vehicle):
+		_advance_dock_vehicle(dt)
+	_tick_dialogue(dt)
 	if _host.state in ["antenna_arrival", "intro", "fight"]:
 		_inspect_panels()
-	var body = _host.enemies[0]
-	if _host.state == "antenna_arrival" and not _greeting_done:
-		if _host.player.rig.global_position.z >= 11.5 * U:
-			_begin_greeting()
-	if _host.state == "fight" and _speech <= 0.0:
+	if _host.state == "antenna_arrival":
+		advance_greeting()
+	elif _host.state == "fight" and _speech <= 0.0:
+		var body = _host.enemies[0]
 		var count := 0
 		if body.hp <= body.controller.max_hp * 0.5:
 			count = 1
@@ -138,6 +140,20 @@ func step(dt: float) -> void:
 			_signal_count = count
 			var sig: Dictionary = SIGNAL[count - 1]
 			_say(String(sig["speaker"]), String(sig["text"]), float(sig["dur"]), String(sig["voice"]))
+
+
+func advance_greeting() -> void:
+	if _greeting_done or _speech > 0.0:
+		return
+	if _greeting_count >= GREETING.size():
+		_greeting_done = true
+		_host.state = "intro"
+		_host.state_t = 0.0
+		_host.enemies[0].controller.release_intro()
+		return
+	var line: Dictionary = GREETING[_greeting_count]
+	_say(String(line["speaker"]), String(line["text"]), float(line["dur"]), String(line["voice"]))
+	_greeting_count += 1
 
 
 func _say(speaker: String, caption: String, seconds: float, voice_cue := "") -> void:
@@ -153,102 +169,12 @@ func _say(speaker: String, caption: String, seconds: float, voice_cue := "") -> 
 		_visor.show_message(speaker, caption)
 
 
-func _begin_greeting() -> void:
-	_host.state = "antenna_greeting"
-	_host.state_t = 0.0
-	_greeting_t = 0.0
-	_greeting_count = 0
-	_speech = 0.0
-	var hud = _host.get_parent().get("hud") if _host != null and _host.get_parent() != null else null
-	if hud != null:
-		if hud.has_method("clear_message"):
-			hud.clear_message()
-		hud.hide()
-	_host.projectiles.clear_all()
-	for f: Dictionary in _host.arena.fixtures:
-		f.marker.hide()
-	var rig = _host.player.rig
-	rig.cancel_attack()
-	rig.move_command = Vector3.ZERO
-	var body = _host.enemies[0]
-	var to_boss: Vector3 = (body.global_position - rig.global_position).slide(Vector3.UP)
-	if to_boss.length_squared() > 0.001:
-		var yaw := atan2(-to_boss.x, -to_boss.z)
-		rig.heading = yaw
-		rig.rotation.y = yaw
-		_host.cam.yaw = yaw
-	rig.set_first_person_view(false)
-	_greeting_cam_from = _host.cam.camera.global_transform
-	if is_instance_valid(_greeting_cam):
-		_greeting_cam.queue_free()
-	_greeting_cam = Camera3D.new()
-	_greeting_cam.near = 0.08
-	_greeting_cam.far = 4500.0
-	_greeting_cam.cull_mask = _host.cam.camera.cull_mask
-	_greeting_cam.fov = 58.0
-	add_child(_greeting_cam)
-	_greeting_cam.global_transform = _greeting_cam_from
-	_greeting_cam.make_current()
-	var first_line: Dictionary = GREETING[0]
-	_say(String(first_line["speaker"]), String(first_line["text"]), float(first_line["dur"]), String(first_line["voice"]))
-	_greeting_count = 1
-
-
-func _step_greeting(dt: float) -> void:
-	_greeting_t += dt
-	if _speech > 0.0:
-		_speech = maxf(0.0, _speech - dt)
-	var rig = _host.player.rig
-	rig.move_command = Vector3.ZERO
-	rig.advance(dt)
-	var body = _host.enemies[0]
-	var p_pos: Vector3 = rig.global_position + Vector3.UP * 1.45 * U
-	var b_pos: Vector3 = body.global_position + Vector3.UP * 1.55 * U
-	var mid: Vector3 = p_pos.lerp(b_pos, 0.52)
-	var dir: Vector3 = (b_pos - p_pos).slide(Vector3.UP).normalized()
-	var side: Vector3 = dir.cross(Vector3.UP).normalized()
-	var active_speaker := String(GREETING[mini(maxi(0, _greeting_count - 1), GREETING.size() - 1)]["speaker"])
-	var focus := b_pos if active_speaker == "NOVA-04" else p_pos.lerp(mid, 0.55)
-	var orbit := clampf(_greeting_t * 0.04, 0.0, 1.0)
-	var cam_pos := mid + side * lerpf(5.8, 4.4, orbit) * U - dir * lerpf(2.2, 0.6, orbit) * U + Vector3.UP * 1.35 * U
-	var target_xf := Transform3D(Basis.IDENTITY, cam_pos).looking_at(focus, Vector3.UP)
-	if is_instance_valid(_greeting_cam):
-		var blend := smoothstep(0.0, 0.75, _greeting_t)
-		_greeting_cam.global_transform = _greeting_cam_from.interpolate_with(target_xf, blend)
-		_greeting_cam.fov = lerpf(_host.cam.camera.fov, 54.0, blend)
+func _tick_dialogue(dt: float) -> void:
 	if _speech <= 0.0:
-		if _greeting_count >= GREETING.size():
-			_finish_greeting()
-		else:
-			var line: Dictionary = GREETING[_greeting_count]
-			_greeting_count += 1
-			_say(String(line["speaker"]), String(line["text"]), float(line["dur"]), String(line["voice"]))
-
-
-func skip_greeting() -> void:
-	if _host != null and _host.state == "antenna_greeting":
-		_finish_greeting()
-
-
-func _finish_greeting() -> void:
-	TurnEnemyAudio.stop_voice()
-	_speech = 0.0
-	_greeting_done = true
-	if _visor != null and is_instance_valid(_visor):
-		_visor.hide_immediate()
-	if is_instance_valid(_greeting_cam):
-		_greeting_cam.queue_free()
-		_greeting_cam = null
-	var hud = _host.get_parent().get("hud") if _host != null and _host.get_parent() != null else null
-	if hud != null:
-		hud.show()
-	P.set_value("cam.mode", "first")
-	_host.cam.set_first_person(true)
-	_host.cam.camera.make_current()
-	_host.cam.snap(_host.arena)
-	_host.state = "intro"
-	_host.state_t = 0.0
-	_host.enemies[0].controller.begin_intro()
+		return
+	_speech = maxf(0.0, _speech - dt)
+	if _speech <= 0.0 and _visor != null and is_instance_valid(_visor):
+		_visor.hide_animated()
 
 
 func _input(event: InputEvent) -> void:
@@ -257,9 +183,13 @@ func _input(event: InputEvent) -> void:
 
 
 func _inspect_panels() -> void:
+	var fixtures: Array = _host.arena.get("fixtures", [])
+	if fixtures.is_empty():
+		_interaction = false
+		return
 	var used := _interaction
 	_interaction = false
-	for f: Dictionary in _host.arena.fixtures:
+	for f: Dictionary in fixtures:
 		var at: Vector3 = f.marker.global_position
 		f.marker.visible = _host.player.rig.global_position.distance_to(at) < 3.2 * U and _host.cam.camera.is_position_in_frustum(at) and _host.geometry.segment_clear(_host.cam.camera.global_position, at)
 		if f.marker.visible:
@@ -271,9 +201,48 @@ func _inspect_panels() -> void:
 				Snd.play_at("ping", at, {"pos": at, "gain": 0.39})
 
 
+func begin_dock_departure(vehicle: Node3D) -> void:
+	_dock_vehicle = vehicle
+	_dock_start = vehicle.global_transform
+	_dock_hud_visible = _host.get_parent().hud.visible
+	_host.get_parent().hud.hide()
+	_host.state = "antenna_dock_departure"
+	_dock_time = 0.0
+
+
+func _step_dock_departure(dt: float) -> void:
+	_tick_dialogue(dt)
+	advance_greeting()
+	_advance_dock_vehicle(dt)
+	_host.enemies[0].controller.advance_intro(dt)
+	_host.cam.step(dt, _host.arena)
+	if _dock_time >= TAKEOFF_END:
+		_host.get_parent().hud.visible = _dock_hud_visible
+		_host.state = "antenna_arrival"
+		_host.state_t = 0.0
+
+
+func _advance_dock_vehicle(dt: float) -> void:
+	_dock_time += dt
+	var lift := smoothstep(0.16, 1.14, _dock_time)
+	var travel := pow(clampf((_dock_time - 0.48) / (FLIGHT_END - 0.48), 0.0, 1.0), 1.75)
+	var flight := Vector3.ZERO.bezier_interpolate(
+		Vector3(-13, 0, 8), Vector3(-30, 13, 58), Vector3(-211, 142, 830), travel)
+	var dock_pose := _dock_start
+	dock_pose.origin += (Vector3.UP * 4.7 * lift + flight) * U
+	var heading := smoothstep(0.55, 1.88, _dock_time)
+	var outbound := Basis.looking_at(Vector3(-0.27, 0.14, 1.0).normalized(), Vector3.UP)
+	dock_pose.basis = _dock_start.basis.slerp(outbound, heading)
+	_dock_vehicle.global_transform = dock_pose
+	_dock_vehicle.set_engine(lerpf(0.35, 0.98, smoothstep(0.16, 1.19, _dock_time)))
+	if _dock_time >= FLIGHT_END:
+		_dock_vehicle.queue_free()
+		_dock_vehicle = null
+
+
 func cinematic(dt: float) -> bool:
-	if _host.state == "antenna_greeting":
-		_step_greeting(dt)
+	if _host.state == "antenna_dock_departure":
+		_step_dock_departure(dt)
 		return true
 	if _host.state != "antenna_upload":
 		return false
@@ -281,12 +250,13 @@ func cinematic(dt: float) -> bool:
 		_begin_upload()
 	var previous := _timing
 	_timing += dt
-	var sweep := smoothstep(0.38, 3.80, _timing)
-	var second := smoothstep(2.60, maxf(8.0, _upload_end - 0.8), _timing)
-	var stage := Vector3(8.4, 5.9, 6.5) * U
-	var elevated := Vector3(-7.5, 17.0, 6.0) * U
+	var sweep := smoothstep(0.38, 2.60, _timing)
+	var second := smoothstep(2.15, maxf(8.0, _upload_end - 0.8), _timing)
+	var stage := _at + Vector3(6.5, 3.9, -6.5) * U
+	var elevated := Vector3(-24.0, 20.0, 19.0) * U
 	_shot.position = _start.lerp(stage, sweep).lerp(elevated, second)
-	var target := _at.lerp(_at + Vector3.UP * 0.70 * U, sweep).lerp(_host.arena.feed_point, second)
+	var dish: Vector3 = _host.arena.feed_point - Vector3.UP * 4.5 * U
+	var target := _at.lerp(_at + Vector3.UP * 0.70 * U, sweep).lerp(dish, second)
 	_shot.look_at(target)
 	_shot.fov = lerpf(70.0, 54.0, sweep)
 	if _upload_step == 0 and _timing >= _upload_t0:
@@ -297,10 +267,7 @@ func cinematic(dt: float) -> bool:
 		_upload_step = 2
 		var c1: Dictionary = CORPORATE[1]
 		_say(String(c1["speaker"]), String(c1["text"]), _upload_dur1, String(c1["voice"]))
-	if _speech > 0.0:
-		_speech = maxf(0.0, _speech - dt)
-		if _speech <= 0.0 and _visor != null and is_instance_valid(_visor):
-			_visor.hide_animated()
+	_tick_dialogue(dt)
 	var light_start := maxf(5.48, _upload_t1 - 1.2)
 	for i in _host.arena.feed_lights.size():
 		var u := smoothstep(light_start + i * 0.35, light_start + 1.2 + i * 0.35, _timing)
@@ -351,16 +318,20 @@ func _begin_upload() -> void:
 		hud.hide()
 	if _visor != null and is_instance_valid(_visor):
 		_visor.hide_immediate()
-	for f: Dictionary in _host.arena.fixtures:
+	for f: Dictionary in _host.arena.get("fixtures", []):
 		f.marker.hide()
 	P.set_value("cam.mode", "third")
 	_host.cam.set_first_person(false)
+	_make_camera()
+	var centre: Vector3 = _host.enemies[0].rig.global_position
+	_at = centre + Vector3.UP * (1.65 * U)
+	_start = centre + Vector3(8.8, 5.5, -4.5) * U
+	_shot.global_transform = Transform3D(Basis.looking_at(_at - _start, Vector3.UP), _start)
+
+
+func _make_camera() -> void:
 	_shot = Camera3D.new()
 	_shot.near = 0.08
-	_shot.far = 4500.0
+	_shot.far = _host.cam.camera.far
 	_shot.cull_mask = _host.cam.camera.cull_mask
 	add_child(_shot)
-	_start = Vector3(9.5, 5.55, 4.5) * U
-	_at = _host.arena.spawns[0].origin + Vector3.UP * 1.50 * U
-	_shot.position = _start
-	_shot.look_at(_at)

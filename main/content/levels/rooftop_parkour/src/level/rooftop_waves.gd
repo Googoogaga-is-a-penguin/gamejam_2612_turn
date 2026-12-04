@@ -1661,7 +1661,7 @@ func after_respawn() -> void:
 					var hid: int = hcar.get_instance_id()
 					if not restored_cars.has(hid):
 						restored_cars[hid] = true
-						var retired := (hcar.has_meta("retired_escort") and bool(hcar.get_meta("retired_escort"))) \
+						var retired: bool = (hcar.has_meta("retired_escort") and bool(hcar.get_meta("retired_escort"))) \
 							or (hcar.has_meta("retiring_escort") and bool(hcar.get_meta("retiring_escort")))
 						if retired or not hcar.visible:
 							hcar.visible = true
