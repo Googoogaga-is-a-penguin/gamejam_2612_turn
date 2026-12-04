@@ -139,6 +139,11 @@ func reset_async(loading: Node = null) -> void:
 
 
 func _reset_begin() -> void:
+	# 重开/切关：终局演出必须收尾，否则慢放会残留到下一局。
+	if _finale > 0.0:
+		_end_finale()
+	_finale_done = false
+	_kill_ms = -1
 	_level = get_parent()
 	if _statics == null:
 		_statics = Node3D.new()
@@ -327,6 +332,7 @@ func enemy_died(enemy: Node, info := {}) -> Dictionary:
 	res["ms"] = (Time.get_ticks_usec() - t0) / 1000.0
 	res["enemy"] = String(enemy.get("enemy_id"))
 	_report[String(enemy.get("enemy_id"))] = res
+	_arm_finale(e_center)
 	return res
 
 
@@ -844,6 +850,10 @@ func _process(_dt: float) -> void:
 		_bound_view = view
 		if view != null and view.has_method("add_body_provider"):
 			view.add_body_provider(Callable(self, "debug_bodies"))
+	if _finale > 0.0:
+		_tick_finale(_dt)
+	else:
+		_poll_finale()
 
 
 ## 把模板里的"整块"部位预制一个刚体进池（一个部位一整关最多一个 body
@@ -922,3 +932,275 @@ func _exit_tree() -> void:
 			if is_instance_valid(b):
 				b.free()
 	_pool_whole.clear()
+	# 演出期间改的是全局 Engine.time_scale 和 banner_time，节点释放时必须还原，
+	# 否则整局都会卡在慢动作 / 关卡永远不切。
+	if _finale > 0.0:
+		_finale = 0.0
+		Engine.time_scale = _finale_engine_ts
+		var params := _params()
+		if params != null:
+			params.set_value("rules.banner_time", _finale_banner)
+		_restore_finale_body()
+
+
+# ================================================================== 终局击杀镜头
+## 本关最后一个敌人倒下 → 切第三人称环绕镜头 + 慢放 + 漫画风覆盖。
+## 触发用「关卡进入 clear」而不是「enemies 全灭」：楼顶跑酷等多波关卡在
+## 场敌人清空时下一波还没刷，直接判断会提前演出；自由号·外壳则是靠进坞
+## 进入 clear、并没有击杀，所以只认「击杀后 FINALE_KILL_WINDOW 秒内 clear」。
+const FINALE_LEN := 3.6
+const FINALE_KILL_WINDOW := 1.5
+const FINALE_SLOW := 0.22          # 慢放段的世界时间倍率
+const FINALE_STOP_TS := 0.04       # 起手定格
+const FINALE_ORBIT_DEG := 220.0    # 镜头环绕角度（不是整圈，避免丢失方向）
+const FINALE_MIN_RADIUS := 3.0
+## 各关「打完了」的状态名不统一：多数用 clear，货舱 02 是 evacuate、黑市是
+## egress、城市街道是 street_exit、楼顶是 roof_egress、回廊实验舱是 explore。
+## 只有这些状态才算清场，配合「击杀后 1.5 秒内」的时间窗，避免多波关卡提前触发。
+const FINALE_STATES := ["clear", "evacuate", "egress", "street_exit", "roof_egress", "explore"]
+
+var _finale := 0.0
+var _finale_pos := Vector3.ZERO
+var _finale_layer: CanvasLayer
+var _finale_rect: ColorRect
+var _finale_engine_ts := 1.0
+var _finale_banner := 2.2
+var _finale_done := false
+var _kill_ms := -1
+var _kill_pos := Vector3.ZERO
+var _finale_cam: Camera3D
+var _finale_prev_cam: Camera3D
+var _finale_mid := Vector3.ZERO
+var _finale_ang0 := 0.0
+var _finale_radius := 4.5
+var _params_node: Node
+var _finale_rig: Node = null
+
+
+## 参数服务（TurnXxxPService）由各关 services.gd 挂到 root，节点名随关卡不同，
+## 不能写死 /root/P；按方法签名找一次并缓存。
+func _params() -> Node:
+	if _params_node != null and is_instance_valid(_params_node) and _params_node.is_inside_tree():
+		return _params_node
+	_params_node = null
+	var root := get_tree().root
+	for c in root.get_children():
+		if c.has_method("getf") and c.has_method("set_value") and c.has_method("gets"):
+			_params_node = c
+			break
+	return _params_node
+
+
+func _arm_finale(at: Vector3) -> void:
+	if _finale_done or _finale > 0.0:
+		return
+	_kill_pos = at
+	_kill_ms = Time.get_ticks_msec()
+
+
+func _poll_finale() -> void:
+	if _finale_done or _kill_ms < 0:
+		return
+	if Time.get_ticks_msec() - _kill_ms > int(FINALE_KILL_WINDOW * 1000.0):
+		_kill_ms = -1
+		return
+	if _level == null or not is_instance_valid(_level):
+		return
+	if not (String(_level.get("state")) in FINALE_STATES):
+		return
+	_finale_done = true
+	_kill_ms = -1
+	_begin_finale(_kill_pos)
+
+
+func _begin_finale(at: Vector3) -> void:
+	_finale = FINALE_LEN
+	_finale_pos = at
+	# 慢放必须走 Engine.time_scale：碎块、粒子是物理/引擎侧推进的，
+	# 只压 rules.time_scale（主循环的 dt）的话尸体会照常落地，回放里什么都看不到。
+	_finale_engine_ts = Engine.time_scale
+	Engine.time_scale = _finale_engine_ts * FINALE_STOP_TS
+	var params := _params()
+	if params != null:
+		# 关卡 clear 后 banner_time 秒就切下一关；演出期间把它顶住，
+		# 结束后恢复原值（此时 state_t 已超过原时长，下一帧正常切关）。
+		_finale_banner = float(params.getf("rules.banner_time"))
+		params.set_value("rules.banner_time", maxf(_finale_banner, FINALE_LEN + 1.0))
+
+	# ---- 取景：以「玩家 + 尸体」的中点为圆心，切到侧面再缓慢环绕
+	_finale_prev_cam = get_viewport().get_camera_3d()
+	var start_fov := 70.0
+	var start_pos := at + Vector3(3.0, 2.0, 3.0)
+	if _finale_prev_cam != null:
+		start_fov = _finale_prev_cam.fov
+		start_pos = _finale_prev_cam.global_position
+	var pp := at
+	var pl: Variant = _level.get("player") if _level != null else null
+	if pl != null and is_instance_valid(pl) and pl.get("rig") != null:
+		pp = (pl.get("rig") as Node3D).global_position + Vector3(0.0, 1.0, 0.0)
+		# 第一人称会隐藏头/头发/领口；切到第三人称时必须还原，否则回放里没头。
+		_finale_rig = pl.get("rig")
+		if _finale_rig.has_method("set_first_person_view"):
+			_finale_rig.call("set_first_person_view", false)
+	var corpse := at + Vector3(0.0, 0.75, 0.0)
+	_finale_mid = (pp + corpse) * 0.5
+	_finale_radius = clampf(pp.distance_to(corpse) * 1.15 + 2.2,
+		FINALE_MIN_RADIUS, 7.0)
+	var flat := Vector3(start_pos.x - _finale_mid.x, 0.0, start_pos.z - _finale_mid.z)
+	var ang := atan2(flat.z, flat.x) if flat.length_squared() > 0.01 else 0.0
+	# 先切到侧后方，再顺势绕过去：既有“换了个机位”的爽感，又不会整圈转晕
+	_finale_ang0 = ang + deg_to_rad(70.0)
+
+	_finale_cam = Camera3D.new()
+	_finale_cam.name = "FinaleCam"
+	_finale_cam.fov = clampf(start_fov - 6.0, 45.0, 70.0)
+	if _finale_prev_cam != null:
+		_finale_cam.near = _finale_prev_cam.near
+		_finale_cam.far = _finale_prev_cam.far
+	add_child(_finale_cam)
+	_finale_cam.top_level = true
+	_place_finale_cam(0.0)
+	_finale_cam.current = true
+
+	# 漫画风覆盖：短白闪 + 向击杀点收缩的径向模糊 + 边缘半调网点
+	_finale_layer = CanvasLayer.new()
+	_finale_layer.layer = 90
+	add_child(_finale_layer)
+	_finale_rect = ColorRect.new()
+	_finale_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_finale_layer.add_child(_finale_rect)
+	_finale_rect.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	var sh := Shader.new()
+	sh.code = """shader_type canvas_item;
+uniform sampler2D screen_tex : hint_screen_texture, filter_linear_mipmap;
+uniform float k = 1.0;
+uniform float flash = 0.0;
+uniform float blur = 0.0;
+uniform vec2 center = vec2(0.5, 0.5);
+
+void fragment() {
+	vec2 uv = SCREEN_UV;
+	vec2 dir = uv - center;
+	vec3 acc = vec3(0.0);
+	float wsum = 0.0;
+	for (int i = 0; i < 8; i++) {
+		float f = float(i) / 7.0;
+		vec2 suv = center + dir * (1.0 - 0.055 * blur * f);
+		float w = 1.0 - f * 0.55;
+		acc += texture(screen_tex, suv).rgb * w;
+		wsum += w;
+	}
+	vec3 col = acc / wsum;
+	vec2 c = (uv - vec2(0.5)) * vec2(1.7778, 1.0);
+	float r = length(c) * 1.32;
+	vec2 g = fract(c * 74.0) - vec2(0.5);
+	float dots = smoothstep(0.30, 0.10, length(g));
+	float edge = smoothstep(0.90, 1.14, r);
+	float ink = edge * dots * 0.38;
+	col = mix(col, vec3(0.02, 0.02, 0.03), ink * k);
+	col = mix(col, vec3(1.0), flash * 0.50);
+	COLOR = vec4(col, 1.0);
+}"""
+	var mat := ShaderMaterial.new()
+	mat.shader = sh
+	var vp := get_viewport().get_visible_rect().size
+	var center := Vector2(0.5, 0.5)
+	if _finale_prev_cam != null and not _finale_prev_cam.is_position_behind(corpse):
+		var sp := _finale_prev_cam.unproject_position(corpse)
+		center = Vector2(sp.x / maxf(vp.x, 1.0), sp.y / maxf(vp.y, 1.0))
+	mat.set_shader_parameter("k", 1.0)
+	mat.set_shader_parameter("flash", 1.0)
+	mat.set_shader_parameter("blur", 1.0)
+	mat.set_shader_parameter("center", center)
+	_finale_rect.material = mat
+
+
+## 环绕机位：中点 + 半径 + 高度；撞墙就把半径收短，避免镜头穿进几何。
+func _place_finale_cam(t: float) -> void:
+	if _finale_cam == null or not is_instance_valid(_finale_cam):
+		return
+	var e := smoothstep(0.10, 1.0, t)
+	var ang: float = _finale_ang0 + deg_to_rad(FINALE_ORBIT_DEG) * e
+	var radius: float = _finale_radius * (1.0 - 0.12 * e)
+	var target := _finale_mid + Vector3(0.0, 0.5, 0.0)
+	var want := _finale_mid + Vector3(cos(ang) * radius,
+		1.55 + sin(t * PI) * 0.35, sin(ang) * radius)
+	var space := get_world_3d().direct_space_state
+	if space != null:
+		var q := PhysicsRayQueryParameters3D.create(_finale_mid + Vector3(0.0, 1.0, 0.0), want)
+		q.collision_mask = WORLD_LAYER
+		var hit := space.intersect_ray(q)
+		if not hit.is_empty():
+			var hp: Vector3 = hit.get("position", want)
+			want = hp - (want - _finale_mid).normalized() * 0.35
+	want.y = maxf(want.y, 1.0)
+	_finale_cam.global_position = want
+	_finale_cam.look_at(target, Vector3.UP)
+
+
+## 时间曲线：短定格 → 慢放 → 平滑恢复。
+func _finale_timescale(t: float) -> float:
+	if t < 0.03:
+		return FINALE_STOP_TS
+	if t < 0.12:
+		return lerpf(FINALE_STOP_TS, FINALE_SLOW,
+			smoothstep(0.0, 1.0, (t - 0.03) / 0.09))
+	if t < 0.82:
+		return FINALE_SLOW
+	return lerpf(FINALE_SLOW, 1.0,
+		smoothstep(0.0, 1.0, clampf((t - 0.82) / 0.18, 0.0, 1.0)))
+
+
+func _tick_finale(dt: float) -> void:
+	# 引擎把 delta 按 time_scale 缩过了；演出计时/镜头要用真实时间。
+	var real_dt: float = dt / maxf(Engine.time_scale, 0.0001)
+	_finale = maxf(0.0, _finale - real_dt)
+	var t: float = clampf(1.0 - _finale / FINALE_LEN, 0.0, 1.0)
+	Engine.time_scale = _finale_engine_ts * _finale_timescale(t)
+
+	_place_finale_cam(t)
+	if _finale_cam != null and is_instance_valid(_finale_cam):
+		var amp := 0.04 * exp(-9.0 * t)
+		_finale_cam.global_position += Vector3(sin(t * 97.0), cos(t * 83.0), sin(t * 71.0)) * amp
+
+	if _finale_rect != null and is_instance_valid(_finale_rect):
+		var mat := _finale_rect.material as ShaderMaterial
+		if mat != null:
+			mat.set_shader_parameter("k", 1.0 - smoothstep(0.55, 0.88, t))
+			mat.set_shader_parameter("flash", 1.0 - smoothstep(0.0, 0.09, t))
+			mat.set_shader_parameter("blur", 1.0 - smoothstep(0.02, 0.26, t))
+	if _finale <= 0.0:
+		_end_finale()
+
+
+## 演出结束：第一人称要重新藏头，第三人称保持完整身体。
+func _restore_finale_body() -> void:
+	if _finale_rig == null or not is_instance_valid(_finale_rig):
+		_finale_rig = null
+		return
+	if _finale_rig.has_method("set_first_person_view"):
+		var params := _params()
+		var fp := true
+		if params != null and params.has_method("gets"):
+			fp = String(params.gets("cam.mode")) == "first"
+		_finale_rig.call("set_first_person_view", fp)
+	_finale_rig = null
+
+
+func _end_finale() -> void:
+	if _finale_cam != null and is_instance_valid(_finale_cam):
+		_finale_cam.queue_free()
+	_finale_cam = null
+	if _finale_prev_cam != null and is_instance_valid(_finale_prev_cam):
+		_finale_prev_cam.current = true
+	_finale_prev_cam = null
+	if _finale_layer != null and is_instance_valid(_finale_layer):
+		_finale_layer.queue_free()
+	_finale_layer = null
+	_finale_rect = null
+	Engine.time_scale = _finale_engine_ts
+	var params := _params()
+	if params != null:
+		params.set_value("rules.banner_time", _finale_banner)
+	_restore_finale_body()
+	_finale = 0.0
