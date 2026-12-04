@@ -237,9 +237,7 @@ func _finalize_level_state(reuse: bool, landing: Dictionary = {}, docked_car: No
 			_rooftop_weather.name = "RooftopWeather"
 			arena_node.add_child(_rooftop_weather)
 			_rooftop_weather.setup({"player": player, "cam": cam})
-		if docked_car != null:
-			_antenna_story.begin_dock_departure(docked_car)
-		_antenna_story.advance_greeting()
+		_antenna_story.begin_greeting(docked_car)
 	elif phase_demo:
 		enemies[0].controller.begin_intro()
 	Snd.set_arena(arena)
@@ -444,7 +442,7 @@ func on_player_died() -> void:
 
 
 func player_can_act() -> bool:
-	return state in ["fight", "intro", "antenna_arrival"]
+	return state in ["fight", "intro"]
 
 
 func can_advance() -> bool:
@@ -452,13 +450,13 @@ func can_advance() -> bool:
 
 
 func is_in_cinematic() -> bool:
-	return antenna_variant and state in ["antenna_greeting", "antenna_upload"]
+	return antenna_variant and state in ["antenna_greeting", "antenna_dock_departure", "antenna_upload"]
 
 
 func skip_cinematic() -> void:
 	if _antenna_story == null:
 		return
-	if state == "antenna_greeting" and _antenna_story.has_method("skip_greeting"):
+	if state in ["antenna_greeting", "antenna_dock_departure"] and _antenna_story.has_method("skip_greeting"):
 		_antenna_story.call("skip_greeting")
 	elif state == "antenna_upload" and _antenna_story.has_method("skip_upload"):
 		_antenna_story.call("skip_upload")
