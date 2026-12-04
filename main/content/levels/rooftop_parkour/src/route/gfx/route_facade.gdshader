@@ -34,6 +34,12 @@ varying vec3 v_wp;
 varying vec3 v_wn;
 varying vec4 v_col;
 
+float interval_coverage(float pos, float lo, float hi, float footprint) {
+	float half_pixel = max(0.5 * footprint, 0.0005);
+	float overlap = min(pos + half_pixel, hi) - max(pos - half_pixel, lo);
+	return clamp(overlap / (2.0 * half_pixel), 0.0, 1.0);
+}
+
 void vertex() {
 	v_wp = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
 	v_wn = normalize((MODEL_MATRIX * vec4(NORMAL, 0.0)).xyz);
@@ -61,14 +67,15 @@ void fragment() {
 	vec2 f = fract(grid);
 	float rnd = r_hash21(cell + seed * 13.7);
 	float rnd2 = r_hash21(cell + seed * 7.1 + 31.3);
-	float px = max(fwidth(grid.x), fwidth(grid.y));
-	float lod = smoothstep(0.24, 0.78, px);
+	vec2 pixel = fwidth(grid);
+	float px = max(pixel.x, pixel.y);
+	float lod = smoothstep(0.18, 0.65, px);
 	float det = 1.0 - lod;
 
 	// Deep industrial recessed window aperture (narrower armored slits on mode 2)
 	float w_margin = (facade_mode == 2) ? 0.18 : 0.14;
-	float wx = smoothstep(w_margin, w_margin + 0.035, f.x) * (1.0 - smoothstep(1.0 - w_margin - 0.035, 1.0 - w_margin, f.x));
-	float wy = smoothstep(0.26, 0.295, f.y) * (1.0 - smoothstep(0.83, 0.865, f.y));
+	float wx = interval_coverage(f.x, w_margin + 0.0175, 1.0 - w_margin - 0.0175, pixel.x);
+	float wy = interval_coverage(f.y, 0.2775, 0.8475, pixel.y);
 	float win = wx * wy;
 	float spandrel = 1.0 - smoothstep(0.22, 0.255, f.y);
 	float sill = smoothstep(0.21, 0.255, f.y) * (1.0 - smoothstep(0.255, 0.28, f.y))
@@ -150,14 +157,19 @@ void fragment() {
 	vec3 em = vec3(0.0);
 
 	if (win > 0.01) {
-		vec2 wuv = clamp(vec2((f.x - w_margin) / max(1.0 - 2.0 * w_margin, 0.1), (f.y - 0.27) / 0.58), 0.0, 1.0);
-		float casement_v = 1.0 - smoothstep(0.0, 0.032, abs(wuv.x - 0.5));
-		float casement_h = 1.0 - smoothstep(0.0, 0.028, abs(wuv.y - 0.66));
+		vec2 pane_size = vec2(1.0 - 2.0 * w_margin, 0.58);
+		vec2 pane_pixel = pixel / pane_size;
+		vec2 wuv = clamp((f - vec2(w_margin, 0.27)) / pane_size, 0.0, 1.0);
+		float casement_v = interval_coverage(wuv.x, 0.484, 0.516, pane_pixel.x);
+		float casement_h = interval_coverage(wuv.y, 0.646, 0.674, pane_pixel.y);
 		// Heavy industrial louver slats on mechanical floors (every 5th floor on mode 2)
 		bool is_boiler_floor = (facade_mode == 2) && (mod(cell.y + 2.0, 5.0) < 1.0);
-		float slats = is_boiler_floor ? step(0.45, fract(wuv.y * 11.0)) : 0.0;
+		float slat_pixel = pane_pixel.y * 11.0;
+		float slats = is_boiler_floor
+			? mix(step(0.45, fract(wuv.y * 11.0)), 0.55, smoothstep(0.1, 0.7, slat_pixel))
+			: 0.0;
 		float sec_bars = (!is_boiler_floor && rnd2 > 0.58)
-			? (1.0 - smoothstep(0.0, 0.022, abs(fract(wuv.x * 4.0) - 0.5))) * 0.75
+			? interval_coverage(fract(wuv.x * 4.0), 0.489, 0.511, pane_pixel.x * 4.0) * 0.75
 			: 0.0;
 		float bar_mask = clamp(casement_v + casement_h + sec_bars + slats, 0.0, 1.0) * det;
 
@@ -192,8 +204,7 @@ void fragment() {
 
 			// 68% warm tungsten/furnace amber, 32% cold cyan control-room monitors
 			vec3 wc = mix(warm_color, cool_color, step(0.68, r_hash21(cell * 3.1 + seed)));
-			float flick = 0.92 + 0.08 * sin(TIME * 5.5 + rnd * 37.0);
-			float lum = (wall_grad * rack_sil + ceiling_lamp * 1.15) * blind_mask * (0.52 + 0.58 * rnd2) * flick;
+			float lum = (wall_grad * rack_sil + ceiling_lamp * 1.15) * blind_mask * (0.52 + 0.58 * rnd2) * 0.92;
 			pane_col += wc * 0.08 * (1.0 - bar_mask);
 			em = wc * lum * (1.0 - bar_mask * 0.88) * window_glow * win;
 		}
@@ -212,7 +223,7 @@ void fragment() {
 	em = mix(em, avg_wc * lit_ratio * window_glow * 0.16, lod);
 
 	ALBEDO = max(col, vec3(0.0));
-	ROUGHNESS = clamp(rough, 0.05, 0.96);
+	ROUGHNESS = clamp(mix(rough, wall_rough, lod), 0.05, 0.96);
 	METALLIC = clamp(metal, 0.0, 0.92);
 	SPECULAR = 0.56;
 	EMISSION = max(em, vec3(0.0));

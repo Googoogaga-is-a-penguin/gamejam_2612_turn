@@ -36,6 +36,12 @@ float h12(vec2 p) {
 	return fract((p3.x + p3.y) * p3.z);
 }
 
+float interval_coverage(float pos, float lo, float hi, float footprint) {
+	float half_pixel = max(0.5 * footprint, 0.0005);
+	float overlap = min(pos + half_pixel, hi) - max(pos - half_pixel, lo);
+	return clamp(overlap / (2.0 * half_pixel), 0.0, 1.0);
+}
+
 void vertex() {
 	v_cam_pos = INV_VIEW_MATRIX[3].xyz;
 	v_world = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
@@ -127,8 +133,9 @@ void fragment() {
 		vec2 cell = vec2(across / bay, up / storey);
 		vec2 ci = floor(cell);
 		vec2 cf = fract(cell);
-		float px = max(fwidth(cell.x), fwidth(cell.y));
-		float lod = smoothstep(0.10, 0.42, px);
+		vec2 pixel = fwidth(cell);
+		float px = max(pixel.x, pixel.y);
+		float lod = smoothstep(0.19, 0.74, px);
 
 		float mech_p = floor(8.0 + 4.0 * h11(seed * 21.0));
 		float mech_row = step(abs(mod(ci.y + floor(seed * 5.0), mech_p) - 4.0), 0.45) * step(2.5, ci.y);
@@ -141,11 +148,10 @@ void fragment() {
 
 		vec2 lo = vec2(0.16, 0.24);
 		vec2 hi = vec2(0.84, 0.78);
-		vec2 d = max(lo - cf, cf - hi);
-		float win = (1.0 - smoothstep(0.0, max(px * 1.2, 0.005), max(d.x, d.y))) * (1.0 - mech_row);
-		float far_rows = step(0.56, h11(floor(up / 3.8) + seed * 17.0)) * (1.0 - mech_row * 0.85);
-		float far_bays = step(0.48, h12(floor(vec2(across / 6.5, up / 7.6)) + seed * 19.0));
-		float win_m = mix(win, far_rows * far_bays * 0.58, lod);
+		float win = interval_coverage(cf.x, lo.x, hi.x, pixel.x)
+			* interval_coverage(cf.y, lo.y, hi.y, pixel.y) * (1.0 - mech_row);
+		float pane_area = (hi.x - lo.x) * (hi.y - lo.y);
+		float win_m = mix(win, pane_area, lod);
 
 		vec3 wcol;
 		if (is_up > 0.5) {
@@ -186,8 +192,20 @@ void fragment() {
 		vec3 upper_wall = mix(v5_sapphire, v5_champagne, mull_mask * 0.65);
 		wall = mix(v4_wall * (0.82 + 0.24 * clamp(up / 90.0, 0.0, 1.0)), upper_wall, is_up);
 
-		float band = mix(lit * floor_dim * win, far_rows * far_bays * eff_lit * 0.65, lod);
-		emis = wcol * band * mix(0.85, 0.68, is_up) * emissive_boost;
+		// At skyline distances, resolve groups of windows before fading to their mean.
+		vec2 block = cell / vec2(2.15, 2.40);
+		vec2 block_uv = fract(block);
+		vec2 block_pixel = pixel / vec2(2.15, 2.40);
+		float block_light = interval_coverage(block_uv.x, 0.16, 0.84, block_pixel.x)
+			* interval_coverage(block_uv.y, 0.40, 0.60, block_pixel.y);
+		float block_seed = h12(floor(block) + seed * 23.0);
+		float resolved = 1.0 - smoothstep(0.20, 0.62, max(block_pixel.x, block_pixel.y));
+		vec3 mean_tint = mix(vec3(0.86, 0.62, 0.43), vec3(0.58, 0.72, 0.93), is_up);
+		vec3 group_tint = mix(mean_tint, vec3(0.93, 0.74, 0.56), step(0.75, block_seed) * is_up);
+		vec3 avg_glow = mix(mean_tint * (pane_area * eff_lit * 0.34),
+			group_tint * block_light * step(0.48, block_seed) * 0.26, resolved);
+		emis = mix(wcol * lit * floor_dim * win, avg_glow, lod)
+			* mix(0.85, 0.68, is_up) * emissive_boost;
 
 		float is_vert = 1.0 - smoothstep(0.25, 0.55, abs(v_wn.y));
 		float retail = (1.0 - smoothstep(4.0, 14.0, up)) * is_vert * is_up;
@@ -209,35 +227,36 @@ void fragment() {
 				float v_sp = mix(15.0, 24.0, h11(seed * 7.3));
 				float v_idx = floor(across / v_sp);
 				float v_keep = step(0.52, h11(v_idx + seed * 5.0));
-				float v_d = abs(fract(across / v_sp) - 0.5);
-				float v_strip = (1.0 - smoothstep(0.0, 0.032, v_d)) * v_keep * strip_vis;
+				float v_strip = interval_coverage(fract(across / v_sp), 0.484, 0.516,
+					fwidth(across / v_sp)) * v_keep * strip_vis;
 				float dir_s = (mod(v_idx, 2.0) < 0.5) ? -1.0 : 1.0;
 				float c_ph = fract(up / 48.0 + dir_s * t * 0.55 + h11(v_idx + seed * 3.0));
-				float comet = pow(smoothstep(0.12, 0.98, c_ph), 3.2);
+				float comet = pow(smoothstep(0.12, 0.89, c_ph), 3.2) * (1.0 - smoothstep(0.90, 1.0, c_ph));
 				emis += mix(ns1, hot, comet * 0.42) * v_strip * (0.22 + 1.35 * comet) * 1.55 * emissive_boost;
 			}
 			if (theme == 1) {
 				float h_sp = mix(24.0, 38.0, h11(seed * 11.9));
 				float h_idx = floor(up / h_sp);
 				float h_keep = step(0.55, h11(h_idx + seed * 9.0)) * step(22.0, up);
-				float h_d = abs(fract(up / h_sp) - 0.5);
-				float h_strip = (1.0 - smoothstep(0.0, 0.028, h_d)) * h_keep * strip_vis;
+				float h_strip = interval_coverage(fract(up / h_sp), 0.486, 0.514,
+					fwidth(up / h_sp)) * h_keep * strip_vis;
 				float wave = 0.28 + 0.72 * pow(0.5 + 0.5 * sin(across * 0.20 - t * 3.6 + h_idx), 2.5);
 				emis += ns2 * h_strip * wave * 1.45 * emissive_boost;
 			}
 			if (theme == 2) {
 				float d_sp = mix(20.0, 30.0, h11(seed * 19.7));
-				float d1 = abs(fract((across + up * 0.56) / d_sp + seed) - 0.5);
-				float s1 = (1.0 - smoothstep(0.0, 0.028, d1)) * strip_vis;
+				float diagonal = (across + up * 0.56) / d_sp + seed;
+				float s1 = interval_coverage(fract(diagonal), 0.486, 0.514, fwidth(diagonal)) * strip_vis;
 				float p1 = 0.24 + 0.76 * pow(0.5 + 0.5 * sin(up * 0.16 - t * 3.8 + seed * 9.0), 2.8);
 				emis += ns1 * s1 * p1 * 1.45 * emissive_boost;
 			}
-			float crown = smoothstep(0.955, 0.995, fract(up / 84.0 + seed * 0.6))
+			float crown_cycle = up / 84.0 + seed * 0.6;
+			float crown = interval_coverage(fract(crown_cycle + 0.5), 0.474, 0.498, fwidth(crown_cycle))
 				* (0.72 + 0.28 * sin(t * 2.4 + seed * 15.0)) * strip_vis;
 			emis += ns1 * crown * 1.20 * emissive_boost;
 		}
 
-		rough = mix(0.72, mix(0.18, 0.08, win_m), is_up);
+		rough = mix(0.72, mix(mix(0.18, 0.08, win_m), 0.20, lod), is_up);
 		spec = mix(0.32, 0.90, is_up);
 		metal = mix(0.08, mix(0.72, 0.36, win_m), is_up);
 	}

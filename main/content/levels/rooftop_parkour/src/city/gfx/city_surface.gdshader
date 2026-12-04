@@ -162,6 +162,12 @@ vec3 fake_glass_reflection(inout vec3 wn, vec3 world_pos, vec3 cam_pos, vec2 uv,
 
 // ------------------------------------------------------------------- facades
 
+float interval_coverage(float pos, float lo, float hi, float footprint) {
+	float half_pixel = max(0.5 * footprint, 0.0005);
+	float overlap = min(pos + half_pixel, hi) - max(pos - half_pixel, lo);
+	return clamp(overlap / (2.0 * half_pixel), 0.0, 1.0);
+}
+
 void facade_surface(vec2 uv, int st, int mid, float seed, vec3 tint,
 		out vec3 alb, out vec3 emis, out float rough, out float spec,
 		out float metal_out, out float hgt, out float glass_m, out vec2 bay_out) {
@@ -212,7 +218,8 @@ void facade_surface(vec2 uv, int st, int mid, float seed, vec3 tint,
 	vec2 cell = uv / bay;
 	vec2 id = floor(cell);
 	vec2 f = fract(cell);
-	float px = max(fwidth(cell.x), fwidth(cell.y));
+	vec2 pixel = fwidth(cell);
+	float px = max(pixel.x, pixel.y);
 	float pxm = max(fwidth(uv.x), fwidth(uv.y));
 	float fade = smoothstep(0.14, 0.58, px);
 	float detail = 1.0 - smoothstep(0.05, 0.32, px);
@@ -225,7 +232,8 @@ void facade_surface(vec2 uv, int st, int mid, float seed, vec3 tint,
 	vec2 lo = vec2(0.5 - open.x * 0.5, sill / bay.y);
 	vec2 hi = vec2(0.5 + open.x * 0.5, min(lo.y + open.y, 0.96));
 	vec2 d = max(lo - f, f - hi);
-	float inside = (1.0 - smoothstep(0.0, max(px * 1.15, 0.003), max(d.x, d.y))) * (1.0 - mech_row);
+	float inside = interval_coverage(f.x, lo.x, hi.x, pixel.x)
+		* interval_coverage(f.y, lo.y, hi.y, pixel.y) * (1.0 - mech_row);
 	float win_avg = open.x * open.y * (1.0 - mech_row * 0.85);
 	float win = mix(inside, win_avg, fade);
 
@@ -350,8 +358,9 @@ void facade_surface(vec2 uv, int st, int mid, float seed, vec3 tint,
 	float slats = 0.55 + 0.45 * sin(wuv.y * 44.0);
 	float blind_atten = mix(1.0, mix(1.0, 0.48 * slats, blind_drop), blind_has);
 
-	float sub_mull = (1.0 - smoothstep(0.0, 0.018, abs(wuv.x - 0.5))) * detail;
-	float sub_trans = (1.0 - smoothstep(0.0, 0.014, abs(wuv.y - 0.66))) * detail;
+	vec2 pane_pixel = pixel / max(hi - lo, vec2(0.001));
+	float sub_mull = interval_coverage(wuv.x, 0.491, 0.509, pane_pixel.x) * detail;
+	float sub_trans = interval_coverage(wuv.y, 0.653, 0.667, pane_pixel.y) * detail;
 
 	float room_lum = (0.48 + 0.72 * ceil_grid) * (1.0 - partition * 0.42) * (1.0 - desk * 0.48);
 	room_lum = mix(room_lum, 0.82, fade);
@@ -362,8 +371,11 @@ void facade_surface(vec2 uv, int st, int mid, float seed, vec3 tint,
 	alb = mix(wall, lit_glass_tint, win * 0.94);
 
 	// Strict PBR: ONLY lit windows emit interior light! Unlit glass & walls emit 0!
-	emis = wcol * lit * inten * win * room_lum * blind_atten
-		* (1.0 - sub_mull * 0.65) * (1.0 - sub_trans * 0.45) * 1.45 * emissive_boost;
+	vec3 room_glow = wcol * lit * inten * inside * room_lum * blind_atten
+		* (1.0 - sub_mull * 0.65) * (1.0 - sub_trans * 0.45);
+	vec3 avg_glow = mix(vec3(0.86, 0.62, 0.43), vec3(0.58, 0.72, 0.93), is_up)
+		* (open.x * (hi.y - lo.y) * lit_ratio2 * 0.39);
+	emis = mix(room_glow, avg_glow, fade) * 1.45 * emissive_boost;
 
 	// Subtle light bounce onto the immediate window sill of LIT windows only
 	float halo = exp(-max(max(d.x, d.y), 0.0) / max(px * 5.0, 0.018))
@@ -386,8 +398,8 @@ void facade_surface(vec2 uv, int st, int mid, float seed, vec3 tint,
 			float v_sp = bay.x * floor(4.0 + 3.0 * h11(seed * 11.3));
 			float v_idx = floor(uv.x / v_sp);
 			float v_keep = step(0.42, h11(v_idx * 1.7 + seed * 5.0));
-			float v_d = abs(fract(uv.x / v_sp) - 0.5) * v_sp;
-			float v_line = (1.0 - smoothstep(0.04, max(0.11, pxm * 1.3), v_d)) * v_keep;
+			float vx = (fract(uv.x / v_sp) - 0.5) * v_sp;
+			float v_line = interval_coverage(vx, -0.075, 0.075, pixel.x * bay.x) * v_keep;
 			float dir_s = (mod(v_idx, 2.0) < 0.5) ? -1.0 : 1.0;
 			float c_phase = fract(uv.y / 44.0 + dir_s * TIME * 0.58 + h11(v_idx + seed * 9.0));
 			float comet = pow(smoothstep(0.15, 0.98, c_phase), 3.5) * smoothstep(1.0, 0.94, c_phase);
@@ -400,8 +412,8 @@ void facade_surface(vec2 uv, int st, int mid, float seed, vec3 tint,
 			float h_sp = bay.y * floor(5.0 + 3.0 * h11(seed * 29.7));
 			float h_idx = floor(uv.y / h_sp);
 			float h_keep = step(0.38, h11(h_idx * 2.3 + seed * 9.0)) * step(2.0, id.y);
-			float h_d = abs(fract(uv.y / h_sp) - 0.04) * h_sp;
-			float h_line = (1.0 - smoothstep(0.05, max(0.13, pxm * 1.3), h_d)) * h_keep;
+			float hy = (fract(uv.y / h_sp + 0.46) - 0.5) * h_sp;
+			float h_line = interval_coverage(hy, -0.09, 0.09, pixel.y * bay.y) * h_keep;
 			float wave = 0.25 + 0.75 * pow(0.5 + 0.5 * sin(uv.x * 0.28 - TIME * 3.8 + h_idx * 2.1), 2.5);
 			vec3 w_col = mix(col1, col2, 0.5 + 0.5 * sin(uv.x * 0.12 + TIME * 1.6));
 			emis += mix(w_col, hot_white, wave * 0.35) * h_line * wave * 2.15 * emissive_boost;
@@ -409,10 +421,12 @@ void facade_surface(vec2 uv, int st, int mid, float seed, vec3 tint,
 		// Theme 2: Diagonal / helical cross-diagrid flowing light rails
 		if (theme == 2) {
 			float d_sp = 14.0 + 6.0 * h11(seed * 17.7);
-			float diag_a = abs(fract((uv.x + uv.y * 0.58) / d_sp + seed) - 0.5) * d_sp;
-			float diag_b = abs(fract((uv.x - uv.y * 0.58) / d_sp + seed * 1.7) - 0.5) * d_sp;
-			float d_line_a = 1.0 - smoothstep(0.05, max(0.14, pxm * 1.4), diag_a);
-			float d_line_b = 1.0 - smoothstep(0.05, max(0.14, pxm * 1.4), diag_b);
+			float diag_a = uv.x + uv.y * 0.58;
+			float diag_b = uv.x - uv.y * 0.58;
+			float da = (fract(diag_a / d_sp + seed) - 0.5) * d_sp;
+			float db = (fract(diag_b / d_sp + seed * 1.7) - 0.5) * d_sp;
+			float d_line_a = interval_coverage(da, -0.095, 0.095, fwidth(diag_a));
+			float d_line_b = interval_coverage(db, -0.095, 0.095, fwidth(diag_b));
 			float pulse_a = 0.22 + 0.78 * pow(0.5 + 0.5 * sin(uv.y * 0.20 - TIME * 4.2 + seed * 13.0), 3.0);
 			float pulse_b = 0.22 + 0.78 * pow(0.5 + 0.5 * sin(uv.y * 0.20 + TIME * 3.6 + seed * 7.0), 3.0);
 			emis += (col1 * d_line_a * pulse_a + col2 * d_line_b * pulse_b * 0.85) * 1.95 * emissive_boost;
@@ -428,7 +442,8 @@ void facade_surface(vec2 uv, int st, int mid, float seed, vec3 tint,
 				float z_uv_y = clamp((uv.y - (zone_center - 12.5)) / 25.0, 0.0, 1.0);
 				float eq_on = smoothstep(bar_h + 0.04, bar_h - 0.04, abs(z_uv_y - 0.5) * 2.0);
 				vec3 eq_col = mix(col1, col2, z_uv_y);
-				emis = mix(emis, eq_col * eq_on * win * 2.25 * emissive_boost, in_zone * 0.88);
+				float eq_mix = in_zone * 0.88 * (1.0 - fade);
+				emis = mix(emis, eq_col * eq_on * win * 2.25 * emissive_boost, eq_mix);
 			}
 		}
 	}
@@ -439,7 +454,7 @@ void facade_surface(vec2 uv, int st, int mid, float seed, vec3 tint,
 	float frame_mask = clamp(border + v_mullion * is_up + sill_band + floor_line * is_up + mech_row * 0.7, 0.0, 1.0) * (1.0 - win);
 	float lower_r = mix(wall_r * mix(1.0, 0.65, wetness), 0.14, win);
 	float upper_r = mix(mix(0.22, 0.19, frame_mask), 0.085, win);
-	rough = clamp(mix(lower_r, upper_r, is_up), 0.06, 0.95);
+	rough = clamp(mix(lower_r, mix(upper_r, 0.29, fade), is_up), 0.06, 0.95);
 	spec = mix(mix(0.32, 0.62, win), mix(0.68, 0.90, win), is_up);
 	metal_out = mix(mix((tex_kind == 1) ? 0.52 : 0.04, 0.12, win), mix(0.76, 0.34, win), is_up);
 	glass_m = win;

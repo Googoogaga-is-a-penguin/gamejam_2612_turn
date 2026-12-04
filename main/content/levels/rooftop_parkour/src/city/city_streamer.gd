@@ -240,6 +240,9 @@ func _generate_async(e: Dictionary) -> void:
 		if tree != null:
 			await tree.process_frame
 	WorkerThreadPool.wait_for_task_completion(task_id)
+	# The frame queue can finish this same chunk while the startup worker yields.
+	if _chunks.has(key) or _rect_dist(cx, cz, _focus) > FAR_R:
+		return
 	var res: Dictionary = out_res[0]
 	var ms := float(Time.get_ticks_usec() - t0) / 1000.0
 	_gen_count += 1
@@ -270,6 +273,7 @@ func _generate_async(e: Dictionary) -> void:
 	_chunks[key] = {
 		"node": mi, "detail": detail, "tris": int(res["tris"]),
 		"lots": int(res.get("lots", 0)), "bridges": int(res.get("bridge_count", 0)),
+		"media_panels": int(res.get("media_panels", 0)),
 		"boxes_m": Lots.chunk_boxes_m(cx, cz, detail),
 		"ms": ms, "t_plan": float(res.get("t_plan_ms", 0.0)),
 		"t_parts": float(res.get("t_parts_ms", 0.0)),
@@ -543,8 +547,6 @@ func _generate(e: Dictionary) -> void:
 	var cz := int(e["cz"])
 	var detail := int(e["detail"])
 	var key := Vector2i(cx, cz)
-	if _chunks.has(key):
-		_remove_chunk(key)
 	var t0 := Time.get_ticks_usec()
 	var mat_use := _mat
 	var dist_now := _rect_dist(cx, cz, _focus)
@@ -565,6 +567,7 @@ func _generate(e: Dictionary) -> void:
 	var mi := MeshInstance3D.new()
 	mi.name = "Chunk_%d_%d_%s" % [cx, cz, "D" if detail == 1 else "F"]
 	mi.mesh = res["mesh"]
+	_remove_chunk(key)
 	# Near detail==1 chunks cast real silver-blue moonlight shadows!
 	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON if detail == 1 \
 		else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
@@ -609,6 +612,7 @@ func _remove_chunk(key: Vector2i) -> void:
 	var st: Dictionary = _chunks[key]
 	var node = st.get("node")
 	if is_instance_valid(node):
+		node.hide()
 		node.queue_free()
 	_loaded_tris -= int(st.get("tris", 0))
 	_loaded_lots -= int(st.get("lots", 0))
