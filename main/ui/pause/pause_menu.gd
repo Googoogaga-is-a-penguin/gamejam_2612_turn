@@ -43,6 +43,7 @@ var _sheet: VBoxContainer
 var _body: VBoxContainer
 var _status: Label
 var _fullscreen: CheckButton
+var _post_fx: CheckButton
 var _focus: Control
 var _scroll: ScrollContainer
 
@@ -126,6 +127,7 @@ func _show_page() -> void:
 	_capturing = ""
 	_bind_buttons.clear()
 	_fullscreen = null
+	_post_fx = null
 	_focus = null
 
 	_panel_card = PanelContainer.new()
@@ -258,10 +260,12 @@ func _settings() -> void:
 			_focus = tab
 	match _section:
 		Section.DISPLAY:
+			_graphics_quality_control()
 			_fullscreen = _toggle("全屏", get_window().mode in [Window.MODE_FULLSCREEN,
 				Window.MODE_EXCLUSIVE_FULLSCREEN], "display.fullscreen")
 			_toggle("垂直同步", bool(_option("display.vsync", false)), "display.vsync")
-			_toggle("后期特效", bool(_option("display.post_fx", true)), "display.post_fx")
+			_post_fx = _toggle("后期特效", bool(_option("display.post_fx", true)), "display.post_fx")
+			_sync_post_fx(TurnSession.graphics_quality())
 			_slider("镜头震动", "cam.shake_scale", 0.0, 4.0, 0.05, 100.0)
 		Section.AUDIO:
 			_slider("总音量", "audio.master", 0.0, 1.5, 0.01, 100.0, 1.0)
@@ -273,6 +277,51 @@ func _settings() -> void:
 		Section.CONTROLS:
 			_slider("鼠标灵敏度", "cam.sensitivity", 0.0002, 0.02, 0.0001, 0.0)
 			_binding_rows()
+
+
+func _graphics_quality_control() -> void:
+	var section := VBoxContainer.new()
+	section.add_theme_constant_override("separation", 6)
+	_body.add_child(section)
+	section.add_child(_label("画质", 22))
+	var row := HBoxContainer.new()
+	row.name = "GraphicsQuality"
+	row.add_theme_constant_override("separation", 8)
+	section.add_child(row)
+	var detail := _label("", 17, MUTED)
+	section.add_child(detail)
+
+	var active := TurnSession.graphics_quality()
+	var group := ButtonGroup.new()
+	var presets := {
+		"standard": ["标准", "沿用各关卡的原有画质"],
+		"balanced": ["均衡", "降低 3D 渲染分辨率，保留光影细节"],
+		"performance": ["性能", "进一步降低 3D 分辨率，减少抗锯齿和光影开销"],
+	}
+	for quality: String in presets:
+		var preset: Array = presets[quality]
+		var button := Style.button(preset[0])
+		button.name = quality.capitalize()
+		button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		button.alignment = HORIZONTAL_ALIGNMENT_CENTER
+		button.toggle_mode = true
+		button.button_group = group
+		button.set_pressed_no_signal(quality == active)
+		row.add_child(button)
+		button.pressed.connect(func() -> void:
+			if TurnSession.graphics_quality() == quality:
+				return
+			detail.text = preset[1]
+			options["display.quality"] = quality
+			setting_changed.emit("display.quality", quality)
+			_sync_post_fx(quality))
+	detail.text = presets[active][1]
+
+
+func _sync_post_fx(quality: String) -> void:
+	var reduced := quality == "performance"
+	_post_fx.disabled = reduced
+	_post_fx.set_pressed_no_signal(not reduced and bool(_option("display.post_fx", true)))
 
 
 func _slider(title: String, key: String, low: float, high: float, step_size: float, percent: float,

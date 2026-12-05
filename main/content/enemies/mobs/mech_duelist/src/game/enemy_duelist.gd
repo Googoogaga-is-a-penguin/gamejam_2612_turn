@@ -17,6 +17,8 @@ const MODEL_SCALE := 1.36
 const PACE_CENTER := Vector3(0.0, 0.0, 5.60)
 const WAKE_RANGE := 20.0 / Units.M_PER_UNIT
 const NORMAL_ATTACK_RATE := 2.0
+const INTRO_PLANTED_AGE := Brace.CONTACT_TIME
+const INTRO_HANDOFF_AGE := INTRO_PLANTED_AGE + 0.50
 const ROUTED_STRIKE_REACH := 5.05
 const STAIR_STRIKE_CLEARANCE := 2.85
 const STAIR_MELEE_CLEARANCE := 3.05
@@ -69,7 +71,8 @@ var _deck_synced_car: Node3D = null
 var _deck_synced_xf := Transform3D.IDENTITY
 
 
-func setup_duelist(p_player: PlayerUnit, cover: Array, bounds := AABB(), spawn := Vector3.INF, health := 3.0) -> void:
+func setup_duelist(p_player: PlayerUnit, cover: Array, bounds := AABB(), spawn := Vector3.INF,
+		health := 3.0, pace_yaw := 0.0) -> void:
 	player = p_player
 	kind = "duelist"
 	display_name = "MX-03"
@@ -89,9 +92,11 @@ func setup_duelist(p_player: PlayerUnit, cover: Array, bounds := AABB(), spawn :
 	if sequence.get_parent() == null:
 		add_child(sequence)
 	sequence.normal_attack_rate = NORMAL_ATTACK_RATE
+	sequence.pace_yaw = pace_yaw
 	var pace_center := PACE_CENTER
 	if spawn.is_finite():
-		pace_center = spawn - Vector3(sin(Pace.START_ANGLE), 0, cos(Pace.START_ANGLE)) * Pace.RADIUS
+		var angle := Pace.START_ANGLE + pace_yaw
+		pace_center = spawn - Vector3(sin(angle), 0, cos(angle)) * Pace.RADIUS
 		rig.global_position = spawn
 	_pace_center = pace_center
 	_cover = cover
@@ -356,6 +361,33 @@ func step(dt: float, ctx: Dictionary) -> void:
 		rig._skeleton.sync()
 	if terrain_blade_step.is_valid():
 		_finish_terrain_pose(previous_root, previous_blade, dt)
+
+
+## Advance the real opening pose without running combat decisions or releasing the strike.
+func step_scripted_intro(dt: float, settle: bool, brace_limit := INTRO_HANDOFF_AGE) -> float:
+	_player_floor = player.rig.global_position
+	if phase != Phase.OPENING:
+		if settle:
+			phase = Phase.SETTLING
+		if sequence.advance_pacing(dt, _focus(), phase == Phase.SETTLING):
+			phase = Phase.OPENING
+		return 0.0
+	var end := Pace.DURATION + INTRO_HANDOFF_AGE
+	var available := Pace.DURATION + brace_limit - sequence.time
+	var pose_dt := clampf(available, 0.0, dt)
+	if pose_dt > 0.0:
+		sequence.advance(pose_dt, _focus())
+	sequence.sync_audio(brace_limit <= INTRO_PLANTED_AGE)
+	if is_equal_approx(sequence.time, end):
+		return 1.0
+	return (sequence.time - Pace.DURATION) / INTRO_HANDOFF_AGE
+
+
+func skip_scripted_intro() -> void:
+	# Land the current step before applying the low charge pose.
+	if phase != Phase.OPENING:
+		step_scripted_intro(Pace.DURATION, true)
+	step_scripted_intro(INTRO_HANDOFF_AGE, true)
 
 
 func _settle_on_ground(dt: float) -> bool:

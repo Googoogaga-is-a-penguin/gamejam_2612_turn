@@ -971,11 +971,10 @@ func _lighting() -> void:
 	env.tonemap_exposure = 1.25
 	env.glow_enabled = true
 	env.glow_intensity = 0.19
-	var post := bool(TurnSession.get_option("display.post_fx", true))
-	env.ssao_enabled = post
+	env.ssao_enabled = true
 	env.ssao_radius = 0.88
 	env.ssao_intensity = 1.06
-	env.ssr_enabled = post
+	env.ssr_enabled = true
 	env.ssr_max_steps = 22
 	env.ssr_fade_out = 1.8
 	env.ssr_depth_tolerance = 0.27

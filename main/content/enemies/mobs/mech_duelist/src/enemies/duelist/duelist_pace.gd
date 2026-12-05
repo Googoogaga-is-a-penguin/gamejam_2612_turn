@@ -31,10 +31,10 @@ const ADVANCE := [
 
 
 static func apply(model, elapsed: float, center := Vector3.ZERO, eye_height := 3.80,
-		watch := Vector3.INF, reverse := false) -> void:
+		watch := Vector3.INF, reverse := false, arc_yaw := 0.0) -> void:
 	var time := clampf(elapsed, 0.0, DURATION)
 	var travel := _distance(time)
-	var angle := _angle(TRAVEL - travel if reverse else travel)
+	var angle := _angle(TRAVEL - travel if reverse else travel) + arc_yaw
 	var desired := center + Vector3(sin(angle), 0, cos(angle)) * RADIUS
 	model.position = model.attack_step(model.position, desired)
 	var track_shift: Vector3 = (model.position - desired).slide(Vector3.UP)
@@ -62,7 +62,7 @@ static func apply(model, elapsed: float, center := Vector3.ZERO, eye_height := 3
 		var side: float = leg["side"]
 		var sample := _foot_at(time, side, reverse)
 		sample.w *= smoothstep(0.0, 2.0, -sample.z)
-		var ankle := _ankle(sample, side, center + track_shift, rig_scale)
+		var ankle := _ankle(sample, side, center + track_shift, rig_scale, arc_yaw)
 		if model.ground_sampler.is_valid():
 			ankle.origin.y += model.floor_height(ankle.origin) - center.y
 			ankle = model.keep_sole_above_floor(ankle)
@@ -185,8 +185,8 @@ static func _angle(distance: float) -> float:
 	return START_ANGLE + distance / RADIUS
 
 
-static func _ankle(sample: Vector4, side: float, center: Vector3, rig_scale: float) -> Transform3D:
-	var angle := _angle(sample.x)
+static func _ankle(sample: Vector4, side: float, center: Vector3, rig_scale: float, arc_yaw: float) -> Transform3D:
+	var angle := _angle(sample.x) + arc_yaw
 	var yaw := Basis(Vector3.UP, angle + deg_to_rad(-73.0 - side * 7.0))
 	var foot := yaw * Basis(Vector3.RIGHT, deg_to_rad(sample.z))
 	var pivot := HEEL if sample.z > 0.0 else TOE

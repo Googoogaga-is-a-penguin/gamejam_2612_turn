@@ -13,6 +13,13 @@ const CookedAssets = preload("res://core/cooked_assets.gd")
 const DeathFractureRef = preload("res://core/death_fracture.gd")
 const Style = preload("res://ui/turn_style.gd")
 const OPTIONS_PATH := "user://turn_options.cfg"
+const AUTHORED_SCREEN_EFFECTS := &"turn_authored_screen_effects"
+# x is the general scale; y preserves the parkour level's lower baseline.
+const QUALITY_SCALES := {
+	"standard": Vector2(1.0, 0.67),
+	"balanced": Vector2(0.77, 0.59),
+	"performance": Vector2(0.60, 0.50),
+}
 
 enum MenuPage { HOME, LEVELS }
 
@@ -36,6 +43,7 @@ var _loading: LevelLoading
 var _cg_skip_prompt: CgSkipPrompt
 var _cg_skip_frame := -10
 var _cg_skip_unlock_msec := 0
+var _cg_control_pending := false
 var _shared_cooked_warmed := false
 var shader_prewarmer: TurnShaderPrewarmer
 var _debug_hud: CanvasLayer
@@ -414,6 +422,7 @@ func _input(event: InputEvent) -> void:
 				if _cg_skip_prompt != null:
 					_cg_skip_prompt.hide_immediate()
 				if cg_level.has_method("skip_cinematic"):
+					_cg_control_pending = true
 					cg_level.call("skip_cinematic")
 				return
 			elif not has_mod and _cg_skip_prompt != null:
@@ -592,6 +601,7 @@ func set_game_param(key: String, value: Variant) -> void:
 
 
 func _set_option(key: String, value: Variant) -> void:
+	_options.set_value("game", key, value)
 	if key == "display.fullscreen":
 		_set_fullscreen(bool(value))
 	elif key == "display.vsync":
@@ -605,7 +615,6 @@ func _set_option(key: String, value: Variant) -> void:
 			var snd: Variant = _services.get("snd")
 			if snd is Node and (snd as Node).has_method("sync_params"):
 				(snd as Node).call("sync_params")
-	_options.set_value("game", key, value)
 	var error := _options.save(OPTIONS_PATH)
 	var panel := _pause_menu if _pause_menu != null else _home_settings
 	if error != OK and panel != null:
@@ -620,66 +629,65 @@ func _set_vsync(enabled: bool) -> void:
 	DisplayServer.window_set_vsync_mode(DisplayServer.VSYNC_ENABLED if enabled else DisplayServer.VSYNC_DISABLED)
 
 
-## 渲染性能选项（options 文件 / --perf-* 命令行都可控）：
-##   display.msaa    0/1/2/3 → off/2x/4x/8x（默认沿工程 2x）
-##   display.ssr     bool   → 屏幕空间反射开关（默认开）
-##   display.ssao    bool   → SSAO 开关（默认开）
-##   display.gi      bool   → VoxelGI 开关（默认开）
+func graphics_quality() -> String:
+	var quality := String(get_option("display.quality", "standard"))
+	return quality if QUALITY_SCALES.has(quality) else "standard"
+
+
+## --perf-* command line overrides stay available for rendering benchmarks.
 func _apply_render_options() -> void:
-	# --perf-* 命令行覆盖（基准实验用，不进存档）：--perf-msaa=0
-	# --perf-ssr=0 --perf-ssao=0 --perf-gi=0 --perf-scale=0.85
 	var cli := {}
 	for a in OS.get_cmdline_user_args():
 		if a.begins_with("--perf-"):
 			var kv := a.trim_prefix("--perf-").split("=", false, 1)
 			if kv.size() > 1:
 				cli[kv[0]] = kv[1]
+	var quality := graphics_quality()
+	var performance := quality == "performance"
+	var scales: Vector2 = QUALITY_SCALES[quality]
+	var parkour := _active >= 0 and Catalog.level_id(_active) == "rooftop_parkour"
+	var scale := clampf(float(cli.get("scale", scales.y if parkour else scales.x)), 0.5, 1.0)
+	var msaa := int(get_option("display.msaa", Viewport.MSAA_2X))
+	if performance:
+		msaa = Viewport.MSAA_DISABLED
 	var vp := get_viewport()
-	var msaa: Variant = cli.get("msaa", null)
-	if msaa == null and _options.has_section_key("game", "display.msaa"):
-		msaa = get_option("display.msaa", 1)
-	if msaa != null:
-		vp.msaa_3d = int(msaa)
-	else:
-		vp.msaa_3d = Viewport.MSAA_2X
-	var scale3d: Variant = cli.get("scale", null)
-	if scale3d != null:
-		vp.scaling_3d_scale = float(scale3d)
-		if not is_equal_approx(vp.scaling_3d_scale, 1.0):
-			vp.scaling_3d_mode = Viewport.SCALING_3D_MODE_FSR
-	else:
-		vp.scaling_3d_scale = 1.0
-	var ssr: Variant = cli.get("ssr", null)
-	var ssao: Variant = cli.get("ssao", null)
-	if ssr == null and _options.has_section_key("game", "display.ssr"):
-		ssr = get_option("display.ssr", true)
-	if ssao == null and _options.has_section_key("game", "display.ssao"):
-		ssao = get_option("display.ssao", true)
-	if ssr != null or ssao != null:
-		var env := _find_env()
-		if env != null:
-			if ssr != null:
-				env.ssr_enabled = bool(int(str(ssr))) if str(ssr) in ["0","1"] else bool(ssr)
-			if ssao != null:
-				env.ssao_enabled = bool(int(str(ssao))) if str(ssao) in ["0","1"] else bool(ssao)
-	var gi: Variant = cli.get("gi", null)
+	vp.msaa_3d = clampi(int(cli.get("msaa", msaa)), Viewport.MSAA_DISABLED, Viewport.MSAA_8X)
+	var forward_plus := RenderingServer.get_current_rendering_method() == "forward_plus"
+	vp.scaling_3d_mode = Viewport.SCALING_3D_MODE_FSR if scale < 1.0 and forward_plus else Viewport.SCALING_3D_MODE_BILINEAR
+	vp.scaling_3d_scale = scale
+
+	var screen_effects := bool(get_option("display.post_fx", true)) and not performance
+	_apply_screen_effects(cli, screen_effects)
+	var gi: Variant = cli.get("gi")
 	if gi == null and _options.has_section_key("game", "display.gi"):
 		gi = get_option("display.gi", true)
-	if gi != null:
-		var want: bool = bool(int(str(gi))) if str(gi) in ["0","1"] else bool(gi)
-		var current := get_tree().current_scene
-		if current != null:
-			for n in current.find_children("*", "VoxelGI", true, false):
-				(n as VoxelGI).visible = want
-
-
-func _find_env() -> Environment:
 	var current := get_tree().current_scene
-	if current == null:
-		return null
-	for n in current.find_children("*", "WorldEnvironment", true, false):
-		return (n as WorldEnvironment).environment
-	return null
+	if gi != null and current != null:
+		for n in current.find_children("*", "VoxelGI", true, false):
+			(n as VoxelGI).visible = _render_flag(gi)
+
+
+func _apply_screen_effects(cli: Dictionary, enabled: bool) -> void:
+	var world := get_viewport().find_world_3d()
+	var camera := get_viewport().get_camera_3d()
+	var env := world.environment if world != null else null
+	if camera != null and camera.environment != null:
+		env = camera.environment
+	if env == null:
+		return
+	# Cached arena instances can reuse this Environment resource on the next visit.
+	if not env.has_meta(AUTHORED_SCREEN_EFFECTS):
+		env.set_meta(AUTHORED_SCREEN_EFFECTS, Vector3i(int(env.ssr_enabled), int(env.ssao_enabled), int(env.ssil_enabled)))
+	var authored: Vector3i = env.get_meta(AUTHORED_SCREEN_EFFECTS)
+	var ssr := enabled and _render_flag(get_option("display.ssr", authored.x))
+	var ssao := enabled and _render_flag(get_option("display.ssao", authored.y))
+	env.ssr_enabled = _render_flag(cli.get("ssr", ssr))
+	env.ssao_enabled = _render_flag(cli.get("ssao", ssao))
+	env.ssil_enabled = enabled and bool(authored.z)
+
+
+func _render_flag(value: Variant) -> bool:
+	return str(value).strip_edges().to_lower() in ["1", "true"] if value is String else bool(value)
 
 
 func _apply_level_options() -> void:
@@ -701,15 +709,24 @@ func _on_level_param_changed(key: String, _value: Variant) -> void:
 
 func _process(delta: float) -> void:
 	_update_debug_hud(delta)
+	var cg_level := _active_cg_level()
 	if _cg_skip_prompt != null:
-		_cg_skip_prompt.set_cg_active(_active_cg_level() != null)
+		_cg_skip_prompt.set_cg_active(cg_level != null)
+	if cg_level != null:
+		_cg_control_pending = true
 	if _changing or _active < 0 or get_tree().paused:
 		return
 	var current := get_tree().current_scene
-	if is_instance_valid(current):
-		var level: Node = current.get("level")
-		if level != null and level.get("state") == "finished":
-			advance_level()
+	if not is_instance_valid(current):
+		return
+	var level: Node = current.get("level")
+	if level != null and level.get("state") == "finished":
+		advance_level()
+		return
+	if _cg_control_pending and cg_level == null and _pause_menu == null \
+			and not current.call("_menus_open") and get_window().has_focus():
+		_cg_control_pending = false
+		current.call("_capture_mouse")
 
 
 func _compact(value: int) -> String:
@@ -903,6 +920,7 @@ func _switch(index: int, extra_arguments := PackedStringArray()) -> void:
 	var _tp4 := Time.get_ticks_usec()
 	_apply_render_options()
 	if index < 0:
+		_cg_control_pending = false
 		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 		if shader_prewarmer != null:
 			shader_prewarmer.resume_startup()
@@ -931,8 +949,8 @@ func _switch(index: int, extra_arguments := PackedStringArray()) -> void:
 		var _tp5 := Time.get_ticks_usec()
 		print("[load_prof] #%02d load_scn=%.0fms svc=%.0fms inst=%.0fms add_child=%.0fms warmup=%.0fms" % [
 			index, (_tp1-_tp0)/1000.0, (_tp2-_tp1)/1000.0, (_tp3-_tp2)/1000.0, (_tp4-_tp3)/1000.0, (_tp5-_tp4)/1000.0])
-	if earth_seam and recapture and current.has_method("_capture_mouse"):
-		current.call("_capture_mouse")
+	if index >= 0 and recapture:
+		_cg_control_pending = true
 	_cg_skip_unlock_msec = Time.get_ticks_msec() + 500
 	_changing = false
 

@@ -158,6 +158,10 @@ func set_hud_visible(enabled: bool) -> void:
 	visible = enabled
 
 
+func show_cinematic_dialogue_only(enabled: bool) -> void:
+	_canvas.visible = not enabled
+
+
 func set_boss_health(title: String, amount: float, maximum: float) -> void:
 	_boss = title
 	_boss_hp = amount
