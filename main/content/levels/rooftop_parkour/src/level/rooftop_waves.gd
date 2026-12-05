@@ -110,6 +110,7 @@ var _static_platforms: Array = []
 var _building_boxes: Array = []
 var _building_box_pos := Vector3(1e12, 0.0, 0.0)
 var _ride_platforms: Array = []
+var _merged_platforms: Array = []
 var _carried_car = null
 var _carried_local := Vector3.ZERO
 var _platforms_captured := false
@@ -192,15 +193,279 @@ func _archers_array() -> Array:
 	return arr if arr is Array else []
 
 
+const _BATCH_SKIP_TAGS := [
+	"fx", "vfx", "trail", "shadow", "beam", "muzzle", "charge",
+	"lamp", "jet", "thruster", "wake", "landing", "ring", "ghost",
+	"afterimage", "sword", "weapon", "eye", "core", "visor", "optic",
+]
+
+const _PBR_BATCH_SHADER_CODE := """
+shader_type spatial;
+varying vec3 v_col;
+varying vec2 v_mr;
+void vertex() {
+	v_col = COLOR.rgb;
+	v_mr = UV2;
+}
+void fragment() {
+	ALBEDO = v_col;
+	METALLIC = v_mr.x;
+	ROUGHNESS = v_mr.y;
+}
+"""
+
+static var _pbr_batch_mat: ShaderMaterial = null
+
+
+static func _get_pbr_batch_mat() -> ShaderMaterial:
+	if _pbr_batch_mat == null:
+		var sh := Shader.new()
+		sh.code = _PBR_BATCH_SHADER_CODE
+		_pbr_batch_mat = ShaderMaterial.new()
+		_pbr_batch_mat.shader = sh
+	return _pbr_batch_mat
+
+
+static func _is_plain_pbr_std(mat: Material) -> bool:
+	if not (mat is StandardMaterial3D):
+		return false
+	var sm := mat as StandardMaterial3D
+	if sm.emission_enabled or sm.clearcoat_enabled or sm.rim_enabled or sm.backlight_enabled:
+		return false
+	if sm.transparency != BaseMaterial3D.TRANSPARENCY_DISABLED:
+		return false
+	if sm.shading_mode != BaseMaterial3D.SHADING_MODE_PER_PIXEL:
+		return false
+	if sm.cull_mode != BaseMaterial3D.CULL_BACK:
+		return false
+	if sm.albedo_texture != null or sm.normal_texture != null or sm.roughness_texture != null \
+			or sm.metallic_texture != null or sm.ao_texture != null or sm.next_pass != null:
+		return false
+	if sm.vertex_color_use_as_albedo:
+		return false
+	return true
+
+
 func _optimize_enemy_node(node: Node) -> void:
 	if node == null or not is_instance_valid(node):
 		return
+	_optimize_enemy_flags(node)
+	# Never batch ShardMob (ModuleField/PhantomRig animates individual shard MeshInstance3D refs).
+	if node is ShardMob:
+		return
+	if node.has_meta(&"death_template") and not node.has_meta(&"enemy_mesh_batched"):
+		node.set_meta(&"enemy_mesh_batched", true)
+		_batch_enemy_static_leaves(node)
+
+
+func _optimize_enemy_flags(node: Node) -> void:
 	if node is GeometryInstance3D:
 		(node as GeometryInstance3D).cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	elif node is OmniLight3D or node is SpotLight3D:
 		(node as Light3D).visible = false
 	for ch in node.get_children():
-		_optimize_enemy_node(ch)
+		_optimize_enemy_flags(ch)
+
+
+func _skip_enemy_batch_name(n: Node) -> bool:
+	var nm := String(n.name).to_lower()
+	for tag in _BATCH_SKIP_TAGS:
+		if nm.find(tag) >= 0:
+			return true
+	return false
+
+
+func _batch_enemy_static_leaves(root: Node) -> void:
+	# Merge static leaf MeshInstance3D nodes under the same rigid anchor
+	# (BoneAttachment3D subtree for bone-rigged enemies; direct parent otherwise).
+	# Opaque untextured non-emissive StandardMaterial3Ds batch into a single
+	# pixel-identical PBR vertex-color ShaderMaterial (ALBEDO=COLOR, METALLIC/ROUGHNESS=UV2);
+	# all other materials batch by exact Material resource identity.
+	var exact_groups := {}  # "aid|mid|layers|gi|fmt" -> {"anchor", "mat", "ref", "items"}
+	var pbr_groups := {}    # "aid|layers|gi" -> {"anchor", "ref", "items"}
+	# Stack entries: [node, bone_anchor_or_null, rel_xf_to_bone]
+	var stack: Array = [[root, null, Transform3D.IDENTITY]]
+	while not stack.is_empty():
+		var ent: Array = stack.pop_back()
+		var cur: Node = ent[0]
+		var bone_anc: Node3D = ent[1]
+		var bone_rel: Transform3D = ent[2]
+		if cur != root and _skip_enemy_batch_name(cur):
+			continue
+		if cur is Node3D and not (cur as Node3D).visible and cur != root:
+			continue
+		for ch in cur.get_children():
+			if ch is MeshInstance3D:
+				var mi := ch as MeshInstance3D
+				if not mi.visible or mi.get_child_count() > 0 or mi.get_script() != null:
+					continue
+				if _skip_enemy_batch_name(mi):
+					continue
+				if mi.mesh == null or not mi.skeleton.is_empty() or mi.material_overlay != null or mi.transparency > 0.001:
+					continue
+				if mi.mesh.get_surface_count() != 1:
+					continue
+				var mesh := mi.mesh
+				var fmt := 0
+				if mesh is ArrayMesh:
+					if (mesh as ArrayMesh).surface_get_primitive_type(0) != Mesh.PRIMITIVE_TRIANGLES:
+						continue
+					fmt = (mesh as ArrayMesh).surface_get_format(0)
+				elif not (mesh is PrimitiveMesh):
+					continue
+				var anc: Node3D = bone_anc if bone_anc != null else (cur as Node3D if cur is Node3D else null)
+				if anc == null:
+					continue
+				var rel_xf: Transform3D = (bone_rel * mi.transform) if bone_anc != null else mi.transform
+				var mat: Material = mi.material_override
+				if mat == null:
+					mat = mi.get_active_material(0)
+				if _is_plain_pbr_std(mat):
+					var pkey := "%d|%d|%d" % [anc.get_instance_id(), mi.layers, mi.gi_mode]
+					if not pbr_groups.has(pkey):
+						pbr_groups[pkey] = {"anchor": anc, "ref": mi, "items": []}
+					(pbr_groups[pkey]["items"] as Array).append({"mi": mi, "xf": rel_xf, "sm": mat})
+				else:
+					var ekey := "%d|%d|%d|%d|%d" % [
+						anc.get_instance_id(),
+						mat.get_instance_id() if mat != null else 0,
+						mi.layers,
+						mi.gi_mode,
+						fmt,
+					]
+					if not exact_groups.has(ekey):
+						exact_groups[ekey] = {"anchor": anc, "mat": mat, "ref": mi, "items": []}
+					(exact_groups[ekey]["items"] as Array).append({"mi": mi, "xf": rel_xf})
+			else:
+				var next_anc: Node3D = bone_anc
+				var next_rel: Transform3D = bone_rel
+				if ch is BoneAttachment3D:
+					next_anc = ch as Node3D
+					next_rel = Transform3D.IDENTITY
+				elif String(ch.name) == "RollingWheel" and ch is Node3D:
+					next_anc = ch as Node3D
+					next_rel = Transform3D.IDENTITY
+				elif bone_anc != null:
+					var allow_desc := false
+					if ch is Node3D and ch.get_script() == null and not _skip_enemy_batch_name(ch):
+						if bone_anc is BoneAttachment3D or String(bone_anc.name) == "RollingWheel":
+							allow_desc = true
+					if allow_desc:
+						next_rel = bone_rel * (ch as Node3D).transform
+					else:
+						next_anc = null
+						next_rel = Transform3D.IDENTITY
+				stack.append([ch, next_anc, next_rel])
+	# Commit PBR vertex-color merged groups
+	var pbr_mat := _get_pbr_batch_mat()
+	for pkey in pbr_groups:
+		var pg: Dictionary = pbr_groups[pkey]
+		var items: Array = pg["items"]
+		if items.size() < 2:
+			continue
+		var anc: Node3D = pg["anchor"]
+		var ref: MeshInstance3D = pg["ref"]
+		var st := SurfaceTool.new()
+		st.begin(Mesh.PRIMITIVE_TRIANGLES)
+		var wrote_any := false
+		for it in items:
+			var smi: MeshInstance3D = it["mi"]
+			var xf: Transform3D = it["xf"]
+			var sm: StandardMaterial3D = it["sm"]
+			var mesh: Mesh = smi.mesh
+			var arrs: Array = mesh.surface_get_arrays(0) if mesh is ArrayMesh else (mesh as PrimitiveMesh).get_mesh_arrays()
+			if arrs.is_empty() or arrs[Mesh.ARRAY_VERTEX] == null:
+				continue
+			var verts: PackedVector3Array = arrs[Mesh.ARRAY_VERTEX]
+			var vcount := verts.size()
+			if vcount < 3:
+				continue
+			var norms = arrs[Mesh.ARRAY_NORMAL]
+			var has_norms: bool = (norms is PackedVector3Array) and (norms as PackedVector3Array).size() == vcount
+			var idx = arrs[Mesh.ARRAY_INDEX]
+			var has_idx: bool = (idx is PackedInt32Array) and (idx as PackedInt32Array).size() >= 3
+			var nb := xf.basis.inverse().transposed()
+			var flip_wind := xf.basis.determinant() < 0.0
+			var lin_col := sm.albedo_color.srgb_to_linear()
+			lin_col.a = 1.0
+			var mr := Vector2(sm.metallic, sm.roughness)
+			var tri_cnt: int = ((idx as PackedInt32Array).size() if has_idx else vcount) / 3
+			for t in tri_cnt:
+				var i0: int = (idx as PackedInt32Array)[t * 3 + 0] if has_idx else (t * 3 + 0)
+				var i1: int = (idx as PackedInt32Array)[t * 3 + (2 if flip_wind else 1)] if has_idx else (t * 3 + (2 if flip_wind else 1))
+				var i2: int = (idx as PackedInt32Array)[t * 3 + (1 if flip_wind else 2)] if has_idx else (t * 3 + (1 if flip_wind else 2))
+				var v0: Vector3 = xf * verts[i0]
+				var v1: Vector3 = xf * verts[i1]
+				var v2: Vector3 = xf * verts[i2]
+				var n0: Vector3
+				var n1: Vector3
+				var n2: Vector3
+				if has_norms:
+					var na := norms as PackedVector3Array
+					n0 = (nb * na[i0]).normalized()
+					n1 = (nb * na[i1]).normalized()
+					n2 = (nb * na[i2]).normalized()
+				else:
+					var fn := (v1 - v0).cross(v2 - v0).normalized()
+					n0 = fn; n1 = fn; n2 = fn
+				st.set_color(lin_col); st.set_uv2(mr); st.set_normal(n0); st.add_vertex(v0)
+				st.set_color(lin_col); st.set_uv2(mr); st.set_normal(n1); st.add_vertex(v1)
+				st.set_color(lin_col); st.set_uv2(mr); st.set_normal(n2); st.add_vertex(v2)
+				wrote_any = true
+		if not wrote_any:
+			continue
+		var am: ArrayMesh = st.commit()
+		if am == null or am.get_surface_count() == 0:
+			continue
+		var out := MeshInstance3D.new()
+		out.name = "BatchPBR"
+		out.mesh = am
+		out.material_override = pbr_mat
+		out.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		out.layers = ref.layers
+		out.gi_mode = ref.gi_mode
+		anc.add_child(out)
+		for it in items:
+			var smi: MeshInstance3D = it["mi"]
+			if is_instance_valid(smi):
+				smi.visible = false
+				var sp := smi.get_parent()
+				if sp != null:
+					sp.remove_child(smi)
+				smi.queue_free()
+	# Commit exact-material merged groups (emissives, shaders, clearcoat, textured)
+	for ekey in exact_groups:
+		var eg: Dictionary = exact_groups[ekey]
+		var items: Array = eg["items"]
+		if items.size() < 2:
+			continue
+		var anc: Node3D = eg["anchor"]
+		var ref: MeshInstance3D = eg["ref"]
+		var st := SurfaceTool.new()
+		st.begin(Mesh.PRIMITIVE_TRIANGLES)
+		for it in items:
+			var smi: MeshInstance3D = it["mi"]
+			var xf: Transform3D = it["xf"]
+			st.append_from(smi.mesh, 0, xf)
+		var am: ArrayMesh = st.commit()
+		if am == null or am.get_surface_count() == 0:
+			continue
+		var out := MeshInstance3D.new()
+		out.name = "BatchLeaf"
+		out.mesh = am
+		out.material_override = eg["mat"]
+		out.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		out.layers = ref.layers
+		out.gi_mode = ref.gi_mode
+		anc.add_child(out)
+		for it in items:
+			var smi: MeshInstance3D = it["mi"]
+			if is_instance_valid(smi):
+				smi.visible = false
+				var sp2 := smi.get_parent()
+				if sp2 != null:
+					sp2.remove_child(smi)
+				smi.queue_free()
 
 
 func _append_enemy(e, archer := false) -> void:
@@ -263,17 +528,27 @@ func spawn_wave_for_phase(phase: String) -> Array:
 	return []
 
 
+func _upfront_prewarm_count() -> int:
+	var count := 0
+	for spec in _parking_specs:
+		if String(spec.get("kind", "")).begins_with("pool_"):
+			break
+		count += 1
+	return count
+
+
 func prewarm_parking() -> bool:
 	if not _prepare_parking_prewarm():
 		return _groups.has("parking") or _parking_prewarmed
 	var t0 := Time.get_ticks_usec()
-	for _i in 12:
-		if _parking_cursor >= _parking_specs.size():
-			break
+	# Only build parking enemies + wheel/duelist fracture templates upfront;
+	# defer the 17 later-phase pool_* rigs to _pump_prewarm(dt) during Roof A traversal.
+	var upfront := _upfront_prewarm_count()
+	while _parking_cursor < upfront:
 		_build_parking_slice(_parking_specs[_parking_cursor])
 		_parking_cursor += 1
-	print("[waves] prewarm_parking: %d/%d slices in %.1f ms" % [
-		_parking_cursor, _parking_specs.size(),
+	print("[waves] prewarm_parking: %d/%d upfront slices (%d pool deferred) in %.1f ms" % [
+		_parking_cursor, _parking_specs.size(), _parking_specs.size() - _parking_cursor,
 		float(Time.get_ticks_usec() - t0) / 1000.0])
 	return true
 
@@ -283,17 +558,20 @@ func prewarm_parking_async(loading: Node = null) -> bool:
 		return _groups.has("parking") or _parking_prewarmed
 	var tree: SceneTree = (_level as Node).get_tree() if _level is Node else null
 	var t0 := Time.get_ticks_usec()
-	for i in 12:
-		if _parking_cursor >= _parking_specs.size():
-			break
+	# Build only the upfront parking + template slices during loading;
+	# defer the 17 later-phase pool_* rigs to _pump_prewarm(dt) during Roof A traversal.
+	var upfront: int = _upfront_prewarm_count()
+	var total: int = maxi(1, upfront)
+	while _parking_cursor < upfront:
 		_build_parking_slice(_parking_specs[_parking_cursor])
 		_parking_cursor += 1
 		if is_instance_valid(loading):
-			loading.call("set_stage", "正在预建敌人与破坏模板 %d/12" % (i + 1), 0.88 + 0.08 * (float(i + 1) / 12.0))
+			loading.call("set_stage", "正在预建敌人与破坏模板 %d/%d" % [_parking_cursor, total],
+				0.88 + 0.08 * (float(_parking_cursor) / float(total)))
 		if tree != null:
 			await tree.process_frame
-	print("[waves] prewarm_parking_async: %d/%d slices in %.1f ms" % [
-		_parking_cursor, _parking_specs.size(),
+	print("[waves] prewarm_parking_async: %d/%d upfront slices (%d pool deferred) in %.1f ms" % [
+		_parking_cursor, _parking_specs.size(), _parking_specs.size() - _parking_cursor,
 		float(Time.get_ticks_usec() - t0) / 1000.0])
 	return true
 
@@ -314,6 +592,7 @@ func _prepare_parking_prewarm() -> bool:
 	if _parking_prewarmed:
 		return false
 	_parking_prewarmed = true
+	DeathFracture.preload_cooked_geo()
 	_parking_specs = _make_parking_specs()
 	_parking_cursor = 0
 	_prewarm_clock = 0.0
@@ -360,9 +639,9 @@ func _pump_prewarm(dt: float) -> void:
 	if _player != null and _player.rig != null:
 		z_m = _player.rig.global_position.z / U
 	var progress := clampf((z_m - 1792.0) / 60.0, 0.0, 1.0)
-	var interval := lerpf(0.14, 0.06, progress)
-	if _parking_cursor >= 9:
-		interval = 0.045
+	var interval := lerpf(0.14, 0.08, progress)
+	if _parking_cursor >= _upfront_prewarm_count():
+		interval = 0.12
 	_prewarm_clock += dt
 	var built := 0
 	while _prewarm_clock >= interval and _parking_cursor < _parking_specs.size() and built < 1:
@@ -413,14 +692,31 @@ func _build_parking_slice(spec: Dictionary) -> void:
 	e.process_mode = Node.PROCESS_MODE_DISABLED
 	if e.is_inside_tree():
 		if e.rig != null:
-			DeathFracture.prepare(e, e.rig)
+			var t := DeathFracture.prepare(e, e.rig)
+			_prime_death_field(t, 2 if (kind == "wheel" or kind == "duelist") else 1)
 			if "_death_warmed" in e:
 				e.set("_death_warmed", true)
+		_optimize_enemy_node(e)
 		if e.has_method("hit_parts"):
 			e.hit_parts()
-		_optimize_enemy_node(e)
+		_warm_body_vision(e)
 	if is_parking_unit:
 		_prewarmed_parking.append(e)
+
+
+func _warm_body_vision(e) -> void:
+	if e == null or not is_instance_valid(e):
+		return
+	if e.has_method("mark_radius"):
+		e.mark_radius()
+
+
+func _prime_death_field(t: Dictionary, copies := 1) -> void:
+	if _level == null or not is_instance_valid(_level):
+		return
+	var df: Variant = _level.get_meta(&"death_field", null)
+	if df != null and is_instance_valid(df) and df.has_method("prime_template"):
+		df.prime_template(t, copies)
 
 
 func _build_pool_mob(kind: String) -> void:
@@ -453,10 +749,12 @@ func _build_pool_mob(kind: String) -> void:
 	e.visible = false
 	e.process_mode = Node.PROCESS_MODE_DISABLED
 	if e.rig != null:
-		DeathFracture.prepare(e, e.rig)
+		var t_p := DeathFracture.prepare(e, e.rig)
+		_prime_death_field(t_p, 2 if kind == "wheel" else 1)
+	_optimize_enemy_node(e)
 	if e.has_method("hit_parts"):
 		e.hit_parts()
-	_optimize_enemy_node(e)
+	_warm_body_vision(e)
 	if e.get_parent() != null:
 		e.get_parent().remove_child(e)
 	(_pool[kind] as Array).append(e)
@@ -499,10 +797,12 @@ func _build_prewarm_wheel():
 	wheel.visible = false
 	wheel.process_mode = Node.PROCESS_MODE_DISABLED
 	if wheel.rig != null:
-		DeathFracture.prepare(wheel, wheel.rig)
+		var t_w := DeathFracture.prepare(wheel, wheel.rig)
+		_prime_death_field(t_w, 2)
+	_optimize_enemy_node(wheel)
 	if wheel.has_method("hit_parts"):
 		wheel.hit_parts()
-	_optimize_enemy_node(wheel)
+	_warm_body_vision(wheel)
 	if wheel.get_parent() != null:
 		wheel.get_parent().remove_child(wheel)
 	_prewarm_units["wheel"] = wheel
@@ -527,10 +827,12 @@ func _build_prewarm_duelist():
 	duelist.visible = false
 	duelist.process_mode = Node.PROCESS_MODE_DISABLED
 	if duelist.rig != null:
-		DeathFracture.prepare(duelist, duelist.rig)
+		var t_d := DeathFracture.prepare(duelist, duelist.rig)
+		_prime_death_field(t_d, 2)
+	_optimize_enemy_node(duelist)
 	if duelist.has_method("hit_parts"):
 		duelist.hit_parts()
-	_optimize_enemy_node(duelist)
+	_warm_body_vision(duelist)
 	if duelist.get_parent() != null:
 		duelist.get_parent().remove_child(duelist)
 	_prewarm_units["duelist"] = duelist
@@ -1007,9 +1309,6 @@ func wave_alive(wave_name := "") -> int:
 		for e in arr:
 			if e != null and is_instance_valid(e) and bool(e.get("alive")):
 				n += 1
-	if String(wave_name) != "":
-		print("[waves][debug] wave_alive(%s) current=%s n=%d groups=%s" % [
-			name, _current, n, str(_groups.keys())])
 	return n
 
 
@@ -1031,7 +1330,7 @@ func current_wave_clear() -> bool:
 	if _current == "" or not _groups.has(_current):
 		return false
 	# 分片还没建完的 parking 波 / 仍有增援警车在途的 upper 波不算清场。
-	if _current == "parking" and _parking_cursor < _parking_specs.size():
+	if _current == "parking" and _parking_cursor < _upfront_prewarm_count():
 		return false
 	if _current == "upper" and not _upper_pending_plans.is_empty():
 		return false
@@ -1183,6 +1482,86 @@ func _all_enemies() -> Array:
 
 
 # ================================================================== deck clamp / carry
+func _kill_fallen_enemy(e) -> void:
+	if e == null or not is_instance_valid(e):
+		return
+	if not bool(e.get("alive")):
+		return
+	if e.has_meta(&"deck_blink_active"):
+		e.set_meta(&"deck_blink_active", false)
+	if e.has_method("die"):
+		e.die()
+	if bool(e.get("alive")) and e.has_method("hurt"):
+		e.hurt(99999.0, Vector3.UP)
+	if bool(e.get("alive")):
+		e.set("alive", false)
+		if e is Node3D:
+			(e as Node3D).visible = false
+		if _level != null and _level.has_method("on_enemy_died"):
+			_level.on_enemy_died(e)
+
+
+func _check_fallen_enemies() -> void:
+	var seen := {}
+	var lists: Array = [_enemies_array()]
+	for gname in _groups:
+		var garr = _groups[gname]
+		if garr is Array:
+			lists.append(garr)
+	for arr in lists:
+		for e in arr:
+			if e == null or not is_instance_valid(e):
+				continue
+			var eid: int = e.get_instance_id()
+			if seen.has(eid):
+				continue
+			seen[eid] = true
+			if not bool(e.get("alive")):
+				continue
+			if e is Node and (e as Node).process_mode == Node.PROCESS_MODE_DISABLED:
+				continue
+			if e is Node3D and not (e as Node3D).visible:
+				continue
+			var rig = e.get("rig")
+			var pos: Vector3
+			if rig != null and is_instance_valid(rig) and rig is Node3D:
+				pos = (rig as Node3D).global_position
+			elif e is Node3D:
+				pos = (e as Node3D).global_position
+			else:
+				continue
+			var y_m: float = pos.y / U
+			# Absolute abyss / river floor: all roofs (>=70m) and traffic (>=50m) are far above 35m.
+			if y_m < 35.0:
+				_kill_fallen_enemy(e)
+				continue
+			if e.has_meta(&"deck"):
+				var car = e.get_meta(&"deck")
+				var blinking: bool = e.has_meta(&"deck_blink_active") and bool(e.get_meta(&"deck_blink_active"))
+				if car == null or not is_instance_valid(car) or (car is Node3D and not (car as Node3D).visible):
+					if not blinking or y_m < 45.0:
+						_kill_fallen_enemy(e)
+					continue
+				var car_xf: Transform3D = car.curr_transform if "curr_transform" in car else (car as Node3D).global_transform
+				var car_y_m: float = car_xf.origin.y / U
+				var drop_lim := 10.0 if blinking else 4.5
+				if y_m < car_y_m - drop_lim:
+					_kill_fallen_enemy(e)
+					continue
+				if not blinking and e.has_meta(&"deck_half"):
+					var half = e.get_meta(&"deck_half")
+					if half is Vector2 and half.x > 0.01 and half.y > 0.01:
+						var l: Vector3 = car_xf.affine_inverse() * pos
+						var pad := 2.5 * U
+						if (absf(l.x) > half.x + pad or absf(l.z) > half.y + pad) and l.y < -1.5 * U:
+							_kill_fallen_enemy(e)
+							continue
+			else:
+				# Rooftop wave enemy (roof_a / parking / roof_c, all decks >= 70m): fell off building.
+				if y_m < 48.0:
+					_kill_fallen_enemy(e)
+
+
 func clamp_enemy(e) -> bool:
 	if e == null or not is_instance_valid(e):
 		return false
@@ -1201,13 +1580,18 @@ func clamp_enemy(e) -> bool:
 	var half = e.get_meta(&"deck_half")
 	if not (half is Vector2) or half.x <= 0.01 or half.y <= 0.01:
 		return false
+	var car_xf: Transform3D = car.curr_transform if "curr_transform" in car else car.global_transform
 	var margin := float(e.get_meta(&"deck_margin")) if e.has_meta(&"deck_margin") else 0.35 * U
-	var inv: Transform3D = car.global_transform.affine_inverse()
+	var inv: Transform3D = car_xf.affine_inverse()
 	var l: Vector3 = inv * rig.global_position
+	# If the enemy has genuinely dropped below the deck (or been knocked off & falling), kill cleanly instead of teleporting back up.
+	if l.y < -3.5 * U or ((absf(l.x) > half.x + 2.5 * U or absf(l.z) > half.y + 2.5 * U) and l.y < -1.2 * U):
+		_kill_fallen_enemy(e)
+		return true
 	l.x = clampf(l.x, -half.x + margin, half.x - margin)
 	l.z = clampf(l.z, -half.y + margin, half.y - margin)
 	l.y = 0.0
-	rig.global_position = car.global_transform * l
+	rig.global_position = car_xf * l
 	return true
 
 
@@ -1226,6 +1610,7 @@ func carry(dt: float) -> void:
 	_sync_ride_platforms()
 	_carry_player(dt)
 	_carry_deck_enemies()
+	_check_fallen_enemies()
 	_tick_final_wave(dt)
 
 
@@ -1503,9 +1888,10 @@ func _sync_ride_platforms() -> void:
 		if plats is Array:
 			ride = plats
 	_ride_platforms = ride
-	var out: Array = _static_platforms.duplicate()
-	out.append_array(ride)
-	_arena["platforms"] = out
+	_merged_platforms.clear()
+	_merged_platforms.append_array(_static_platforms)
+	_merged_platforms.append_array(ride)
+	_arena["platforms"] = _merged_platforms
 	_sync_building_boxes()
 
 
@@ -1920,6 +2306,11 @@ func _spawn_arc_deck(car, half: Vector2, local_m: Vector3, yaw: float):
 	if e.rig != null:
 		e.spawn_rig_xf = e.rig.transform
 	e.set_meta(&"spawn_local", e.position)
+	if e.rig != null and not e.has_meta(&"death_template"):
+		var t_a := DeathFracture.prepare(e, e.rig)
+		_prime_death_field(t_a, 1)
+	_optimize_enemy_node(e)
+	_warm_body_vision(e)
 	_append_enemy(e)
 	return e
 
@@ -1948,6 +2339,11 @@ func _spawn_wheel_deck(car, half: Vector2, local_m: Vector3, yaw: float):
 	e.spawn_xf = e.global_transform
 	e.spawn_rig_xf = e.rig.transform
 	e.set_meta(&"spawn_local", e.position)
+	if e.rig != null and not e.has_meta(&"death_template"):
+		var t_w2 := DeathFracture.prepare(e, e.rig)
+		_prime_death_field(t_w2, 2)
+	_optimize_enemy_node(e)
+	_warm_body_vision(e)
 	_append_enemy(e, true)
 	return e
 
@@ -2004,6 +2400,11 @@ func _spawn_duelist_deck(car, half: Vector2, local_m: Vector3, yaw: float, healt
 	e.spawn_xf = e.global_transform
 	e.spawn_rig_xf = e.rig.transform
 	e.set_meta(&"spawn_local", e.position)
+	if e.rig != null and not e.has_meta(&"death_template"):
+		var t_a := DeathFracture.prepare(e, e.rig)
+		_prime_death_field(t_a, 1)
+	_optimize_enemy_node(e)
+	_warm_body_vision(e)
 	_append_enemy(e)
 	return e
 
@@ -2021,6 +2422,9 @@ func _spawn_phantom_deck(car, half: Vector2, local_m: Vector3):
 	if e.rig != null:
 		e.spawn_rig_xf = e.rig.transform
 	e.set_meta(&"spawn_local", e.position)
+	if e.rig != null and not e.has_meta(&"death_template"):
+		var t_a := DeathFracture.prepare(e, e.rig)
+		_prime_death_field(t_a, 1)
 	_append_enemy(e)
 	return e
 

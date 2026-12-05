@@ -4,7 +4,7 @@ extends Node3D
 const Controller = preload("res://team/fold/src/enemies/phase_boss/phase_boss_combat.gd")
 const State = preload("res://team/fold/src/enemies/phase_boss/phase_boss_state.gd")
 const Body = preload("res://team/fold/src/enemies/phase_boss/phase_boss_body.gd")
-const BOSS_HEALTH := 12.0
+const BOSS_HEALTH := 6.0
 const COVER_MARGIN := 1.2
 const IMPACT_METERS := {
 	"sweep": 5.0, "tail": 5.0, "tail_left": 5.0, "phase": 5.0,

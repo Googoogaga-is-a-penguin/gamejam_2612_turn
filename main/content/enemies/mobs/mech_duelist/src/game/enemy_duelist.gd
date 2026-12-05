@@ -20,6 +20,9 @@ const NORMAL_ATTACK_RATE := 2.0
 const ROUTED_STRIKE_REACH := 5.05
 const STAIR_STRIKE_CLEARANCE := 2.85
 const STAIR_MELEE_CLEARANCE := 3.05
+const BLINK_PREFERRED_DIST := 5.4
+const BLINK_MIN_DIST := 4.4
+const BLINK_MAX_DIST := 6.2
 
 enum Phase { PACING, SETTLING, OPENING, MELEE }
 
@@ -57,9 +60,13 @@ var _blink_cd := 0.55
 var _blink_stable_t := 0.0
 var _blink_start := Vector3.ZERO
 var _blink_dir := Vector3.FORWARD
+var _blink_target_car: Node3D = null
+var _blink_local_goal := Vector3.ZERO
 var _blink_saved_ground_move: Callable
 var _blink_saved_ground_sampler: Callable
 var _blink_hover_vel := Vector3.ZERO
+var _deck_synced_car: Node3D = null
+var _deck_synced_xf := Transform3D.IDENTITY
 
 
 func setup_duelist(p_player: PlayerUnit, cover: Array, bounds := AABB(), spawn := Vector3.INF, health := 3.0) -> void:
@@ -126,7 +133,11 @@ func _on_respawn() -> void:
 	_blink_stable_t = 0.0
 	_blink_start = Vector3.ZERO
 	_blink_dir = Vector3.FORWARD
+	_blink_target_car = null
+	_blink_local_goal = Vector3.ZERO
 	_blink_hover_vel = Vector3.ZERO
+	_deck_synced_car = null
+	_deck_synced_xf = Transform3D.IDENTITY
 	set_meta(&"deck_blink_active", false)
 	if _blink_saved_ground_move.is_valid():
 		rig.attack_ground_move = _blink_saved_ground_move
@@ -238,15 +249,41 @@ func on_attack_parried(normal: Vector3) -> void:
 		rig.cancel_strike()
 
 
+func sync_deck_frame() -> Transform3D:
+	if not has_meta(&"deck") or _blink_state != "idle":
+		return Transform3D.IDENTITY
+	var my_car: Variant = get_meta(&"deck", null)
+	if my_car == null or not is_instance_valid(my_car):
+		return Transform3D.IDENTITY
+	if "curr_transform" in my_car and "prev_transform" in my_car:
+		var curr_xf: Transform3D = my_car.curr_transform
+		if _deck_synced_car == my_car and _deck_synced_xf.is_equal_approx(curr_xf):
+			return Transform3D.IDENTITY
+		var prev_xf: Transform3D = my_car.prev_transform
+		_deck_synced_car = my_car
+		_deck_synced_xf = curr_xf
+		if prev_xf.is_equal_approx(curr_xf):
+			return Transform3D.IDENTITY
+		var frame_xf: Transform3D = curr_xf * prev_xf.affine_inverse()
+		var yd := float(my_car.yaw_delta) if "yaw_delta" in my_car else 0.0
+		sequence.shift_world_frame_xf(frame_xf, yd)
+		return frame_xf
+	return Transform3D.IDENTITY
+
+
 func step(dt: float, ctx: Dictionary) -> void:
 	_used_ground_motion = false
 	_guard_broken = maxf(0.0, _guard_broken - dt)
 	if not alive:
+		if _blink_state != "idle":
+			_abort_blink_cleanup(false)
 		if _knockdown != null:
 			_step_knockdown(dt, Fx.time_scale)
 		return
 	player = ctx.get("player")
 	if not player.alive:
+		if _blink_state != "idle":
+			_abort_blink_cleanup(true)
 		sequence.sync_audio(true)
 		return
 	if zero_g_mode:
@@ -255,21 +292,25 @@ func step(dt: float, ctx: Dictionary) -> void:
 	if has_meta(&"deck"):
 		var frame_xf := Transform3D.IDENTITY
 		var yd := 0.0
-		if _blink_state == "slash" and get_meta(&"deck_blink_active", false):
-			frame_xf = Transform3D(Basis.IDENTITY, _blink_hover_vel * dt)
+		if _blink_state == "idle":
+			frame_xf = sync_deck_frame()
 		else:
-			var my_car: Variant = get_meta(&"deck", null)
-			if my_car != null and is_instance_valid(my_car):
-				if "curr_transform" in my_car and "prev_transform" in my_car:
-					var curr_xf: Transform3D = my_car.curr_transform
-					var prev_xf: Transform3D = my_car.prev_transform
-					if not prev_xf.is_equal_approx(curr_xf):
-						frame_xf = curr_xf * prev_xf.affine_inverse()
-				elif "step_delta" in my_car:
-					frame_xf = Transform3D(Basis.IDENTITY, my_car.step_delta)
-				if "yaw_delta" in my_car:
-					yd = float(my_car.yaw_delta)
-		sequence.shift_world_frame_xf(frame_xf, yd)
+			_deck_synced_car = null
+			if _blink_state == "slash" and get_meta(&"deck_blink_active", false):
+				frame_xf = Transform3D(Basis.IDENTITY, _blink_hover_vel * dt)
+			else:
+				var my_car: Variant = get_meta(&"deck", null)
+				if my_car != null and is_instance_valid(my_car):
+					if "curr_transform" in my_car and "prev_transform" in my_car:
+						var curr_xf: Transform3D = my_car.curr_transform
+						var prev_xf: Transform3D = my_car.prev_transform
+						if not prev_xf.is_equal_approx(curr_xf):
+							frame_xf = curr_xf * prev_xf.affine_inverse()
+					elif "step_delta" in my_car:
+						frame_xf = Transform3D(Basis.IDENTITY, my_car.step_delta)
+					if "yaw_delta" in my_car:
+						yd = float(my_car.yaw_delta)
+			sequence.shift_world_frame_xf(frame_xf, yd)
 		if phase != Phase.MELEE:
 			phase = Phase.MELEE
 			sequence.time = Sequence.END
@@ -752,6 +793,83 @@ func _face_world_xz(to_target: Vector3, rate := INF) -> void:
 		rig.global_basis = target_basis
 
 
+func _deck_usable_limits(car: Node3D) -> Dictionary:
+	var half: Vector2 = car.get("deck_half") if (car.get("deck_half") is Vector2) else Vector2(1.9, 1.1) / Units.M_PER_UNIT
+	var raw_margin := float(get_meta(&"home_deck_margin", get_meta(&"deck_margin", 1.1 / Units.M_PER_UNIT)))
+	var mx := minf(raw_margin, half.x * 0.35)
+	var mz := minf(raw_margin, half.y * 0.25)
+	return {
+		"half": half, "mx": mx, "mz": mz,
+		"lim_x": maxf(half.x - mx, 0.0),
+		"lim_z": maxf(half.y - mz, 0.0),
+	}
+
+
+func _choose_car_landing_local(p_car: Node3D, from_world: Vector3) -> Vector3:
+	if p_car == null or not is_instance_valid(p_car) or player == null or player.rig == null:
+		return Vector3.ZERO
+	var lim := _deck_usable_limits(p_car)
+	var lim_x: float = float(lim["lim_x"])
+	var lim_z: float = float(lim["lim_z"])
+	var inv: Transform3D = p_car.global_transform.affine_inverse()
+	var p_local: Vector3 = inv * player.rig.global_position
+	var p2 := Vector2(p_local.x, p_local.z)
+	var from_local: Vector3 = inv * from_world
+	var approach2 := Vector2(from_local.x - p2.x, from_local.z - p2.y)
+	if approach2.length_squared() < 1e-4:
+		approach2 = Vector2(0.0, -1.0)
+	else:
+		approach2 = approach2.normalized()
+	var p_fwd_w: Vector3 = (-player.rig.global_basis.z).slide(Vector3.UP)
+	var p_fwd_l: Vector3 = inv.basis * p_fwd_w
+	var view2 := Vector2(p_fwd_l.x, p_fwd_l.z)
+	view2 = view2.normalized() if view2.length_squared() > 1e-4 else Vector2(0.0, -1.0)
+
+	var cands: Array[Vector2] = [
+		p2 + approach2 * BLINK_PREFERRED_DIST,
+		Vector2(p2.x, p2.y - BLINK_PREFERRED_DIST),
+		Vector2(p2.x, p2.y + BLINK_PREFERRED_DIST),
+		Vector2(0.0, -lim_z),
+		Vector2(0.0, lim_z),
+		Vector2(p2.x, -lim_z),
+		Vector2(p2.x, lim_z),
+		Vector2(p2.x - BLINK_PREFERRED_DIST, p2.y),
+		Vector2(p2.x + BLINK_PREFERRED_DIST, p2.y),
+		Vector2(-lim_x, p2.y),
+		Vector2(lim_x, p2.y),
+		Vector2(-lim_x, -lim_z),
+		Vector2(lim_x, -lim_z),
+		Vector2(-lim_x, lim_z),
+		Vector2(lim_x, lim_z),
+	]
+	for i in 12:
+		var ang := TAU * float(i) / 12.0
+		cands.append(p2 + Vector2(cos(ang), sin(ang)) * BLINK_PREFERRED_DIST)
+
+	var best_c := Vector2(0.0, -lim_z if p2.y >= 0.0 else lim_z)
+	var best_score := -INF
+	for raw_c in cands:
+		var c := Vector2(clampf(raw_c.x, -lim_x, lim_x), clampf(raw_c.y, -lim_z, lim_z))
+		var off := c - p2
+		var d := off.length()
+		var dir2 := off / d if d > 1e-4 else approach2
+		var align_approach := dir2.dot(approach2)
+		var align_view := dir2.dot(view2)
+		var score := 0.0
+		if d >= BLINK_MIN_DIST and d <= BLINK_MAX_DIST:
+			score = 100.0 - absf(d - BLINK_PREFERRED_DIST) * 6.0 + align_approach * 2.5 + align_view * 2.0
+			if lim_x > 0.1:
+				score -= (absf(c.x) / lim_x) * 0.6
+		elif d > BLINK_MAX_DIST:
+			score = 60.0 - (d - BLINK_MAX_DIST) * 4.0 + align_approach * 1.5 + align_view * 1.5
+		else:
+			score = d * 12.0 + align_approach * 0.5 + align_view * 0.5
+		if score > best_score:
+			best_score = score
+			best_c = c
+	return Vector3(best_c.x, 0.0, best_c.y)
+
+
 func _rebind_to_car(car: Node3D) -> void:
 	if car == null or not is_instance_valid(car) or rig == null:
 		return
@@ -761,21 +879,21 @@ func _rebind_to_car(car: Node3D) -> void:
 		reparent(car, true)
 	var inv: Transform3D = car.global_transform.affine_inverse()
 	var local_p: Vector3 = inv * world_pos
-	var half: Vector2 = car.get("deck_half") if (car.get("deck_half") is Vector2) else Vector2(1.9, 1.1) / Units.M_PER_UNIT
-	var raw_margin := float(get_meta(&"deck_margin", 1.1 / Units.M_PER_UNIT))
-	var mx := minf(raw_margin, half.x * 0.45)
-	var mz := minf(raw_margin, half.y * 0.45)
-	local_p.x = clampf(local_p.x, -half.x + mx, half.x - mx)
-	local_p.z = clampf(local_p.z, -half.y + mz, half.y - mz)
+	var lim := _deck_usable_limits(car)
+	var half: Vector2 = lim["half"]
+	var mx: float = float(lim["mx"])
+	var mz: float = float(lim["mz"])
+	var lim_x: float = float(lim["lim_x"])
+	var lim_z: float = float(lim["lim_z"])
+	local_p.x = clampf(local_p.x, -lim_x, lim_x)
+	local_p.z = clampf(local_p.z, -lim_z, lim_z)
 	local_p.y = 0.0
 	if player != null and player.alive and player.rig != null:
 		var p_local: Vector3 = inv * player.rig.global_position
 		var off2 := Vector2(local_p.x - p_local.x, local_p.z - p_local.z)
-		var min_sep := ActorSep.PLAYER_RADIUS + body_radius()
+		var min_sep := ActorSep.PLAYER_RADIUS + body_radius() + 0.45
 		if off2.length() < min_sep:
-			var out2 := off2.normalized() if off2.length_squared() > 1e-6 else Vector2(0.0, 1.0)
-			local_p.x = clampf(p_local.x + out2.x * min_sep, -half.x + mx, half.x - mx)
-			local_p.z = clampf(p_local.z + out2.y * min_sep, -half.y + mz, half.y - mz)
+			local_p = _choose_car_landing_local(car, world_pos)
 	position = local_p
 	rig.position = Vector3.ZERO
 	rig.global_basis = world_basis
@@ -783,6 +901,8 @@ func _rebind_to_car(car: Node3D) -> void:
 	set_meta(&"deck_half", half)
 	set_meta(&"deck_margin", minf(mx, mz))
 	set_meta(&"deck_blink_active", false)
+	_deck_synced_car = car
+	_deck_synced_xf = car.curr_transform if "curr_transform" in car else car.global_transform
 	var floor_cb := func(at: Vector3, _ceiling: float = INF) -> float:
 		if not is_instance_valid(car):
 			return at.y
@@ -792,8 +912,8 @@ func _rebind_to_car(car: Node3D) -> void:
 		if not is_instance_valid(car):
 			return to
 		var l: Vector3 = car.global_transform.affine_inverse() * to
-		l.x = clampf(l.x, -half.x + mx, half.x - mx)
-		l.z = clampf(l.z, -half.y + mz, half.y - mz)
+		l.x = clampf(l.x, -lim_x, lim_x)
+		l.z = clampf(l.z, -lim_z, lim_z)
 		l.y = 0.0
 		return car.global_transform * l
 	rig.ground_sampler = floor_cb
@@ -832,11 +952,45 @@ func _is_cross_car_jump_ready(my_car: Node3D, p_car: Node3D, dist_u: float) -> b
 	return true
 
 
+func _abort_blink_cleanup(return_to_spawn := false) -> void:
+	visible = true
+	if rig != null and is_instance_valid(rig):
+		rig.visible = true
+		rig.set_charge_state(-1.0)
+		if rig.body != null:
+			rig.body.position.y = float(rig.HIP_HEIGHT)
+		if _blink_saved_ground_move.is_valid():
+			rig.attack_ground_move = _blink_saved_ground_move
+		if _blink_saved_ground_sampler.is_valid():
+			rig.ground_sampler = _blink_saved_ground_sampler
+		if return_to_spawn:
+			rig.cancel_strike()
+	_blink_saved_ground_move = Callable()
+	_blink_saved_ground_sampler = Callable()
+	set_meta(&"deck_blink_active", false)
+	if return_to_spawn:
+		if sequence != null:
+			sequence.normal_pose.clear()
+		if has_meta(&"spawn_local"):
+			position = get_meta(&"spawn_local")
+		if rig != null and is_instance_valid(rig):
+			rig.position = Vector3.ZERO
+	_blink_state = "idle"
+	_blink_t = 0.0
+	_blink_stable_t = 0.0
+	_blink_target_car = null
+	_blink_cd = 1.45
+
+
 func _step_deck_cross_car(dt: float, frame_xf := Transform3D.IDENTITY) -> bool:
 	var my_car: Node3D = get_meta(&"deck", null)
-	if my_car == null or not is_instance_valid(my_car):
-		return false
 	var p_car: Node3D = player.get("riding_car") if "riding_car" in player else null
+	if my_car == null or not is_instance_valid(my_car):
+		if _blink_state != "idle":
+			if p_car != null and is_instance_valid(p_car):
+				_rebind_to_car(p_car)
+			_abort_blink_cleanup(false)
+		return false
 	var same_car := (p_car != null and is_instance_valid(p_car) and p_car == my_car)
 	var p_pos: Vector3 = player.rig.global_position
 	var fighting: bool = level != null and level.state == "fight"
@@ -864,6 +1018,7 @@ func _step_deck_cross_car(dt: float, frame_xf := Transform3D.IDENTITY) -> bool:
 			_blink_stable_t = 0.0
 			_blink_state = "charge"
 			_blink_t = 0.0
+			_blink_target_car = p_car if (p_car != null and is_instance_valid(p_car)) else null
 			rig.cancel_strike()
 			Fx.impact_ring(rig.global_position + Vector3.UP * 1.4, 2.2, 1.3)
 			sequence.play_sound("step", rig.global_position, {"gain": 0.9, "rate": 0.85})
@@ -871,27 +1026,23 @@ func _step_deck_cross_car(dt: float, frame_xf := Transform3D.IDENTITY) -> bool:
 		return true
 
 	const CHARGE_DUR := 0.72
+	const CHARGE_HARD_TIMEOUT := 1.25
 	const DASH_DUR := 0.16
+	const DASH_HARD_TIMEOUT := 0.45
+	const SLASH_MAX_DUR := 1.15
+	var step_dt := maxf(dt, 1.0 / 120.0)
 	if _blink_state == "charge":
-		var charge_dist: float = (p_pos - (rig.global_position as Vector3)).length()
-		var charge_rel_v_h := 0.0
-		if p_car != null and is_instance_valid(p_car):
-			var my_v_c: Vector3 = my_car.world_velocity if "world_velocity" in my_car else Vector3.ZERO
-			var p_v_c: Vector3 = p_car.world_velocity if "world_velocity" in p_car else Vector3.ZERO
-			var rv_c := (my_v_c - p_v_c) * Units.M_PER_UNIT
-			charge_rel_v_h = Vector2(rv_c.x, rv_c.z).length()
-		var lost_dock: bool = not bool(my_car.get_meta("docked", false)) \
-			or p_car == null or not is_instance_valid(p_car) \
-			or charge_dist > 34.0 / Units.M_PER_UNIT \
-			or charge_rel_v_h > 12.0
-		if same_car or lost_dock:
-			_blink_state = "idle"
-			_blink_stable_t = 0.0
-			rig.set_charge_state(-1.0)
-			if rig.body != null:
-				rig.body.position.y = float(rig.HIP_HEIGHT)
-			return not same_car
-		_blink_t += dt
+		# 一旦进入瞬移蓄力，即使两车不再相对静止或脱离 dock 也不再中途打断；
+		# 仅当玩家已跳到决斗者自己所在车顶时才直接取消蓄力转入同车近战。
+		if same_car:
+			_abort_blink_cleanup(false)
+			return false
+		if p_car != null and is_instance_valid(p_car) and p_car.visible and p_car != my_car:
+			_blink_target_car = p_car
+		_blink_t += step_dt
+		if _blink_t >= CHARGE_HARD_TIMEOUT:
+			_abort_blink_cleanup(true)
+			return false
 		rig.global_position.y = rig.floor_height(rig.global_position, rig.global_position.y + 4.0)
 		_face_world_xz(p_pos - rig.global_position, 1.0 - exp(-12.0 * dt))
 		var u := clampf(_blink_t / CHARGE_DUR, 0.0, 1.0)
@@ -918,17 +1069,34 @@ func _step_deck_cross_car(dt: float, frame_xf := Transform3D.IDENTITY) -> bool:
 			if dir_xz.length_squared() < 0.04:
 				dir_xz = Vector3.FORWARD
 			_blink_dir = dir_xz.normalized()
+			var dst_car0: Node3D = p_car if (p_car != null and is_instance_valid(p_car) and p_car.visible) \
+				else (_blink_target_car if (_blink_target_car != null and is_instance_valid(_blink_target_car) and _blink_target_car.visible) else null)
+			_blink_target_car = dst_car0
+			_blink_local_goal = _choose_car_landing_local(dst_car0, _blink_start) if dst_car0 != null else Vector3.ZERO
 			Fx.spark(center(), -_blink_dir, 1.6)
 			Snd.play_at("swing_heavy", center(), {"gain": 0.95, "rate": 1.15})
 		return true
 
 	if _blink_state == "dash":
-		_blink_t += dt
+		_blink_t += step_dt
 		if not frame_xf.is_equal_approx(Transform3D.IDENTITY):
 			_blink_start = frame_xf * _blink_start
 		var u := clampf(_blink_t / DASH_DUR, 0.0, 1.0)
 		var ease_u := 1.0 - pow(1.0 - u, 3.0)
-		var goal := p_pos + _blink_dir * 3.1
+		var dst_car: Node3D = p_car if (p_car != null and is_instance_valid(p_car) and p_car.visible) \
+			else (_blink_target_car if (_blink_target_car != null and is_instance_valid(_blink_target_car) and _blink_target_car.visible) else null)
+		var goal := p_pos + _blink_dir * BLINK_PREFERRED_DIST
+		if dst_car != null and is_instance_valid(dst_car):
+			var need_rechoose := _blink_target_car != dst_car
+			if not need_rechoose:
+				var cand_w: Vector3 = dst_car.global_transform * _blink_local_goal
+				var min_keep := minf(BLINK_MIN_DIST * 0.80, ActorSep.PLAYER_RADIUS + body_radius() + 0.55)
+				if (cand_w - p_pos).slide(Vector3.UP).length() < min_keep:
+					need_rechoose = true
+			if need_rechoose:
+				_blink_target_car = dst_car
+				_blink_local_goal = _choose_car_landing_local(dst_car, rig.global_position)
+			goal = dst_car.global_transform * _blink_local_goal
 		var prev_p: Vector3 = rig.global_position
 		var cur_p := _blink_start.lerp(goal, ease_u)
 		cur_p = _avoid_player_ground(prev_p, cur_p)
@@ -936,29 +1104,40 @@ func _step_deck_cross_car(dt: float, frame_xf := Transform3D.IDENTITY) -> bool:
 		_face_world_xz(p_pos - cur_p)
 		if prev_p.distance_squared_to(cur_p) > 0.01:
 			Fx.beam(prev_p + Vector3.UP * 1.6, cur_p + Vector3.UP * 1.6, 0.14, Color(0.55, 0.85, 1.0), 0.12)
-		if u >= 1.0:
+		if u >= 1.0 or _blink_t >= DASH_HARD_TIMEOUT:
 			goal = _avoid_player_ground(prev_p, goal)
 			rig.global_position = goal
 			_face_world_xz(p_pos - goal)
 			_player_floor = p_pos
 			rig.set_charge_state(-1.0)
+			if rig.body != null:
+				rig.body.position.y = float(rig.HIP_HEIGHT)
 			swung_serial += 1
-			if p_car != null and is_instance_valid(p_car):
-				_rebind_to_car(p_car)
+			_normal_strike = 0
+			if dst_car != null and is_instance_valid(dst_car) and dst_car.visible:
+				_rebind_to_car(dst_car)
+				_face_world_xz(p_pos - rig.global_position)
 				phase = Phase.MELEE
 				sequence.begin_cross_car_slash(_focus())
+				rig.start_normal(sequence.normal_move, sequence.normal_pose, sequence.normal_time,
+					sequence.normal_attack_rate, _normal_strike, sequence.normal_windup_extension)
 				_blink_state = "idle"
+				_blink_t = 0.0
+				_blink_target_car = null
 				_blink_cd = 1.45
 			else:
 				_blink_hover_vel = player.frame_velocity if "frame_velocity" in player else Vector3.ZERO
 				phase = Phase.MELEE
 				sequence.begin_cross_car_slash(_focus())
+				rig.start_normal(sequence.normal_move, sequence.normal_pose, sequence.normal_time,
+					sequence.normal_attack_rate, _normal_strike, sequence.normal_windup_extension)
 				_blink_state = "slash"
+				_blink_target_car = null
 				_blink_t = 0.0
 		return true
 
 	if _blink_state == "slash":
-		_blink_t += dt
+		_blink_t += step_dt
 		var prev_slash_p: Vector3 = rig.global_position
 		var next_slash_p := prev_slash_p + _blink_hover_vel * dt
 		next_slash_p.y = lerpf(next_slash_p.y, p_pos.y, clampf(dt * 8.0, 0.0, 1.0))
@@ -966,23 +1145,16 @@ func _step_deck_cross_car(dt: float, frame_xf := Transform3D.IDENTITY) -> bool:
 		_player_floor = p_pos
 		_step_normal(dt)
 		sequence.advance_guard(dt, _focus())
-		if p_car != null and is_instance_valid(p_car):
+		if p_car != null and is_instance_valid(p_car) and p_car.visible:
 			_rebind_to_car(p_car)
 			_blink_state = "idle"
+			_blink_t = 0.0
+			_blink_target_car = null
 			_blink_cd = 1.45
-		elif sequence.normal_pose.is_empty() or _blink_t >= 1.15:
-			if _blink_saved_ground_move.is_valid():
-				rig.attack_ground_move = _blink_saved_ground_move
-				_blink_saved_ground_move = Callable()
-			if _blink_saved_ground_sampler.is_valid():
-				rig.ground_sampler = _blink_saved_ground_sampler
-				_blink_saved_ground_sampler = Callable()
-			set_meta(&"deck_blink_active", false)
-			if has_meta(&"spawn_local"):
-				position = get_meta(&"spawn_local")
-			rig.position = Vector3.ZERO
-			_blink_state = "idle"
-			_blink_cd = 1.45
+		elif sequence.normal_pose.is_empty() or _blink_t >= SLASH_MAX_DUR:
+			_abort_blink_cleanup(true)
 		return true
 
+	# 兜底：任何未知状态都强制复位，杜绝永久卡死在瞬移状态
+	_abort_blink_cleanup(false)
 	return false
