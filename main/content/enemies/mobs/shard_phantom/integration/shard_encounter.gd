@@ -2,6 +2,7 @@ extends "res://src/game/encounter_unit.gd"
 
 const Model = preload("res://team/shard/scripts/character.gd")
 const DeathFracture = preload("res://core/death_fracture.gd")
+const ActorSep = preload("res://core/actor_separation.gd")
 const SCALE := 1.5 / 0.547
 const U := 1.0 / 0.547
 
@@ -82,7 +83,31 @@ func ground_position() -> Vector3:
 
 
 func center() -> Vector3:
+	if not _has_target and rig != null and rig.is_assembled():
+		var bs: Dictionary = rig.body_bounding_sphere()
+		if bool(bs.get("valid", false)):
+			return bs["center"]
 	return ground_position() + Vector3.UP * 2.4
+
+
+func mark_radius() -> float:
+	if not _has_target and rig != null and rig.is_assembled():
+		var bs: Dictionary = rig.body_bounding_sphere()
+		if bool(bs.get("valid", false)):
+			return float(bs["radius"])
+	return super.mark_radius()
+
+
+func is_in_view(camera: Camera3D) -> bool:
+	return not _has_target and rig != null and rig.is_assembled() and rig.body_in_view(camera)
+
+
+func body_radius() -> float:
+	return 1.05 if (not _has_target and rig != null and rig.is_assembled()) else 0.0
+
+
+func body_height() -> float:
+	return 4.6
 
 
 func hit_parts() -> Array:
@@ -117,6 +142,7 @@ func step(dt: float, ctx: Dictionary) -> void:
 		if _phase_t <= 0.0:
 			_has_target = false
 			_destination = -1
+			_avoid_player_before_reform()
 			rig.reform()
 			_rebase_pending = true
 			_phase_cd = 7.6 if zero_g_mode else 2.6
@@ -165,6 +191,48 @@ func step(dt: float, ctx: Dictionary) -> void:
 				Snd.play_at("laser", origin, {"gain": 1.15, "rate": 1.45, "prio": 3})
 				Snd.play_at("swing_light", origin, {"gain": 0.95, "rate": 1.25, "prio": 3})
 	rig._process(dt)
+
+
+func _avoid_player_before_reform() -> void:
+	if rig == null or player == null or not player.alive or player.rig == null:
+		return
+	var ppos: Vector3 = player.rig.global_position
+	var min_sep := ActorSep.PLAYER_RADIUS + 1.05
+	var adjusted := false
+	if zero_g_mode:
+		var offset := _target_pos - ppos
+		if offset.length() < min_sep:
+			var dir3 := offset.normalized() if offset.length_squared() > 1e-6 else Vector3.BACK
+			_target_pos = ppos + dir3 * (min_sep + 0.25)
+			adjusted = true
+	else:
+		var flat := Vector2(_target_pos.x - ppos.x, _target_pos.z - ppos.z)
+		if ActorSep.vertical_overlaps(_target_pos, body_height(), ppos, ActorSep.PLAYER_HEIGHT) and flat.length() < min_sep:
+			var base_dir := Vector3(flat.x, 0.0, flat.y).normalized() if flat.length_squared() > 1e-6 else Vector3.BACK
+			var nav = level.get("nav") if level != null else null
+			var has_nav: bool = nav != null and nav.has_method("can_stand") and nav.has_method("support_at")
+			var r_try := min_sep + 0.25
+			for deg in [0.0, 45.0, -45.0, 90.0, -90.0, 135.0, -135.0, 180.0]:
+				var dir := base_dir.rotated(Vector3.UP, deg_to_rad(float(deg)))
+				var cand := Vector3(ppos.x + dir.x * r_try, _target_pos.y, ppos.z + dir.z * r_try)
+				if has_nav:
+					var sy: float = nav.support_at(Vector3(cand.x, ppos.y + 4.0, cand.z), ppos.y + 4.0)
+					if sy < -INF * 0.5:
+						continue
+					cand.y = sy
+					if not nav.can_stand(cand, 1.1):
+						continue
+				_target_pos = cand
+				adjusted = true
+				break
+			if not adjusted:
+				_target_pos = Vector3(ppos.x + base_dir.x * r_try, _target_pos.y, ppos.z + base_dir.z * r_try)
+				adjusted = true
+	if adjusted:
+		rig.global_position.y = _target_pos.y
+		var lp: Vector3 = rig.global_transform.affine_inverse() * _target_pos
+		rig._home_xz = Vector2(lp.x, lp.z)
+		rig._home_y = lp.y
 
 
 func _begin_disperse(target_pos: Vector3) -> void:

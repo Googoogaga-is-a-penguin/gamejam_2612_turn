@@ -5,6 +5,7 @@ const Model = preload("res://scenes/ranged/wheel_sentry_model.tscn")
 const Beam = preload("res://src/enemies/ranged/wheel_sentry_beam.gd")
 const Knockdown = preload("res://src/enemies/ranged/wheel_sentry_knockdown.gd")
 const Units = preload("res://src/core/units.gd")
+const ActorSep = preload("res://core/actor_separation.gd")
 
 enum Phase { PATROL, BRAKE, LIGHT, CHARGE, FIRING, RECOVERY }
 
@@ -133,11 +134,31 @@ func _on_respawn() -> void:
 
 
 func center() -> Vector3:
+	if rig != null and rig.has_method("body_bounding_sphere"):
+		var bs: Dictionary = rig.body_bounding_sphere()
+		if bool(bs.get("valid", false)):
+			return bs["center"]
 	return rig.turret.to_global(Vector3(0, 0, -0.15))
 
 
 func mark_radius() -> float:
+	if rig != null and rig.has_method("body_bounding_sphere"):
+		var bs: Dictionary = rig.body_bounding_sphere()
+		if bool(bs.get("valid", false)):
+			return float(bs["radius"])
 	return 1.62
+
+
+func is_in_view(camera: Camera3D) -> bool:
+	return rig != null and rig.body_in_view(camera)
+
+
+func body_radius() -> float:
+	return 1.25
+
+
+func body_height() -> float:
+	return 3.6
 
 
 func fire_origin() -> Vector3:
@@ -175,17 +196,7 @@ func can_counter() -> bool:
 
 
 func counter_in_view(observer: Camera3D) -> bool:
-	# 粗筛：整机包围球都不在画面里 → 逐件细查必然是 false，先省掉 25×2 次
-	# 视锥采样 + unproject（单次 counter_in_view 原本要 ~1ms）。
-	if observer == null:
-		return false
-	if not Vision.is_visible(observer, center(), mark_radius() * 2.5):
-		return false
-	for part: Dictionary in hit_parts():
-		for point: Vector3 in [part["a"], part["b"]]:
-			if Vision.is_visible(observer, point, part["r"]):
-				return true
-	return false
+	return is_in_view(observer)
 
 
 func hit_parts() -> Array:
@@ -394,6 +405,9 @@ func _drive(facing: float, steer: float, desired_speed: float, dt: float, evadin
 	var travel := forward * _wheel_speed * dt
 	var goal: Vector3 = _ground_roll.call(from, from + travel) if _ground_roll.is_valid() \
 		else from + travel * _clear_roll(travel)
+	if player != null and player.alive and player.rig != null:
+		goal = ActorSep.constrain_enemy_from_player_xz(from, goal, body_height(),
+			player.rig.global_position, ActorSep.PLAYER_RADIUS + body_radius(), _ground_roll)
 	_fit_ground_pose(goal, yaw)
 	var distance := from.distance_to(goal) * signf(_wheel_speed)
 	rig.wheel.rotation.x = wrapf(rig.wheel.rotation.x - distance / rig.WHEEL_RADIUS, -PI, PI)
@@ -842,7 +856,16 @@ func _navigate_zero_g(dt: float) -> float:
 	var desired_vel := desired_dir * max_spd
 	var accel := (desired_vel - zero_g_vel).limit_length(14.0)
 	zero_g_vel += accel * dt
+	var prev_c := center()
 	rig.global_position += zero_g_vel * dt
+	if player != null and player.alive and player.rig != null:
+		var cur_c := center()
+		var p_c: Vector3 = player.rig.global_position + Vector3.UP * 1.85
+		var p_vel: Vector3 = player.zero_g_velocity if player.get("zero_g_velocity") != null else Vector3.ZERO
+		var safe_c := ActorSep.slide_around_3d(prev_c, cur_c, p_c, ActorSep.PLAYER_RADIUS + body_radius() + 0.1)
+		if not safe_c.is_equal_approx(cur_c):
+			rig.global_position += safe_c - cur_c
+			zero_g_vel = ActorSep.cancel_closing_velocity_3d(zero_g_vel, p_vel, safe_c, p_c)
 	rig.wheel_frame.rotation.y = rotate_toward(rig.wheel_frame.rotation.y, atan2(-dir.x, -dir.z), dt * 6.5)
 	if randf() < dt * 0.32:
 		_zg_orbit_dir = -_zg_orbit_dir

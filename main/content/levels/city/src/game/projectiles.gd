@@ -245,7 +245,7 @@ func _reflect(it: Dictionary, player: PlayerUnit, events: Array) -> void:
 	var cam: GameCam = _ctx.get("cam")
 	for a in ctx_archers:
 		if a != null and a.alive and a.can_counter() and cam != null \
-				and Vision.is_visible(cam.camera, a.center(), a.mark_radius()):
+				and (a.counter_in_view(cam.camera) if a.has_method("counter_in_view") else (a.is_in_view(cam.camera) if a.has_method("is_in_view") else Vision.is_visible(cam.camera, a.center(), a.mark_radius()))):
 			var arrow := spawn_interceptor(a.fire_origin(), it, P.getf("archer.counter_speed"))
 			events.append({"kind": "counter", "pos": a.fire_origin(), "it": arrow})
 			break

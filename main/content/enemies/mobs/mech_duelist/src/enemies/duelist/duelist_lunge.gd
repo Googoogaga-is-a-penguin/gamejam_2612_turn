@@ -2,6 +2,7 @@ extends RefCounted
 ## The first strike. Times are measured from the first frame of the red flash.
 
 const Rig = preload("res://src/enemies/duelist/duelist_display_pose.gd")
+const ActorSep = preload("res://core/actor_separation.gd")
 const Brace = preload("res://src/enemies/duelist/duelist_ground_brace.gd")
 const Pace = preload("res://src/enemies/duelist/duelist_pace.gd")
 const SkeletonLayout = preload("res://src/enemies/duelist/duelist_rig.gd")
@@ -54,8 +55,9 @@ static func begin_path(origin: Vector3, yaw: float, scale: float, target: Vector
 	var distance := direction.length()
 	direction = direction / distance if distance > 0.001 else -Basis(Vector3.UP, yaw).z
 	var aim := atan2(-direction.x, -direction.z)
-	var reach := clampf(distance - clearance, 0.0, MAX_TRAVEL)
 	var body_radius := 1.1 * scale
+	clearance = maxf(clearance, ActorSep.PLAYER_RADIUS + body_radius)
+	var reach := clampf(distance - clearance, 0.0, MAX_TRAVEL)
 	var travel := _clear_distance(origin, direction, reach, cover, body_radius)
 	return {
 		"origin": origin, "end": origin + direction * travel, "direction": direction,
@@ -90,11 +92,12 @@ static func track_target(state: Dictionary, target: Vector3, velocity: Vector3,
 	state["aim"] = aim
 	state["watch"] = target
 
-	var clearance: float = state["clearance"]
-	var lead := clampf(velocity.dot(direction) * TRACK_LEAD_TIME, 0.0, MAX_TRACK_LEAD)
-	var reach := clampf(to_target.dot(direction) + lead - clearance, 0.0, MAX_TRAVEL)
-	var cover: Array = state["cover"]
 	var body_radius: float = state["body_radius"]
+	var clearance: float = state["clearance"]
+	var min_sep := maxf(clearance, ActorSep.PLAYER_RADIUS + body_radius)
+	var lead := clampf(velocity.dot(direction) * TRACK_LEAD_TIME, 0.0, MAX_TRACK_LEAD)
+	var reach := clampf(to_target.dot(direction) + lead - min_sep, 0.0, MAX_TRAVEL)
+	var cover: Array = state["cover"]
 	var travel := _clear_distance(origin, direction, reach, cover, body_radius)
 	var landing := origin + direction * travel
 	state["end"] = landing
@@ -108,9 +111,10 @@ static func track_target(state: Dictionary, target: Vector3, velocity: Vector3,
 	var next := position_now
 	if motion.dot(direction) > 0.0:
 		var step_direction := motion.normalized()
-		var safe := maxf(0.0, (target - position_now).dot(step_direction) - clearance)
+		var safe := maxf(0.0, (target - position_now).dot(step_direction) - min_sep)
 		var step := _clear_distance(position_now, step_direction, minf(motion.length(), safe), cover, body_radius)
 		next += step_direction * step
+	next = ActorSep.slide_around_xz(position_now, next, target, min_sep)
 
 	if time >= BURST_END:
 		state["end"] = next

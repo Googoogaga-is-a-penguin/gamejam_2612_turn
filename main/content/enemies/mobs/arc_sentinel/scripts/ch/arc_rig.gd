@@ -13,6 +13,7 @@ class_name ArcRig3
 
 const MK := preload("res://scripts/kit/mesh_kit.gd")
 const BodyColliders := preload("res://core/body_colliders.gd")
+const BodyVision := preload("res://core/body_vision.gd")
 const SK := preload("res://scripts/kit/shape_kit.gd")
 const AM := preload("res://scripts/ch/arc_materials.gd")
 const KIN := preload("res://scripts/ch/arc_kin.gd")
@@ -57,6 +58,7 @@ var cam_shell_z := 0.302
 var cam_shell_r := 0.192
 var _leds: Array = []
 var _body_colliders: Dictionary = {}
+var _body_vision: Dictionary = {}
 var track_x := 0.44
 var track_hw := 0.10
 var wheel_r := 0.142
@@ -75,6 +77,7 @@ func build(p: Dictionary) -> void:
 	_belts.clear()
 	_leds.clear()
 	_body_colliders = {}          # anchors regenerados → refit perezoso
+	_body_vision = {}
 	var _cooked_arc := TurnCookedAssets.instantiate_cooked_subtree(
 		TurnCookedAssets.enemy_scene_path("arc_sentinel"),
 		TurnCookedAssets.enemy_meta_path("arc_sentinel"), self)
@@ -1132,7 +1135,7 @@ func body_colliders() -> Array:
 	return BodyColliders.world_parts(_body_colliders)["parts"]
 
 
-func _build_body_colliders() -> Dictionary:
+func _body_anchors() -> Array:
 	var anchors: Array = [J["root"], J["body"], J["optic_shell"], J["eye_aim"],
 		J["sh"], J["elb"], J["wr"], J["tool"], J["trackL"], J["trackR"]]
 	for nm in ["trackL", "trackR"]:
@@ -1140,19 +1143,44 @@ func _build_body_colliders() -> Dictionary:
 			var wn: Node3D = J["wheel_%s%d" % [nm, i]]
 			if wn != null:
 				anchors.append(wn)
+	return anchors
+
+
+func _body_mesh_filter(mi: MeshInstance3D) -> bool:
+	var n: Node = mi
+	while n != null and n != self:
+		if n == blade_fx:
+			return false
+		n = n.get_parent()
+	return true
+
+
+func _build_body_colliders() -> Dictionary:
 	return BodyColliders.build({
 		"root": self,
-		"anchors": anchors,
+		"anchors": _body_anchors(),
 		"k_max": 3,
 		"budget": 30,
-		"mesh_filter": func(mi: MeshInstance3D) -> bool:
-			var n: Node = mi
-			while n != null and n != self:
-				if n == blade_fx:
-					return false
-				n = n.get_parent()
-			return true,
+		"mesh_filter": _body_mesh_filter,
 	})
+
+
+func _ensure_body_vision() -> Dictionary:
+	if _body_vision.is_empty():
+		_body_vision = BodyVision.build({
+			"root": self,
+			"anchors": _body_anchors(),
+			"mesh_filter": _body_mesh_filter,
+		})
+	return _body_vision
+
+
+func body_bounding_sphere() -> Dictionary:
+	return BodyVision.bounding_sphere(_ensure_body_vision(), 0.06)
+
+
+func body_in_view(camera: Camera3D) -> bool:
+	return BodyVision.body_in_view(camera, _ensure_body_vision(), self)
 
 
 # ================================================================== apply

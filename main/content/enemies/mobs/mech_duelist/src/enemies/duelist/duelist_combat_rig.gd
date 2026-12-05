@@ -2,6 +2,7 @@ extends "res://src/enemies/duelist/duelist_model.gd"
 ## Adapts the humanoid sword and articulated model to the shared combat and parry code.
 
 const Sight = preload("res://src/core/vision.gd")
+const BodyVision = preload("res://core/body_vision.gd")
 const BodyColliders = preload("res://core/body_colliders.gd")
 const Lunge = preload("res://src/enemies/duelist/duelist_lunge.gd")
 const Sequence = preload("res://src/enemies/duelist/duelist_sequence.gd")
@@ -109,23 +110,20 @@ func _cache_body_geometry() -> void:
 			faces.append_array(local * mesh.mesh.get_faces())
 		if not faces.is_empty():
 			_body_geometry.append({
-				"target": _skeleton.pose_target(attachment.bone_idx), "bounds": bounds, "faces": faces,
+				"target": _skeleton.pose_target(attachment.bone_idx),
+				"bounds": bounds,
+				"faces": faces,
+				"corners": BodyVision.aabb_corners(bounds),
+				"check_visible": false,
 			})
 
 
+func body_bounding_sphere() -> Dictionary:
+	return BodyVision.bounding_sphere({"pieces": _body_geometry}, 0.02)
+
+
 func body_in_view(camera: Camera3D) -> bool:
-	if camera == null or not is_visible_in_tree():
-		return false
-	var frustum := camera.get_frustum()
-	for piece in _body_geometry:
-		var target := piece["target"] as Node3D
-		var from_world := target.global_transform.affine_inverse()
-		var local_planes: Array[Plane] = []
-		for plane in frustum:
-			local_planes.append(from_world * plane)
-		if Sight.faces_in_frustum(piece["bounds"], piece["faces"], local_planes):
-			return true
-	return false
+	return BodyVision.body_in_view(camera, {"pieces": _body_geometry}, self)
 
 
 var _routed_opening := false

@@ -15,6 +15,7 @@ const Units = preload("res://src/core/units.gd")
 # 直接 preload：不依赖全局类缓存，headless / 首次 clone 都能跑
 const InterceptS = preload("res://src/game/intercept.gd")
 const ActiveParry = preload("res://core/active_parry.gd")
+const ActorSep = preload("res://core/actor_separation.gd")
 const PlayerBladeTerrain = preload("res://core/player_blade_terrain.gd")
 const IMPACT_SLIDE_TIME := 0.52
 const IMPACT_BRACE_TIME := 0.28
@@ -280,6 +281,7 @@ func step(dt: float, arena: Dictionary, p_enemies: Array = []) -> void:
 	if riding_car != null and is_instance_valid(riding_car) and String(rig.jump_state) != "AIR":
 		_pre_carry_on_car(riding_car)
 		carried_pre = true
+	var body_start_pos: Vector3 = rig.global_position
 	_last_swing_before = rig.weapon_xf
 	var prev_y := _prev_step_y
 	if absf(rig.position.y - prev_y) > 8.0 or carried_pre:
@@ -336,6 +338,9 @@ func step(dt: float, arena: Dictionary, p_enemies: Array = []) -> void:
 		if block_push.length() < 0.05:
 			block_push = Vector3.ZERO
 	step_impact(dt, arena)
+	if _resolve_enemy_bodies(body_start_pos, enemies, false):
+		_resolve_car_sides(arena)
+		_resolve_building_boxes(arena, sweep_start_pos)
 	_swing_prev_xf = _last_swing_before
 	_swing_cur_xf = rig.weapon_xf
 
@@ -1694,6 +1699,42 @@ func apply_body_collision(position_after_collision: Vector3) -> void:
 	_swing_cur_xf = rig.weapon_xf
 
 
+func _resolve_enemy_bodies(start: Vector3, p_enemies: Array, is_zg := false) -> bool:
+	if rig == null or p_enemies.is_empty():
+		return false
+	var goal: Vector3 = rig.global_position
+	var resolved := goal
+	var hit_enemy: Variant = null
+	for _pass in 2:
+		for enemy in p_enemies:
+			if enemy == null or not is_instance_valid(enemy) or not bool(enemy.get("alive")):
+				continue
+			if String(enemy.get("enemy_id")) == "phase_boss":
+				continue
+			if not enemy.has_method("constrain_player_motion"):
+				continue
+			var next: Vector3 = enemy.constrain_player_motion(start, resolved, ActorSep.PLAYER_RADIUS, is_zg)
+			if not next.is_equal_approx(resolved):
+				resolved = next
+				hit_enemy = enemy
+	if resolved.is_equal_approx(goal):
+		return false
+	apply_body_collision(resolved)
+	if is_zg and hit_enemy != null:
+		var ev: Variant = hit_enemy.get("zero_g_vel")
+		var other_vel: Vector3 = ev as Vector3 if ev is Vector3 else Vector3.ZERO
+		var other_pos: Vector3 = hit_enemy.center() if hit_enemy.has_method("center") else (hit_enemy.rig.global_position if hit_enemy.get("rig") != null else goal)
+		zero_g_velocity = ActorSep.cancel_closing_velocity_3d(zero_g_velocity, other_vel, resolved + Vector3.UP * 1.85, other_pos)
+	elif not is_zg:
+		var push_xz := Vector3(resolved.x - goal.x, 0.0, resolved.z - goal.z)
+		if push_xz.length_squared() > 1e-8:
+			var n := push_xz.normalized()
+			var vh: Variant = rig.get("_vel_h")
+			if vh is Vector3 and (vh as Vector3).dot(n) < 0.0:
+				rig.set("_vel_h", (vh as Vector3).slide(n))
+	return true
+
+
 func capsule() -> Dictionary:
 	return rig.combat_capsule()
 
@@ -1907,6 +1948,7 @@ func _step_zero_g(dt: float, _arena: Dictionary) -> void:
 		if block_push.length() < 0.05:
 			block_push = Vector3.ZERO
 	rig.global_transform = Transform3D(b * Basis.from_scale(rig.scale), new_pos)
+	_resolve_enemy_bodies(saved_pos, enemies, true)
 	rig.weapon_prev_xf = _last_swing_before
 	rig.weapon_xf = rig.weapon_spin.global_transform
 	_swing_prev_xf = _last_swing_before

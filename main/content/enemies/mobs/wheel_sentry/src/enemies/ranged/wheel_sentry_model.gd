@@ -3,6 +3,7 @@ extends Node3D
 
 const MeshKit = preload("res://src/vesper/mesh_kit.gd")
 const BodyColliders = preload("res://core/body_colliders.gd")
+const BodyVision = preload("res://core/body_vision.gd")
 const Materials = preload("res://src/vesper/materials.gd")
 const Casing = preload("res://src/geometry/armor_panel.gd")
 const Shell = preload("res://src/geometry/loft_shell.gd")
@@ -125,6 +126,7 @@ func replay_nodes() -> Array:
 
 
 var _body_colliders: Dictionary = {}
+var _body_vision: Dictionary = {}
 
 ## 多圆柱体受击判定件（requirement #2）：沿 wheel/turret/液压支撑关节
 ## 在关节局部空间拟合，并集完全包含机身网格顶点（verify_body_parts.gd 逐顶点验证）。
@@ -135,26 +137,51 @@ func body_colliders() -> Array:
 	return BodyColliders.world_parts(_body_colliders)["parts"]
 
 
-func _build_body_colliders() -> Dictionary:
+func _body_anchors() -> Array:
 	var anchors: Array = [self, wheel_frame, wheel, turret, _turret_column]
 	anchors.append_array(_shutters)
 	for support: Dictionary in _supports:
 		for k in ["root", "arm", "rail", "shoe"]:
 			if support.get(k) != null:
 				anchors.append(support[k])
+	return anchors
+
+
+func _body_mesh_filter(mi: MeshInstance3D) -> bool:
+	var n: Node = mi
+	while n != null and n != self:
+		if n == _charge:      # 蓄力弹是发光 FX，不是机身
+			return false
+		n = n.get_parent()
+	return true
+
+
+func _build_body_colliders() -> Dictionary:
 	return BodyColliders.build({
 		"root": self,
-		"anchors": anchors,
+		"anchors": _body_anchors(),
 		"k_max": 3,
 		"budget": 30,
-		"mesh_filter": func(mi: MeshInstance3D) -> bool:
-			var n: Node = mi
-			while n != null and n != self:
-				if n == _charge:      # 蓄力弹是发光 FX，不是机身
-					return false
-				n = n.get_parent()
-			return true,
+		"mesh_filter": _body_mesh_filter,
 	})
+
+
+func _ensure_body_vision() -> Dictionary:
+	if _body_vision.is_empty():
+		_body_vision = BodyVision.build({
+			"root": self,
+			"anchors": _body_anchors(),
+			"mesh_filter": _body_mesh_filter,
+		})
+	return _body_vision
+
+
+func body_bounding_sphere() -> Dictionary:
+	return BodyVision.bounding_sphere(_ensure_body_vision(), 0.02)
+
+
+func body_in_view(camera: Camera3D) -> bool:
+	return BodyVision.body_in_view(camera, _ensure_body_vision(), self)
 
 
 func armor_to_release(part: String, point: Vector3) -> Array[Node3D]:

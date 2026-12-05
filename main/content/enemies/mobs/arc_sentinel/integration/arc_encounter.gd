@@ -1,6 +1,7 @@
 extends "res://src/game/encounter_unit.gd"
 
 const Model = preload("res://team/arc/scripts/ch/arc_sentinel.gd")
+const ActorSep = preload("res://core/actor_separation.gd")
 const SCALE := 1.0 / 0.547
 const EDGE_RADIUS := 0.24
 const HIT_FROM := 0.30
@@ -145,6 +146,34 @@ func hurt(amount: float, normal := Vector3.UP, knock := 0.0) -> void:
 		_blade_prev = _blade_now
 		knock = 0.0
 	super.hurt(amount, normal, knock)
+
+
+func center() -> Vector3:
+	if rig != null and rig.rig != null:
+		var bs: Dictionary = rig.rig.body_bounding_sphere()
+		if bool(bs.get("valid", false)):
+			return bs["center"]
+	return super.center()
+
+
+func mark_radius() -> float:
+	if rig != null and rig.rig != null:
+		var bs: Dictionary = rig.rig.body_bounding_sphere()
+		if bool(bs.get("valid", false)):
+			return float(bs["radius"])
+	return super.mark_radius()
+
+
+func is_in_view(camera: Camera3D) -> bool:
+	return rig != null and rig.rig != null and rig.rig.body_in_view(camera)
+
+
+func body_radius() -> float:
+	return 1.15
+
+
+func body_height() -> float:
+	return 3.4
 
 
 func blocks_when_seen() -> bool:
@@ -292,6 +321,12 @@ func step(dt: float, ctx: Dictionary) -> void:
 			if not pxf.is_equal_approx(cxf):
 				_blade_prev = (cxf * pxf.affine_inverse()) * _blade_prev
 	if grounded:
+		if player != null and player.alive and player.rig != null:
+			var cur_gp: Vector3 = rig.global_position
+			var sep_gp := ActorSep.constrain_enemy_from_player_xz(cur_gp, cur_gp, body_height(),
+				player.rig.global_position, ActorSep.PLAYER_RADIUS + body_radius(), _ground_move)
+			if not sep_gp.is_equal_approx(cur_gp):
+				rig.global_position = sep_gp
 		_fit_ground_pose()
 	rig._process(dt)
 	_blade_now = _blade()
@@ -329,16 +364,20 @@ func _settle_on_ground(dt: float) -> bool:
 func _move_toward(from: Vector3, target: Vector3, heading: Vector3, dt: float) -> float:
 	var pace := minf(P.getf("mob.speed"), 8.0)
 	var forward: Vector3 = rig.global_basis.z.normalized()
+	var min_sep := ActorSep.PLAYER_RADIUS + body_radius()
 	if _ground_move.is_valid():
 		var min_dot := 0.05 if (has_meta(&"deck") or has_meta(&"host_car")) else 0.25
 		if heading.normalized().dot(forward) < min_dot:
 			return 0.0
-		var at: Vector3 = _ground_move.call(from, from + heading.limit_length(pace * dt))
+		var desired := from + heading.limit_length(pace * dt)
+		var at: Vector3 = _ground_move.call(from, desired)
+		at = ActorSep.constrain_enemy_from_player_xz(from, at, body_height(), target, min_sep, _ground_move)
 		rig.global_position = at
 		return (at - from).slide(Vector3.UP).length() / dt
 	# 没接 use_ground_routes 的哨兵保持直行（旧 AStarGrid2D 回退已删除）。
-	rig.global_position += forward * pace * dt
-	return pace
+	var free_goal := from + forward * pace * dt
+	rig.global_position = ActorSep.constrain_enemy_from_player_xz(from, free_goal, body_height(), target, min_sep)
+	return (rig.global_position - from).slide(Vector3.UP).length() / maxf(dt, 1e-4)
 
 
 const BLADE_CACHE_SAMPLES := 32
@@ -612,7 +651,15 @@ func _step_zero_g(dt: float) -> void:
 				var close_v := rel_v.dot(dir3)
 				if close_v > 0.0:
 					zero_g_vel -= dir3 * close_v
+		var prev_c := center()
 		rig.global_position += zero_g_vel * dt
+		var cur_c := center()
+		var p_c := target + Vector3.UP * 1.85
+		var p_vel_now: Vector3 = player.zero_g_velocity if player.get("zero_g_velocity") != null else Vector3.ZERO
+		var safe_c := ActorSep.slide_around_3d(prev_c, cur_c, p_c, ActorSep.PLAYER_RADIUS + body_radius() + 0.1)
+		if not safe_c.is_equal_approx(cur_c):
+			rig.global_position += safe_c - cur_c
+			zero_g_vel = ActorSep.cancel_closing_velocity_3d(zero_g_vel, p_vel_now, safe_c, p_c)
 	if space_thruster != null and is_instance_valid(space_thruster):
 		space_thruster.update_thrust(accel, dt)
 	rig.set_track_speed(0.0, 0.0)

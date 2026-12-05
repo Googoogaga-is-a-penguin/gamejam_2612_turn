@@ -3,6 +3,7 @@ extends "res://src/game/enemy_base.gd"
 
 const Units = preload("res://src/core/units.gd")
 const HitMath = preload("res://src/core/hitgd.gd")
+const ActorSep = preload("res://core/actor_separation.gd")
 const CombatRig = preload("res://src/enemies/duelist/duelist_combat_rig.gd")
 const Sequence = preload("res://src/enemies/duelist/duelist_sequence.gd")
 const Pace = preload("res://src/enemies/duelist/duelist_pace.gd")
@@ -77,6 +78,7 @@ func setup_duelist(p_player: PlayerUnit, cover: Array, bounds := AABB(), spawn :
 		if level != null:
 			rig.kerb = level.arena.get("kerb", Vector2(INF, 0.0))
 		add_child(rig)
+	rig.player_avoid_move = _avoid_player_ground
 	if sequence.get_parent() == null:
 		add_child(sequence)
 	sequence.normal_attack_rate = NORMAL_ATTACK_RATE
@@ -164,10 +166,18 @@ func hit_parts() -> Array:
 
 
 func center() -> Vector3:
+	if rig != null and rig.has_method("body_bounding_sphere"):
+		var bs: Dictionary = rig.body_bounding_sphere()
+		if bool(bs.get("valid", false)):
+			return bs["center"]
 	return rig.torso.to_global(Vector3(0, 0.52, 0))
 
 
 func mark_radius() -> float:
+	if rig != null and rig.has_method("body_bounding_sphere"):
+		var bs: Dictionary = rig.body_bounding_sphere()
+		if bool(bs.get("valid", false)):
+			return float(bs["radius"])
 	return 2.8
 
 
@@ -185,10 +195,33 @@ func blocks_when_seen() -> bool:
 	return _guard_broken <= 0.0
 
 
-func constrain_player_motion(start: Vector3, goal: Vector3, radius: float) -> Vector3:
+func body_radius() -> float:
+	return 1.1 * scale_factor
+
+
+func body_height() -> float:
+	if rig != null and rig.head != null:
+		return maxf(3.0, (rig.head.global_position.y - rig.global_position.y) + 0.45 * scale_factor)
+	return 4.3
+
+
+func constrain_player_motion(start: Vector3, goal: Vector3, radius: float, is_zero_g := false) -> Vector3:
+	var min_dist := radius + body_radius()
+	if is_zero_g:
+		var up_off := Vector3.UP * 1.85
+		return ActorSep.slide_around_3d(start + up_off, goal + up_off, center(), min_dist) - up_off
 	if minf(start.y, goal.y) > rig.head.global_position.y + 0.45 * scale_factor:
 		return goal
-	return HitMath.slide_around_body(start, goal, rig.global_position, radius + 1.1 * scale_factor)
+	if maxf(start.y, goal.y) + ActorSep.PLAYER_HEIGHT < rig.global_position.y + 0.05:
+		return goal
+	return ActorSep.slide_around_xz(start, goal, rig.global_position, min_dist)
+
+
+func _avoid_player_ground(from: Vector3, to: Vector3) -> Vector3:
+	if player == null or not player.alive or player.rig == null:
+		return to
+	return ActorSep.constrain_enemy_from_player_xz(from, to, body_height(),
+		player.rig.global_position, ActorSep.PLAYER_RADIUS + body_radius())
 
 
 func on_attack_blocked() -> void:
@@ -274,6 +307,12 @@ func step(dt: float, ctx: Dictionary) -> void:
 				and sequence.normal_pose.is_empty() and not sequence.sprint_flashing \
 				and sequence.sprint_windup < 0.0 and sequence.rebound_pose.is_empty())
 	sequence.advance_guard(dt, _focus())
+	var safe_pos := _avoid_player_ground(previous_root, rig.global_position)
+	if not safe_pos.is_equal_approx(rig.global_position):
+		if rig.attack_ground_move.is_valid():
+			safe_pos = rig.attack_ground_move.call(previous_root, safe_pos)
+		rig.global_position = safe_pos
+		rig._skeleton.sync()
 	if terrain_blade_step.is_valid():
 		_finish_terrain_pose(previous_root, previous_blade, dt)
 
@@ -305,6 +344,7 @@ func _settle_on_ground(dt: float) -> bool:
 				next.x = at.x
 				next.z = at.z
 				_fall_horiz = Vector3.ZERO
+		next = _avoid_player_ground(at, next)
 		rig.global_position = next
 		return false
 	if _airborne:
@@ -615,7 +655,15 @@ func _step_zero_g(dt: float) -> void:
 			var dash_vel := lead_dir * 98.0
 			accel = (dash_vel - zero_g_vel).limit_length(250.0)
 			zero_g_vel += accel * dt
+			var prev_c := center()
 			rig.global_position += zero_g_vel * dt
+			var cur_c := center()
+			var p_c := target + Vector3.UP * 1.85
+			var min_sep_3d := ActorSep.PLAYER_RADIUS + body_radius() + 0.1
+			var safe_c := ActorSep.slide_around_3d(prev_c, cur_c, p_c, min_sep_3d)
+			if not safe_c.is_equal_approx(cur_c):
+				rig.global_position += safe_c - cur_c
+				zero_g_vel = ActorSep.cancel_closing_velocity_3d(zero_g_vel, pvel, safe_c, p_c)
 			rig.rotation.y = rotate_toward(rig.rotation.y, atan2(-dir3.x, -dir3.z), dt * 12.0)
 			var open_close := maxf(0.0, (zero_g_vel - pvel).dot(dir3))
 			var open_trigger := 4.4 + clampf(open_close * 0.30, 0.0, 15.0)
@@ -628,7 +676,15 @@ func _step_zero_g(dt: float) -> void:
 		else:
 			accel = -zero_g_vel * 2.0
 			zero_g_vel += accel * dt
+			var prev_c_idle := center()
 			rig.global_position += zero_g_vel * dt
+			var cur_c_idle := center()
+			var p_c_idle := target + Vector3.UP * 1.85
+			var pvel_idle: Vector3 = player.zero_g_velocity if player.get("zero_g_velocity") != null else Vector3.ZERO
+			var safe_c_idle := ActorSep.slide_around_3d(prev_c_idle, cur_c_idle, p_c_idle, ActorSep.PLAYER_RADIUS + body_radius() + 0.1)
+			if not safe_c_idle.is_equal_approx(cur_c_idle):
+				rig.global_position += safe_c_idle - cur_c_idle
+				zero_g_vel = ActorSep.cancel_closing_velocity_3d(zero_g_vel, pvel_idle, safe_c_idle, p_c_idle)
 		if space_thruster != null and is_instance_valid(space_thruster):
 			space_thruster.update_thrust(accel, dt)
 		sequence.advance_guard(dt, _focus())
@@ -636,8 +692,11 @@ func _step_zero_g(dt: float) -> void:
 
 	# 进入传统近战挥刀：按相对接近速度提前起手，前摇期间精准飞抵主角身前使挥斩恰好命中
 	var pvel2: Vector3 = player.zero_g_velocity if player.get("zero_g_velocity") != null else Vector3.ZERO
+	var min_sep_melee := ActorSep.PLAYER_RADIUS + body_radius() + 0.1
+	var p_c2 := target + Vector3.UP * 1.85
 	if not sequence.normal_pose.is_empty():
 		var saved_pos: Vector3 = rig.global_position
+		var prev_c2 := center()
 		_step_normal(dt)
 		var windup_end: float = float(sequence.normal_move.WINDUP_END) if sequence.normal_move != null else 0.30
 		var rem_w := windup_end - float(sequence.normal_time)
@@ -650,6 +709,11 @@ func _step_zero_g(dt: float) -> void:
 		accel = (want_v - zero_g_vel).limit_length(210.0)
 		zero_g_vel += accel * dt
 		rig.global_position = saved_pos + zero_g_vel * dt
+		var cur_c2 := center()
+		var safe_c2 := ActorSep.slide_around_3d(prev_c2, cur_c2, p_c2, min_sep_melee)
+		if not safe_c2.is_equal_approx(cur_c2):
+			rig.global_position += safe_c2 - cur_c2
+			zero_g_vel = ActorSep.cancel_closing_velocity_3d(zero_g_vel, pvel2, safe_c2, p_c2)
 		rig.rotation.y = rotate_toward(rig.rotation.y, atan2(-dir3.x, -dir3.z), dt * 10.0)
 	else:
 		var lead_dir2 := ((target + pvel2 * clampf(dist / 84.0, 0.0, 0.50)) - center_at).normalized()
@@ -657,7 +721,13 @@ func _step_zero_g(dt: float) -> void:
 		var desired_vel := lead_dir2 * max_spd
 		accel = (desired_vel - zero_g_vel).limit_length(175.0)
 		zero_g_vel += accel * dt
+		var prev_c3 := center()
 		rig.global_position += zero_g_vel * dt
+		var cur_c3 := center()
+		var safe_c3 := ActorSep.slide_around_3d(prev_c3, cur_c3, p_c2, min_sep_melee)
+		if not safe_c3.is_equal_approx(cur_c3):
+			rig.global_position += safe_c3 - cur_c3
+			zero_g_vel = ActorSep.cancel_closing_velocity_3d(zero_g_vel, pvel2, safe_c3, p_c2)
 		rig.rotation.y = rotate_toward(rig.rotation.y, atan2(-dir3.x, -dir3.z), dt * 10.0)
 		var rel_close2 := maxf(0.0, (zero_g_vel - pvel2).dot(dir3))
 		var melee_trigger := 4.4 + clampf(rel_close2 * 0.30, 0.0, 14.0)
@@ -698,6 +768,14 @@ func _rebind_to_car(car: Node3D) -> void:
 	local_p.x = clampf(local_p.x, -half.x + mx, half.x - mx)
 	local_p.z = clampf(local_p.z, -half.y + mz, half.y - mz)
 	local_p.y = 0.0
+	if player != null and player.alive and player.rig != null:
+		var p_local: Vector3 = inv * player.rig.global_position
+		var off2 := Vector2(local_p.x - p_local.x, local_p.z - p_local.z)
+		var min_sep := ActorSep.PLAYER_RADIUS + body_radius()
+		if off2.length() < min_sep:
+			var out2 := off2.normalized() if off2.length_squared() > 1e-6 else Vector2(0.0, 1.0)
+			local_p.x = clampf(p_local.x + out2.x * min_sep, -half.x + mx, half.x - mx)
+			local_p.z = clampf(p_local.z + out2.y * min_sep, -half.y + mz, half.y - mz)
 	position = local_p
 	rig.position = Vector3.ZERO
 	rig.global_basis = world_basis
@@ -853,11 +931,13 @@ func _step_deck_cross_car(dt: float, frame_xf := Transform3D.IDENTITY) -> bool:
 		var goal := p_pos + _blink_dir * 3.1
 		var prev_p: Vector3 = rig.global_position
 		var cur_p := _blink_start.lerp(goal, ease_u)
+		cur_p = _avoid_player_ground(prev_p, cur_p)
 		rig.global_position = cur_p
 		_face_world_xz(p_pos - cur_p)
 		if prev_p.distance_squared_to(cur_p) > 0.01:
 			Fx.beam(prev_p + Vector3.UP * 1.6, cur_p + Vector3.UP * 1.6, 0.14, Color(0.55, 0.85, 1.0), 0.12)
 		if u >= 1.0:
+			goal = _avoid_player_ground(prev_p, goal)
 			rig.global_position = goal
 			_face_world_xz(p_pos - goal)
 			_player_floor = p_pos
@@ -879,8 +959,10 @@ func _step_deck_cross_car(dt: float, frame_xf := Transform3D.IDENTITY) -> bool:
 
 	if _blink_state == "slash":
 		_blink_t += dt
-		rig.global_position += _blink_hover_vel * dt
-		rig.global_position.y = lerpf(rig.global_position.y, p_pos.y, clampf(dt * 8.0, 0.0, 1.0))
+		var prev_slash_p: Vector3 = rig.global_position
+		var next_slash_p := prev_slash_p + _blink_hover_vel * dt
+		next_slash_p.y = lerpf(next_slash_p.y, p_pos.y, clampf(dt * 8.0, 0.0, 1.0))
+		rig.global_position = _avoid_player_ground(prev_slash_p, next_slash_p)
 		_player_floor = p_pos
 		_step_normal(dt)
 		sequence.advance_guard(dt, _focus())
