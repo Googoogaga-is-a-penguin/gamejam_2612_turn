@@ -6,12 +6,18 @@ const Wordmark = preload("res://ui/menu/wordmark.gd")
 const IntroSplash = preload("res://ui/menu/intro_splash.gd")
 const COVER = preload("res://assets/ui/level_previews/city_street.webp")
 const HOME_REEL_PATH := "res://assets/ui/menu/level_highlights.ogv"
+const PICTURE_OVERSCAN := Vector2(24.0, 18.0)
+# Cue points in level_highlights.ogv, at 30 fps.
+const FOLD_REEL_FIRE := 638.0 / 30.0
+const FOLD_REEL_RELEASE := 674.0 / 30.0
 const ORBIT_IDS := ["cargo_hold_02", "galleria", "panopticon", "space_hull", "hangar"]
 
 var _page: Control
 var _status: Label
 var _back: Button
 var _picture: TextureRect
+var _home_reel: VideoStreamPlayer
+var _home_footage: TextureRect
 var _title: Label
 var _index_label: Label
 var _timeline_pill: PanelContainer
@@ -518,6 +524,8 @@ func _ready() -> void:
 
 func _process(delta: float) -> void:
 	_wheel_cooldown = maxf(0.0, _wheel_cooldown - delta)
+	if _home_footage != null:
+		_update_home_reel_shake()
 
 
 func _signal_startup_ready() -> void:
@@ -595,6 +603,8 @@ func _show_page() -> void:
 	_back = null
 	_status = null
 	_picture = null
+	_home_reel = null
+	_home_footage = null
 	_carousel = null
 	_bg_shards = null
 	_sector_cards.clear()
@@ -963,6 +973,8 @@ func _add_home_backdrop() -> Callable:
 			footage.name = "LevelHighlightsPicture"
 			footage.modulate.a = 0.0
 			_page.add_child(footage)
+			_home_reel = reel
+			_home_footage = footage
 			play_reel = _play_home_reel.bind(reel, footage)
 
 	var colors := PackedColorArray([
@@ -990,7 +1002,26 @@ func _play_home_reel(reel: VideoStreamPlayer, footage: TextureRect) -> void:
 		reel.stop()
 
 
-func _make_picture(texture: Texture2D, overscan := Vector2(24.0, 18.0)) -> TextureRect:
+func _update_home_reel_shake() -> void:
+	var position_s := _home_reel.stream_position
+	var t := position_s - FOLD_REEL_FIRE
+	var offset := Vector2.ZERO
+	if _home_reel.is_playing() and t >= 0.0 and position_s < FOLD_REEL_RELEASE:
+		var recoil := exp(-t * 7.8)
+		var rumble := 1.0 - smoothstep(FOLD_REEL_RELEASE - FOLD_REEL_FIRE - 0.32,
+			FOLD_REEL_RELEASE - FOLD_REEL_FIRE, t)
+		offset.x = (15.5 * recoil + 3.1 * rumble) * cos(TAU * 8.1 * t)
+		offset.y = (10.0 * recoil + 2.0 * rumble) * cos(TAU * 10.7 * t + 0.6)
+	if _home_footage.offset_left == offset.x - PICTURE_OVERSCAN.x \
+			and _home_footage.offset_top == offset.y - PICTURE_OVERSCAN.y:
+		return
+	_home_footage.offset_left = offset.x - PICTURE_OVERSCAN.x
+	_home_footage.offset_top = offset.y - PICTURE_OVERSCAN.y
+	_home_footage.offset_right = offset.x + PICTURE_OVERSCAN.x
+	_home_footage.offset_bottom = offset.y + PICTURE_OVERSCAN.y
+
+
+func _make_picture(texture: Texture2D, overscan := PICTURE_OVERSCAN) -> TextureRect:
 	var picture := TextureRect.new()
 	picture.texture = texture
 	picture.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
