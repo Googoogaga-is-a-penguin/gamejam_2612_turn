@@ -52,6 +52,8 @@ const ARENA_SPECS := [
 ]
 
 const VARIANTS := 4
+const ROOFTOP_ROUTE_SCRIPT := "res://runtime/levels/rooftop_parkour/route/route_builder.gd"
+const ROOFTOP_ARENAS := ["roof_entry", "rooftop_route"]
 
 
 func _initialize() -> void:
@@ -60,10 +62,15 @@ func _initialize() -> void:
 
 func _run() -> void:
 	await process_frame
-	var t_total := Time.get_ticks_usec()
 	_ensure_dirs()
+	var args := OS.get_cmdline_user_args()
+	if "--refresh-rooftop" in args:
+		quit(_refresh_rooftop_arenas())
+		return
+
+	var t_total := Time.get_ticks_usec()
 	var only := ""
-	for arg in OS.get_cmdline_user_args():
+	for arg in args:
 		if arg.begins_with("--only="):
 			only = arg.get_slice("=", 1)
 	var manifest_path := Cooked.COOKED_ROOT + "/manifest.json"
@@ -452,6 +459,31 @@ func _cook_mech_duelist() -> Dictionary:
 
 # ================================================================ 4. Arenas
 
+func _refresh_rooftop_arenas() -> int:
+	var route := load(ROOFTOP_ROUTE_SCRIPT) as GDScript
+	if route == null or not route.has_method("build"):
+		printerr("[cook] Could not check the rooftop geometry revision")
+		return 1
+	var revision: int = route.ROUTE_GEOMETRY_REVISION
+	# A targeted refresh does not update the full-cook manifest used by packaging.
+	var failed := false
+	for spec: Dictionary in ARENA_SPECS:
+		var id: String = spec["id"]
+		if id not in ROOFTOP_ARENAS:
+			continue
+		var bundle := Cooked.load_cached(Cooked.scene_meta_path(id)) as Bundle
+		var meta: Variant = bundle.data.get("meta") if bundle != null and bundle.data is Dictionary else null
+		if meta is Dictionary and meta.get("route_geometry_revision") == revision \
+				and ResourceLoader.exists(Cooked.scene_path(id), "PackedScene"):
+			print("[cook][scene] %s up to date (revision %d)" % [id, revision])
+			continue
+		print("[cook] Refreshing %s (revision %d)" % [id, revision])
+		var result := _cook_arena(spec)
+		if not result["ok"]:
+			failed = true
+	return int(failed)
+
+
 func _cook_arena(spec: Dictionary) -> Dictionary:
 	var t0 := Time.get_ticks_usec()
 	var lid: String = String(spec["id"])
@@ -477,8 +509,10 @@ func _cook_arena(spec: Dictionary) -> Dictionary:
 
 	root.remove_child(arena_node)
 	var err_s := _save_packed(arena_node, Cooked.scene_path(lid))
-	var script_nodes := Cooked.capture_script_nodes(arena_node, mat_index)
-	var err_m := _save_bundle("arena", {"id": lid, "meta": encoded_meta, "script_nodes": script_nodes}, Cooked.scene_meta_path(lid))
+	var err_m := err_s
+	if err_s == OK:
+		var script_nodes := Cooked.capture_script_nodes(arena_node, mat_index)
+		err_m = _save_bundle("arena", {"id": lid, "meta": encoded_meta, "script_nodes": script_nodes}, Cooked.scene_meta_path(lid))
 
 	arena_node.free()
 	var ms := (Time.get_ticks_usec() - t0) / 1000.0
