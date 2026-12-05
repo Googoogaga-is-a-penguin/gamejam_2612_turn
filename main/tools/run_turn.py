@@ -86,7 +86,7 @@ def main():
     cooked_manifest = OUTPUT / "cooked" / "manifest.json"
     cook_args = [*base, "--headless", "--script", "res://tools/cook_assets.gd", "--", "--no-cooked"]
     if not (options.cook or not cooked_manifest.is_file()):
-        cook_args.append("--refresh-rooftop")
+        cook_args.append("--refresh-arenas")
     cook_proc = subprocess.run(cook_args)
     if cook_proc.returncode != 0:
         return cook_proc.returncode

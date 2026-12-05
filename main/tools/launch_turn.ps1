@@ -141,8 +141,8 @@ $timer.Add_Tick({
                 return
             }
             $script:stage = 'cook'
-            $status.Text = '正在检查楼顶场景'
-            Start-LoadingStep $script:importEngine '--headless --path main --script res://tools/cook_assets.gd -- --no-cooked --refresh-rooftop'
+            $status.Text = '正在检查关卡资源'
+            Start-LoadingStep $script:importEngine '--headless --path main --script res://tools/cook_assets.gd -- --no-cooked --refresh-arenas'
             return
         }
 

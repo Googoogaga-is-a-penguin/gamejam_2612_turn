@@ -16,6 +16,7 @@ const MeshFixer = preload("res://core/mesh_fixer.gd")
 const StaticBatch = preload("res://core/static_batch.gd")
 const DeathFracture = preload("res://core/death_fracture.gd")
 const ShaderPrewarmer = preload("res://core/shader_prewarmer.gd")
+const ArenaCookInputs = preload("res://tools/arena_cook_inputs.gd")
 
 const AUDIO_EPISODES := {
 	"act": ["step", "swing_light", "swing_heavy", "arrow_whistle", "arrow_hit",
@@ -52,8 +53,7 @@ const ARENA_SPECS := [
 ]
 
 const VARIANTS := 4
-const ROOFTOP_ROUTE_SCRIPT := "res://runtime/levels/rooftop_parkour/route/route_builder.gd"
-const ROOFTOP_ARENAS := ["roof_entry", "rooftop_route"]
+var _arena_inputs := ArenaCookInputs.new()
 
 
 func _initialize() -> void:
@@ -64,8 +64,8 @@ func _run() -> void:
 	await process_frame
 	_ensure_dirs()
 	var args := OS.get_cmdline_user_args()
-	if "--refresh-rooftop" in args:
-		quit(_refresh_rooftop_arenas())
+	if "--refresh-arenas" in args:
+		quit(_refresh_arenas())
 		return
 
 	var t_total := Time.get_ticks_usec()
@@ -459,39 +459,34 @@ func _cook_mech_duelist() -> Dictionary:
 
 # ================================================================ 4. Arenas
 
-func _refresh_rooftop_arenas() -> int:
-	var route := load(ROOFTOP_ROUTE_SCRIPT) as GDScript
-	if route == null or not route.has_method("build"):
-		printerr("[cook] Could not check the rooftop geometry revision")
-		return 1
-	var revision: int = route.ROUTE_GEOMETRY_REVISION
-	# A targeted refresh does not update the full-cook manifest used by packaging.
+func _refresh_arenas() -> int:
+	# Keep the full-cook manifest timestamp for packaging.
 	var failed := false
 	for spec: Dictionary in ARENA_SPECS:
 		var id: String = spec["id"]
-		if id not in ROOFTOP_ARENAS:
-			continue
+		var fingerprint := _arena_inputs.fingerprint(spec)
 		var bundle := Cooked.load_cached(Cooked.scene_meta_path(id)) as Bundle
-		var meta: Variant = bundle.data.get("meta") if bundle != null and bundle.data is Dictionary else null
-		if meta is Dictionary and meta.get("route_geometry_revision") == revision \
+		if bundle != null and bundle.data is Dictionary and bundle.data.get("input_hash") == fingerprint \
 				and ResourceLoader.exists(Cooked.scene_path(id), "PackedScene"):
-			print("[cook][scene] %s up to date (revision %d)" % [id, revision])
+			print("[cook][scene] %s up to date" % id)
 			continue
-		print("[cook] Refreshing %s (revision %d)" % [id, revision])
-		var result := _cook_arena(spec)
-		if not result["ok"]:
+		print("[cook] Refreshing %s" % id)
+		if not _cook_arena(spec, fingerprint)["ok"]:
 			failed = true
 	return int(failed)
 
 
-func _cook_arena(spec: Dictionary) -> Dictionary:
+func _cook_arena(spec: Dictionary, fingerprint := "") -> Dictionary:
 	var t0 := Time.get_ticks_usec()
 	var lid: String = String(spec["id"])
 	var sc = load(String(spec["script"]))
-	if sc == null:
-		printerr("[cook] Missing arena script: %s" % spec["script"])
+	if sc == null or not sc.has_method("build"):
+		printerr("[cook] Could not load arena builder: %s" % spec["script"])
 		return {"ok": false}
-	var arena: Dictionary = sc.callv("build", spec["args"])
+	var arena: Variant = sc.callv("build", spec["args"])
+	if not (arena is Dictionary and arena.get("node") is Node3D):
+		printerr("[cook] Arena builder returned no scene: %s" % lid)
+		return {"ok": false}
 	var arena_node: Node3D = arena["node"]
 	# Add temporarily to tree so StaticBatch global_transform math is valid.
 	root.add_child(arena_node)
@@ -512,7 +507,10 @@ func _cook_arena(spec: Dictionary) -> Dictionary:
 	var err_m := err_s
 	if err_s == OK:
 		var script_nodes := Cooked.capture_script_nodes(arena_node, mat_index)
-		err_m = _save_bundle("arena", {"id": lid, "meta": encoded_meta, "script_nodes": script_nodes}, Cooked.scene_meta_path(lid))
+		err_m = _save_bundle("arena", {
+			"id": lid, "meta": encoded_meta, "script_nodes": script_nodes,
+			"input_hash": _arena_inputs.fingerprint(spec) if fingerprint.is_empty() else fingerprint,
+		}, Cooked.scene_meta_path(lid))
 
 	arena_node.free()
 	var ms := (Time.get_ticks_usec() - t0) / 1000.0

@@ -387,11 +387,15 @@ def inject_cooked_hooks(text, episode, relative):
             discard_old = (indent + 'if not _cooked.is_empty():', indent * 2 + '_cooked["node"].free()')
         if module == "roof_entry":
             accept_cooked += ' and _cooked.get("route_geometry_revision") == Route.ROUTE_GEOMETRY_REVISION'
+        restore_visuals = ()
+        if module == "antenna_plaza":
+            restore_visuals = (indent * 2 + 'Central.restore_antenna_cloud_textures(_cooked["node"])',)
         arena_hooks[owner, script] = (
             signature + line_end,
             line_end.join((
                 indent + f'var _cooked := TurnCookedAssets.load_arena("{module}")',
                 indent + accept_cooked + ":",
+                *restore_visuals,
                 indent * 2 + 'return _cooked',
                 *discard_old,
                 '',
