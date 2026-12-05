@@ -12,8 +12,9 @@ class_name TurnShaderPrewarmer
 
 const Cooked = preload("res://core/cooked_assets.gd")
 const Bundle = preload("res://core/cooked_bundle.gd")
+const RuntimeCache = preload("res://core/runtime_cache.gd")
 const SHADERS_PATH := "res://runtime/cooked/shaders/all_materials.res"
-const BATCH_PER_FRAME := 3
+const BATCH_PER_FRAME := 6
 
 signal progress_changed(done: int, total: int)
 signal finished
@@ -42,10 +43,12 @@ static func material_key(mat: Material) -> String:
 		return "sh:" + sp
 	if mat is StandardMaterial3D:
 		var m := mat as StandardMaterial3D
-		return "std:%d:%d:%d:%d:%d:%d:%d:%d:%d" % [
+		return "std:%d:%d:%d:%d:%d:%d:%d:%d:%d:%d:%d:%d:%d:%d:%d" % [
 			int(m.transparency), int(m.blend_mode), int(m.cull_mode),
 			int(m.shading_mode), int(m.emission_enabled), int(m.clearcoat_enabled),
-			int(m.rim_enabled), int(m.vertex_color_use_as_albedo), int(m.albedo_texture != null)
+			int(m.rim_enabled), int(m.vertex_color_use_as_albedo), int(m.albedo_texture != null),
+			int(m.normal_enabled), int(m.roughness_texture != null), int(m.metallic_texture != null),
+			int(m.ao_enabled), int(m.billboard_mode), int(m.no_depth_test),
 		]
 	return mat.get_class()
 
@@ -54,6 +57,9 @@ func start_startup_precompile() -> void:
 	if _running or _done or DisplayServer.get_name() == "headless":
 		_done = true
 		return
+	RuntimeCache.init_and_validate()
+	for wk in RuntimeCache.warmed_keys().keys():
+		_warmed_keys[String(wk)] = true
 	var bundle := Cooked.load_cached(SHADERS_PATH) as Bundle
 	if bundle == null or not bundle.data.has("materials"):
 		_done = true
@@ -67,6 +73,11 @@ func start_startup_precompile() -> void:
 				_queue.append(m)
 	if _queue.is_empty():
 		_done = true
+		if not RuntimeCache.is_startup_complete():
+			RuntimeCache.mark_startup_complete(mats.size())
+		print("[shader_prewarm] Tier 2 runtime cache HIT — skipped %d compiled pipelines (0 ms)" % mats.size())
+		progress_changed.emit(mats.size(), mats.size())
+		finished.emit()
 		return
 	_cursor = 0
 	_running = true
@@ -101,16 +112,27 @@ func progress_ratio() -> float:
 func is_material_warm(mat: Material) -> bool:
 	if mat == null:
 		return true
-	return _warmed_keys.has(material_key(mat))
+	var k := material_key(mat)
+	if _warmed_keys.has(k):
+		return true
+	if RuntimeCache.is_material_warm(k):
+		_warmed_keys[k] = true
+		return true
+	return false
 
 
-func mark_material_warm(mat: Material) -> void:
+func mark_material_warm(mat: Material, persist_key := true) -> void:
 	if mat != null:
-		_warmed_keys[material_key(mat)] = true
+		var k := material_key(mat)
+		_warmed_keys[k] = true
+		if persist_key and "--rooftop-skip-prewarm" not in OS.get_cmdline_user_args():
+			RuntimeCache.record_warmed_key(k)
 
 
 func pause_startup() -> void:
 	set_process(false)
+	if _cursor > 0:
+		RuntimeCache.save()
 
 
 func resume_startup() -> void:
@@ -189,7 +211,8 @@ func _process(_delta: float) -> void:
 		set_process(false)
 		_teardown_viewport()
 		var ms := (Time.get_ticks_usec() - _started_usec) / 1000.0
-		print("[shader_prewarm] startup precompile complete: %d pipelines in %.0f ms" % [_queue.size(), ms])
+		RuntimeCache.mark_startup_complete(_warmed_keys.size())
+		print("[shader_prewarm] startup precompile complete: %d pipelines in %.0f ms (saved to Tier 2 cache)" % [_queue.size(), ms])
 		progress_changed.emit(_queue.size(), _queue.size())
 		finished.emit()
 		return
@@ -204,7 +227,9 @@ func _process(_delta: float) -> void:
 		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
 		_holder.add_child(mi)
 		_active_meshes.append(mi)
-		_warmed_keys[material_key(mat)] = true
+		var mk := material_key(mat)
+		_warmed_keys[mk] = true
+		RuntimeCache.record_warmed_key(mk)
 	_cursor = end
 	_wait_frames = 1
 	progress_changed.emit(_cursor, _queue.size())

@@ -442,47 +442,27 @@ class _ShardEffect extends Control:
 
 
 func _ready() -> void:
-	if "--load-bench" in OS.get_cmdline_user_args() and get_tree().root.get_node_or_null("LoadBenchDriver") == null:
-		var lb = load("res://tools/load_bench.gd").new()
-		lb.name = "LoadBenchDriver"
-		get_tree().root.add_child.call_deferred(lb)
-	if "--bench" in OS.get_cmdline_user_args():
-		var bench := preload("res://tools/bench.gd").new()
-		bench.name = "BenchDriver"
-		get_tree().root.add_child.call_deferred(bench)
-	if "--play-bench" in OS.get_cmdline_user_args():
-		var play_bench := preload("res://tools/play_bench.gd").new()
-		play_bench.name = "PlayBenchDriver"
-		get_tree().root.add_child.call_deferred(play_bench)
-	if "--hud-smoke" in OS.get_cmdline_user_args():
-		var smoke := preload("res://tools/hud_smoke.gd").new()
-		smoke.name = "HudSmokeDriver"
-		get_tree().root.add_child.call_deferred(smoke)
-	if "--blade-terrain-check" in OS.get_cmdline_user_args():
-		var btc := preload("res://tools/blade_terrain_check.gd").new()
-		btc.name = "BladeTerrainCheckDriver"
-		get_tree().root.add_child.call_deferred(btc)
-	if "--repro" in OS.get_cmdline_user_args():
-		var repro = load("res://tools/repro.gd").new()
-		repro.name = "ReproDriver"
-		get_tree().root.add_child.call_deferred(repro)
-	if "--repro-stab" in OS.get_cmdline_user_args():
-		var repro_stab = load("res://tools/repro_stab.gd").new()
-		repro_stab.name = "ReproStab"
-		get_tree().root.add_child.call_deferred(repro_stab)
-	if "--repro3" in OS.get_cmdline_user_args():
-		var repro3 = load("res://tools/repro3.gd").new()
-		repro3.name = "Repro3"
-		get_tree().root.add_child.call_deferred(repro3)
-	if "--repro2" in OS.get_cmdline_user_args():
-		var repro2 = load("res://tools/repro2.gd").new()
-		repro2.name = "Repro2"
-		get_tree().root.add_child.call_deferred(repro2)
-	if "--verify-body" in OS.get_cmdline_user_args():
-		var verifier = load("res://tools/verify_body_parts.gd").new()
-		verifier.name = "VerifyBodyDriver"
-		get_tree().root.add_child.call_deferred(verifier)
 	var user_args := OS.get_cmdline_user_args()
+	if "--load-bench" in user_args and get_tree().root.get_node_or_null("LoadBenchDriver") == null:
+		_attach_tool_driver("res://tools/load_bench.gd", "LoadBenchDriver")
+	if "--bench" in user_args:
+		_attach_tool_driver("res://tools/bench.gd", "BenchDriver")
+	if "--play-bench" in user_args:
+		_attach_tool_driver("res://tools/play_bench.gd", "PlayBenchDriver")
+	if "--hud-smoke" in user_args:
+		_attach_tool_driver("res://tools/hud_smoke.gd", "HudSmokeDriver")
+	if "--blade-terrain-check" in user_args:
+		_attach_tool_driver("res://tools/blade_terrain_check.gd", "BladeTerrainCheckDriver")
+	if "--repro" in user_args:
+		_attach_tool_driver("res://tools/repro.gd", "ReproDriver")
+	if "--repro-stab" in user_args:
+		_attach_tool_driver("res://tools/repro_stab.gd", "ReproStab")
+	if "--repro3" in user_args:
+		_attach_tool_driver("res://tools/repro3.gd", "Repro3")
+	if "--repro2" in user_args:
+		_attach_tool_driver("res://tools/repro2.gd", "Repro2")
+	if "--verify-body" in user_args:
+		_attach_tool_driver("res://tools/verify_body_parts.gd", "VerifyBodyDriver")
 	var want_capture := "--rooftop-capture" in user_args
 	if not want_capture:
 		for a in user_args:
@@ -490,27 +470,23 @@ func _ready() -> void:
 				want_capture = true
 				break
 	if want_capture and get_tree().root.get_node_or_null("RooftopCaptureDriver") == null:
-		var cap = load("res://tools/rooftop_capture.gd").new()
-		cap.name = "RooftopCaptureDriver"
-		get_tree().root.add_child.call_deferred(cap)
-	if "--rooftop-autotest" in OS.get_cmdline_user_args() \
-			and "--rooftop-capture" not in OS.get_cmdline_user_args():
+		_attach_tool_driver("res://tools/rooftop_capture.gd", "RooftopCaptureDriver")
+	if "--rooftop-autotest" in user_args \
+			and "--rooftop-capture" not in user_args:
 		var at_index := Catalog.index_for_id("rooftop_parkour")
 		if at_index >= 0:
 			TurnSession.open_level.call_deferred(at_index)
 	var direct_test := false
 	for flag in ["--rooftop-c-jump-test", "--rooftop-respawn-test", "--rooftop-city-audit", "--rooftop-collision-check"]:
-		if flag in OS.get_cmdline_user_args():
+		if flag in user_args:
 			direct_test = true
-	if direct_test and "--rooftop-capture" not in OS.get_cmdline_user_args():
+	if direct_test and "--rooftop-capture" not in user_args:
 		var dt_index := Catalog.index_for_id("rooftop_parkour")
 		if dt_index >= 0:
 			TurnSession.open_level.call_deferred(dt_index)
 	if "--rooftop-jump-probe" in user_args \
 			and get_tree().root.get_node_or_null("RooftopJumpProbeDriver") == null:
-		var jp = load("res://tools/rooftop_jump_probe.gd").new()
-		jp.name = "RooftopJumpProbeDriver"
-		get_tree().root.add_child.call_deferred(jp)
+		_attach_tool_driver("res://tools/rooftop_jump_probe.gd", "RooftopJumpProbeDriver")
 	theme = Style.theme()
 	ThemeDB.fallback_font = theme.default_font
 	_selected = TurnSession.selected_level_index
@@ -520,6 +496,16 @@ func _ready() -> void:
 		if not TurnSession.shader_prewarmer.progress_changed.is_connected(_on_shader_progress):
 			TurnSession.shader_prewarmer.progress_changed.connect(_on_shader_progress)
 		_update_shader_status()
+
+
+func _attach_tool_driver(script_path: String, node_name: String) -> void:
+	if not ResourceLoader.exists(script_path):
+		return
+	var driver_script = load(script_path)
+	if driver_script != null:
+		var driver: Node = driver_script.new()
+		driver.name = node_name
+		get_tree().root.add_child.call_deferred(driver)
 
 
 func _process(delta: float) -> void:

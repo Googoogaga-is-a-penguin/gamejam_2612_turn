@@ -8,6 +8,7 @@ const CgSkipPrompt = preload("res://ui/cg_skip_prompt.gd")
 const PauseMenu = preload("res://ui/pause/pause_menu.gd")
 const NavDebugView = preload("res://core/nav_debug_view.gd")
 const ShaderPrewarmer = preload("res://core/shader_prewarmer.gd")
+const RuntimeCache = preload("res://core/runtime_cache.gd")
 const CookedAssets = preload("res://core/cooked_assets.gd")
 const DeathFractureRef = preload("res://core/death_fracture.gd")
 const Style = preload("res://ui/turn_style.gd")
@@ -78,6 +79,13 @@ func _ready() -> void:
 	shader_prewarmer.start_startup_precompile.call_deferred()
 	get_window().focus_exited.connect(_pause_on_focus_loss)
 	get_window().focus_entered.connect(_restore_minimized_mode, CONNECT_DEFERRED)
+
+
+func _exit_tree() -> void:
+	RuntimeCache.flush()
+	CookedAssets.clear_cache()
+	DeathFractureRef._geo.clear()
+	DeathFractureRef._templates.clear()
 
 
 func _build_debug_hud() -> void:
@@ -869,10 +877,16 @@ func _switch(index: int, extra_arguments := PackedStringArray()) -> void:
 		current.process_mode = Node.PROCESS_MODE_DISABLED
 	if not antenna_landing.is_empty():
 		current.set_meta(&"antenna_landing", antenna_landing)
+	var hide_during_init := use_async_init and not airlock_cut and current is Node3D
+	var prev_current_visible := (current as Node3D).visible if hide_during_init else true
+	if hide_during_init:
+		(current as Node3D).visible = false
 	tree.root.add_child(current)
 	tree.current_scene = current
 	if use_async_init:
 		await current.call("run_async_init", _loading)
+	if hide_during_init and is_instance_valid(current):
+		(current as Node3D).visible = prev_current_visible
 	if market_arrival.is_finite():
 		current.get("level").call("arrive_from_market", market_arrival)
 	if street_arrival:
@@ -906,14 +920,14 @@ func _switch(index: int, extra_arguments := PackedStringArray()) -> void:
 		# For the matched ejection shot, draw the actual scene under the veil.
 		# A separate material showcase would hold the middle of the shot in black.
 		if not airlock_cut:
-			await _warmup_shaders_sliced(current)
+			await _warmup_shaders_sliced(current, to_id)
 		_loading.set_stage("准备就绪", 1.0)
 		await RenderingServer.frame_post_draw
 		_end_loading()
 		current.process_mode = current_mode
 	if not antenna_landing.is_empty():
 		current.get("level").apply_landing_weather(antenna_landing.weather)
-	if index >= 0 and "--load-bench" in OS.get_cmdline_user_args():
+	if index >= 0 and ("--load-bench" in OS.get_cmdline_user_args() or "--load-prof" in OS.get_cmdline_user_args()):
 		var _tp5 := Time.get_ticks_usec()
 		print("[load_prof] #%02d load_scn=%.0fms svc=%.0fms inst=%.0fms add_child=%.0fms warmup=%.0fms" % [
 			index, (_tp1-_tp0)/1000.0, (_tp2-_tp1)/1000.0, (_tp3-_tp2)/1000.0, (_tp4-_tp3)/1000.0, (_tp5-_tp4)/1000.0])
@@ -923,8 +937,8 @@ func _switch(index: int, extra_arguments := PackedStringArray()) -> void:
 	_changing = false
 
 
-## 仅对启动阶段尚未预编译的材质做分帧预热（每帧 2 个），避免加载界面卡死。
-func _warmup_shaders_sliced(scene: Node) -> void:
+## 仅对 Tier 2 运行期缓存中尚未预编译的材质做分帧预热，完成后写回本地缓存。
+func _warmup_shaders_sliced(scene: Node, level_id := "") -> void:
 	if scene != null and scene.has_meta(&"skip_shader_warmup"):
 		print("[load] shader warmup skipped by level meta")
 		return
@@ -950,9 +964,14 @@ func _warmup_shaders_sliced(scene: Node) -> void:
 			add_if_cold.call(m3.material_override)
 			if m3.mesh != null:
 				for si in m3.mesh.get_surface_count():
+					add_if_cold.call(m3.get_surface_override_material(si))
 					add_if_cold.call(m3.mesh.surface_get_material(si))
 		for mmi in root.find_children("*", "MultiMeshInstance3D", true, false):
-			add_if_cold.call((mmi as MultiMeshInstance3D).material_override)
+			var m3i := mmi as MultiMeshInstance3D
+			add_if_cold.call(m3i.material_override)
+			if m3i.multimesh != null and m3i.multimesh.mesh != null:
+				for si2 in m3i.multimesh.mesh.get_surface_count():
+					add_if_cold.call(m3i.multimesh.mesh.surface_get_material(si2))
 	collect.call(scene)
 	var fx_node: Node = _services.get("fx") if _services != null else null
 	collect.call(fx_node)
@@ -963,8 +982,10 @@ func _warmup_shaders_sliced(scene: Node) -> void:
 	if bs_script != null:
 		add_if_cold.call(bs_script.call("ensure_material"))
 	if mats.is_empty():
+		print("[load] shader warmup HIT for %s (0 cold materials)" % level_id)
 		return
 
+	var t_w0 := Time.get_ticks_usec()
 	var cold_list: Array = mats.values()
 	var total := cold_list.size()
 	var holder := Node3D.new()
@@ -973,7 +994,7 @@ func _warmup_shaders_sliced(scene: Node) -> void:
 	cam.add_child(holder)
 	var quad := QuadMesh.new()
 	quad.size = Vector2(0.02, 0.02)
-	const SLICE := 1
+	const SLICE := 4
 	var idx := 0
 	while idx < total:
 		for c in holder.get_children():
@@ -984,6 +1005,7 @@ func _warmup_shaders_sliced(scene: Node) -> void:
 			var mi := MeshInstance3D.new()
 			mi.mesh = quad
 			mi.material_override = m
+			mi.position = Vector3(float(j - idx) * 0.03, 0.0, 0.0)
 			mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 			holder.add_child(mi)
 			if shader_prewarmer != null:
@@ -993,12 +1015,14 @@ func _warmup_shaders_sliced(scene: Node) -> void:
 			_loading.set_stage("正在编译着色器 %d/%d" % [idx, total], 0.80 + 0.18 * (float(idx) / float(total)))
 		var ft0 := Time.get_ticks_usec()
 		await RenderingServer.frame_post_draw
-		# 若单帧着色器编译耗时较长，额外让出一帧给加载动画顺滑刷新
-		if (Time.get_ticks_usec() - ft0) > 28000 and is_instance_valid(_loading):
+		if (Time.get_ticks_usec() - ft0) > 40000 and is_instance_valid(_loading):
 			await get_tree().process_frame
 	if is_instance_valid(holder):
 		holder.queue_free()
 	await RenderingServer.frame_post_draw
+	RuntimeCache.mark_level_warmed(level_id, total)
+	print("[load] shader warmup compiled %d cold materials for %s in %.0f ms (saved to Tier 2 cache)" % [
+		total, level_id, (Time.get_ticks_usec() - t_w0) / 1000.0])
 
 
 func _load_scene(path: String) -> PackedScene:
@@ -1045,6 +1069,7 @@ func _prewarm_shared_cooked_async() -> void:
 	var paths: Array[String] = [
 		CookedAssets.character_scene_path("vesper"),
 		CookedAssets.character_meta_path("vesper"),
+		CookedAssets.bundle_path("enemies/rig_caches.res"),
 	]
 	for ename in ["arc_sentinel", "mech_duelist", "wheel_sentry", "phase_boss"]:
 		paths.append(CookedAssets.enemy_scene_path(ename))
