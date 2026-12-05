@@ -233,6 +233,7 @@ func _process(delta: float) -> void:
 	if player.alive:
 		player.step(dt, level.arena, level.enemies)
 	level.step(dt, ctx)
+	cam.step(dt, level.arena)
 	var p_events := Combat.player_swing(player, level.enemies, cam, level.arena.get("walls", []))
 	for ev in p_events:
 		_on_combat_event(ev)
@@ -267,7 +268,6 @@ func _process(delta: float) -> void:
 	_last_state = level.state
 
 	# ---------------- 相机 / HUD
-	cam.step(dt, level.arena)
 	fp_vm.visible = cam.first_person
 	if cam.first_person:
 		fp_vm.update(dt, player)

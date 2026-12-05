@@ -17,6 +17,7 @@ var _jet_voice := 0            # 尾焰循环声部（音量随 _smooth_thrust�
 static func attach_to(host: Node3D, mount_points: Array, unit_scale := 1.0) -> Node3D:
 	var pack := preload("res://space_hull/src/arena/space_thruster.gd").new()
 	pack.name = "SpaceThrusterPack"
+	pack.set_meta(&"vision_ignore", true)
 	host.add_child(pack)
 	pack._build(mount_points, unit_scale)
 	return pack

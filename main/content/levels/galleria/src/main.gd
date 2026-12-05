@@ -249,6 +249,8 @@ func _process(delta: float) -> void:
 		level.constrain_player()
 		player.blade_terrain.advance_player(player.rig, dt, player.swing_serial, Snd, Fx, level.get("geometry"))
 	level.step(dt, ctx)
+	cam.step(dt, level.arena)
+	level.constrain_camera()
 	var terrain_clear: Callable = level.terrain_blade_clear
 	var p_events := Combat.player_swing(player, level.combat_targets(), cam, level.arena.get("walls", []), replay, dt)
 	var final_hit := {}
@@ -303,8 +305,6 @@ func _process(delta: float) -> void:
 	_last_state = level.state
 
 	# ---------------- 相机 / HUD
-	cam.step(dt, level.arena)
-	level.constrain_camera()
 	if _finish.active:
 		_finish.frame(cam.camera, Fx.shake_amount)
 	_update_fp_mask()
@@ -314,7 +314,7 @@ func _process(delta: float) -> void:
 	var blocking := 0
 	for e in level.enemies:
 		if is_instance_valid(e) and e.alive and e.blocks_when_seen() \
-				and Vision.is_visible(cam.camera, e.center(), e.mark_radius()):
+				and (e.is_in_view(cam.camera) if e.has_method("is_in_view") else Vision.is_visible(cam.camera, e.center(), e.mark_radius())):
 			blocking += 1
 	if player.is_parrying():
 		var tag := player.parry_plan_label()

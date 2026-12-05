@@ -486,7 +486,7 @@ func build_markers() -> Array:
 		var d: float = cam.camera.global_position.distance_to(c)
 		if d > P.getf("rules.marker_range"):
 			continue
-		var off: bool = not e.is_fold_visible(cam.camera) if e.has_method("is_fold_visible") else Vision.fully_offscreen(cam.camera, c, e.mark_radius())
+		var off: bool = not e.is_fold_visible(cam.camera) if e.has_method("is_fold_visible") else (not e.is_in_view(cam.camera) if e.has_method("is_in_view") else Vision.fully_offscreen(cam.camera, c, e.mark_radius()))
 		var screen: Vector2 = cam.camera.unproject_position(c)
 		# 屏幕外、或者投影点跑到画外很远时，把标记推到边缘。
 		# 相机几乎贴在敌人身上（在 mark_radius 内，只差几毫米就在视线上）时，
