@@ -55,6 +55,8 @@ var riding_car: Node3D = null
 var _last_carried_car: Node3D = null
 var _last_carried_xf: Transform3D = Transform3D.IDENTITY
 var _prev_step_y := 0.0
+var step_blade_frame_xf := Transform3D.IDENTITY
+var step_body_frame_xf := Transform3D.IDENTITY
 var zero_g_mode := false
 var zero_g_velocity := Vector3.ZERO
 var zero_g_boost_speed := 40.0
@@ -94,6 +96,8 @@ var parry_contact := {}     # on_block 接触帧数值（play_bench 定格截图
 var _last_swing_before := Transform3D.IDENTITY
 var _swing_prev_xf := Transform3D.IDENTITY
 var _swing_cur_xf := Transform3D.IDENTITY
+var _fp_shadows_off := false
+var _fp_shadow_restore: Array = []
 
 
 func _ready() -> void:
@@ -113,6 +117,34 @@ func _ready() -> void:
 
 func set_camera(c: GameCam) -> void:
 	cam = c
+	_sync_fp_shadows()
+
+
+func _sync_fp_shadows() -> void:
+	if rig == null or not is_instance_valid(rig):
+		return
+	var want_off := (cam != null and bool(cam.first_person))
+	if want_off == _fp_shadows_off:
+		return
+	_fp_shadows_off = want_off
+	if want_off:
+		_fp_shadow_restore.clear()
+		var stack: Array = [rig]
+		while not stack.is_empty():
+			var n: Node = stack.pop_back()
+			for c in n.get_children():
+				stack.append(c)
+			if n is GeometryInstance3D:
+				var gi := n as GeometryInstance3D
+				if gi.cast_shadow != GeometryInstance3D.SHADOW_CASTING_SETTING_OFF:
+					_fp_shadow_restore.append([gi, int(gi.cast_shadow)])
+					gi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	else:
+		for entry in _fp_shadow_restore:
+			var gi: Variant = entry[0]
+			if gi != null and is_instance_valid(gi):
+				(gi as GeometryInstance3D).cast_shadow = int(entry[1])
+		_fp_shadow_restore.clear()
 
 
 func _sync_params() -> void:
@@ -137,18 +169,68 @@ func _sync_params() -> void:
 			"recovery": P.getf("attack.%s.recovery" % id),
 		}
 	rig.set_timings(t)
+	_sync_fp_shadows()
+
+
+func current_velocity() -> Vector3:
+	if zero_g_mode:
+		return zero_g_velocity
+	var local_h := Vector3.ZERO
+	var local_y := 0.0
+	if rig != null:
+		var vh: Variant = rig.get("_vel_h")
+		if vh is Vector3:
+			local_h = vh as Vector3
+		if String(rig.jump_state) == "AIR":
+			local_y = float(rig.vertical_velocity)
+	if riding_car != null and is_instance_valid(riding_car):
+		var car_v: Vector3 = riding_car.world_velocity if "world_velocity" in riding_car else frame_velocity
+		return car_v + local_h + block_push + Vector3(0.0, local_y, 0.0)
+	if frame_velocity.length_squared() > 0.0001:
+		return frame_velocity + local_h + block_push + Vector3(0.0, local_y, 0.0)
+	var an := local_h + block_push + Vector3(0.0, local_y, 0.0)
+	if an.length_squared() > 0.0001:
+		return an
+	return measured_velocity
+
+
+func _refresh_measured_velocity(dt: float) -> void:
+	if zero_g_mode:
+		measured_velocity = zero_g_velocity
+		return
+	var local_h := Vector3.ZERO
+	var local_y := 0.0
+	if rig != null:
+		var vh: Variant = rig.get("_vel_h")
+		if vh is Vector3:
+			local_h = vh as Vector3
+		if String(rig.jump_state) == "AIR":
+			local_y = float(rig.vertical_velocity)
+	if riding_car != null and is_instance_valid(riding_car):
+		var car_v: Vector3 = riding_car.world_velocity if "world_velocity" in riding_car else frame_velocity
+		measured_velocity = car_v + local_h + block_push + Vector3(0.0, local_y, 0.0)
+		return
+	if frame_velocity.length_squared() > 0.0001:
+		measured_velocity = frame_velocity + local_h + block_push + Vector3(0.0, local_y, 0.0)
+		return
+	var an := local_h + block_push + Vector3(0.0, local_y, 0.0)
+	if an.length_squared() > 0.0001:
+		measured_velocity = an
+	elif dt > 0.0001 and _has_prev_rig_pos:
+		measured_velocity = (rig.global_position - _prev_rig_pos) / dt
+	else:
+		measured_velocity = Vector3.ZERO
 
 
 func step(dt: float, arena: Dictionary, p_enemies: Array = []) -> void:
 	enemies = p_enemies
 	_sync_params()
+	step_blade_frame_xf = Transform3D.IDENTITY
+	step_body_frame_xf = Transform3D.IDENTITY
 	if not alive:
 		measured_velocity = Vector3.ZERO
 		return
-	if dt > 0.0001 and _has_prev_rig_pos:
-		measured_velocity = (rig.global_position - _prev_rig_pos) / dt
-	else:
-		measured_velocity = Vector3.ZERO
+	_refresh_measured_velocity(dt)
 	_prev_rig_pos = rig.global_position
 	_has_prev_rig_pos = true
 	blade_terrain.begin_player_step(rig)
@@ -230,6 +312,15 @@ func step(dt: float, arena: Dictionary, p_enemies: Array = []) -> void:
 		else:
 			_attack("spin")
 
+	# 先把乘坐车体的玩家搬运到本帧车体参考系，再做弹反拦截规划与跟踪刷新，
+	# 保证 rig.global_position / heading / weapon_xf 与车顶敌人及本帧弹道完全同步。
+	var sweep_start_pos: Vector3 = rig.position
+	var carried_pre := false
+	if riding_car != null and is_instance_valid(riding_car) and String(rig.jump_state) != "AIR":
+		_pre_carry_on_car(riding_car)
+		carried_pre = true
+		_refresh_measured_velocity(dt)
+
 	# 举刀 / 架招：点按一次仅拦截当前锁定目标；期间可按最新轨迹微调，但成功或超时即收刀结束。
 	if _parry_committed:
 		rig.guard = 0.0
@@ -276,11 +367,6 @@ func step(dt: float, arena: Dictionary, p_enemies: Array = []) -> void:
 		invuln = maxf(invuln, P.getf("dash.invuln"))
 
 	# ---------------- 推进（记录刀的扫掠）
-	var sweep_start_pos: Vector3 = rig.position
-	var carried_pre := false
-	if riding_car != null and is_instance_valid(riding_car) and String(rig.jump_state) != "AIR":
-		_pre_carry_on_car(riding_car)
-		carried_pre = true
 	var body_start_pos: Vector3 = rig.global_position
 	_last_swing_before = rig.weapon_xf
 	var prev_y := _prev_step_y
@@ -328,6 +414,7 @@ func step(dt: float, arena: Dictionary, p_enemies: Array = []) -> void:
 		rig.jump_state = "LANDING"
 		rig.jump_t = 0.0
 	_apply_galilean_frame(dt, carried_pre, ph, best_plat, best_car)
+	_refresh_measured_velocity(dt)
 	_resolve_car_sides(arena)
 	_resolve_building_boxes(arena, sweep_start_pos)
 	_prev_step_y = rig.position.y
@@ -360,6 +447,7 @@ func step(dt: float, arena: Dictionary, p_enemies: Array = []) -> void:
 ## 近战走 InterceptS.melee_threat（读敌人这一刀未来几帧的刀位姿），
 ## 远程走 InterceptS.projectile_threat（箭/刀气直线外推），两者共用同一套落点算法。
 func _plan_intercept(dt: float, enemies: Array) -> void:
+	var _plan_t0 := Time.get_ticks_usec()
 	var lead := P.getf("parry.plan_lead")
 	var margin := P.getf("parry.intercept_margin")
 	var best := {}
@@ -368,6 +456,8 @@ func _plan_intercept(dt: float, enemies: Array) -> void:
 		for e in enemies:
 			if e == null or not is_instance_valid(e) or not e.alive:
 				continue
+			if e.has_method("sync_deck_frame"):
+				e.sync_deck_frame()
 			var serial := int(e.get("swung_serial")) if e.get("swung_serial") != null else -1
 			if serial >= 0 and int(_swing_seen.get(e.get_instance_id(), -1)) != serial:
 				_swing_seen[e.get_instance_id()] = serial
@@ -384,7 +474,7 @@ func _plan_intercept(dt: float, enemies: Array) -> void:
 			if best.is_empty() or float(t["eta"]) < float(best["eta"]) - 0.02:
 				best = t
 	# ---- 远程：箭 / 刀气 / 手里剑 / 哨卫光束
-	var shot_lead := maxf(lead, 0.95)
+	var shot_lead := maxf(lead, 1.05)
 	if projectiles != null:
 		for it in projectiles.items:
 			if not bool(it["alive"]) or String(it["owner"]) != "enemy" or bool(it["spent"]):
@@ -436,12 +526,14 @@ func _plan_intercept(dt: float, enemies: Array) -> void:
 				or (not rig.strike_active() and Time.get_ticks_msec()
 					- int(_last_strike.get("plan_ms", 0)) > 900)):
 		_last_strike = {}
-	# 换了一击必须重新规划，哪怕接触点位置几乎没变。
-	if String(best["kind"]) == "melee" and eid != 0 and _lock_key == [eid, cur_serial, win_from, win_to]:
+	# 换了一击必须重新规划，哪怕接触点位置几乎没变（超过 1.5s 的旧锁自动过期，避免对象池敌人重生后同 serial 撞锁）。
+	if String(best["kind"]) == "melee" and eid != 0 and _lock_key == [eid, cur_serial, win_from, win_to] \
+			and Time.get_ticks_msec() - int(parry_stats.get("_plan_stamp", 0)) < 1500:
 		return
 	var new_strike := eid != 0 and (eid != _reach_enemy or cur_serial != _reach_serial \
 		or not is_equal_approx(win_from, _reach_from) or not is_equal_approx(win_to, _reach_to))
-	var vel_changed := (measured_velocity - _plan_vel).length() > 1.5
+	var cur_vel := current_velocity()
+	var vel_changed := (cur_vel - _plan_vel).length() > 1.5
 	var urgent_shot := String(best["kind"]) == "shot" and eta < 0.30
 	# ================= 主动迎击（近战）=================
 	# 单次格挡只规划一次轨迹、挥出一次刀，不中途反复重算。
@@ -495,7 +587,7 @@ func _plan_intercept(dt: float, enemies: Array) -> void:
 				parry_timer = 0.0
 				_plan_point = point
 				_plan_body_yaw = body_yaw
-				_plan_vel = measured_velocity
+				_plan_vel = cur_vel
 				_plan_left = float(res2.get("dur", 0.12))
 				parry_stats["_plan_stamp"] = Time.get_ticks_msec()
 				return
@@ -546,7 +638,7 @@ func _plan_intercept(dt: float, enemies: Array) -> void:
 		_plan_point = plan_point
 		_plan_body_yaw = rig.heading
 		_plan_body_basis = rig.global_basis.orthonormalized()
-		_plan_vel = zero_g_velocity if zero_g_mode else measured_velocity
+		_plan_vel = cur_vel
 		_plan_left = float(res_shot.get("dur", dur_shot))
 		parry_stats["_plan_stamp"] = Time.get_ticks_msec()
 		return
@@ -559,12 +651,13 @@ func _plan_intercept(dt: float, enemies: Array) -> void:
 			_reach_serial = cur_serial
 			_reach_from = win_from
 			_reach_to = win_to
-			_reach_alt = _find_reachable_intercept(erig, best, P.getf("parry.torso_turn"))
+			if (Time.get_ticks_usec() - _plan_t0) / 1000.0 <= 4.2:
+				_reach_alt = _find_reachable_intercept(erig, best, P.getf("parry.torso_turn"))
+			else:
+				_reach_alt = {}
 			parry_stats["ms_reach"] = maxf(float(parry_stats.get("ms_reach", 0.0)),
 				(Time.get_ticks_usec() - _r0) / 1000.0)
-			# 可达点搜索超 6ms 后不再复核/规划：保持现刀（上一帧方案或持刀），
-			# 这帧直接 return，后续帧缓存在，零回归。
-			if (Time.get_ticks_usec() - _r0) / 1000.0 > 6.0:
+			if (Time.get_ticks_usec() - _r0) / 1000.0 > 4.0:
 				parry_stats["gate_budget_reach"] = int(parry_stats.get("gate_budget_reach", 0)) + 1
 		# 每次重规划都复核，缓存也要验：替换点只是「敌刀路径上有静态交点」
 		# 远远不够 —— 换到机械臂够不到的点，表现就是格挡手被放到错误位置
@@ -607,7 +700,7 @@ func _plan_intercept(dt: float, enemies: Array) -> void:
 		_lock_axis_w = plan_axis.normalized()
 	_plan_point = plan_point
 	_plan_body_yaw = body_yaw
-	_plan_vel = measured_velocity
+	_plan_vel = cur_vel
 	_plan_left = float(res.get("dur", dur2))
 	parry_stats["_plan_stamp"] = Time.get_ticks_msec()
 
@@ -634,8 +727,8 @@ func _find_reachable_intercept(erig, best: Dictionary, torso_turn: float, t_star
 			maxf(t_elapsed, hit_from))
 		if not strict.is_empty() or hit_from <= t_elapsed + 0.001:
 			return strict
-		# 递归两遍=预算翻倍；strict 已耗时超 10ms 时不再放宽重搜
-		if (Time.get_ticks_usec() - _outer0) / 1000.0 > 10.0:
+		# 递归两遍=预算翻倍；strict 已耗时超 1.5ms 时不再放宽重搜
+		if (Time.get_ticks_usec() - _outer0) / 1000.0 > 1.5:
 			return {}
 		# 窗内没有可达解（连段窗口极短）时才放宽到「从此刻起」。
 		t_now = t_elapsed
@@ -652,7 +745,7 @@ func _find_reachable_intercept(erig, best: Dictionary, torso_turn: float, t_star
 	# 敌刀全程刀位姿缓存 + 部件接触时刻（第一次有刀体碰到任一部件胶囊）。
 
 	const STEPS := 8
-	var dl := Time.get_ticks_usec() + 20000   # 全程 20ms 硬顶：超时返回空（保持现刀）
+	var dl := Time.get_ticks_usec() + 2500    # 全程 2.5ms 硬顶：防止回退搜索造成单帧卡顿
 	var e_times: Array = []
 	var e_xfs: Array = []
 	var e_segs: Array = []
@@ -789,24 +882,23 @@ func _find_reachable_intercept(erig, best: Dictionary, torso_turn: float, t_star
 func _predicted_gap(rig, point: Vector3, axis: Vector3, face: Vector3,
 		torso_turn: float, e_xfs: Array, e_segs: Array,
 		eproxy: BladeProxy, espan: Vector2) -> float:
-	var seg: Array = rig.intercept_blade_segment(point, axis, face, torso_turn)
-	if seg.is_empty():
-		return 1e9
-	# 粗筛：刀轴线段最小距离超过包络上界就肯定交不上
-	const PRUNE := 0.55
-	var min_axis := 1e9
-	for k in e_segs.size():
-		min_axis = minf(min_axis, _seg_seg_dist(seg[0], seg[1], e_segs[k][0], e_segs[k][1]))
-	if min_axis > PRUNE:
-		return min_axis
 	var res: Dictionary = rig.intercept_blade_xf(point, axis, face, torso_turn)
 	if res.is_empty():
 		return 1e9
 	var wx: Transform3D = res["xf"]
+	var ospan: Vector2 = rig.blade_span()
+	var seg0: Vector3 = wx * Vector3(0.0, ospan.x, 0.0)
+	var seg1: Vector3 = wx * Vector3(0.0, ospan.y, 0.0)
+	# 粗筛：刀轴线段最小距离超过包络上界就肯定交不上
+	const PRUNE := 0.55
+	var min_axis := 1e9
+	for k in e_segs.size():
+		min_axis = minf(min_axis, _seg_seg_dist(seg0, seg1, e_segs[k][0], e_segs[k][1]))
+	if min_axis > PRUNE:
+		return min_axis
 	var own: BladeProxy = rig.blade_proxy
 	if own == null or own.pieces.is_empty():
 		return min_axis
-	var ospan: Vector2 = rig.blade_span()
 	var gap := 1e9
 	var x_step := 2 if e_xfs.size() > 6 else 1
 	for xi in range(0, e_xfs.size(), x_step):
@@ -870,7 +962,7 @@ func _solve_best_shot_pose(best: Dictionary) -> Dictionary:
 	var r0 := ray_pos - chest
 	var dist := r0.length()
 	var s_cpa := maxf(-r0.dot(vdir), 0.0)
-	var clear_r := 1.50 if dist > 1.65 else maxf(dist - 0.35, 0.4)
+	var clear_r := 0.85 if dist > 1.05 else maxf(dist - 0.35, 0.25)
 	var ray_start := ray_pos
 	var ray_end := ray_pos + vdir * maxf(s_cpa - clear_r, 0.0)
 	var best_score := 1e9
@@ -878,6 +970,11 @@ func _solve_best_shot_pose(best: Dictionary) -> Dictionary:
 		"point": best["point"], "axis": best["axis"],
 		"normal": best["normal"], "eta": float(best["eta"]), "ray_dist": 1e9,
 	}
+	var has_fast_solve: bool = rig.has_method("_solve_intercept") and rig.has_method("_torso_transform")
+	var fast_span: Vector2 = rig.blade_span() if has_fast_solve else Vector2.ZERO
+	var fast_spin_xf: Transform3D = rig.weapon_spin.transform if (has_fast_solve and rig.get("weapon_spin") != null) else Transform3D.IDENTITY
+	var fast_torso_rx: float = float(rig.torso.rotation.x) if (has_fast_solve and rig.get("torso") != null) else 0.0
+	var fast_torso_rz: float = float(rig.torso.rotation.z) if (has_fast_solve and rig.get("torso") != null) else 0.0
 	for d_raw in [1.95, 1.65, 1.40]:
 		var d_target := clampf(float(d_raw), 0.65, maxf(dist, 0.65))
 		var bq := r0.dot(vdir)
@@ -920,11 +1017,26 @@ func _solve_best_shot_pose(best: Dictionary) -> Dictionary:
 			if ai == 4 and float(best_out["ray_dist"]) <= 0.04:
 				break
 			var cand_ax: Vector3 = cand_axes[ai]
-			var seg: Array = rig.intercept_blade_segment(cand_pt, cand_ax, cand_nrm, 1.0, PI)
-			if seg.is_empty():
-				continue
-			var ray_d := _seg_seg_dist(seg[0], seg[1], ray_start, ray_end)
-			var miss: float = rig.blade_reach_miss(cand_pt, cand_ax, cand_nrm, 1.0, PI)
+			var seg0 := Vector3.ZERO
+			var seg1 := Vector3.ZERO
+			var miss := 0.0
+			if has_fast_solve:
+				var sol: Dictionary = rig._solve_intercept(cand_pt, cand_ax, cand_nrm, 1.0, -1.0, Vector3.ZERO, PI)
+				if sol.is_empty():
+					continue
+				var target_torso: Transform3D = rig._torso_transform(Vector3(fast_torso_rx, float(sol["yaw"]), fast_torso_rz))
+				var wx: Transform3D = target_torso * Transform3D(sol["basis"], sol["hilt"]) * fast_spin_xf
+				seg0 = wx * Vector3(0.0, fast_span.x, 0.0)
+				seg1 = wx * Vector3(0.0, fast_span.y, 0.0)
+				miss = float(sol["miss"])
+			else:
+				var seg: Array = rig.intercept_blade_segment(cand_pt, cand_ax, cand_nrm, 1.0, PI)
+				if seg.is_empty():
+					continue
+				seg0 = seg[0]
+				seg1 = seg[1]
+				miss = rig.blade_reach_miss(cand_pt, cand_ax, cand_nrm, 1.0, PI)
+			var ray_d := _seg_seg_dist(seg0, seg1, ray_start, ray_end)
 			var score := ray_d * 4.0 + miss * 0.25 + (0.04 if ai >= 4 else 0.0)
 			if score < best_score:
 				best_score = score
@@ -940,7 +1052,7 @@ func _solve_best_shot_pose(best: Dictionary) -> Dictionary:
 func _refresh_shot_intercept(_dt: float) -> void:
 	if projectiles == null or not P.getb("parry.auto_aim"):
 		return
-	var shot_lead := maxf(P.getf("parry.plan_lead"), 0.95)
+	var shot_lead := maxf(P.getf("parry.plan_lead"), 1.05)
 	var reach := P.getf("parry.radius")
 	var blade_sp := P.getf("parry.plan_speed")
 	var arc_deg := P.getf("parry.arc_deg")
@@ -960,12 +1072,14 @@ func _refresh_shot_intercept(_dt: float) -> void:
 		_shot_target_id = 0
 		_parry_hold = minf(_parry_hold, 0.04)
 		return
+	var cur_vel := current_velocity()
 	if not bool(t.get("ok", false)) or float(t.get("eta", 1e9)) > shot_lead:
 		var p_pos: Vector3 = target_it["pos"]
+		if not step_blade_frame_xf.is_equal_approx(Transform3D.IDENTITY):
+			p_pos = step_blade_frame_xf * p_pos
 		var p_vel: Vector3 = target_it["vel"]
-		var cur_v: Vector3 = zero_g_velocity if zero_g_mode else measured_velocity
 		var chest_p: Vector3 = rig.global_position + Vector3.UP * 2.15
-		if (p_vel - cur_v).dot(chest_p - p_pos) <= 0.0:
+		if (p_vel - cur_vel).dot(chest_p - p_pos) <= 0.0:
 			_shot_target_id = 0
 			_parry_hold = minf(_parry_hold, 0.08)
 		else:
@@ -975,11 +1089,11 @@ func _refresh_shot_intercept(_dt: float) -> void:
 	var eta: float = float(t["eta"])
 	_parry_hold = clampf(eta + 0.26, 0.24, 1.05)
 	var body_yaw: float = rig.heading
-	var cur_vel: Vector3 = zero_g_velocity if zero_g_mode else measured_velocity
 	var cur_basis: Basis = (rig.global_basis as Basis).orthonormalized()
 	var basis_turned: bool = cur_basis.z.dot(_plan_body_basis.z) < 0.990 or cur_basis.y.dot(_plan_body_basis.y) < 0.990
+	var vel_changed: bool = (cur_vel - _plan_vel).length() > 3.5
 	var hard_replan: bool = absf(wrapf(body_yaw - _plan_body_yaw, -PI, PI)) > 0.16 \
-		or basis_turned
+		or basis_turned or vel_changed
 	var need_replan := hard_replan
 	var live_ray_d := -1.0
 	if not need_replan and rig._blade_path.done and rig.weapon_xf != Transform3D.IDENTITY:
@@ -995,11 +1109,15 @@ func _refresh_shot_intercept(_dt: float) -> void:
 			var r0 := ray_pos - chest
 			var dist := r0.length()
 			var s_cpa := maxf(-r0.dot(vdir), 0.0)
-			var clear_r := 1.50 if dist > 1.65 else maxf(dist - 0.35, 0.4)
+			var clear_r := 0.85 if dist > 1.05 else maxf(dist - 0.35, 0.25)
 			var ray_end := ray_pos + vdir * maxf(s_cpa - clear_r, 0.0)
 			live_ray_d = _seg_seg_dist(s0, s1, ray_pos, ray_end)
+			# 弹丸临门一脚时若刀身已挡住前方射线，不触发重规划把刀扯开
 			if live_ray_d > 0.10:
-				need_replan = true
+				if dist < 1.8 and _seg_seg_dist(s0, s1, ray_pos, ray_pos + vdir * s_cpa) <= 0.14:
+					need_replan = false
+				else:
+					need_replan = true
 	if not need_replan:
 		return
 	var shot_pose := _solve_best_shot_pose(t)
@@ -1357,6 +1475,8 @@ func _pre_carry_on_car(car: Node3D) -> void:
 		rig.weapon_xf = car_frame_xf * rig.weapon_xf
 	if rig.get("weapon_prev_xf") is Transform3D and not rig.weapon_prev_xf.is_equal_approx(Transform3D.IDENTITY):
 		rig.weapon_prev_xf = car_frame_xf * rig.weapon_prev_xf
+	step_blade_frame_xf = car_frame_xf
+	step_body_frame_xf = car_frame_xf
 	_last_carried_car = car
 	_last_carried_xf = curr_xf
 
@@ -1381,6 +1501,8 @@ func _apply_galilean_frame(dt: float, carried_pre: bool, ph: float, best_plat: D
 					rig.weapon_xf.origin += shift_v
 				if rig.get("weapon_prev_xf") is Transform3D and not rig.weapon_prev_xf.is_equal_approx(Transform3D.IDENTITY):
 					rig.weapon_prev_xf.origin += shift_v
+				step_blade_frame_xf = Transform3D(Basis.IDENTITY, shift_v)
+				step_body_frame_xf = Transform3D(Basis.IDENTITY, shift_v)
 		var cvel: Vector3 = best_plat.get("vel", Vector3.ZERO)
 		cvel.y = 0.0
 		if best_car == prev_riding:
@@ -1413,7 +1535,14 @@ func _apply_galilean_frame(dt: float, carried_pre: bool, ph: float, best_plat: D
 		_last_carried_car = null
 		_last_carried_xf = Transform3D.IDENTITY
 		if not carried_pre and frame_velocity.length_squared() > 0.0001:
-			rig.position += frame_velocity * dt
+			var air_shift := frame_velocity * dt
+			rig.position += air_shift
+			if rig.get("weapon_xf") is Transform3D and not rig.weapon_xf.is_equal_approx(Transform3D.IDENTITY):
+				rig.weapon_xf.origin += air_shift
+			if rig.get("weapon_prev_xf") is Transform3D and not rig.weapon_prev_xf.is_equal_approx(Transform3D.IDENTITY):
+				rig.weapon_prev_xf.origin += air_shift
+			step_blade_frame_xf = Transform3D(Basis.IDENTITY, air_shift)
+			step_body_frame_xf = Transform3D(Basis.IDENTITY, air_shift)
 
 
 func _resolve_car_sides(arena: Dictionary) -> void:
@@ -1786,6 +1915,16 @@ func reset(pos: Transform3D) -> void:
 	swing_serial = 0
 	parry_stats = {"swings": 0, "blocks": 0, "hits": 0, "strikes": 0, "fallback": 0}
 	_swing_seen = {}
+	_lock_key = []
+	_lock_P = Vector3.ZERO
+	_lock_hilt = Vector3.ZERO
+	_lock_axis_w = Vector3.ZERO
+	_reach_enemy = 0
+	_reach_serial = -1
+	_reach_from = -1.0
+	_reach_to = -1.0
+	_reach_alt = {}
+	_last_strike = {}
 	parry_timer = 0.0
 	parry_cd = 0.0
 	block_push = Vector3.ZERO
@@ -1794,6 +1933,8 @@ func reset(pos: Transform3D) -> void:
 	_last_carried_car = null
 	_last_carried_xf = Transform3D.IDENTITY
 	_prev_step_y = pos.origin.y
+	step_blade_frame_xf = Transform3D.IDENTITY
+	step_body_frame_xf = Transform3D.IDENTITY
 	zero_g_velocity = Vector3.ZERO
 	_impact_slide = Vector3.ZERO
 	_impact_elapsed = IMPACT_SLIDE_TIME
@@ -1808,6 +1949,7 @@ func reset(pos: Transform3D) -> void:
 		cam.yaw = rig.heading
 		cam.pitch = -0.16
 		cam.set_first_person(P.gets("cam.mode") == "first")
+	_sync_fp_shadows()
 
 
 func set_zero_g(on: bool, initial_velocity := Vector3.ZERO, initial_basis := Basis.IDENTITY) -> void:
@@ -1949,6 +2091,8 @@ func _step_zero_g(dt: float, _arena: Dictionary) -> void:
 			block_push = Vector3.ZERO
 	rig.global_transform = Transform3D(b * Basis.from_scale(rig.scale), new_pos)
 	_resolve_enemy_bodies(saved_pos, enemies, true)
+	step_blade_frame_xf = Transform3D.IDENTITY
+	step_body_frame_xf = Transform3D(Basis.IDENTITY, rig.global_position - saved_pos)
 	rig.weapon_prev_xf = _last_swing_before
 	rig.weapon_xf = rig.weapon_spin.global_transform
 	_swing_prev_xf = _last_swing_before

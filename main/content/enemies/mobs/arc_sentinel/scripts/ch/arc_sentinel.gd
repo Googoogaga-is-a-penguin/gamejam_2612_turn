@@ -127,12 +127,13 @@ func _process(dt: float) -> void:
 				_playing = false
 				_finish_one_shot()
 	if _playing or not _manual:
-		_apply_now(_t)
-		_check_impact()
+		_pose = _eval(_t)
 		if _fade_t > 0.0 and not _fade_from.is_empty():
 			_pose = _blend_entry(_pose, _fade_t)
-			rig.apply_pose(_pose)
-			_track_lens()
+		rig.apply_pose(_pose)
+		_track_lens()
+		_update_anim_fx()
+		_check_impact()
 	_drive_tracks(dt)
 	_update_fx(dt)
 
@@ -152,15 +153,16 @@ func anim_names() -> PackedStringArray:
 	return PackedStringArray(ANIMS)
 
 
-func play_anim(name: String) -> void:
+func play_anim(name: String, force := false) -> void:
 	if not (name in ANIMS):
 		return
-	# One-shots are never cancelled mid-swing; queue the latest request.
-	if _playing and current_anim in ONE_SHOTS:
+	# One-shots are never cancelled mid-swing unless force is set (e.g. seen-block interrupt).
+	if not force and _playing and current_anim in ONE_SHOTS:
 		if name == current_anim:
 			return
 		_queued = name
 		return
+	_queued = ""
 	_go(name)
 
 
@@ -180,7 +182,6 @@ func _play_direct(name: String) -> void:
 	if _trail_mi:
 		_trail_mi.mesh = null
 	_apply_now(0.0)
-	_refresh_clearance()
 	_update_fx(0.016)
 
 
@@ -513,7 +514,6 @@ func aim_eye_at(target: Vector3) -> Vector2:
 	var body: Node3D = rig.J["body"]
 	var a := ArcAnim3.eye_aim(body.global_transform.basis, eye.global_position, target)
 	eye.rotation = Vector3(a.y, a.x, 0)
-	eye.force_update_transform()
 	_pose["cam_yaw"] = a.x
 	_pose["cam_pitch"] = a.y
 	return a
@@ -537,12 +537,37 @@ func _track_lens() -> void:
 
 # ================================================================== planning stats
 
+static var _shared_block_cache: Dictionary = {}
+
+
 func set_block_threat(az_deg: float, elev_deg := 0.0) -> void:
-	P["block_threat"] = az_deg
-	P["block_elev"] = elev_deg
-	anim.P["block_threat"] = az_deg
-	anim.P["block_elev"] = elev_deg
-	anim.plan_block(az_deg, elev_deg)
+	var q_az := roundf(clampf(az_deg, -85.0, 85.0) / 15.0) * 15.0
+	var q_el := roundf(clampf(elev_deg, -15.0, 15.0) / 10.0) * 10.0
+	if absf(q_az - float(anim.block_threat_deg)) < 0.01 and absf(q_el - float(anim.block_elev_deg)) < 0.01 \
+			and anim.trajs.has("block"):
+		return
+	P["block_threat"] = q_az
+	P["block_elev"] = q_el
+	anim.P["block_threat"] = q_az
+	anim.P["block_elev"] = q_el
+	var bkey := "%.0f/%.0f|%.2f/%.2f/%.2f|%.3f" % [
+		q_az, q_el,
+		float(P.get("block_lead", 1.0)), float(P.get("block_hold", 1.0)), float(P.get("block_follow", 1.0)),
+		float(P.get("arm_scale", 1.0))]
+	if _shared_block_cache.has(bkey):
+		var ce: Dictionary = _shared_block_cache[bkey]
+		anim.block_threat_deg = q_az
+		anim.block_elev_deg = q_el
+		anim.trajs["block"] = ce["samples"]
+		anim.clip_dur["block"] = float(ce["dur"])
+		anim.block_stats = (ce["stats"] as Dictionary).duplicate()
+	else:
+		anim.plan_block(q_az, q_el)
+		_shared_block_cache[bkey] = {
+			"samples": anim.trajs["block"],
+			"dur": float(anim.clip_dur["block"]),
+			"stats": anim.block_stats.duplicate(),
+		}
 	if current_anim == "block":
 		_apply_now(_t)
 		_update_fx(0.0)
@@ -687,56 +712,58 @@ func _update_fx(dt: float) -> void:
 	_update_trail(dt)
 
 
+var _trail_hist: Array = []
+
+
 func _update_trail(_dt: float) -> void:
 	if _trail_mi == null:
 		return
 	if not (current_anim in ["attack1", "attack2"]) or float(_pose.get("_blade_on", 1.0)) < 0.5:
+		_trail_hist.clear()
 		if _trail_mi.mesh != null:
 			_trail_mi.mesh = null
 		return
 	var life := float(P["trail_life"])
-	var n := 6
-	var samples: Array = []
-	var keep := _pose
-	var t0: float = maxf(_t - life, 0.0)
-	for i in n + 1:
-		var tt := lerpf(t0, _t, float(i) / float(n))
-		if tt >= _t:
-			continue
-		var p := _eval(tt)
-		rig.apply_pose(p)
-		rig.marker_base.force_update_transform()
-		rig.marker_tip.force_update_transform()
-		samples.append({"b": rig.marker_base.global_position,
-			"t": rig.marker_tip.global_position, "age": 1.0 - float(i) / float(n)})
-	rig.apply_pose(keep)
-	rig.marker_base.force_update_transform()
-	rig.marker_tip.force_update_transform()
-	if samples.size() < 2:
+	# 直接用帧历史采样当前姿态的刀尖/刀根位置，避免每帧重复调用 7 次 rig.apply_pose() + force_update_transform()
+	if not _trail_hist.is_empty() and _t < float(_trail_hist[-1]["t"]):
+		_trail_hist.clear()
+	_trail_hist.append({
+		"t": _t,
+		"b": rig.marker_base.global_position,
+		"tip": rig.marker_tip.global_position,
+	})
+	var t_cut: float = _t - life
+	while _trail_hist.size() > 2 and float(_trail_hist[0]["t"]) < t_cut:
+		_trail_hist.remove_at(0)
+	if _trail_hist.size() > 10:
+		_trail_hist.remove_at(0)
+	if _trail_hist.size() < 2:
 		_trail_mi.mesh = null
 		return
 	var st := SurfaceTool.new()
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)
 	var off := global_position
-	for i in samples.size() - 1:
-		var s0: Dictionary = samples[i]
-		var s1: Dictionary = samples[i + 1]
+	var n_pts := _trail_hist.size()
+	var inv_life := 1.0 / maxf(life, 1e-4)
+	for i in n_pts - 1:
+		var s0: Dictionary = _trail_hist[i]
+		var s1: Dictionary = _trail_hist[i + 1]
 		var pa0: Vector3 = (s0["b"] as Vector3) - off
-		var pa1: Vector3 = (s0["t"] as Vector3) - off
+		var pa1: Vector3 = (s0["tip"] as Vector3) - off
 		var pb0: Vector3 = (s1["b"] as Vector3) - off
-		var pb1: Vector3 = (s1["t"] as Vector3) - off
+		var pb1: Vector3 = (s1["tip"] as Vector3) - off
 		var a0 := pa0.lerp(pa1, 0.55)
 		var a1 := pa1
 		var b0 := pb0.lerp(pb1, 0.55)
 		var b1 := pb1
-		var age := float(s0["age"])
-		var age1 := float(s1["age"])
+		var age := clampf(1.0 - (_t - float(s0["t"])) * inv_life, 0.0, 1.0)
+		var age1 := clampf(1.0 - (_t - float(s1["t"])) * inv_life, 0.0, 1.0)
 		var c0 := Color(1.0, 0.32, 0.05, age * age * 0.025)
 		var c1 := Color(1.0, 0.72, 0.42, age * age * 0.09)
 		var c2 := Color(1.0, 0.72, 0.42, age1 * age1 * 0.09)
 		var c3 := Color(1.0, 0.32, 0.05, age1 * age1 * 0.025)
-		var u0 := float(i) / float(samples.size() - 1)
-		var u1 := float(i + 1) / float(samples.size() - 1)
+		var u0 := float(i) / float(n_pts - 1)
+		var u1 := float(i + 1) / float(n_pts - 1)
 		_tri(st, a0, a1, b1, c0, c1, c2, Vector2(u0, 0), Vector2(u0, 1), Vector2(u1, 1))
 		_tri(st, a0, b1, b0, c0, c2, c3, Vector2(u0, 0), Vector2(u1, 1), Vector2(u1, 0))
 	_trail_mi.mesh = st.commit()
@@ -762,6 +789,7 @@ func _tri(st: SurfaceTool, a: Vector3, b: Vector3, c: Vector3, ca: Color, cb: Co
 # ================================================================== debug
 
 func rig_debug() -> Dictionary:
+	_refresh_clearance()
 	var d := {}
 	d["anim"] = current_anim
 	d["time"] = "%.3f / %.2f s" % [_t, anim_duration()]

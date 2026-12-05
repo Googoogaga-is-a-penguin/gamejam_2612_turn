@@ -742,7 +742,7 @@ func begin_cross_car_slash(focus: Vector3) -> void:
 	sprint_windup = -1.0
 	time = END
 	normal_move = DoubleCut
-	normal_windup_extension = 0.08
+	normal_windup_extension = 0.16
 	_start_normal(DoubleCut.begin(model, focus, _cover, _bounds), 0.0, 0.0, focus)
 
 

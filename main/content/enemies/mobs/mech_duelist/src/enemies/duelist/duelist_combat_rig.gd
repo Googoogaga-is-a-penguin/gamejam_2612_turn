@@ -34,6 +34,7 @@ var _metal_discs: Array = []
 var _opening_proxy: BladeProxy
 var _metal_proxy: BladeProxy
 var _body_geometry: Array[Dictionary] = []
+var _body_vision_built: Dictionary = {}
 var _terrain_window := Vector2(0.0, 1.0)
 
 
@@ -116,14 +117,15 @@ func _cache_body_geometry() -> void:
 				"corners": BodyVision.aabb_corners(bounds),
 				"check_visible": false,
 			})
+	_body_vision_built = {"pieces": _body_geometry}
 
 
 func body_bounding_sphere() -> Dictionary:
-	return BodyVision.bounding_sphere({"pieces": _body_geometry}, 0.02)
+	return BodyVision.bounding_sphere(_body_vision_built, 0.02)
 
 
 func body_in_view(camera: Camera3D) -> bool:
-	return BodyVision.body_in_view(camera, {"pieces": _body_geometry}, self)
+	return BodyVision.body_in_view(camera, _body_vision_built, self)
 
 
 var _routed_opening := false

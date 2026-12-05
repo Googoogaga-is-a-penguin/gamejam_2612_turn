@@ -26,6 +26,23 @@ var pieces: Array = []           # Array[Dictionary]，见 _make_piece
 var span := Vector2.ZERO         # 全部 piece 的 y 范围
 var axis := AXIS_Y
 var source_points := PackedVector3Array()   # 参与拟合的全部切片点（校验/可视化用）
+var _union_aabb := AABB()
+var _union_aabb_valid := false
+
+
+func union_aabb() -> AABB:
+	if _union_aabb_valid:
+		return _union_aabb
+	if pieces.is_empty():
+		_union_aabb = AABB()
+		_union_aabb_valid = true
+		return _union_aabb
+	var box: AABB = pieces[0]["aabb"]
+	for i in range(1, pieces.size()):
+		box = box.merge(pieces[i]["aabb"])
+	_union_aabb = box
+	_union_aabb_valid = true
+	return _union_aabb
 
 
 static func _axis_component(p: Vector3, axis_index: int) -> float:
@@ -744,20 +761,6 @@ static func _simplex_closest(sv: Array) -> Dictionary:
 	return {"p": best_p, "keep": best_keep, "w": best_w, "inside": false}
 
 
-static func _combos(n: int, k: int) -> Array:
-	var out: Array = []
-	if k == 2:
-		for i in n:
-			for j in range(i + 1, n):
-				out.append([i, j])
-	elif k == 3:
-		for i in n:
-			for j in range(i + 1, n):
-				for m in range(j + 1, n):
-					out.append([i, j, m])
-	return out
-
-
 ## 点到三角形的最近点 + 重心坐标 + 是否严格在三角形内
 static func _pt_tri_bary(a: Vector3, b: Vector3, c: Vector3) -> Dictionary:
 	# 原点在三角形上的最近点（Ericson 5.1.5，重心参数一起返回）
@@ -1133,6 +1136,8 @@ static func sweep_capsule(prev: Transform3D, cur: Transform3D, proxy: BladeProxy
 
 
 ## 身体多段胶囊版挥刀结算：逐判定件取最深接触（同 Hit.sweep_blade_parts）。
+## 先用整体刀包络做 O(1) 部位粗筛，再按需局部 AABB 懒加载 piece 世界顶点（避免未命中挥砍白变换 39×3 块），
+## 并修正 cap_lo/cap_hi 与 pr 的重复加宽，命中后在深度足够或超预算时及时早退。
 static func sweep_capsule_parts(prev: Transform3D, cur: Transform3D, proxy: BladeProxy,
 		parts: Array, y_span := INF_V2, steps := 3) -> Dictionary:
 	if proxy == null or proxy.pieces.is_empty() or parts.is_empty():
@@ -1145,32 +1150,25 @@ static func sweep_capsule_parts(prev: Transform3D, cur: Transform3D, proxy: Blad
 	xfs.resize(ns)
 	for s in ns:
 		xfs[s] = _lerp_xf(prev, cur, float(s) / float(maxi(ns - 1, 1)))
-	# 整个刀扫掠体 & 逐段各步世界顶点/AABB 一次性预计算，避免逐部位重复变换
+	# 1) O(1) 整体刀扫掠包围盒粗筛：先变换刀的 8 个角点，无重叠部位直接返回（未命中挥砍 < 0.01ms）
+	var ubox := proxy.union_aabb()
+	var ulo := ubox.position
+	var uhi := ubox.end
 	var blo := Vector3(INF, INF, INF)
 	var bhi := Vector3(-INF, -INF, -INF)
-	var piece_wverts: Array = []
-	var p_lo: Array[Vector3] = []
-	var p_hi: Array[Vector3] = []
-	piece_wverts.resize(idxs.size())
-	p_lo.resize(idxs.size())
-	p_hi.resize(idxs.size())
-	for k in idxs.size():
-		var piece: Dictionary = proxy.pieces[idxs[k]]
-		var wlist: Array = []
-		wlist.resize(ns)
-		var klo := Vector3(INF, INF, INF)
-		var khi := Vector3(-INF, -INF, -INF)
-		for s in ns:
-			var wp := _world_verts(xfs[s], piece)
-			wlist[s] = wp
-			klo = klo.min(wp.lo)
-			khi = khi.max(wp.hi)
-		piece_wverts[k] = wlist
-		p_lo[k] = klo
-		p_hi[k] = khi
-		blo = blo.min(klo)
-		bhi = bhi.max(khi)
-	var best := {"hit": false, "depth": 0.0}
+	var ucorners: Array[Vector3] = [
+		Vector3(ulo.x, ulo.y, ulo.z), Vector3(uhi.x, ulo.y, ulo.z),
+		Vector3(ulo.x, uhi.y, ulo.z), Vector3(uhi.x, uhi.y, ulo.z),
+		Vector3(ulo.x, ulo.y, uhi.z), Vector3(uhi.x, ulo.y, uhi.z),
+		Vector3(ulo.x, uhi.y, uhi.z), Vector3(uhi.x, uhi.y, uhi.z),
+	]
+	for s in ns:
+		var xf := xfs[s]
+		for c in ucorners:
+			var wc: Vector3 = xf * c
+			blo = blo.min(wc)
+			bhi = bhi.max(wc)
+	var cand_parts: Array = []
 	for p in parts:
 		var pa: Vector3 = p["a"]
 		var pb: Vector3 = p["b"]
@@ -1179,18 +1177,60 @@ static func sweep_capsule_parts(prev: Transform3D, cur: Transform3D, proxy: Blad
 		var cap_hi := pa.max(pb) + Vector3.ONE * pr
 		if cap_lo.x > bhi.x or cap_hi.x < blo.x or cap_lo.y > bhi.y or cap_hi.y < blo.y or cap_lo.z > bhi.z or cap_hi.z < blo.z:
 			continue
+		cand_parts.append(p)
+	if cand_parts.is_empty():
+		return {"hit": false, "depth": 0.0}
+	# 2) 逆变换与按需懒缓存世界顶点：仅对真正与胶囊局部 AABB 相交的 (piece, step) 构造 _WorldPiece
+	var inv_xfs: Array[Transform3D] = []
+	var inv_scales: PackedFloat32Array = PackedFloat32Array()
+	inv_xfs.resize(ns)
+	inv_scales.resize(ns)
+	for s in ns:
+		inv_xfs[s] = xfs[s].affine_inverse()
+		var sc_v := xfs[s].basis.get_scale()
+		var sc: float = maxf(minf(sc_v.x, minf(sc_v.y, sc_v.z)), 0.001)
+		inv_scales[s] = 1.0 / sc
+	var piece_wverts: Array = []
+	piece_wverts.resize(idxs.size())
+	var best := {"hit": false, "depth": 0.0}
+	var deadline_us := Time.get_ticks_usec() + 2000
+	for p in cand_parts:
+		var pa: Vector3 = p["a"]
+		var pb: Vector3 = p["b"]
+		var pr: float = float(p["r"])
+		var cap_lo := pa.min(pb) - Vector3.ONE * pr
+		var cap_hi := pa.max(pb) + Vector3.ONE * pr
 		var p_best := {"hit": false, "depth": 0.0, "gap": 1e9}
-		var cutoff := 0.0 if bool(best["hit"]) else maxf(float(best.get("gap", 1e9)), 0.0)
-		for k in idxs.size():
-			if _aabb_gap(p_lo[k], p_hi[k], cap_lo, cap_hi) > pr + cutoff:
+		for s in ns:
+			var inv_xf := inv_xfs[s]
+			var la := inv_xf * pa
+			var lb := inv_xf * pb
+			# 仅求真实相交（gap <= 0）：局部 AABB 外扩精确为 pr / scale + 0.03，绝不用 1e9 放大到全宇宙
+			var lpad: float = pr * inv_scales[s] + 0.03
+			var llo := la.min(lb) - Vector3.ONE * lpad
+			var lhi := la.max(lb) + Vector3.ONE * lpad
+			if llo.x > uhi.x or lhi.x < ulo.x or llo.y > uhi.y or lhi.y < ulo.y or llo.z > uhi.z or lhi.z < ulo.z:
 				continue
-			var piece: Dictionary = proxy.pieces[idxs[k]]
-			var wlist: Array = piece_wverts[k]
-			for s in ns:
-				var w: _WorldPiece = wlist[s]
-				if _aabb_gap(w.lo, w.hi, cap_lo, cap_hi) > pr + minf(cutoff, maxf(float(p_best["gap"]), 0.0)):
+			var xf := xfs[s]
+			for k in idxs.size():
+				var piece: Dictionary = proxy.pieces[idxs[k]]
+				var pbox: AABB = piece["aabb"]
+				var pblo := pbox.position
+				var pbhi := pbox.end
+				if llo.x > pbhi.x or lhi.x < pblo.x or llo.y > pbhi.y or lhi.y < pblo.y or llo.z > pbhi.z or lhi.z < pblo.z:
 					continue
-				var xf := xfs[s]
+				var wlist = piece_wverts[k]
+				if wlist == null:
+					wlist = []
+					wlist.resize(ns)
+					piece_wverts[k] = wlist
+				var w: _WorldPiece = wlist[s]
+				if w == null:
+					w = _world_verts(xf, piece)
+					wlist[s] = w
+				# cap_lo/cap_hi 已包含 ±pr：世界 AABB 不相交即不可能 gap <= 0
+				if _aabb_gap(w.lo, w.hi, cap_lo, cap_hi) > 0.0:
+					continue
 				var res := _dist_seg_wverts(pa, pb, xf, piece, w)
 				var gap: float = float(res["d"]) - pr
 				if gap < float(p_best["gap"]):
@@ -1198,29 +1238,34 @@ static func sweep_capsule_parts(prev: Transform3D, cur: Transform3D, proxy: Blad
 					if n.length_squared() < EPS:
 						n = cur.basis.y
 					var pt: Vector3 = res["pa"]
+					var bl_loc: Vector3 = inv_xf * pt
 					p_best = {"hit": gap <= 0.0, "depth": maxf(0.0, -gap), "gap": gap,
 						"point": res["pb"], "blade_point": pt,
 						"normal": n.normalized(),
-						"blade_local": xf.affine_inverse() * pt,
-						"travel": pt - (prev * (xf.affine_inverse() * pt)),
+						"blade_local": bl_loc,
+						"travel": pt - (prev * bl_loc),
 						"t": _seg_t(pa, pb, res["pb"])}
-				if gap <= -pr:
-					break
+					if gap <= -0.015:
+						break
+			if bool(p_best.get("hit", false)):
+				break
 		if not bool(p_best.get("hit", false)):
 			if float(p_best.get("gap", 1e9)) < float(best.get("gap", 1e9)) and not bool(best["hit"]):
 				var g: float = p_best["gap"]
 				best = {"hit": false, "depth": 0.0, "gap": g}
 			continue
-		if float(p_best["depth"]) <= float(best["depth"]) and bool(best["hit"]):
-			continue
-		best = p_best.duplicate()
-		best["hit"] = true
-		best["part"] = String(p.get("label", ""))
-		best["capsule_a"] = pa
-		best["capsule_b"] = pb
-		best["capsule_r"] = pr
-		if p.has("side"):
-			best["side"] = p["side"]
+		if float(p_best["depth"]) > float(best["depth"]) or not bool(best["hit"]):
+			best = p_best.duplicate()
+			best["hit"] = true
+			best["part"] = String(p.get("label", ""))
+			best["capsule_a"] = pa
+			best["capsule_b"] = pb
+			best["capsule_r"] = pr
+			if p.has("side"):
+				best["side"] = p["side"]
+		# 已确认有效命中且穿透清晰或超墙钟预算：立即返回，避免对 20 部位 × 39 块做千次冗余 GJK
+		if bool(best["hit"]) and (float(best["depth"]) >= 0.015 or Time.get_ticks_usec() > deadline_us):
+			return best
 	return best
 
 

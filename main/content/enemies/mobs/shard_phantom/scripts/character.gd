@@ -195,7 +195,7 @@ func _body_mesh_filter(mi: MeshInstance3D) -> bool:
 	while n != null and n != self:
 		# Modules/flight FX/decoración no son cuerpo rígido del rig.
 		if n == field or n == charge_orb or n == shadow \
-				or n == ring_node or n == glow_node:
+				or n == ring_node or n == glow_node or bool(n.get_meta(&"vision_ignore", false)):
 			return false
 		if String(n.name).begins_with("Shuriken"):
 			return false

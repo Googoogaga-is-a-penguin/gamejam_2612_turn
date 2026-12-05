@@ -9,6 +9,55 @@ const _EPS := 1e-6
 static var _template_cache: Dictionary = {}
 # 散件网格缓存（如 Shard Phantom 的 90 块浮动装甲共享 5 种 Mesh）：mesh_id -> {bounds, faces, corners}
 static var _mesh_cache: Dictionary = {}
+static var _cooked_loaded := false
+# 单帧缓存：同帧内 build_markers / main._process / combat.player_swing 多次查同一敌人只算一次
+static var _frame_cache_id := -1
+static var _next_bv_id := 1
+static var _sphere_cache: Dictionary = {}   # bv_id -> [origin: Vector3, basis_z: Vector3, center: Vector3, raw_radius: float]
+static var _frustum_cache: Dictionary = {}  # cam_id -> [cam_xf: Transform3D, frustum: Array[Plane]]
+static var _view_cache: Dictionary = {}     # cam_id -> Dictionary(bv_id -> [origin: Vector3, cam_xf: Transform3D, res: bool])
+
+
+static func _first_anchor_pose(built: Dictionary) -> Array:
+	var pieces: Array = built.get("pieces", [])
+	for piece: Dictionary in pieces:
+		var tv: Variant = piece.get("target")
+		if tv is Node3D and is_instance_valid(tv):
+			var xf: Transform3D = (tv as Node3D).global_transform
+			return [xf.origin, xf.basis.z]
+	return []
+
+
+static func _ensure_frame_cache() -> void:
+	var fr := Engine.get_process_frames()
+	if fr != _frame_cache_id:
+		_frame_cache_id = fr
+		_sphere_cache.clear()
+		_frustum_cache.clear()
+		_view_cache.clear()
+
+
+static func _bv_id(built: Dictionary) -> int:
+	var bid := int(built.get("_bv_id", 0))
+	if bid == 0:
+		bid = _next_bv_id
+		_next_bv_id += 1
+		built["_bv_id"] = bid
+	return bid
+
+
+static func preload_cooked_templates() -> void:
+	if _cooked_loaded:
+		return
+	_cooked_loaded = true
+	if not TurnCookedAssets.enabled():
+		return
+	var data := TurnCookedAssets.load_bundle_data("enemies/rig_caches.res")
+	var bv: Variant = data.get("body_vision", {})
+	if bv is Dictionary:
+		for k in (bv as Dictionary).keys():
+			if not _template_cache.has(k):
+				_template_cache[k] = bv[k]
 
 
 static func aabb_corners(bb: AABB) -> PackedVector3Array:
@@ -107,6 +156,7 @@ static func _append_extra_nodes(pieces: Array, extra_nodes: Array) -> void:
 ## 从 rig 收集按锚点分组的局部网格三角面（用于动态包围球 + 精确视锥裁切）。
 ## spec: {"root": Node3D, "anchors": Array, "mesh_filter": Callable, "extra_nodes": Array}
 static func build(spec: Dictionary) -> Dictionary:
+	preload_cooked_templates()
 	var root: Node3D = spec["root"]
 	var anchors: Array = spec.get("anchors", [])
 	var extra_nodes: Array = spec.get("extra_nodes", [])
@@ -131,6 +181,8 @@ static func build(spec: Dictionary) -> Dictionary:
 	var stack: Array = [root]
 	while not stack.is_empty():
 		var node = stack.pop_back()
+		if node != root and node is Node and bool((node as Node).get_meta(&"vision_ignore", false)):
+			continue
 		if node is MeshInstance3D and (node as MeshInstance3D).mesh != null:
 			var mi := node as MeshInstance3D
 			if mesh_filter.is_null() or bool(mesh_filter.call(mi)):
@@ -198,9 +250,15 @@ static func bounding_sphere(built: Dictionary, pad := 0.02) -> Dictionary:
 	var pieces: Array = built.get("pieces", [])
 	if pieces.is_empty():
 		return {"center": Vector3.ZERO, "radius": 0.0, "valid": false}
+	_ensure_frame_cache()
+	var bid := _bv_id(built)
+	var ap := _first_anchor_pose(built)
+	if not ap.is_empty() and _sphere_cache.has(bid):
+		var ce: Array = _sphere_cache[bid]
+		if (ce[0] as Vector3).is_equal_approx(ap[0]) and (ce[1] as Vector3).is_equal_approx(ap[1]):
+			return {"center": ce[2], "radius": float(ce[3]) + pad, "valid": true}
 	var world_bb := AABB()
 	var have_bb := false
-	var world_corners := PackedVector3Array()
 	for piece: Dictionary in pieces:
 		var target_v: Variant = piece.get("target")
 		if not (target_v is Node3D) or not is_instance_valid(target_v):
@@ -208,27 +266,27 @@ static func bounding_sphere(built: Dictionary, pad := 0.02) -> Dictionary:
 		var target := target_v as Node3D
 		if bool(piece.get("check_visible", false)) and not target.is_visible_in_tree():
 			continue
-		var corners: PackedVector3Array = piece.get("corners", PackedVector3Array())
-		if corners.is_empty():
-			corners = aabb_corners(piece["bounds"] as AABB)
+		var bb: AABB = piece["bounds"]
 		var xf: Transform3D = target.global_transform
-		for c in corners:
-			var wc: Vector3 = xf * c
-			world_corners.append(wc)
-			if not have_bb:
-				world_bb = AABB(wc, Vector3.ZERO)
-				have_bb = true
-			else:
-				world_bb = world_bb.expand(wc)
+		var b := xf.basis
+		var half := bb.size * 0.5
+		var wc: Vector3 = xf * (bb.position + half)
+		var ex: float = absf(b.x.x) * half.x + absf(b.y.x) * half.y + absf(b.z.x) * half.z
+		var ey: float = absf(b.x.y) * half.x + absf(b.y.y) * half.y + absf(b.z.y) * half.z
+		var ez: float = absf(b.x.z) * half.x + absf(b.y.z) * half.y + absf(b.z.z) * half.z
+		var pbb := AABB(Vector3(wc.x - ex, wc.y - ey, wc.z - ez), Vector3(ex * 2.0, ey * 2.0, ez * 2.0))
+		if not have_bb:
+			world_bb = pbb
+			have_bb = true
+		else:
+			world_bb = world_bb.merge(pbb)
 	if not have_bb:
 		return {"center": Vector3.ZERO, "radius": 0.0, "valid": false}
 	var center: Vector3 = world_bb.get_center()
-	var max_d2 := 0.0
-	for wc in world_corners:
-		var d2 := center.distance_squared_to(wc)
-		if d2 > max_d2:
-			max_d2 = d2
-	return {"center": center, "radius": sqrt(max_d2) + pad, "valid": true}
+	var raw_radius := world_bb.size.length() * 0.5
+	if not ap.is_empty():
+		_sphere_cache[bid] = [ap[0], ap[1], center, raw_radius]
+	return {"center": center, "radius": raw_radius + pad, "valid": true}
 
 
 ## 粗筛：包围球相对相机 6 个视锥平面的状态。
@@ -344,8 +402,30 @@ static func faces_in_frustum(bounds: AABB, faces: PackedVector3Array, frustum: A
 			if b0.distance_to(point) <= 0.0:
 				return true
 		return false
+	# Pass 1：零分配顶点快判——只要任意一个顶点落在全部边界平面内侧即必可见
+	var nb := borders.size()
+	for pt in faces:
+		var inside := true
+		for bi in nb:
+			if borders[bi].distance_to(pt) > 0.0:
+				inside = false
+				break
+		if inside:
+			return true
+	# Pass 2：零分配三角面快剔——三顶点全在任一边界平面外侧则直接跳过，仅对跨多面三角面做裁切
 	for i in range(0, faces.size(), 3):
-		var polygon := PackedVector3Array([faces[i], faces[i + 1], faces[i + 2]])
+		var v0 := faces[i]
+		var v1 := faces[i + 1]
+		var v2 := faces[i + 2]
+		var rejected := false
+		for bi in nb:
+			var pl := borders[bi]
+			if pl.distance_to(v0) > 0.0 and pl.distance_to(v1) > 0.0 and pl.distance_to(v2) > 0.0:
+				rejected = true
+				break
+		if rejected:
+			continue
+		var polygon := PackedVector3Array([v0, v1, v2])
 		for plane in borders:
 			polygon = Geometry3D.clip_polygon(polygon, plane)
 			if polygon.size() < 3:
@@ -363,16 +443,42 @@ static func body_in_view(camera: Camera3D, built: Dictionary, root: Node3D = nul
 		return false
 	if root != null and not root.is_visible_in_tree():
 		return false
+	_ensure_frame_cache()
+	var cid := camera.get_instance_id()
+	var bid := _bv_id(built)
+	var cam_xf: Transform3D = camera.global_transform
+	var ap := _first_anchor_pose(built)
+	var cam_map: Dictionary = _view_cache.get(cid, {})
+	if not ap.is_empty() and cam_map.has(bid):
+		var vc: Array = cam_map[bid]
+		if (vc[0] as Vector3).is_equal_approx(ap[0]) and (vc[1] as Vector3).is_equal_approx(ap[1]) \
+				and (vc[2] as Transform3D).is_equal_approx(cam_xf):
+			return bool(vc[3])
 	var bs := bounding_sphere(built)
 	if not bool(bs["valid"]):
+		if not ap.is_empty():
+			cam_map[bid] = [ap[0], ap[1], cam_xf, false]
+			_view_cache[cid] = cam_map
 		return false
-	var frustum := camera.get_frustum()
+	var frustum: Array[Plane]
+	if _frustum_cache.has(cid) and ((_frustum_cache[cid] as Array)[0] as Transform3D).is_equal_approx(cam_xf):
+		frustum = (_frustum_cache[cid] as Array)[1]
+	else:
+		frustum = camera.get_frustum()
+		_frustum_cache[cid] = [cam_xf, frustum]
 	var cls := classify_sphere_frustum(frustum, bs["center"] as Vector3, float(bs["radius"]))
 	if cls == -1:
+		if not ap.is_empty():
+			cam_map[bid] = [ap[0], ap[1], cam_xf, false]
+			_view_cache[cid] = cam_map
 		return false
 	if cls == 1:
+		if not ap.is_empty():
+			cam_map[bid] = [ap[0], ap[1], cam_xf, true]
+			_view_cache[cid] = cam_map
 		return true
 
+	var visible_res := false
 	var pieces: Array = built.get("pieces", [])
 	for piece: Dictionary in pieces:
 		var target_v: Variant = piece.get("target")
@@ -387,8 +493,12 @@ static func body_in_view(camera: Camera3D, built: Dictionary, root: Node3D = nul
 		for i in frustum.size():
 			local_planes[i] = _transform_plane_to_local(xf, frustum[i])
 		if faces_in_frustum(piece["bounds"] as AABB, piece["faces"] as PackedVector3Array, local_planes):
-			return true
-	return false
+			visible_res = true
+			break
+	if not ap.is_empty():
+		cam_map[bid] = [ap[0], ap[1], cam_xf, visible_res]
+		_view_cache[cid] = cam_map
+	return visible_res
 
 
 ## 点到三角形最短平方距离（Ericson 经典 Voronoi 区域算法）

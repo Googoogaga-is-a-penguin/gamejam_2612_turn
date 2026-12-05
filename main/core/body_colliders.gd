@@ -31,21 +31,58 @@ const LIMB_ASPECT := 2.3            # len1/radial ≥ 此值 → 单根骨节胶
 
 # 按骨架模板缓存局部空间胶囊（同型号敌人共享拟合结果，仅重绑 anchor 节点，耗时 <0.1ms）
 static var _template_cache: Dictionary = {}
+static var _cooked_loaded := false
+static var _wp_frame_id := -1
+static var _wp_cache: Dictionary = {}
+static var _next_bc_id := 1
+
+
+static func preload_cooked_templates() -> void:
+	if _cooked_loaded:
+		return
+	_cooked_loaded = true
+	if not TurnCookedAssets.enabled():
+		return
+	var data := TurnCookedAssets.load_bundle_data("enemies/rig_caches.res")
+	var bc: Variant = data.get("body_colliders", {})
+	if bc is Dictionary:
+		for k in (bc as Dictionary).keys():
+			if not _template_cache.has(k):
+				_template_cache[k] = bc[k]
 
 
 static func _cache_key(root: Node3D, anchors: Array, spec: Dictionary) -> String:
-	if not (spec.get("groups", []) as Array).is_empty():
-		return ""
 	var scr: Variant = root.get_script()
 	var tag: String = String((scr as Script).resource_path) if scr is Script else root.get_class()
 	var names := PackedStringArray()
 	for n in anchors:
 		if n is Node3D:
 			names.append(String((n as Node3D).name))
-	return "%s|%d|%s|%d|%d|%d|%.3f|%.4f" % [
+	var grp_tag := ""
+	var groups: Array = spec.get("groups", [])
+	if not groups.is_empty():
+		var gparts := PackedStringArray()
+		for g in groups:
+			if not (g is Dictionary):
+				return ""
+			var ga: Variant = g.get("anchor")
+			var gname := String((ga as Node3D).name) if ga is Node3D else ""
+			var pts: PackedVector3Array = g.get("points", PackedVector3Array())
+			var sz := pts.size()
+			if sz > 0:
+				var p0 := pts[0]
+				var p1 := pts[sz - 1]
+				gparts.append("%s:%d:%.3f,%.3f,%.3f:%.3f,%.3f,%.3f" % [
+					gname, sz, p0.x, p0.y, p0.z, p1.x, p1.y, p1.z])
+			else:
+				gparts.append("%s:0" % gname)
+		gparts.sort()
+		grp_tag = "|g:%d:%d" % [groups.size(), (",".join(gparts)).hash()]
+	return "%s|%d|%s|%d|%d|%d|%.3f|%.4f%s" % [
 		tag, anchors.size(), ",".join(names),
 		int(spec.get("budget", 0)), int(spec.get("k_max", 3)), int(spec.get("b_max", 0)),
-		float(spec.get("margin_ratio", MARGIN_RATIO)), float(spec.get("margin_abs", MARGIN_ABS))
+		float(spec.get("margin_ratio", MARGIN_RATIO)), float(spec.get("margin_abs", MARGIN_ABS)),
+		grp_tag
 	]
 
 
@@ -76,6 +113,7 @@ static func _bind_template(tmpl: Dictionary, root: Node3D) -> Dictionary:
 
 ## spec: {"root","anchors","mesh_filter","groups","margin_ratio","margin_abs","k_max"}
 static func build(spec: Dictionary) -> Dictionary:
+	preload_cooked_templates()
 	var root: Node3D = spec["root"]
 	var anchors: Array = spec.get("anchors", [])
 	var ckey := _cache_key(root, anchors, spec)
@@ -223,12 +261,34 @@ static func build(spec: Dictionary) -> Dictionary:
 
 ## 每帧采样：局部胶囊 → 世界坐标 parts + 世界 broadphase AABB。
 static func world_parts(built: Dictionary) -> Dictionary:
+	var fr := Engine.get_process_frames()
+	if fr != _wp_frame_id:
+		_wp_frame_id = fr
+		_wp_cache.clear()
+	var bid := int(built.get("_bc_id", 0))
+	if bid == 0:
+		bid = _next_bc_id
+		_next_bc_id += 1
+		built["_bc_id"] = bid
+	var raw_parts: Array = built["parts"]
+	var first_anchor: Node3D = null
+	var first_xf := Transform3D.IDENTITY
+	for p0: Dictionary in raw_parts:
+		var a0: Variant = p0["anchor"]
+		if a0 is Node3D and is_instance_valid(a0):
+			first_anchor = a0 as Node3D
+			first_xf = first_anchor.global_transform
+			break
+	if first_anchor != null and _wp_cache.has(bid):
+		var ce: Array = _wp_cache[bid]
+		if (ce[0] as Vector3).is_equal_approx(first_xf.origin) and (ce[1] as Vector3).is_equal_approx(first_xf.basis.z):
+			return ce[2]
 	var out: Array = []
-	out.resize(built["parts"].size())
+	out.resize(raw_parts.size())
 	var bb := AABB()
 	var have_bb := false
 	var i := 0
-	for p: Dictionary in built["parts"]:
+	for p: Dictionary in raw_parts:
 		var anchor: Node3D = p["anchor"]
 		if not is_instance_valid(anchor):
 			i += 1
@@ -247,7 +307,10 @@ static func world_parts(built: Dictionary) -> Dictionary:
 		bb = AABB(lo, hi - lo) if not have_bb else bb.merge(AABB(lo, hi - lo))
 		have_bb = true
 		i += 1
-	return {"parts": out, "broadphase": bb}
+	var res := {"parts": out, "broadphase": bb}
+	if first_anchor != null:
+		_wp_cache[bid] = [first_xf.origin, first_xf.basis.z, res]
+	return res
 
 
 static func broadphase(built: Dictionary) -> AABB:

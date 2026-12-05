@@ -150,7 +150,7 @@ func _body_anchors() -> Array:
 func _body_mesh_filter(mi: MeshInstance3D) -> bool:
 	var n: Node = mi
 	while n != null and n != self:
-		if n == _charge:      # 蓄力弹是发光 FX，不是机身
+		if n == _charge or n.name == "SpaceThrusterPack" or bool(n.get_meta(&"vision_ignore", false)):      # 蓄力弹与推进器尾焰是 FX，不是机身
 			return false
 		n = n.get_parent()
 	return true

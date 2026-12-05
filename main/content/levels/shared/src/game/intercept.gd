@@ -20,6 +20,20 @@ const ActiveParry = preload("res://core/active_parry.gd")
 const COVER := 0.62
 
 
+static func _player_velocity(player) -> Vector3:
+	if player == null or not is_instance_valid(player):
+		return Vector3.ZERO
+	if player.has_method("current_velocity"):
+		var cv: Variant = player.current_velocity()
+		if cv is Vector3:
+			return cv as Vector3
+	var zg: Variant = player.get("zero_g_mode")
+	if zg is bool and zg and player.get("zero_g_velocity") is Vector3:
+		return player.get("zero_g_velocity") as Vector3
+	var mv: Variant = player.get("measured_velocity")
+	return mv as Vector3 if mv is Vector3 else Vector3.ZERO
+
+
 static func _enemy_host_velocity(enemy) -> Vector3:
 	if enemy == null or not is_instance_valid(enemy):
 		return Vector3.ZERO
@@ -51,6 +65,8 @@ static func _enemy_host_velocity(enemy) -> Vector3:
 static func melee_threat(player, enemy, margin: float) -> Dictionary:
 	if player == null or enemy == null or not player.alive or not enemy.alive:
 		return {"ok": false}
+	if enemy.has_method("sync_deck_frame"):
+		enemy.sync_deck_frame()
 	if enemy.has_method("melee_threat"):
 		return enemy.melee_threat(player, margin)
 	# An encounter adapter can supply the weapon trajectory for a custom rig.
@@ -66,9 +82,7 @@ static func melee_threat(player, enemy, margin: float) -> Dictionary:
 		return {"ok": false}
 	# Multi-cilindro del jugador: el arco de amenaza se evalúa contra cada
 	# pieza real (requirement #2), no contra una sola capsulota.
-	var v_p_raw := Vector3.ZERO
-	if player.get("measured_velocity") is Vector3:
-		v_p_raw = player.get("measured_velocity")
+	var v_p_raw := _player_velocity(player)
 	# 车顶/零重力战斗参考系：扣除敌方运动速度，得到玩家相对敌方预测系的真实相对速度
 	var v_e: Vector3 = _enemy_host_velocity(enemy)
 	var is_zg_enemy: bool = bool(enemy.get("zero_g_mode"))
@@ -81,7 +95,7 @@ static func melee_threat(player, enemy, margin: float) -> Dictionary:
 	var lo := -1.0
 	var hi := -1.0
 	var prev := e0
-	var dl := Time.get_ticks_usec() + 6000
+	var dl := Time.get_ticks_usec() + 3000
 	var pr_hit := margin + 0.6
 	for i in n + 1:
 		if Time.get_ticks_usec() > dl:
@@ -174,13 +188,11 @@ static func projectile_threat(player, it: Dictionary, reach: float, blade_speed:
 	if player == null or not player.alive:
 		return {"ok": false}
 	var pos: Vector3 = it["pos"]
+	var pfx: Variant = player.get("step_blade_frame_xf")
+	if pfx is Transform3D and not (pfx as Transform3D).is_equal_approx(Transform3D.IDENTITY):
+		pos = (pfx as Transform3D) * pos
 	var vel: Vector3 = it["vel"]
-	var v_p := Vector3.ZERO
-	var zg: Variant = player.get("zero_g_mode")
-	if zg is bool and zg and player.get("zero_g_velocity") is Vector3:
-		v_p = player.get("zero_g_velocity") as Vector3
-	elif player.get("measured_velocity") is Vector3:
-		v_p = player.get("measured_velocity")
+	var v_p := _player_velocity(player)
 	var v_rel: Vector3 = vel - v_p
 	var sp_rel := v_rel.length()
 	if sp_rel < 0.2:
@@ -197,11 +209,12 @@ static func projectile_threat(player, it: Dictionary, reach: float, blade_speed:
 		return {"ok": false}
 	var vdir := v_rel / sp_rel
 	var closing := -vdir.dot(r0.normalized())
-	if closing < cos(deg_to_rad(clampf(arc_deg, 30.0, 360.0)) * 0.5):
+	var min_closing := cos(deg_to_rad(clampf(arc_deg, 30.0, 360.0)) * 0.5)
+	if closing <= 0.0 or (dist > 3.5 and closing < min_closing):
 		return {"ok": false}
 	var t_cpa := clampf(-r0.dot(v_rel) / (sp_rel * sp_rel), 0.0, 2.0)
 	var miss_cpa := (r0 + v_rel * t_cpa).length()
-	if miss_cpa > 2.6:
+	if miss_cpa > 3.2:
 		return {"ok": false}
 	var d_target := clampf(dist - 0.5, 1.15, minf(reach, 1.55))
 	var bq := r0.dot(vdir)
@@ -248,20 +261,57 @@ static func nearest_on_blade(xf: Transform3D, rig, parts: Array, prune := 1e9, s
 	var s1: Vector3 = xf * Vector3(0.0, y_hi, 0.0)
 	var ws: Variant = rig.get("weapon_scale")
 	var blade_r := 0.24 * (float(ws) if ws != null else 1.0)
+	var best_gap := 1e9
+	var best_bp := xf.origin
+	var best_q := xf.origin
+	var best_pr := 0.0
+	var s10 := s1 - s0
+	var a := s10.dot(s10)
+	var s10_len := maxf(sqrt(a), 1e-4)
 	for part: Dictionary in parts:
 		var pa: Vector3 = (part["a"] as Vector3) + shift
 		var pb: Vector3 = (part["b"] as Vector3) + shift
 		var pr: float = float(part["r"])
-		var r2 := ActiveParry._seg_seg(s0, s1, pa, pb)
-		var gap := float(r2["d"]) - pr - blade_r
-		if gap < float(best["gap"]):
-			var bp: Vector3 = r2["c0"]
-			var q: Vector3 = r2["c1"]
-			var dir := bp - q
-			var surf := q + (dir.normalized() * pr if dir.length_squared() > 0.0001 else Vector3.ZERO)
-			var y_val := lerpf(y_lo, y_hi, clampf((bp - s0).length() / maxf((s1 - s0).length(), 1e-4), 0.0, 1.0))
-			best = {"gap": gap, "blade_pt": bp, "body_pt": surf, "y": y_val}
-	return best
+		var d2 := pb - pa
+		var r := s0 - pa
+		var e := d2.dot(d2)
+		var f := d2.dot(r)
+		var sv := 0.0
+		var tv := 0.0
+		if a <= 1e-6 and e <= 1e-6:
+			pass
+		elif a <= 1e-6:
+			tv = clampf(f / e, 0.0, 1.0)
+		else:
+			var c := s10.dot(r)
+			if e <= 1e-6:
+				sv = clampf(-c / a, 0.0, 1.0)
+			else:
+				var b := s10.dot(d2)
+				var denom := a * e - b * b
+				if denom > 1e-6:
+					sv = clampf((b * f - c * e) / denom, 0.0, 1.0)
+				tv = (b * sv + f) / e
+				if tv < 0.0:
+					tv = 0.0
+					sv = clampf(-c / a, 0.0, 1.0)
+				elif tv > 1.0:
+					tv = 1.0
+					sv = clampf((b - c) / a, 0.0, 1.0)
+		var bp := s0 + s10 * sv
+		var q := pa + d2 * tv
+		var gap := bp.distance_to(q) - pr - blade_r
+		if gap < best_gap:
+			best_gap = gap
+			best_bp = bp
+			best_q = q
+			best_pr = pr
+	if best_gap >= 1e8:
+		return best
+	var dir := best_bp - best_q
+	var surf := best_q + (dir.normalized() * best_pr if dir.length_squared() > 0.0001 else Vector3.ZERO)
+	var y_val := lerpf(y_lo, y_hi, clampf((best_bp - s0).length() / s10_len, 0.0, 1.0))
+	return {"gap": best_gap, "blade_pt": best_bp, "body_pt": surf, "y": y_val}
 
 
 

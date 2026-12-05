@@ -30,10 +30,13 @@ var _wp_from := Vector3.ZERO
 var _wp_goal := Vector3.ZERO
 var _wp_age := 0.0
 var _wp_valid := false
-## 同帧规划预算：一帧最多 2 只哨兵重算路径，其余延后一帧（见 step）。
-const WP_PLAN_PER_FRAME := 2
+## 同帧规划预算：一帧最多 1 只哨兵重算路径，其余延后一帧（见 step）。
+const WP_PLAN_PER_FRAME := 1
 static var _wp_plan_frame := -1
 static var _wp_plan_used := 0
+var _gp_cache_pos := Vector3.INF
+var _gp_cache_yaw := INF
+var _gp_cache_pose := Vector2.ZERO
 
 
 static func _wp_budget_take() -> bool:
@@ -54,10 +57,11 @@ func _on_respawn() -> void:
 	_cooldown = 0.0
 	_attack = 0
 	_consumed = true
+	_guard_broken = 0.0
 	_wp_valid = false
 	_wp_age = 0.0
 	if rig != null:
-		rig.play_anim("idle")
+		rig.play_anim("idle", true)
 		rig.rotation = Vector3(0.0, rig.rotation.y, 0.0)
 		_blade_now = _blade()
 		_blade_prev = _blade_now
@@ -129,9 +133,14 @@ func _restore_ground_base() -> void:
 func _fit_ground_pose() -> void:
 	if not _ground_pose.is_valid():
 		return
-	var pose: Vector2 = _ground_pose.call(rig.global_position, rig.rotation.y)
-	rig.rotation.x = pose.x
-	_ground_lift = pose.y
+	var cur_p: Vector3 = rig.global_position
+	var cur_y: float = rig.rotation.y
+	if _gp_cache_pos.distance_squared_to(cur_p) > 1e-4 or absf(cur_y - _gp_cache_yaw) > 0.01:
+		_gp_cache_pose = _ground_pose.call(cur_p, cur_y)
+		_gp_cache_pos = cur_p
+		_gp_cache_yaw = cur_y
+	rig.rotation.x = _gp_cache_pose.x
+	_ground_lift = _gp_cache_pose.y
 	rig.global_position += Vector3.UP * _ground_lift
 
 
@@ -177,15 +186,24 @@ func body_height() -> float:
 
 
 func blocks_when_seen() -> bool:
-	if _guard_broken > 0.0:
-		return false
-	return rig.current_anim not in ATTACK_CLIPS
+	return _guard_broken <= 0.0
 
 
 func on_seen_block(source: Vector3) -> void:
-	var local: Vector3 = rig.to_local(source)
-	rig.set_block_threat(rad_to_deg(atan2(local.x, local.z)))
-	if rig.current_anim != "block":
+	var interrupting_attack: bool = rig.current_anim in ATTACK_CLIPS
+	# Face the incoming attack and reuse the pre-baked block clip so blocking
+	# never triggers a 15-40ms runtime IK/audit replan spike mid-combat.
+	var to_src: Vector3 = (source - rig.global_position).slide(Vector3.UP)
+	if to_src.length_squared() > 0.001:
+		var local_f: Vector3 = (global_transform.basis.orthonormalized().inverse() * to_src).slide(Vector3.UP)
+		if local_f.length_squared() > 0.0001:
+			rig.rotation.y = atan2(local_f.x, local_f.z)
+	if interrupting_attack:
+		_consumed = true
+		rig.play_anim("block", true)
+		_blade_now = _blade()
+		_blade_prev = _blade_now
+	elif rig.current_anim != "block":
 		rig.play_anim("block")
 
 
@@ -202,6 +220,26 @@ func hit_parts() -> Array:
 	# Cápsulas por articulación (chasis/torreta/brazo/orugas) ajustadas por
 	# BodyColliders — la unión contiene todos los vértices del cuerpo.
 	return rig.rig.body_colliders() if rig != null and rig.rig != null else []
+
+
+var _melee_clear_t := 0.0
+var _melee_clear_cached := true
+var _melee_clear_from := Vector3.INF
+var _melee_clear_to := Vector3.INF
+
+
+func _check_melee_clear(from_p: Vector3, to_p: Vector3, dt: float) -> bool:
+	if not level.has_method("melee_clear"):
+		return true
+	_melee_clear_t -= dt
+	if _melee_clear_t > 0.0 and from_p.distance_squared_to(_melee_clear_from) < 0.16 \
+			and to_p.distance_squared_to(_melee_clear_to) < 0.16:
+		return _melee_clear_cached
+	_melee_clear_cached = level.melee_clear(from_p, to_p)
+	_melee_clear_from = from_p
+	_melee_clear_to = to_p
+	_melee_clear_t = 0.08
+	return _melee_clear_cached
 
 
 func step(dt: float, ctx: Dictionary) -> void:
@@ -229,8 +267,7 @@ func step(dt: float, ctx: Dictionary) -> void:
 		var p_car: Variant = player.get("riding_car") if "riding_car" in player else null
 		var same_car: bool = on_deck and p_car != null and is_instance_valid(p_car) and p_car == my_car
 		var same_level := not _ground_move.is_valid() or absf(target.y - center_at.y) <= STRIKE_HEIGHT
-		var clear: bool = same_level and (not level.has_method("melee_clear") \
-			or level.melee_clear(center(), target + Vector3.UP * 1.4))
+		var clear: bool = same_level and _check_melee_clear(center(), target + Vector3.UP * 1.4, dt)
 		var chase := target
 		if on_deck:
 			_wp_valid = false
@@ -248,7 +285,7 @@ func step(dt: float, ctx: Dictionary) -> void:
 					_wp_next = _waypoint.call(center_at, target)
 					_wp_from = center_at
 					_wp_goal = target
-					_wp_age = 0.12
+					_wp_age = 0.22
 					_wp_valid = true
 				else:
 					_wp_age = 0.0
@@ -637,7 +674,7 @@ func _step_zero_g(dt: float) -> void:
 			var pvel_s: Vector3 = player.zero_g_velocity if player.get("zero_g_velocity") != null else Vector3.ZERO
 			var rem_windup := attack_hit_from - attack_elapsed
 			var want_vel := pvel_s
-			if rem_windup > 0.02:
+			if clip in ATTACK_CLIPS and rem_windup > 0.02:
 				var strike_spot := target + pvel_s * rem_windup - dir3 * 2.25
 				var rel_want := ((strike_spot - center_at) / rem_windup - pvel_s).limit_length(36.0)
 				want_vel = pvel_s + rel_want

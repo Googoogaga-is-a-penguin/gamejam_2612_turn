@@ -19,7 +19,8 @@ const U_OPTIONS := [0.64, 0.48, 0.36, 0.78]          # 接触点落在我方刀�
 const E_VARIANTS := [0.0, 0.70, -0.70]               # e 绕敌刀轴 b 的偏转（rad）
 const MIN_DIST := 0.48
 const OMEGA_INFO := 12.0      # 敌刀轴角速度遥测阈值 rad/s（只计数，不 gate）
-const BUDGET_MS := 14.0       # find() 墙钟预算：超时立即退出枚举
+const BUDGET_MS := 4.0        # find() 墙钟硬预算：避免 50+ FPS 下近战格挡规划尖峰
+const ENUM_BUDGET_MS := 2.8   # pass-1 枚举预算，为排序与 pass-2 自碰复核留足余量
 const REACH_HARD := 0.26       # IK 不可达硬阈值
 const SELF_HIT_SLACK := -0.008 # 扫掠自碰容差：> 该值才算碰（BladeProxy 体胀已含边距）
 
@@ -128,7 +129,11 @@ static func find(player, enemy, margin: float, torso_turn: float, speed: float,
 
 static func _find_inner(player, enemy, margin: float, torso_turn: float, speed: float,
 		lock: Dictionary = {}) -> Dictionary:
-	var t_deadline := Time.get_ticks_usec() + int(BUDGET_MS * 1000.0)
+	var t_now_us := Time.get_ticks_usec()
+	var t_deadline := t_now_us + int(BUDGET_MS * 1000.0)
+	var t_enum_deadline := t_now_us + int(ENUM_BUDGET_MS * 1000.0)
+	if enemy != null and is_instance_valid(enemy) and enemy.has_method("sync_deck_frame"):
+		enemy.sync_deck_frame()
 	var src = strike_source(enemy)
 	var rig = player.rig
 	if src == null or rig == null:
@@ -154,7 +159,11 @@ static func _find_inner(player, enemy, margin: float, torso_turn: float, speed: 
 		return {"gate": "no_parts"}
 	var espan: Vector2 = src.blade_span() if src.has_method("blade_span") else eproxy.span
 	var v_p_raw: Vector3 = Vector3.ZERO
-	if player.get("measured_velocity") is Vector3:
+	if player.has_method("current_velocity"):
+		var cv: Variant = player.current_velocity()
+		if cv is Vector3:
+			v_p_raw = cv as Vector3
+	elif player.get("measured_velocity") is Vector3:
 		v_p_raw = player.get("measured_velocity")
 	var v_e: Vector3 = _enemy_host_velocity(enemy)
 	var is_zg_enemy: bool = bool(enemy.get("zero_g_mode"))
@@ -201,13 +210,14 @@ static func _find_inner(player, enemy, margin: float, torso_turn: float, speed: 
 	var c_reach := 0
 	var c_seen := 0
 	var c_spin := 0
+	var good_count := 0
 	var enum_over := false
 	var has_lock := not lock.is_empty()
 	var lock_p: Vector3 = lock.get("P", Vector3.ZERO)
 	var lock_hilt: Vector3 = lock.get("hilt", Vector3.ZERO)
 	var lock_axis: Vector3 = lock.get("axis_w", Vector3.ZERO)
 	for i in range(1, n):
-		if Time.get_ticks_usec() > t_deadline:
+		if Time.get_ticks_usec() > t_enum_deadline:
 			enum_over = true
 			break
 		var e: float = times[i]
@@ -260,7 +270,7 @@ static func _find_inner(player, enemy, margin: float, torso_turn: float, speed: 
 			for u in U_OPTIONS:
 				# 内层墙钟：IK solve 是大头，预算耗尽就停枚举（早候选=接触更早
 				# 通常更想要，保留已收集的 feas 继续 pass-2，不算 budget gate）。
-				if Time.get_ticks_usec() > t_deadline:
+				if Time.get_ticks_usec() > t_enum_deadline:
 					enum_over = true
 					break
 				c_seen += 1
@@ -279,16 +289,19 @@ static func _find_inner(player, enemy, margin: float, torso_turn: float, speed: 
 				var t_need := estimate_travel_time(rig, cand, e_dir, speed)
 				var time_ok := eta >= t_need - 0.02
 				var lock_dev := (P.distance_to(lock_p) + 0.5 * (cand["hilt"] as Vector3).distance_to(lock_hilt)) if has_lock else 0.0
+				var miss_f := float(cand["miss"])
+				if miss_f <= 0.10 and time_ok:
+					good_count += 1
 				feas.append({"contact": cand, "e_world": e_dir, "P": P,
 					"eta": eta, "e_sample": e, "t_need": t_need, "time_ok": time_ok,
 					"time_deficit": maxf(t_need - eta, 0.0), "lock_dev": lock_dev,
 					"b_world": b, "axis_w": cand["axis_w"],
 					"m_world": m / maxf(step_dt, 1e-4), "src": src,
 					"dist": cand["dist"], "score": cand["joint_score"],
-					"miss": float(cand["miss"])})
+					"miss": miss_f})
 			if enum_over:
 				break
-		if enum_over:
+		if enum_over or (i >= 2 and good_count >= 6):
 			break
 	if feas.is_empty():
 		return {"gate": "budget" if enum_over else "none",
@@ -319,24 +332,16 @@ static func _find_inner(player, enemy, margin: float, torso_turn: float, speed: 
 	# 每个候选前先查墙钟：预算耗尽就停，没验过自碰的候选不能选
 	# （验过的时间不足以走完本轮队列时 gate=budget 走 fallback）。
 	var best := {}
-	var gjk_tries := 0
 	var checked := 0
 	var budget_hit := false
 	for c in feas:
-		if checked >= 3 and Time.get_ticks_usec() > t_deadline:
+		if checked >= 1 and Time.get_ticks_usec() > t_deadline:
 			budget_hit = true
 			break
 		checked += 1
 		if _self_sweep_hit(rig, c["contact"], c["e_world"], parts):
 			c_self += 1
 			continue
-		# 真几何复核：解析判定过了的前排候选做凸体距离精验（pose 采样
-		# gap_to_capsule，便宜；上限 3 次 + find() 6ms 墙钟兜底）。
-		if gjk_tries < 3 and Time.get_ticks_usec() <= t_deadline:
-			gjk_tries += 1
-			if _self_sweep_hit_gjk(rig, c["contact"], c["e_world"], parts):
-				c_self += 1
-				continue
 		best = c
 		break
 	if best.is_empty():
@@ -412,8 +417,9 @@ static func _try_contact(rig, P: Vector3, a_dir: Vector3, b_dir: Vector3,
 		return {}
 	if float(res["miss"]) > REACH_HARD:
 		return {"reject": "reach"}
-	var hilt_w: Vector3 = _hilt_world(rig, res)
-	var hilt_y_w: Vector3 = _blade_axis_world(rig, res)
+	var wx_c := _weapon_xf_world(rig, res)
+	var hilt_w: Vector3 = wx_c.origin
+	var hilt_y_w: Vector3 = (wx_c.basis * Vector3(0, 1, 0)).normalized()
 	# 必须用刀刃（u >= 0.28）挡对方，绝不能让接触点落在护手/握把附近
 	var torso_scale: float = maxf(float(res.get("torso_scale", 1.0)), 0.001)
 	var min_blade_d: float = (span.x + (span.y - span.x) * 0.28) * hilt_scale * torso_scale
@@ -475,16 +481,19 @@ static func _self_sweep_hit(rig, res: Dictionary, e_dir: Vector3, parts: Array) 
 	return false
 
 
-const SELF_BLADE_R := 0.10    # 我方刃厚粗估（叠在身件半径上的余量）
-const SELF_HIT_CLEAR := 0.06  # 自碰判定的安全空隙：小于它也算擦到
+const SELF_BLADE_R := 0.12    # 我方刃厚保守包络（叠在身件半径上的余量，覆盖刃宽与护手）
+const SELF_HIT_CLEAR := 0.02  # 自碰判定的安全空隙：小于它也算擦到
 
 
 ## 真几何自碰复核：沿 pre→post 扫掠采样 2 个位姿，对每个位姿跑
 ## gap_to_capsule（凸体刀件 vs 身件胶囊的真实最近距，非线段近似）。
 ## 只精验 AABB 离扫掠盒最近的 4 件 —— 比 sweep_capsule_parts 整段扫掠
 ## 便宜一个数量级；每 replan 最多 2 次，且有 find() 墙钟预算兜底。
-static func _self_sweep_hit_gjk(rig, res: Dictionary, e_dir: Vector3, parts: Array) -> bool:
+static func _self_sweep_hit_gjk(rig, res: Dictionary, e_dir: Vector3, parts: Array,
+		t_deadline: int = 0) -> bool:
 	if rig.blade_proxy == null:
+		return false
+	if t_deadline > 0 and Time.get_ticks_usec() > t_deadline:
 		return false
 	var xf_c := _weapon_xf_world(rig, res)
 	var span: Vector2 = rig.blade_span()
@@ -518,14 +527,25 @@ static func _self_sweep_hit_gjk(rig, res: Dictionary, e_dir: Vector3, parts: Arr
 		var cx: Vector3 = (x["a"] + x["b"]) * 0.5
 		var cy: Vector3 = (y["a"] + y["b"]) * 0.5
 		return cx.distance_squared_to(bxc) < cy.distance_squared_to(bxc))
-	if body_parts.size() > 4:
-		body_parts.resize(4)
+	if body_parts.size() > 3:
+		body_parts.resize(3)
 	for k in 2:
-		var off: Vector3 = pre_v + (post_v - pre_v) * (float(k) / 1.0)
+		var off: Vector3 = pre_v + (post_v - pre_v) * float(k)
 		var xf_k := Transform3D(xf_c.basis, xf_c.origin + off)
+		var s0_k := sw_lo + off
+		var s1_k := sw_hi + off
 		for p: Dictionary in body_parts:
+			if t_deadline > 0 and Time.get_ticks_usec() > t_deadline:
+				return false
+			var pa: Vector3 = p["a"]
+			var pb: Vector3 = p["b"]
+			var pr: float = float(p["r"])
+			# 解析段距粗筛：刃段离胶囊已超凸体最大半厚上界则无需昂贵 GJK
+			var r_est := _seg_seg(s0_k, s1_k, pa, pb)
+			if float(r_est["d"]) - pr > 0.28:
+				continue
 			var g: Dictionary = BladeProxy.gap_to_capsule(xf_k, rig.blade_proxy,
-				p["a"], p["b"], float(p["r"]))
+				pa, pb, pr)
 			if float(g["gap"]) <= GJK_SLACK:
 				return true
 	return false
