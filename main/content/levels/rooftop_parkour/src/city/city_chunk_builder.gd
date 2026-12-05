@@ -9,6 +9,8 @@ const Fallback = preload("res://rooftop_parkour/src/city/city_fallback_archetype
 const Kit = preload("res://rooftop_parkour/src/city/city_kit.gd")
 const Geo = preload("res://rooftop_parkour/src/city/city_geo.gd")
 const CityMedia = preload("res://rooftop_parkour/src/city/city_media.gd")
+const UpperCorridorDetail = preload("res://rooftop_parkour/src/city/upper/upper_corridor_detail.gd")
+const UpperGround = preload("res://rooftop_parkour/src/city/upper/upper_ground_detail.gd")
 
 const LOWER_PATH := "res://rooftop_parkour/src/city/lower/lower_archetypes.gd"
 const UPPER_PATH := "res://rooftop_parkour/src/city/upper/upper_archetypes.gd"
@@ -94,12 +96,16 @@ static func build(cx: int, cz: int, detail: int, mats: Dictionary, material: Mat
 			if hero and String(lot["zone"]) == "upper" and _is_hero2_lot(lot) \
 					and hero2_count < 2 and _hero2_cache.size() < 24:
 				hlevel = 2
+			var near_target_cor := String(lot["zone"]) == "upper" and UpperCorridorDetail.is_near_target_trajectory(Vector2(c.x, c.z))
 			if detail == 1:
 				var dist := Vector2(c.x - focus_m.x, c.z - focus_m.z).length()
+				var max_heroes := 7 if near_target_cor else 4
+				var max_h_dist := 310.0 if near_target_cor else 260.0
+				var max_det := 9 if near_target_cor else 6
 				if hero:
-					if hero_count >= 4 or dist > 260.0:
+					if hero_count >= max_heroes or dist > max_h_dist:
 						ld = 0
-				elif detailed >= 6 or detail_tris >= 160000 or dist > 235.0:
+				elif detailed >= max_det or detail_tris >= 160000 or dist > (275.0 if near_target_cor else 235.0):
 					ld = 0
 			var res := {}
 			if ld == 0:
@@ -129,7 +135,7 @@ static func build(cx: int, cz: int, detail: int, mats: Dictionary, material: Mat
 			var lt := _res_tris(res)
 			if ld == 1:
 				var cap := 26000 if hlevel == 2 else (22000 if hero else 28000)
-				if lt > cap or detail_tris + lt > 96000:
+				if lt > cap or detail_tris + lt > (122000 if near_target_cor else 96000):
 					res = _cheap_far_lot(lot)
 					lt = _res_tris(res)
 					ld = 0
@@ -183,10 +189,20 @@ static func build(cx: int, cz: int, detail: int, mats: Dictionary, material: Mat
 	var br := Connectors.build(lots, detail, neighbors, focus_m)
 	for p in br:
 		parts.append(p)
-	_add_ground(parts, plan, detail, lots)
+	var cdet := UpperCorridorDetail.build_chunk_corridor_details(plan, lots, detail, focus_m)
+	for cp in cdet.get("parts", []):
+		parts.append(cp)
+	var bridge_recs: Array = []
+	if detail == 1:
+		bridge_recs.append_array(Connectors.last_records)
+		bridge_recs.append_array(cdet.get("bridge_records", []))
+		for cbb in cdet.get("billboards", []):
+			if typeof(cbb) == TYPE_DICTIONARY:
+				billboards.append(cbb)
+	_add_ground(parts, plan, detail, lots, focus_m)
 	# Media layer runs on both detail==1 (full billboards + wrap screens + flowing neon)
 	# and detail==0 (lightweight single-quad mega-ads + comet spines for seamless mid-ground).
-	var media := CityMedia.build_chunk(plan, lots, detail, focus_m, Connectors.last_records if detail == 1 else [])
+	var media := CityMedia.build_chunk(plan, lots, detail, focus_m, bridge_recs)
 	var t_ground := Time.get_ticks_usec()
 	var merged := {}
 	if detail == 1:
@@ -194,9 +210,11 @@ static func build(cx: int, cz: int, detail: int, mats: Dictionary, material: Mat
 	else:
 		merged = Merge.merge(parts, plan["origin"], material, 0, _seed01(int(plan["seed"])))
 	var t_merge := Time.get_ticks_usec()
+	var cdet_br_n := (cdet.get("bridge_records", []) as Array).size()
 	return {
 		"mesh": merged["mesh"], "tris": merged["tris"], "lots": lots.size(),
-		"bridges": br.size(), "bridge_count": Connectors.last_actual, "platforms": platforms, "lights": lights, "billboards": billboards,
+		"bridges": br.size() + cdet_br_n, "bridge_count": Connectors.last_actual + cdet_br_n,
+		"platforms": platforms, "lights": lights, "billboards": billboards,
 		"keep": true, "detail": detail, "cx": cx, "cz": cz,
 		"seed": plan["seed"], "hero_built": hero_built, "hero_ms": _hero_ms,
 		"t_plan_ms": float(t_plan1 - t_plan0) / 1000.0,
@@ -768,7 +786,7 @@ static func _seed01(s: int) -> float:
 	return float(s & 0xffff) / 65535.0
 
 
-static func _add_ground(parts: Array, plan: Dictionary, detail: int, lots: Array) -> void:
+static func _add_ground(parts: Array, plan: Dictionary, detail: int, lots: Array, focus_m := Vector3.INF) -> void:
 	var rect: Rect2 = plan["rect"]
 	var x0 := rect.position.x
 	var z0 := rect.position.y
@@ -777,6 +795,9 @@ static func _add_ground(parts: Array, plan: Dictionary, detail: int, lots: Array
 	parts.append(Merge.quad_part(
 		Vector3(x0, 0.0, z0), Vector3(x0, 0.0, z1),
 		Vector3(x1, 0.0, z1), Vector3(x1, 0.0, z0), "ground_wet"))
+	if z0 >= 2950.0:
+		UpperGround.add_upper_ground(parts, plan, detail, lots, focus_m)
+		return
 	if detail == 1:
 		var is_upper := z0 >= 2950.0
 		var geos := {}

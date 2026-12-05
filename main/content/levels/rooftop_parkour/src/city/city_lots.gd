@@ -34,7 +34,11 @@ const CORRIDORS := [
 	{"half": 42.0, "y": 132.0, "pts": [Vector2(-1540, 3690), Vector2(1540, 3690)]},
 ]
 
+const UPPER_CORRIDOR_DETAIL_PATH := "res://rooftop_parkour/src/city/upper/upper_corridor_detail.gd"
 static var _box_cache := {}
+static var _corridor_detail_script = null
+static var _corridor_detail_checked := false
+static var _landmark_boxes_cache: Array = []
 
 
 static func chunk_origin(cx: int, cz: int) -> Vector3:
@@ -261,6 +265,8 @@ static func is_segment_clear_of_corridors(a: Vector2, b: Vector2, y: float,
 
 
 static func get_landmark_boxes_m() -> Array:
+	if not _landmark_boxes_cache.is_empty():
+		return _landmark_boxes_cache
 	# Matches city_landmarks.gd (scaled vertically by V_SCALE = 1.4, BANK_Z = 3006.0)
 	# and central.gd (shaft rises to y = 654.0 m below DECK_Y = 660.0 m).
 	var out: Array = [
@@ -299,6 +305,13 @@ static func get_landmark_boxes_m() -> Array:
 		# Central Tower shaft (deck bottom is at 654m, landing pad at 660m)
 		{"cx": 0.0, "cz": 5450.0, "hx": 36.0, "hz": 36.0, "y0": 0.0, "y1": 654.0},
 	]
+	if not _corridor_detail_checked:
+		_corridor_detail_checked = true
+		if ResourceLoader.exists(UPPER_CORRIDOR_DETAIL_PATH):
+			_corridor_detail_script = load(UPPER_CORRIDOR_DETAIL_PATH)
+	if _corridor_detail_script != null and _corridor_detail_script.has_method("get_corridor_framing_boxes_m"):
+		out.append_array(_corridor_detail_script.call("get_corridor_framing_boxes_m"))
+	_landmark_boxes_cache = out
 	return out
 
 

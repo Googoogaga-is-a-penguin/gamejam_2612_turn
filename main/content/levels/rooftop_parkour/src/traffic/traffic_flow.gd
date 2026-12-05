@@ -761,9 +761,9 @@ func _pack_multimeshes(has_cam: bool, cam_pos_m: Vector3, cam_fwd_x: float, cam_
 	_mm_near_cnt.fill(0)
 	_mm_far_cnt.fill(0)
 	var l_vis := 0
-	const NEAR_D2 := 105.0 * 105.0
-	const FAR_D2 := 2100.0 * 2100.0
-	const LIGHT_D2 := 1250.0 * 1250.0
+	const NEAR_D2 := 98.0 * 98.0
+	const FAR_D2 := 1550.0 * 1550.0
+	const LIGHT_D2 := 950.0 * 950.0
 	for i in cars.size():
 		var car = cars[i]
 		if _car_py[i] < -1e8:
@@ -773,13 +773,15 @@ func _pack_multimeshes(has_cam: bool, cam_pos_m: Vector3, cam_fwd_x: float, cam_
 		var draw_light := do_lights
 		if has_cam:
 			var dx := _car_px[i] - cam_pos_m.x
+			var dy := _car_py[i] - cam_pos_m.y
 			var dz := _car_pz[i] - cam_pos_m.z
-			var d2 := dx * dx + dz * dz
+			var d2_xz := dx * dx + dz * dz
+			var d2 := d2_xz + dy * dy
 			if d2 > FAR_D2:
 				continue
-			if d2 > 2025.0: # beyond 45m, cull behind camera
+			if d2_xz > 2025.0 and absf(dy) < 120.0: # beyond 45m horizontally, cull behind camera
 				var dot := dx * cam_fwd_x + dz * cam_fwd_z
-				if dot < 0.0 and (dot * dot) > 0.12 * d2:
+				if dot < 0.0 and (dot * dot) > 0.12 * d2_xz:
 					continue
 			use_near = (car == _player_car) or (d2 < NEAR_D2)
 			draw_light = do_lights and (d2 < LIGHT_D2)

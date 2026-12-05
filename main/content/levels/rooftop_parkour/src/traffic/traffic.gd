@@ -262,6 +262,13 @@ var _comp_cache := {}
 var _comp_cache_serial := -1
 var _comp_cache_anchor = null
 var _planner_3d = null
+const _FRAME_PLAN_BUDGET_US := 1600
+var _frame_plan_budget_us := 1600
+var _frame_heavy_plans := 0
+var _in_sync_advance := false
+var _async_planner_pool: Array = []
+var _inflight_plan_jobs := {}
+var _target_inflight_job := {}
 var _route_solids_m: Array = []
 var _route_solids_src_count := -1
 var _route_solids_min_x := INF
@@ -694,37 +701,110 @@ func _vehicle_scene(kind: String) -> PackedScene:
 func _process(dt: float) -> void:
 	if paused or not _built:
 		return
-	dt = minf(dt, 0.05) * P.getf("rules.time_scale")
+	dt = minf(dt, 0.05) * (P.getf("rules.time_scale") if P != null else 1.0)
 	var t0 := Time.get_ticks_usec()
 	_step(dt)
 	_last_update_ms = float(Time.get_ticks_usec() - t0) / 1000.0
 
 
+func _acquire_async_planner() -> RefCounted:
+	_get_planner() # Ensures static _NEIGHBORS_26 is initialized on main thread
+	if not _async_planner_pool.is_empty():
+		return _async_planner_pool.pop_back()
+	return Planner3D.new()
+
+
+func _strip_boxes_for_worker(boxes: Array) -> Array:
+	var out: Array = []
+	out.resize(boxes.size())
+	var n := 0
+	for b in boxes:
+		if not (b is Dictionary):
+			continue
+		var cnode = b.get("car", null)
+		var cid: int = int(b["car_id"]) if b.has("car_id") else (int(cnode.get_instance_id()) if (cnode != null and is_instance_valid(cnode)) else -1)
+		out[n] = {
+			"car_id": cid,
+			"pos": b["pos"],
+			"rx": b["rx"],
+			"rz": b["rz"],
+			"hx": b["hx"],
+			"hz": b["hz"],
+			"deck_hx": b.get("deck_hx", b["hx"]),
+			"deck_hz": b.get("deck_hz", b["hz"]),
+			"height": b.get("height", 3.6),
+			"y_min": b["y_min"],
+			"y_max": b["y_max"],
+		}
+		n += 1
+	if n < out.size():
+		out.resize(n)
+	return out
+
+
+func _cancel_car_async_plan(cid: int) -> void:
+	if not _inflight_plan_jobs.has(cid):
+		return
+	var job: Dictionary = _inflight_plan_jobs[cid]
+	var tid := int(job.get("task_id", -1))
+	if tid != -1:
+		WorkerThreadPool.wait_for_task_completion(tid)
+	var pl = job.get("planner", null)
+	if pl != null:
+		_async_planner_pool.append(pl)
+	_inflight_plan_jobs.erase(cid)
+
+
+func _cancel_target_async_plan() -> void:
+	if _target_inflight_job.is_empty():
+		return
+	var tid := int(_target_inflight_job.get("task_id", -1))
+	if tid != -1:
+		WorkerThreadPool.wait_for_task_completion(tid)
+	var pl = _target_inflight_job.get("planner", null)
+	if pl != null:
+		_async_planner_pool.append(pl)
+	_target_inflight_job.clear()
+
+
+func _drain_all_async_plans() -> void:
+	var keys := _inflight_plan_jobs.keys()
+	for cid in keys:
+		_cancel_car_async_plan(int(cid))
+	_cancel_target_async_plan()
+
+
 func advance(seconds: float) -> void:
 	if not _built:
 		return
+	_drain_all_async_plans()
+	_in_sync_advance = true
 	var dt := 1.0 / 60.0
 	var left := seconds
 	while left > 0.0:
 		var step := minf(dt, left)
 		_step(step)
 		left -= step
+	_in_sync_advance = false
 
 
 func _step(dt: float) -> void:
 	_step_dt = maxf(dt, 0.0001)
 	_step_serial += 1
+	_frame_plan_budget_us = _FRAME_PLAN_BUDGET_US
+	_frame_heavy_plans = 0
 	_astar_calls_this_frame = 0
 	_time += dt
 	_convoy_time += dt
 	_update_player_state()
 	if _flow != null:
-		if _phase == "roof_a":
+		var on_high_target: bool = (_player_car != null and _player_car == _target_car and _target_state in ["high", "ascent", "arrived"])
+		if _phase == "roof_a" or (_phase in ["ascent", "finish"] and on_high_target):
 			_flow_accum += dt
 			if _flow_accum >= 0.066:
 				_flow.advance(_flow_accum)
 				_flow_accum = 0.0
-		elif _phase == "parking":
+		elif _phase == "parking" or on_high_target:
 			_flow_accum += dt
 			if _flow_accum >= 0.033:
 				_flow.advance(_flow_accum)
@@ -1621,6 +1701,7 @@ func _clear_pilot_state(car: Node3D) -> void:
 			"overfly_active", "overfly_t", "overfly_cruise_y"]:
 		car.remove_meta(key)
 	car.set_meta("docked", false)
+	_cancel_car_async_plan(car.get_instance_id())
 	_pilot_plans.erase(car.get_instance_id())
 
 
@@ -1832,6 +1913,7 @@ func _stop_all_sfx() -> void:
 
 
 func _exit_tree() -> void:
+	_drain_all_async_plans()
 	_stop_all_sfx()
 
 
@@ -2187,6 +2269,43 @@ func _step_pursuer_car(car: Node3D, comp: Dictionary, pcar: Node3D, avoid_list: 
 	var car_h := _car_height_m(car)
 	var state := _get_plan_state(car)
 	var pcar_pos: Vector3 = pcar.curr_transform.origin / U
+	var my_cid := car.get_instance_id()
+	if _inflight_plan_jobs.has(my_cid):
+		var ajob: Dictionary = _inflight_plan_jobs[my_cid]
+		var atid := int(ajob["task_id"])
+		if WorkerThreadPool.is_task_completed(atid):
+			WorkerThreadPool.wait_for_task_completion(atid)
+			_async_planner_pool.append(ajob["planner"])
+			_inflight_plan_jobs.erase(my_cid)
+			var ares: Dictionary = (ajob["out"] as Array)[0]
+			if bool(ares.get("reachable", false)):
+				var is_mac := bool(ares.get("macro", false))
+				var h_id := int(ares.get("host_id", ajob.get("anchor_id", -1)))
+				var host_obj = instance_from_id(h_id) if h_id != -1 else null
+				var host_c: Node3D = (host_obj as Node3D) if (host_obj != null and is_instance_valid(host_obj) and host_obj is Node3D) else pcar
+				if host_c != null and is_instance_valid(host_c):
+					var haf_a := _anchor_frame_m(host_c)
+					var p_pos_a: Vector3 = ajob["paf_pos"]
+					var p_rx_a: Vector3 = ajob["paf_right"]
+					var p_rz_a: Vector3 = ajob["paf_fwd"]
+					var wps_h: Array = []
+					for wp_a in (ares["waypoints_local"] as Array):
+						var wpw_a := Planner3D.local_to_world(wp_a, p_pos_a, p_rx_a, p_rz_a)
+						wps_h.append(Planner3D.world_to_local(wpw_a, haf_a["pos"], haf_a["right"], haf_a["fwd"]))
+					var gw_a := Planner3D.local_to_world(ares["goal_local"], p_pos_a, p_rx_a, p_rz_a)
+					state["anchor"] = host_c
+					state["rel"] = Planner3D.world_to_local(gw_a, haf_a["pos"], haf_a["right"], haf_a["fwd"])
+					state["waypoints"] = wps_h
+					state["wp_idx"] = 1
+					state["last_plan_t"] = _time
+					state["replan_req"] = false
+					state["block_t"] = 0.0
+					state["unreach_count"] = 0
+					state["macro_mode"] = is_mac
+			else:
+				state["last_plan_t"] = _time
+				state["replan_req"] = false
+				state["unreach_count"] = int(state.get("unreach_count", 0)) + 1
 
 	# 3. INSTANT connected-component latch: no velocity / plane-alignment / per-frame
 	#    stagger / distance-to-player gates. The moment the car satisfies the strict
@@ -2209,19 +2328,23 @@ func _step_pursuer_car(car: Node3D, comp: Dictionary, pcar: Node3D, avoid_list: 
 				if _latch_docked_to_component(car, comp, connected_host, dt, local_static, local_cars):
 					return
 
-	# 4. Decide whether a 3D A* replan is needed (path persistence & hysteresis: never thrash every frame!).
+	# 4. Decide whether a 3D A* replan is needed (staggered per-car checks + conflict debounce + frame budget!).
+	var cid_bits := int(car.get_instance_id()) & 15
+	var cid_stagger := float(cid_bits) * 0.013
+	var eff_replan_iv := REPLAN_INTERVAL_S + cid_stagger * 1.4
+	var eff_chk_iv := 0.10 + cid_stagger * 0.5
 	var cur_anchor = state.get("anchor", null)
 	var cur_wps: Array = state.get("waypoints", [])
 	var cur_idx: int = int(state.get("wp_idx", 1))
 	var anchor_valid: bool = cur_anchor != null and is_instance_valid(cur_anchor) and _comp_has(comp, cur_anchor)
 	var plan_age := _time - float(state.get("last_plan_t", -1000.0))
 	var need_replan := (not anchor_valid) or cur_wps.size() < 2
-	if not need_replan and bool(state.get("replan_req", false)) and plan_age >= EMERGENCY_REPLAN_MIN_S:
+	if not need_replan and bool(state.get("replan_req", false)) and plan_age >= EMERGENCY_REPLAN_MIN_S + cid_stagger * 0.5:
 		need_replan = true
 
-	# Staggered upcoming-segment obstruction check (~every 0.10s) and periodic full-path validation.
-	var seg_chk_due: bool = (_time - float(state.get("last_chk_t", -1000.0))) >= 0.10
-	if not need_replan and (plan_age >= REPLAN_INTERVAL_S or (seg_chk_due and plan_age >= EMERGENCY_REPLAN_MIN_S)):
+	# Staggered upcoming-segment obstruction check and periodic full-path validation.
+	var seg_chk_due: bool = (_time - float(state.get("last_chk_t", -float(cid_bits) * 0.007))) >= eff_chk_iv
+	if not need_replan and (plan_age >= eff_replan_iv or (seg_chk_due and plan_age >= EMERGENCY_REPLAN_MIN_S)):
 		state["last_chk_t"] = _time
 		var af_chk := _anchor_frame_m(cur_anchor)
 		var wp_idx_clamped := clampi(cur_idx, 0, cur_wps.size() - 1)
@@ -2230,9 +2353,20 @@ func _step_pursuer_car(car: Node3D, comp: Dictionary, pcar: Node3D, avoid_list: 
 		var seg_r := car_pos.distance_to(next_wp_w) * 0.5 + 24.0
 		var seg_static := _get_static_obstacles_m(mid_seg, seg_r)
 		var seg_cars := _collect_nearby_car_boxes(mid_seg, seg_r, car, avoid_list)
-		if not Planner3D.is_segment_clear_3d(car_pos, next_wp_w, af_chk["right"], af_chk["fwd"], car_half, car_h, seg_static, seg_cars):
+		if not Planner3D.is_segment_clear_static(car_pos, next_wp_w, Planner3D.static_radius_for_car(car_half), car_h, seg_static):
+			state["car_conf_n"] = 0
 			need_replan = true
-		elif plan_age >= REPLAN_INTERVAL_S:
+		elif not Planner3D.is_point_clear_cars(next_wp_w, af_chk["right"], af_chk["fwd"], car_half.x, car_half.y, car_h, seg_cars) 				or not Planner3D.is_segment_clear_cars(car_pos, next_wp_w, af_chk["right"], af_chk["fwd"], car_half.x, car_half.y, car_h, seg_cars):
+			# Dynamic car-vs-car conflict debounce: avoid simultaneous mutual ping-pong replanning!
+			var conf_n := int(state.get("car_conf_n", 0)) + 1
+			state["car_conf_n"] = conf_n
+			if car != _target_car and conf_n >= 2:
+				need_replan = true
+			elif car == _target_car and conf_n >= 3:
+				need_replan = true
+		else:
+			state["car_conf_n"] = 0
+		if not need_replan and plan_age >= eff_replan_iv:
 			# Periodic check: validate remaining segments + final dock slot. Keep smooth path if still clear!
 			var full_ok := not bool(state.get("macro_mode", false))
 			if full_ok:
@@ -2269,11 +2403,105 @@ func _step_pursuer_car(car: Node3D, comp: Dictionary, pcar: Node3D, avoid_list: 
 			else:
 				need_replan = true
 
-	# 5. Execute 3D A* + string-pulling replan when needed (budgeted per frame to avoid spikes).
+	# 5. Execute 3D A* + string-pulling replan when needed (off-thread WorkerThreadPool in live play!).
+	if _inflight_plan_jobs.has(my_cid):
+		if anchor_valid and cur_wps.size() >= 2:
+			need_replan = false
+		else:
+			var paf_wait := _anchor_frame_m(pcar)
+			_step_aerial_car(car, car_pos, paf_wait["vel"], paf_wait["fwd"], dt, true)
+			return
+	if need_replan and not _in_sync_advance and _inflight_plan_jobs.size() < 6:
+		var plan_mid_q := (car_pos + pcar_pos) * 0.5
+		var plan_r_q := clampf(car_pos.distance_to(pcar_pos) * 0.5 + 72.0, 95.0, 210.0)
+		var sboxes_q := _get_static_obstacles_m(plan_mid_q, plan_r_q).duplicate()
+		var cboxes_raw := _collect_nearby_car_boxes(plan_mid_q, plan_r_q, car, avoid_list)
+		var comp_cars_q: Array = comp.get("cars", [])
+		var comp_boxes_q: Array = []
+		var comp_src_q: Array = []
+		for cc_q in comp_cars_q:
+			if cc_q == null or not is_instance_valid(cc_q) or cc_q == car:
+				continue
+			comp_boxes_q.append(_car_box_m(cc_q))
+			comp_src_q.append(cc_q)
+		var p_anchor_q: Node3D = pcar if (pcar != null and is_instance_valid(pcar)) else _get_anchor_car()
+		if (p_anchor_q == null or not is_instance_valid(p_anchor_q) or p_anchor_q == car) and not comp_src_q.is_empty():
+			p_anchor_q = comp_src_q[0]
+		if not comp_boxes_q.is_empty() and p_anchor_q != null and is_instance_valid(p_anchor_q):
+			var paf_q := _anchor_frame_m(p_anchor_q)
+			var sloc_q := Planner3D.world_to_local(car_pos, paf_q["pos"], paf_q["right"], paf_q["fwd"])
+			var resv_q := _other_pursuer_reserved_goals(car)
+			var deck_h_q := _car_deck_half_m(car)
+			# Instant 0-expansion main-thread line-of-sight check (<0.1ms):
+			var fast_res: Dictionary = _get_planner().plan_path_to_component_local(
+				sloc_q, paf_q["pos"], paf_q["right"], paf_q["fwd"],
+				car_half, deck_h_q, car_h, comp_boxes_q, sboxes_q, cboxes_raw, resv_q, 0, true)
+			if bool(fast_res.get("reachable", false)):
+				var fh_i := int(fast_res.get("host_index", -1))
+				var fh_c: Node3D = (comp_src_q[fh_i] as Node3D) if (fh_i >= 0 and fh_i < comp_src_q.size()) else p_anchor_q
+				var fh_af := _anchor_frame_m(fh_c)
+				var fwps: Array = []
+				for fwp in (fast_res["waypoints_local"] as Array):
+					var fwpw := Planner3D.local_to_world(fwp, paf_q["pos"], paf_q["right"], paf_q["fwd"])
+					fwps.append(Planner3D.world_to_local(fwpw, fh_af["pos"], fh_af["right"], fh_af["fwd"]))
+				var fgw := Planner3D.local_to_world(fast_res["goal_local"], paf_q["pos"], paf_q["right"], paf_q["fwd"])
+				state["anchor"] = fh_c
+				state["rel"] = Planner3D.world_to_local(fgw, fh_af["pos"], fh_af["right"], fh_af["fwd"])
+				state["waypoints"] = fwps
+				state["wp_idx"] = 1
+				state["last_plan_t"] = _time
+				state["replan_req"] = false
+				state["block_t"] = 0.0
+				state["unreach_count"] = 0
+				state["macro_mode"] = false
+				need_replan = false
+			else:
+				# Dispatch heavy 3D A* onto WorkerThreadPool so main thread has ZERO frame spike!
+				var w_planner := _acquire_async_planner()
+				var w_comp := _strip_boxes_for_worker(comp_boxes_q)
+				var w_cars := _strip_boxes_for_worker(cboxes_raw)
+				var w_ppos: Vector3 = paf_q["pos"]
+				var w_prx: Vector3 = paf_q["right"]
+				var w_prz: Vector3 = paf_q["fwd"]
+				var w_exp := 900 if (car == _target_car or _escorts.has(car)) else mini(Planner3D.MAX_EXPANSIONS, 620)
+				var w_out := [{}]
+				var w_anc_id := p_anchor_q.get_instance_id()
+				var w_tid := WorkerThreadPool.add_task(func() -> void:
+					w_out[0] = w_planner.plan_path_to_component_local(
+						sloc_q, w_ppos, w_prx, w_prz, car_half, deck_h_q, car_h,
+						w_comp, sboxes_q, w_cars, resv_q, w_exp, false)
+				)
+				_inflight_plan_jobs[my_cid] = {
+					"task_id": w_tid,
+					"planner": w_planner,
+					"out": w_out,
+					"paf_pos": w_ppos,
+					"paf_right": w_prx,
+					"paf_fwd": w_prz,
+					"anchor_id": w_anc_id,
+				}
+				state["replan_req"] = false
+				if anchor_valid and cur_wps.size() >= 2:
+					need_replan = false
+				else:
+					_step_aerial_car(car, car_pos, paf_q["vel"], paf_q["fwd"], dt, true)
+					return
+	if need_replan and _frame_heavy_plans >= 1 and _frame_plan_budget_us <= 0:
+		var imm_static := _get_static_obstacles_m(car_pos, 38.0)
+		var static_danger := not Planner3D.is_point_clear_static(car_pos, Planner3D.static_radius_for_car(car_half), car_h, imm_static)
+		if not static_danger:
+			state["replan_req"] = true
+			if anchor_valid and cur_wps.size() >= 2:
+				need_replan = false
+			else:
+				var paf_defer := _anchor_frame_m(pcar)
+				_step_aerial_car(car, car_pos, paf_defer["vel"], paf_defer["fwd"], dt, true)
+				return
 	if need_replan and _astar_calls_this_frame >= MAX_ASTAR_CALLS_PER_FRAME and cur_wps.size() >= 2:
 		state["replan_req"] = true
 		need_replan = false
 	if need_replan:
+		var _t_plan_us0 := Time.get_ticks_usec()
 		_astar_calls_this_frame += 1
 		var plan_mid := (car_pos + pcar_pos) * 0.5
 		var plan_r := clampf(car_pos.distance_to(pcar_pos) * 0.5 + 72.0, 95.0, 210.0)
@@ -2392,6 +2620,8 @@ func _step_pursuer_car(car: Node3D, comp: Dictionary, pcar: Node3D, avoid_list: 
 				var rec_wp: Vector3 = rec_wps[1] if rec_wps.size() >= 2 else (paf2["pos"] + Vector3(0.0, 14.0, 0.0))
 				var rec_dir: Vector3 = (rec_wp - car_pos)
 				var rec_fwd: Vector3 = Vector3(rec_dir.x, 0.0, rec_dir.z).normalized() if Vector2(rec_dir.x, rec_dir.z).length_squared() > 1e-4 else (paf2["fwd"] as Vector3)
+				_frame_plan_budget_us -= (Time.get_ticks_usec() - _t_plan_us0)
+				_frame_heavy_plans += 1
 				_step_aerial_car(car, rec_wp, paf2["vel"], rec_fwd, dt, false, rec_wps.size() <= 2, pcar_pos)
 				return
 			# Genuinely unreachable (2 consecutive failed 3D A* ticks ~0.42s) -> calm stationary hold!
@@ -2399,9 +2629,13 @@ func _step_pursuer_car(car: Node3D, comp: Dictionary, pcar: Node3D, avoid_list: 
 				_begin_stationary_hold(car, pcar, static_boxes, int(comp.get("size", 0)))
 				_hold_docked_relative(car, dt)
 				return
+			_frame_plan_budget_us -= (Time.get_ticks_usec() - _t_plan_us0)
+			_frame_heavy_plans += 1
 			# Confirmation tick: smoothly match anchor velocity instead of oscillating into walls.
 			_step_aerial_car(car, car_pos, paf2["vel"], paf2["fwd"], dt, true)
 			return
+		_frame_plan_budget_us -= (Time.get_ticks_usec() - _t_plan_us0)
+		_frame_heavy_plans += 1
 
 	# 6. Follow smoothed anchor-relative 3D waypoint polyline.
 	var act_anchor: Node3D = state["anchor"]
@@ -3350,6 +3584,7 @@ func _clamp_target_frame_step(dt: float) -> void:
 
 
 func _clear_target_nav() -> void:
+	_cancel_target_async_plan()
 	_target_nav_goals.clear()
 	_target_nav_goal_idx = 0
 	_target_nav_wps.clear()
@@ -3413,37 +3648,57 @@ func _target_avoid_car_boxes(pos_m: Vector3, radius_m: float) -> Array:
 func _plan_target_leg_3d(start_m: Vector3, raw_goal_m: Vector3, include_cars := true, max_climb_m := 140.0, extra_margin_m := 0.0) -> Array:
 	if _target_car == null or not is_instance_valid(_target_car):
 		return [start_m, raw_goal_m]
+	var _t_leg0 := Time.get_ticks_usec()
 	var car_half := _car_half_m(_target_car)
 	var plan_half := car_half + Vector2(extra_margin_m, extra_margin_m) if extra_margin_m > 0.0 else car_half
 	var car_h := _car_height_m(_target_car)
 	var car_r := Planner3D.static_radius_for_car(car_half)
+	var plan_r := Planner3D.static_radius_for_car(plan_half)
 	var mid := (start_m + raw_goal_m) * 0.5
-	var query_r := clampf(start_m.distance_to(raw_goal_m) * 0.5 + 180.0, 160.0, 460.0)
+	var query_r := clampf(start_m.distance_to(raw_goal_m) * 0.5 + 160.0, 150.0, 440.0)
 	var static_boxes := _get_static_obstacles_m(mid, query_r)
 	var goal_m := _ensure_target_point_clear_m(raw_goal_m, static_boxes)
 	var car_boxes: Array = _target_avoid_car_boxes(start_m, 85.0) if include_cars else []
-	var plan_r := Planner3D.static_radius_for_car(plan_half)
-	if Planner3D.is_segment_clear_static(start_m, goal_m, plan_r, car_h, static_boxes) \
-			and (car_boxes.is_empty() or Planner3D.is_segment_clear_3d(start_m, goal_m, Vector3.RIGHT, Vector3.BACK, plan_half, car_h, [], car_boxes)):
+	# Fast path 0: direct 3D swept line-of-sight is already clear (zero A* cost!).
+	if Planner3D.is_point_clear_static(start_m, plan_r, car_h, static_boxes) \
+			and Planner3D.is_segment_clear_static(start_m, goal_m, plan_r, car_h, static_boxes) \
+			and Planner3D.is_segment_clear_cars(start_m, goal_m, Vector3.RIGHT, Vector3.BACK, plan_half.x, plan_half.y, car_h, car_boxes):
 		return [start_m, goal_m]
+	# Fast path 1: lightweight 2-segment horizontal bypass check before launching 3D grid A*.
+	var h_span0 := Vector3(goal_m.x - start_m.x, 0.0, goal_m.z - start_m.z)
+	if h_span0.length_squared() > 16.0:
+		var h_perp0 := Vector3(-h_span0.z, 0.0, h_span0.x).normalized()
+		var mid_h0 := Vector3(mid.x, lerpf(start_m.y, goal_m.y, 0.5), mid.z)
+		for lat_off0 in [44.0, -44.0, 88.0, -88.0]:
+			var cand0 := mid_h0 + h_perp0 * float(lat_off0)
+			if Planner3D.is_point_clear_static(cand0, plan_r, car_h, static_boxes) \
+					and Planner3D.is_segment_clear_static(start_m, cand0, plan_r, car_h, static_boxes) \
+					and Planner3D.is_segment_clear_static(cand0, goal_m, plan_r, car_h, static_boxes) \
+					and Planner3D.is_point_clear_cars(cand0, Vector3.RIGHT, Vector3.BACK, plan_half.x, plan_half.y, car_h, car_boxes) \
+					and Planner3D.is_segment_clear_cars(start_m, cand0, Vector3.RIGHT, Vector3.BACK, plan_half.x, plan_half.y, car_h, car_boxes) \
+					and Planner3D.is_segment_clear_cars(cand0, goal_m, Vector3.RIGHT, Vector3.BACK, plan_half.x, plan_half.y, car_h, car_boxes):
+				return [start_m, cand0, goal_m]
 	var planner := _get_planner()
 	var t_plan0 := Time.get_ticks_usec()
-	var res: Dictionary = planner.plan_path_world(start_m, goal_m, plan_half, car_h, static_boxes, car_boxes, 520, max_climb_m, 45.0, 7000)
+	var res: Dictionary = planner.plan_path_world(start_m, goal_m, plan_half, car_h, static_boxes, car_boxes, 900, max_climb_m, 45.0, 9000)
 	if bool(res.get("reachable", false)):
 		var ww_m: Array = res.get("waypoints_world", [])
 		if ww_m.size() >= 2:
+			_frame_plan_budget_us -= (Time.get_ticks_usec() - _t_leg0)
+			_frame_heavy_plans += 1
 			return ww_m
 	if not car_boxes.is_empty():
 		_target_nav_car_plan_fail_t = _time
-	# Fallback 1: static obstacles only with expanded climb budget (within total 11ms plan budget).
+	# Single consolidated static-only fallback with expanded vertical band.
 	if not car_boxes.is_empty() or extra_margin_m > 0.0:
-		var rem_u := 11000 - (Time.get_ticks_usec() - t_plan0)
-		if rem_u >= 1500:
-			res = planner.plan_path_world(start_m, goal_m, car_half, car_h, static_boxes, [], 560, maxf(max_climb_m, 280.0), 60.0, mini(5000, rem_u))
-			if bool(res.get("reachable", false)):
-				var ww1: Array = res.get("waypoints_world", [])
-				if ww1.size() >= 2:
-					return ww1
+		var rem_u := maxi(3500, 14000 - (Time.get_ticks_usec() - t_plan0))
+		res = planner.plan_path_world(start_m, goal_m, car_half, car_h, static_boxes, [], 1100, maxf(max_climb_m, 280.0), 60.0, mini(8000, rem_u))
+		_frame_plan_budget_us -= (Time.get_ticks_usec() - _t_leg0)
+		_frame_heavy_plans += 1
+		if bool(res.get("reachable", false)):
+			var ww1: Array = res.get("waypoints_world", [])
+			if ww1.size() >= 2:
+				return ww1
 	# Fallback 2a: try horizontal lateral bypass midpoints around intervening buildings first.
 	var h_span := Vector3(goal_m.x - start_m.x, 0.0, goal_m.z - start_m.z)
 	if h_span.length_squared() > 4.0:
@@ -3615,12 +3870,62 @@ func _step_target_nav(dt: float, max_hspeed: float, max_vspeed: float, final_fwd
 			if not Planner3D.is_segment_clear_static(pos_m, probe_end, car_r + 1.5, car_h, p_boxes):
 				_target_nav_forward_blocked = true
 
-	if need_replan and (_target_nav_wps.size() < 2 or _astar_calls_this_frame < MAX_ASTAR_CALLS_PER_FRAME):
-		_astar_calls_this_frame += 1
+	if not _target_inflight_job.is_empty():
+		var t_tid := int(_target_inflight_job["task_id"])
+		if WorkerThreadPool.is_task_completed(t_tid):
+			WorkerThreadPool.wait_for_task_completion(t_tid)
+			_async_planner_pool.append(_target_inflight_job["planner"])
+			var t_res_wps: Array = (_target_inflight_job["out"] as Array)[0]
+			var t_car_failed := bool((_target_inflight_job["out"] as Array)[1])
+			var t_goal_chk: Vector3 = _target_inflight_job["goal"]
+			var t_had_cars := bool(_target_inflight_job.get("had_cars", false))
+			_target_inflight_job.clear()
+			if t_had_cars and t_car_failed:
+				_target_nav_car_plan_fail_t = _time
+			if t_res_wps.size() >= 2 and t_goal_chk.distance_to(leg_goal) < 5.0:
+				_target_nav_wps = t_res_wps
+				_target_nav_idx = 1
+				_target_nav_last_plan_t = _time
+				_target_nav_replan_req = false
+				need_replan = false
+		else:
+			if _target_nav_wps.size() >= 2:
+				need_replan = false
+
+	if need_replan and (_target_nav_wps.size() < 2 or not _in_sync_advance or _astar_calls_this_frame < MAX_ASTAR_CALLS_PER_FRAME):
 		_target_nav_last_plan_t = _time
 		_target_nav_replan_req = false
-		_target_nav_wps = _plan_target_leg_3d(pos_m, leg_goal, allow_car_avoid, max_climb_m, plan_margin)
-		_target_nav_idx = 1
+		if not _in_sync_advance and _target_nav_wps.size() >= 2 and _target_inflight_job.is_empty():
+			# Fast O(1) direct check on main thread; offload heavy 3D A* to WorkerThreadPool!
+			var t_mid := (pos_m + leg_goal) * 0.5
+			var t_qr := clampf(pos_m.distance_to(leg_goal) * 0.5 + 160.0, 150.0, 440.0)
+			var t_sboxes := _get_static_obstacles_m(t_mid, t_qr).duplicate()
+			var t_goal_m := _ensure_target_point_clear_m(leg_goal, t_sboxes)
+			var t_cboxes_raw := _target_avoid_car_boxes(pos_m, 85.0) if allow_car_avoid else []
+			if Planner3D.is_point_clear_static(pos_m, plan_r, car_h, t_sboxes) \
+					and Planner3D.is_segment_clear_static(pos_m, t_goal_m, plan_r, car_h, t_sboxes) \
+					and Planner3D.is_segment_clear_cars(pos_m, t_goal_m, Vector3.RIGHT, Vector3.BACK, plan_half.x, plan_half.y, car_h, t_cboxes_raw):
+				_target_nav_wps = [pos_m, t_goal_m]
+				_target_nav_idx = 1
+			else:
+				var tw_pl := _acquire_async_planner()
+				var tw_cars := _strip_boxes_for_worker(t_cboxes_raw)
+				var tw_out := [[], false]
+				var tw_tid := WorkerThreadPool.add_task(func() -> void:
+					var r1: Dictionary = tw_pl.plan_path_world(pos_m, t_goal_m, plan_half, car_h, t_sboxes, tw_cars, 1100, max_climb_m, 45.0, 0)
+					if bool(r1.get("reachable", false)) and (r1.get("waypoints_world", []) as Array).size() >= 2:
+						tw_out[0] = r1["waypoints_world"]
+						return
+					tw_out[1] = true
+					var r2: Dictionary = tw_pl.plan_path_world(pos_m, t_goal_m, car_half, car_h, t_sboxes, [], 1400, maxf(max_climb_m, 280.0), 60.0, 0)
+					if bool(r2.get("reachable", false)) and (r2.get("waypoints_world", []) as Array).size() >= 2:
+						tw_out[0] = r2["waypoints_world"]
+				)
+				_target_inflight_job = {"task_id": tw_tid, "planner": tw_pl, "out": tw_out, "goal": leg_goal, "had_cars": not tw_cars.is_empty()}
+		else:
+			_astar_calls_this_frame += 1
+			_target_nav_wps = _plan_target_leg_3d(pos_m, leg_goal, allow_car_avoid, max_climb_m, plan_margin)
+			_target_nav_idx = 1
 	elif need_replan:
 		_target_nav_replan_req = true
 
