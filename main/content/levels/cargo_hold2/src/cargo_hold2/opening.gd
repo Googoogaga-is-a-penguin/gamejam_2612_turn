@@ -42,20 +42,25 @@ func begin(player: PlayerUnit, cam: GameCam, arena: Dictionary) -> void:
 	if _voice >= 0:
 		Snd.stop(_voice)
 	_voice = -1
-	_fx.finish_print()
+	if _fx != null:
+		_fx.finish_print()
 	active = true
 	time = 0.0
 	_sound_cue = 0
 	_printing = true
 	_last_cue_stage = -1
 	_birth_door_fraction = -1.0
-	_cam.set_first_person(false)
+	if _cam != null:
+		_cam.set_first_person(false)
+		if _cam.camera != null:
+			_cam.camera.make_current()
 	_player.rig.opening_pose = true
 	_player.rig.opening_iris = 0.0
 	_player.rig.ground_height = CargoArena.PRINT_BED_HEIGHT
 	_player.rig.global_position = CargoArena.PLAYER_SPAWN + Vector3.UP * CargoArena.PRINT_BED_HEIGHT
 	_pose_actor(0.001)
-	_fx.begin(_player.rig)
+	if _fx != null:
+		_fx.begin(_player.rig)
 	_apply_frame(0.0)
 
 
@@ -81,7 +86,7 @@ func skip() -> void:
 		rig.opening_iris = -1.0
 		rig.suspension_rest = 0.0
 		rig.boot_light = 1.0
-		rig.blade_power = 1.0
+		rig.restore_energy_blade()
 		rig.wake_shift = 0.0
 		rig.wake_gaze = 0.0
 		rig.facing_override = false
@@ -117,6 +122,7 @@ func step(dt: float) -> void:
 	if not active:
 		_player.rig.opening_pose = false
 		_player.rig.opening_iris = -1.0
+		_player.rig.restore_energy_blade()
 		_player.rig.move_command = Vector3.ZERO
 
 

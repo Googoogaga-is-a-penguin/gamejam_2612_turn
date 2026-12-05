@@ -15,6 +15,7 @@ var blade_power := 1.0
 var wake_shift := 0.0
 var wake_gaze := 0.0
 var _ladder_weight := 0.0
+var _blade_suppressed := false
 var _energy_blade: Array[MeshInstance3D] = []
 
 
@@ -152,12 +153,25 @@ func _support(z: float) -> float:
 	return t * CargoArena.PRINT_BED_HEIGHT
 
 
+## Restore full length and visibility of Sivi's energy blade after opening pose suppression.
+func restore_energy_blade() -> void:
+	blade_power = 1.0
+	_blade_suppressed = false
+	for mesh in _energy_blade:
+		if is_instance_valid(mesh):
+			mesh.visible = true
+			mesh.scale.y = 1.0
+
+
 func advance(dt: float) -> void:
 	super.advance(dt)
 	if not opening_pose:
+		if _blade_suppressed:
+			restore_energy_blade()
 		return
 	lens_material.set_shader_parameter("intensity", 0.045 + 1.70 * boot_light)
 	lens_light.light_energy *= boot_light
+	_blade_suppressed = true
 	for mesh in _energy_blade:
 		mesh.visible = blade_power > 0.001
 		mesh.scale.y = maxf(0.001, blade_power)
