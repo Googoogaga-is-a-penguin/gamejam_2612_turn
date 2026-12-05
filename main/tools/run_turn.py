@@ -4,11 +4,23 @@ import argparse
 import json
 import os
 from pathlib import Path
+import platform
 import shutil
 import subprocess
 import sys
 
 from prepare_game import MAIN, OUTPUT, build
+
+
+def _is_windows_arm64() -> bool:
+    if os.name != "nt":
+        return False
+    arch = (
+        os.environ.get("PROCESSOR_ARCHITEW6432")
+        or os.environ.get("PROCESSOR_ARCHITECTURE")
+        or platform.machine()
+    )
+    return arch.strip().lower() in {"arm64", "aarch64"}
 
 
 def find_godot(explicit=None):
@@ -23,8 +35,12 @@ def find_godot(explicit=None):
         if os.name == "nt":
             if saved.is_file():
                 candidates.append(saved.read_text(encoding="utf-8-sig").strip())
+            if _is_windows_arm64():
+                candidates.append(turn_home / "Godot-4.7.2" / "Godot_v4.7.2-stable_windows_arm64.exe")
             candidates.append(turn_home / "Godot-4.7.2" / "Godot_v4.7.2-stable_win64.exe")
         candidates.extend(("godot4", "godot"))
+        if os.name != "nt":
+            candidates.append(Path.home() / ".local" / "bin" / "godot")
         if sys.platform == "darwin":
             candidates.extend(("/Applications/Godot.app", Path.home() / "Applications/Godot.app"))
 
