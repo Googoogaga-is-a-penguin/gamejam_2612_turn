@@ -43,8 +43,8 @@ const MAX_AVOIDS_PER_CAR := 3
 const MAX_AVOID_LAT_M := 3.2
 const MAX_AVOID_Y_M := 3.0
 const MAX_DODGE_LAT_M := 4.5
-const MIN_DODGE_Y_M := -2.5
-const MAX_DODGE_Y_M := 12.5
+const MIN_DODGE_Y_M := -10.0
+const MAX_DODGE_Y_M := 24.0
 
 var lane := 0
 var lane_z := 2016.0
@@ -63,6 +63,7 @@ var _prev_dt := 0.0
 var _skip_accel_ticks := 2
 var auto_wrap := true
 var route_kind := "feeder"
+var is_loop := false
 var flow_index: int = -1
 var desired_speed_mps := 32.0
 var current_speed_mps := 32.0
@@ -94,6 +95,7 @@ var inst_accel_mps2 := 0.0
 var step_delta := Vector3.ZERO
 var yaw_delta := 0.0
 var _curr_yaw := 0.0
+var _prev_yaw := 0.0
 
 
 func setup(kind: String, lane_index: int, lat_m: float, y_off_m: float, s_m: float,
@@ -144,7 +146,9 @@ func setup(kind: String, lane_index: int, lat_m: float, y_off_m: float, s_m: flo
 	car_id = "flow_%d_%d" % [lane, serial]
 	name = "FlowCar_%d_%d" % [lane, serial]
 	visible = true
+	is_loop = (route_kind == "loop")
 	refresh_position(0.0)
+	_prev_yaw = _curr_yaw
 	prev_transform = curr_transform
 	world_velocity = Vector3.ZERO
 	if _path != null and _path.has_method("is_ready") and _path.is_ready():
@@ -186,6 +190,7 @@ func switch_path(new_path: RefCounted, new_s: float, new_kind: String) -> void:
 	_path = new_path
 	flow_s = new_s
 	route_kind = new_kind
+	is_loop = (new_kind == "loop")
 
 
 func advance(dt: float, _x_min: float, _x_max: float, time: float) -> void:
@@ -207,23 +212,29 @@ static func _step_dodge_axis(val: float, vel: float, target: float, max_v: float
 
 
 func advance_s_only(dt: float) -> void:
-	var total_len: float = _path.total_length if (_path != null and _path.has_method("is_ready") and _path.is_ready()) else 0.0
 	flow_s += direction * current_speed_mps * dt
-	if auto_wrap and total_len > 1.0:
-		if flow_s >= total_len or flow_s < 0.0:
+	if auto_wrap and _path != null and _path.has_method("is_ready") and _path.is_ready():
+		var total_len: float = float(_path.total_length)
+		if total_len > 1.0 and (flow_s >= total_len or flow_s < 0.0):
 			flow_s = fposmod(flow_s, total_len)
 			_on_wrap()
-	lane_offset = move_toward(lane_offset, lane_offset_target, 0.55 * dt)
-	dodge_hold_t = maxf(0.0, dodge_hold_t - dt)
+	if lane_offset != lane_offset_target:
+		lane_offset = move_toward(lane_offset, lane_offset_target, 0.55 * dt)
+	if dodge_hold_t > 0.0:
+		dodge_hold_t = maxf(0.0, dodge_hold_t - dt)
 	if dodge_hold_t <= 0.0:
-		dodge_lat_target = move_toward(dodge_lat_target, 0.0, 4.0 * dt)
-		dodge_y_target = move_toward(dodge_y_target, 0.0, 4.0 * dt)
-	var lat_st := _step_dodge_axis(dodge_lat_m, dodge_lat_vel, clampf(dodge_lat_target, -MAX_DODGE_LAT_M, MAX_DODGE_LAT_M), 5.5, 24.0, dt)
-	dodge_lat_m = clampf(lat_st.x, -MAX_DODGE_LAT_M, MAX_DODGE_LAT_M)
-	dodge_lat_vel = lat_st.y
-	var y_st := _step_dodge_axis(dodge_y_m, dodge_y_vel, clampf(dodge_y_target, MIN_DODGE_Y_M, MAX_DODGE_Y_M), 9.0, 28.0, dt)
-	dodge_y_m = clampf(y_st.x, MIN_DODGE_Y_M, MAX_DODGE_Y_M)
-	dodge_y_vel = y_st.y
+		if dodge_lat_target != 0.0:
+			dodge_lat_target = move_toward(dodge_lat_target, 0.0, 4.0 * dt)
+		if dodge_y_target != 0.0:
+			dodge_y_target = move_toward(dodge_y_target, 0.0, 4.0 * dt)
+	if dodge_lat_m != 0.0 or dodge_lat_target != 0.0 or dodge_lat_vel != 0.0:
+		var lat_st := _step_dodge_axis(dodge_lat_m, dodge_lat_vel, clampf(dodge_lat_target, -MAX_DODGE_LAT_M, MAX_DODGE_LAT_M), 5.5, 24.0, dt)
+		dodge_lat_m = clampf(lat_st.x, -MAX_DODGE_LAT_M, MAX_DODGE_LAT_M)
+		dodge_lat_vel = lat_st.y
+	if dodge_y_m != 0.0 or dodge_y_target != 0.0 or dodge_y_vel != 0.0:
+		var y_st := _step_dodge_axis(dodge_y_m, dodge_y_vel, clampf(dodge_y_target, MIN_DODGE_Y_M, MAX_DODGE_Y_M), 9.0, 28.0, dt)
+		dodge_y_m = clampf(y_st.x, MIN_DODGE_Y_M, MAX_DODGE_Y_M)
+		dodge_y_vel = y_st.y
 	if avoid_cooldown > 0.0:
 		avoid_cooldown = maxf(0.0, avoid_cooldown - dt)
 	if avoid_active:
@@ -250,29 +261,30 @@ func recompute_motion(dt: float) -> void:
 	if just_teleported:
 		var dbob_dt := cos(_last_time * 1.35 + bob_phase) * (0.08 * 1.35) + cos(_last_time * 3.1 + bob_phase * 1.7) * (0.025 * 3.1)
 		var fallback_v := (-curr_transform.basis.z).normalized() * current_speed_mps + Vector3(0.0, dbob_dt, 0.0)
-		var vel_v := (delta_world / (U * dt)) if (dt > 0.0001 and delta_world.length_squared() > 1e-8) else fallback_v
+		var vel_v := (delta_world * (1.0 / (U * dt))) if (dt > 0.0001 and delta_world.length_squared() > 1e-8) else fallback_v
 		curr_world_vel_m = vel_v
 		prev_world_vel_m = vel_v
 		world_velocity = vel_v * U
 		inst_accel_mps2 = 0.0
 		yaw_delta = 0.0
+		_prev_yaw = _curr_yaw
 		_prev_dt = dt
 		_skip_accel_ticks = 2
 		just_teleported = false
 		return
 	if dt > 0.0001:
-		world_velocity = step_delta / dt
+		var inv_dt := 1.0 / dt
+		world_velocity = step_delta * inv_dt
 		prev_world_vel_m = curr_world_vel_m
-		curr_world_vel_m = delta_world / (U * dt)
+		curr_world_vel_m = delta_world * (inv_dt / U)
 		if _skip_accel_ticks > 0 or (_prev_dt > 0.0001 and absf(dt - _prev_dt) > 0.012):
 			if _skip_accel_ticks > 0:
 				_skip_accel_ticks -= 1
 			prev_world_vel_m = curr_world_vel_m
 			inst_accel_mps2 = 0.0
 		else:
-			inst_accel_mps2 = (curr_world_vel_m - prev_world_vel_m).length() / dt
-		var prev_yaw := atan2(-prev_transform.basis.z.x, -prev_transform.basis.z.z)
-		yaw_delta = wrapf(_curr_yaw - prev_yaw, -PI, PI)
+			inst_accel_mps2 = (curr_world_vel_m - prev_world_vel_m).length() * inv_dt
+		yaw_delta = wrapf(_curr_yaw - _prev_yaw, -PI, PI)
 		_prev_dt = dt
 	else:
 		world_velocity = Vector3.ZERO
@@ -287,35 +299,39 @@ func _on_wrap() -> void:
 
 func refresh_with_sample(pt: Vector3, tan: Vector3, time: float, sync_node_xf := true) -> void:
 	_last_time = time
+	_prev_yaw = _curr_yaw
 	var bob := sin(time * 1.35 + bob_phase) * 0.08 + sin(time * 3.1 + bob_phase * 1.7) * 0.025
-	var avoid_off := avoid_offsets_at(avoid_t) if avoid_active else Vector2.ZERO
+	var av_lat := 0.0
+	var av_y := 0.0
+	if avoid_active and avoid_dur > 0.001:
+		var u := clampf(avoid_t / avoid_dur, 0.0, 1.0)
+		var s := sin(PI * u)
+		var bump := s * s
+		av_lat = avoid_lat_amp * bump
+		av_y = avoid_y_amp * bump
 	var r_x := -tan.z
 	var r_z := tan.x
 	var r_len2 := r_x * r_x + r_z * r_z
+	var fx: float
+	var fz: float
 	if r_len2 < 1e-6:
 		r_x = 1.0
 		r_z = 0.0
+		fx = direction
+		fz = 0.0
 	else:
 		var r_inv := 1.0 / sqrt(r_len2)
 		r_x *= r_inv
 		r_z *= r_inv
-	var lat_tot := lateral_m + lane_offset + avoid_off.x + dodge_lat_m
-	var y_tot := y_offset + bob + avoid_off.y + dodge_y_m
-	var pos_m := Vector3(pt.x + r_x * lat_tot, pt.y + y_tot, pt.z + r_z * lat_tot)
-	var fx := tan.x * direction
-	var fz := tan.z * direction
-	var f_len2 := fx * fx + fz * fz
-	if f_len2 < 1e-6:
-		fx = direction
-		fz = 0.0
-	else:
-		var f_inv := 1.0 / sqrt(f_len2)
-		fx *= f_inv
-		fz *= f_inv
+		fx = r_z * direction
+		fz = -r_x * direction
+	var lat_tot := lateral_m + lane_offset + av_lat + dodge_lat_m
+	var y_tot := y_offset + bob + av_y + dodge_y_m
+	var pos_u := Vector3((pt.x + r_x * lat_tot) * U, (pt.y + y_tot) * U, (pt.z + r_z * lat_tot) * U)
 	# Keep deck strictly horizontal (pitch = 0, roll = 0) with direct translation on climbs/descents.
 	var basis := Basis(Vector3(-fz, 0.0, fx), Vector3(0.0, 1.0, 0.0), Vector3(-fx, 0.0, -fz))
 	_curr_yaw = atan2(fx, fz)
-	curr_transform = Transform3D(basis, pos_m * U)
+	curr_transform = Transform3D(basis, pos_u)
 	if sync_node_xf:
 		global_transform = curr_transform
 
