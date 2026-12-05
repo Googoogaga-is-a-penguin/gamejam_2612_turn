@@ -22,6 +22,7 @@ const U := 1.0 / 0.547
 const CHUNK := Lots.CHUNK
 const DETAIL_R := 215.0
 const FAR_R := 640.0
+const FAR_KEEP := 695.0
 const DETAIL_KEEP := 265.0
 const SHADOW_R := 145.0
 const MEDIA_VIS_END_M := 540.0
@@ -40,6 +41,9 @@ var _world: Node3D
 var _far: MeshInstance3D
 var _bd_upper: Node3D
 var _bd_lower: Node3D
+var _backdrop_coverage: Image
+var _backdrop_mask: ImageTexture
+var _backdrop_dirty := false
 var _bd_upper_bands: Array = []
 var _bd_lower_bands: Array = []
 var _player: Node3D
@@ -147,6 +151,7 @@ func setup_async(ctx: Dictionary, loading: Node = null) -> void:
 	var no_lm := "--city-no-landmarks" in OS.get_cmdline_user_args()
 	var no_sky := "--city-no-farskyline" in OS.get_cmdline_user_args()
 	var no_bd := "--city-no-backdrop" in OS.get_cmdline_user_args()
+	var stream_mask := _make_backdrop_mask() if not no_bd else null
 	var task_id := WorkerThreadPool.add_task(func() -> void:
 		bg_out[0] = Materials.build()
 		bg_out[1] = Materials.shared_material(false)
@@ -159,7 +164,7 @@ func setup_async(ctx: Dictionary, loading: Node = null) -> void:
 		if not no_sky:
 			bg_out[7] = FarSkyline.build()
 		if not no_bd:
-			bg_out[8] = Backdrop.build(Backdrop.make_material(true), Backdrop.make_material(false))
+			bg_out[8] = Backdrop.build(Backdrop.make_material(true), Backdrop.make_material(false), false, stream_mask)
 	)
 	while not WorkerThreadPool.is_task_completed(task_id):
 		if tree != null:
@@ -334,7 +339,7 @@ func _start() -> void:
 		_bd_upper_bands = []
 		_bd_lower_bands = []
 	else:
-		var bd := Backdrop.build(Backdrop.make_material(true), Backdrop.make_material(false))
+		var bd := Backdrop.build(Backdrop.make_material(true), Backdrop.make_material(false), false, _make_backdrop_mask())
 		_bd_upper = bd["upper_root"]
 		_bd_lower = bd["lower_root"]
 		_bd_upper_bands = bd["upper_bands"]
@@ -478,7 +483,6 @@ func _refresh_queue(preserve_focus := false) -> void:
 	if preserve_focus or _lookahead_focus == Vector3.ZERO:
 		_lookahead_focus = _focus
 	_last_focus = _focus
-	_update_backdrops()
 	_update_chunk_lod_tiers()
 	_todo_detail.clear()
 	_todo_far.clear()
@@ -505,8 +509,6 @@ func _refresh_queue(preserve_focus := false) -> void:
 				if d <= FAR_R:
 					if st == null:
 						wanted[key] = {"cx": cx, "cz": cz, "detail": 0, "dist": d}
-				elif st != null:
-					_remove_chunk(key)
 				continue
 			if d <= DETAIL_R:
 				if st == null:
@@ -516,22 +518,13 @@ func _refresh_queue(preserve_focus := false) -> void:
 			elif d <= FAR_R:
 				if st == null:
 					wanted[key] = {"cx": cx, "cz": cz, "detail": 0, "dist": d}
-				elif int(st.get("detail", 0)) == 1 and d > DETAIL_KEEP:
-					wanted[key] = {"cx": cx, "cz": cz, "detail": 0, "dist": d, "replace": true}
-			else:
-				if st != null:
-					_remove_chunk(key)
 	for key in _chunks.keys():
 		var st: Dictionary = _chunks[key]
 		var d := _effective_dist(key.x, key.y)
-		if int(st.get("detail", 0)) == 1:
-			if d > DETAIL_KEEP:
-				if d <= FAR_R:
-					wanted[key] = {"cx": key.x, "cz": key.y, "detail": 0, "dist": d, "replace": true}
-				else:
-					_remove_chunk(key)
-		elif int(st.get("detail", 0)) == 0 and d > FAR_R:
+		if d > FAR_KEEP:
 			_remove_chunk(key)
+		elif int(st.get("detail", 0)) == 1 and d > DETAIL_KEEP:
+			wanted[key] = {"cx": key.x, "cz": key.y, "detail": 0, "dist": d, "replace": true}
 	for key in wanted:
 		var e: Dictionary = wanted[key]
 		if int(e["detail"]) == 1:
@@ -542,10 +535,24 @@ func _refresh_queue(preserve_focus := false) -> void:
 	_todo_far.sort_custom(func(a, b): return a["dist"] < b["dist"])
 
 
-func _update_backdrops() -> void:
-	if _bd_upper == null:
+func _make_backdrop_mask() -> ImageTexture:
+	_backdrop_coverage = Image.create_empty(Lots.CX_COUNT, Lots.CZ_COUNT, false, Image.FORMAT_R8)
+	_backdrop_mask = ImageTexture.create_from_image(_backdrop_coverage)
+	return _backdrop_mask
+
+
+func _set_backdrop_coverage(key: Vector2i, visible_chunk: bool) -> void:
+	if _backdrop_coverage == null:
 		return
-	Backdrop.update_visibility(_bd_upper_bands, _bd_lower_bands, _focus.z)
+	_backdrop_coverage.set_pixelv(key, Color.RED if visible_chunk else Color.BLACK)
+	if not _backdrop_dirty:
+		_backdrop_dirty = true
+		_flush_backdrop_coverage.call_deferred()
+
+
+func _flush_backdrop_coverage() -> void:
+	_backdrop_mask.update(_backdrop_coverage)
+	_backdrop_dirty = false
 
 
 func _rect_dist(cx: int, cz: int, p: Vector3) -> float:
@@ -574,7 +581,8 @@ func _pump_queue() -> void:
 		_inflight_out = [{}]
 		if not done_job.is_empty():
 			var d_chk := _effective_dist(int(done_job["cx"]), int(done_job["cz"]))
-			if d_chk <= FAR_R + 40.0:
+			var keep_radius := FAR_KEEP if bool(done_job.get("replace", false)) else FAR_R + 40.0
+			if d_chk <= keep_radius:
 				_commit_chunk(done_job, done_res, elapsed_us, true)
 		_pump_cooldown = 1 if _focus_speed_mps > 45.0 else 0
 		return
@@ -619,10 +627,11 @@ func _pop_next() -> Dictionary:
 		var e: Dictionary = _todo_far.pop_front()
 		var key := Vector2i(int(e["cx"]), int(e["cz"]))
 		var d := _effective_dist(key.x, key.y)
-		if d > FAR_R:
+		var replace := bool(e.get("replace", false))
+		if d > (FAR_KEEP if replace else FAR_R):
 			continue
 		var st = _chunks.get(key, null)
-		if st != null and not bool(e.get("replace", false)):
+		if st != null and not replace:
 			continue
 		e["detail"] = 0 if (skip_detail or d > DETAIL_R) else 1
 		return e
@@ -690,6 +699,7 @@ func _commit_chunk(e: Dictionary, res: Dictionary, elapsed_us: int, cast_detail_
 		"t_conn": float(res.get("t_conn_ms", 0.0)),
 		"t_merge": float(res.get("t_merge_ms", 0.0)),
 	}
+	_set_backdrop_coverage(key, true)
 	_loaded_tris += int(res["tris"])
 	_loaded_lots += int(res.get("lots", 0))
 	_loaded_bridges += int(res.get("bridge_count", 0))
@@ -725,6 +735,7 @@ func _remove_chunk(key: Vector2i) -> void:
 	_loaded_bridges -= int(st.get("bridges", 0))
 	_media_panels -= int(st.get("media_panels", 0))
 	_chunks.erase(key)
+	_set_backdrop_coverage(key, false)
 
 
 func _print_stats(tag: String) -> void:
