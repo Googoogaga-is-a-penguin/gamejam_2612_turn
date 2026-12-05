@@ -116,12 +116,23 @@
 
 ## 导出 Windows 试玩版
 
-导出需要与 Godot 版本匹配的 Windows 导出模板。在仓库根目录运行以下命令。
+导出需要与 Godot 4.7.2 版本匹配的导出模板（`4.7.2.stable`）。Windows 构建默认启用 **Direct3D 12**（`rendering_device/driver.windows="d3d12"`），兼容常规 Intel / AMD / NVIDIA 显卡及搭载骁龙 X / Adreno X1-85 的 Surface Pro 11 等 Windows on ARM 设备。
 
-```powershell
-python main/tools/run_turn.py --import-only
-New-Item -ItemType Directory -Force main/build
-godot --headless --path main --export-release Windows "build/How Much of the World Can You Turn Your Back On.exe"
+在 Linux / macOS / Git Bash 下可直接运行一键打包脚本：
+
+```bash
+# 同时导出通用 x86_64 版 (main/build/windows/) 与原生 ARM64 版 (main/build/windows_arm64/)
+./package.sh win
+
+# 或仅导出指定架构
+./package.sh win-x64
+./package.sh win-arm64
 ```
 
-`main/runtime/`、`main/build/` 和 Godot 缓存都是本地生成目录。分享 Windows 试玩版时发送 `How Much of the World Can You Turn Your Back On.exe` 即可。
+在 Windows PowerShell 下也可直接调用打包器：
+
+```powershell
+py -3 -X utf8 main/tools/package_game.py win
+```
+
+`main/runtime/`、`main/build/` 和 Godot 缓存都是本地生成目录。普通 Intel / AMD 电脑分发 `main/build/windows/How Much of the World Can You Turn Your Back On.exe`（在 Surface 上也可通过 Prism 运行）；Surface Pro 11 等 Windows on ARM 设备推荐优先运行原生的 `main/build/windows_arm64/How Much of the World Can You Turn Your Back On.exe`。

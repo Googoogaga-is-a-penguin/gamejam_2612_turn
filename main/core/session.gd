@@ -942,7 +942,9 @@ func _warmup_shaders_sliced(scene: Node, level_id := "") -> void:
 	if scene != null and scene.has_meta(&"skip_shader_warmup"):
 		print("[load] shader warmup skipped by level meta")
 		return
-	if DisplayServer.get_name() == "headless" or scene == null:
+	if DisplayServer.get_name() == "headless" or scene == null or "--no-shader-prewarm" in OS.get_cmdline_user_args():
+		return
+	if ShaderPrewarmer.is_adreno_vulkan_crash_prone():
 		return
 	var cam := get_viewport().get_camera_3d()
 	if cam == null:
@@ -994,12 +996,12 @@ func _warmup_shaders_sliced(scene: Node, level_id := "") -> void:
 	cam.add_child(holder)
 	var quad := QuadMesh.new()
 	quad.size = Vector2(0.02, 0.02)
-	const SLICE := 4
+	var slice_size := 2 if "d3d12" in ShaderPrewarmer._current_driver_lower() else 4
 	var idx := 0
 	while idx < total:
 		for c in holder.get_children():
 			c.queue_free()
-		var end := mini(idx + SLICE, total)
+		var end := mini(idx + slice_size, total)
 		for j in range(idx, end):
 			var m: Material = cold_list[j]
 			var mi := MeshInstance3D.new()

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# One-command cross-platform packager for TURN (Linux, Windows, macOS).
+# One-command cross-platform packager for TURN (Linux, Windows x86_64 + ARM64, macOS).
 # Mirrors ./start.sh so exported binaries launch directly into the "How Much" intro video and main menu.
 set -euo pipefail
 cd -- "$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")"
