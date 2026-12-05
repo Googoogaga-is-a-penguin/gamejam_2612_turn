@@ -34,6 +34,7 @@ var _home_focus: Control
 var _loading: LevelLoading
 var _cg_skip_prompt: CgSkipPrompt
 var _cg_skip_frame := -10
+var _cg_skip_unlock_msec := 0
 var _shared_cooked_warmed := false
 var shader_prewarmer: TurnShaderPrewarmer
 var _debug_hud: CanvasLayer
@@ -390,8 +391,16 @@ func _input(event: InputEvent) -> void:
 		key = event.keycode if event.keycode != 0 else event.physical_keycode
 	var cg_level := _active_cg_level()
 	if cg_level != null and key != KEY_ESCAPE and key != KEY_F1 and key != KEY_F5 and key != KEY_F6 and key != KEY_F7 and key != KEY_F8 and key != KEY_F11:
+		var has_mod := (event is InputEventWithModifiers) and (
+			(event as InputEventWithModifiers).alt_pressed
+			or (event as InputEventWithModifiers).ctrl_pressed
+			or (event as InputEventWithModifiers).meta_pressed
+			or (event as InputEventWithModifiers).shift_pressed
+		)
 		if event is InputEventKey:
-			if key == KEY_TAB:
+			if key == KEY_TAB and not has_mod:
+				if Time.get_ticks_msec() < _cg_skip_unlock_msec:
+					return
 				get_viewport().set_input_as_handled()
 				_cg_skip_frame = Engine.get_process_frames()
 				if _cg_skip_prompt != null:
@@ -399,9 +408,9 @@ func _input(event: InputEvent) -> void:
 				if cg_level.has_method("skip_cinematic"):
 					cg_level.call("skip_cinematic")
 				return
-			elif _cg_skip_prompt != null:
+			elif not has_mod and _cg_skip_prompt != null:
 				_cg_skip_prompt.poke()
-		elif event is InputEventMouseButton and _cg_skip_prompt != null:
+		elif event is InputEventMouseButton and not has_mod and _cg_skip_prompt != null:
 			_cg_skip_prompt.poke()
 	if (key == KEY_F8 or (event is InputEventKey and event.physical_keycode == KEY_F8)) \
 		and _active >= 0 and not _changing and _services != null:
@@ -728,6 +737,7 @@ func _antenna_landing_snapshot(scene: Node, level: Node) -> Dictionary:
 		"camera": camera_pose, "yaw": view.yaw, "pitch": view.pitch, "first": view.first_person,
 		"fov": view.camera.fov, "near": view.camera.near, "look_settings": look_settings,
 		"car": car_pose, "car_kind": car.vehicle_kind, "car_scale": car.combat_scale,
+		"car_departed": String(traffic.get("_target_state")) == "departing",
 		"weather": weather.landing_weather() if is_instance_valid(weather) else {},
 	}
 
@@ -909,6 +919,7 @@ func _switch(index: int, extra_arguments := PackedStringArray()) -> void:
 			index, (_tp1-_tp0)/1000.0, (_tp2-_tp1)/1000.0, (_tp3-_tp2)/1000.0, (_tp4-_tp3)/1000.0, (_tp5-_tp4)/1000.0])
 	if earth_seam and recapture and current.has_method("_capture_mouse"):
 		current.call("_capture_mouse")
+	_cg_skip_unlock_msec = Time.get_ticks_msec() + 500
 	_changing = false
 
 
