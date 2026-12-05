@@ -18,6 +18,7 @@ const MoveSolver = preload("res://core/move_solver.gd")
 const BODY_RADIUS := 1.10
 const BODY_HEIGHT := 3.80
 const BODY_STEP_UP := 0.45
+const DOCK_DEPART_DURATION := 2.4
 
 const PHASES := [
 	"roof_a", "parking", "roof_c", "river_wave",
@@ -1902,19 +1903,22 @@ func _arrive_finish(car: Node3D = null) -> void:
 	state_t = 0.0
 	var hud = _hud()
 	if hud != null:
-		hud.show_banner("抵达中心塔", "从车头跳到蓝色引导灯之间", 4.0)
+		hud.show_banner("Aethel 出行", "目的地已到达,扣费25信用点,期待与您下次相见", 5.0)
 
 
 func _at_dock_exit() -> bool:
-	if not checkpoints.has("finish") or not player.alive or player.riding_car != null:
+	if not player.alive or player.riding_car != null:
 		return false
 	if player.rig.jump_state != "GROUND" and player.rig.jump_state != "LANDING":
 		return false
-	var finish: Transform3D = checkpoints["finish"]["xf"]
-	var delta: Vector3 = player.rig.global_position - finish.origin
-	# The marked lane also catches a running jump from the taller police car.
-	return absf(delta.y) < 0.25 * U and absf(delta.x) < 2.2 * U \
-		and delta.z >= -1.25 * U and delta.z <= 9.2 * U
+	var central = modules.get("central")
+	var deck := Vector3(0.0, 660.0, 5450.0) * U
+	if central != null and is_instance_valid(central) and central.has_method("get_platform_center"):
+		deck = central.get_platform_center()
+	elif checkpoints.has("finish"):
+		deck = (checkpoints["finish"]["xf"] as Transform3D).origin
+	var p: Vector3 = player.rig.global_position
+	return absf(p.y - deck.y) < 1.5 * U and absf(p.x - deck.x) <= 58.0 * U and absf(p.z - deck.z) <= 58.0 * U
 
 
 func _rebuild_ctx() -> void:
@@ -2233,6 +2237,13 @@ func step(dt: float, ctx: Dictionary) -> void:
 			pass
 		"dock_exit":
 			if _at_dock_exit():
+				var traffic_dep = modules.get("traffic")
+				if traffic_dep != null and is_instance_valid(traffic_dep) and traffic_dep.has_method("begin_target_departure"):
+					traffic_dep.begin_target_departure()
+				state = "dock_departing"
+				state_t = 0.0
+		"dock_departing":
+			if state_t >= DOCK_DEPART_DURATION:
 				state = "finished"
 				state_t = 0.0
 		"clear":
@@ -2334,7 +2345,7 @@ func clear_route_guard() -> void:
 # ================================================================== 刷怪接口（待 gameplay agent）
 func can_advance() -> bool:
 	## 骨架阶段只有走到终点阶段才允许按 N 跳过；敌人/车流接入后按 phase 判断。
-	return phase == "finish" and state != "dock_exit"
+	return phase == "finish" and state not in ["dock_exit", "dock_departing"]
 
 
 func _spawn_enemies() -> void:

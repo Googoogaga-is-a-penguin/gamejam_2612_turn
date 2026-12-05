@@ -121,7 +121,7 @@ func start_level_async(loading: Node = null) -> void:
 		geometry = LevelGeometry.build(arena)
 	arena_node = arena["node"]
 	add_child(arena_node)
-	if antenna_variant:
+	if antenna_variant and not bool(landing.get("car_departed", false)):
 		docked_car = ArenaKit.Antenna.mount_docked_car(arena, landing)
 	if tree != null:
 		await tree.process_frame
@@ -169,7 +169,7 @@ func start_level(idx: int) -> void:
 			geometry = LevelGeometry.build(arena)
 		arena_node = arena["node"]
 		add_child(arena_node)
-		if antenna_variant:
+		if antenna_variant and not bool(landing.get("car_departed", false)):
 			docked_car = ArenaKit.Antenna.mount_docked_car(arena, landing)
 		if not arena_node.has_meta(&"turn_already_batched"):
 			var protected := {}

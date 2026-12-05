@@ -151,9 +151,12 @@ var _boarding_lift_target := 0.0
 var _boarding_start_s := 0.0
 var _boarding_end_s := 0.0
 
+const TARGET_DESCENT_DUR_S := 5.0
+const TARGET_DEPART_DUR_S := 8.0
+
 var _target_car = null
 var _target_wave: Array = []
-var _target_state := "none"     # none/lane/high/transition/ascent/arrived
+var _target_state := "none"     # none/lane/high/transition/ascent/landing_descent/arrived/departing
 var _target_route_kind := "lower"
 var _target_s := 0.0
 var _target_frame_prev := Transform3D.IDENTITY
@@ -169,6 +172,11 @@ var _target_ascent = null
 var _target_ascent_t := 0.0
 var _target_ascent_dur := 60.0
 var _target_landing := Transform3D.IDENTITY
+var _target_descent_t := 0.0
+var _target_descent_start_m := Vector3.ZERO
+var _target_descent_start_fwd := Vector3.BACK
+var _target_depart_t := 0.0
+var _target_depart_start := Transform3D.IDENTITY
 var _target_waiting := false
 var _target_high_pending := false
 var _target_spawn_pending := false
@@ -798,7 +806,7 @@ func _step(dt: float) -> void:
 	_convoy_time += dt
 	_update_player_state()
 	if _flow != null:
-		var on_high_target: bool = (_player_car != null and _player_car == _target_car and _target_state in ["high", "ascent", "arrived"])
+		var on_high_target: bool = (_player_car != null and _player_car == _target_car and _target_state in ["high", "ascent", "landing_descent", "arrived"])
 		if _phase == "roof_a" or (_phase in ["ascent", "finish"] and on_high_target):
 			_flow_accum += dt
 			if _flow_accum >= 0.066:
@@ -809,7 +817,7 @@ func _step(dt: float) -> void:
 			if _flow_accum >= 0.033:
 				_flow.advance(_flow_accum)
 				_flow_accum = 0.0
-		elif _target_state in ["high", "ascent", "arrived"] and _player_car == _target_car \
+		elif _target_state in ["high", "ascent", "landing_descent", "arrived"] and _player_car == _target_car \
 				and _target_car != null and is_instance_valid(_target_car) \
 				and (_target_car.curr_transform.origin.y / U) >= 95.0:
 			_flow_accum += dt
@@ -983,6 +991,11 @@ func _get_static_obstacles_m(pos_m: Vector3, radius_m := 95.0) -> Array:
 				var dz := maxf(absf(pos_m.z - float(b["cz"])) - float(b["hz"]), 0.0)
 				if dx * dx + dz * dz <= r2_all:
 					all_boxes.append(b)
+	var tower_box := {"cx": 0.0, "cz": 5450.0, "hx": 54.0, "hz": 54.0, "y0": 0.0, "y1": 659.5}
+	var t_dx := maxf(absf(pos_m.x - 0.0) - 54.0, 0.0)
+	var t_dz := maxf(absf(pos_m.z - 5450.0) - 54.0, 0.0)
+	if t_dx * t_dx + t_dz * t_dz <= cache_r * cache_r:
+		all_boxes.append(tower_box)
 	_static_cache_boxes = all_boxes
 	var out: Array = []
 	var r2 := radius_m * radius_m
@@ -1711,7 +1724,7 @@ func _update_target_arrow() -> void:
 	var show := bool(_target_car.is_target)
 	if _player_car == _target_car:
 		show = false
-	if _target_state == "ascent" or _target_state == "arrived":
+	if _target_state in ["ascent", "landing_descent", "arrived", "departing"]:
 		show = false
 	_target_car.set_target_arrow_visible(show)
 	if show:
@@ -1801,7 +1814,7 @@ func _update_siren_sfx() -> void:
 ## 目标车蓝色信标：生成时一击 + 玩家未登车前持续的空间脉冲。
 func _update_target_beacon_sfx() -> void:
 	var active: bool = _target_car != null and is_instance_valid(_target_car) and _target_car.visible \
-		and _player_car != _target_car and _target_state != "ascent" and _target_state != "arrived"
+		and _player_car != _target_car and not (_target_state in ["ascent", "landing_descent", "arrived", "departing"])
 	if not active:
 		if _target_beacon_voice != 0:
 			Snd.stop(_target_beacon_voice)
@@ -1815,7 +1828,7 @@ func _update_target_beacon_sfx() -> void:
 
 ## 目标车全功率爬升推进器怒吼。
 func _update_ascent_sfx() -> void:
-	var active: bool = _target_car != null and is_instance_valid(_target_car) and _target_state == "ascent"
+	var active: bool = _target_car != null and is_instance_valid(_target_car) and _target_state in ["ascent", "landing_descent"]
 	if not active:
 		if _ascent_voice != 0:
 			Snd.stop(_ascent_voice)
@@ -2099,7 +2112,7 @@ func _step_aerial_car(car: Node3D, wp_m: Vector3, goal_vel_m: Vector3, goal_fwd:
 	var final_hdist := Vector2(final_m.x - pos_m.x, final_m.z - pos_m.z).length()
 
 	var desired_vel := goal_vel_m
-	var high_speed: bool = (h_max > 60.0) or (car == _target_car and _target_state == "ascent")
+	var high_speed: bool = (h_max > 60.0) or (car == _target_car and _target_state in ["ascent", "landing_descent"])
 	var h_accel := (46.0 if high_speed else 28.0) if car == _target_car else (82.0 if high_speed else PILOT_H_ACCEL_MPS2)
 	var v_accel := (34.0 if high_speed else 22.0) if car == _target_car else (48.0 if high_speed else PILOT_V_ACCEL_MPS2)
 	if holding_dock:
@@ -3045,7 +3058,7 @@ func _update_escorts(dt: float) -> void:
 			else:
 				_step_retiring_escort(car, dt)
 				continue
-		elif is_empty and pcar != car and (_target_state == "ascent" or player_grounded or ppos_m == Vector3.INF or (car.curr_transform.origin / U).distance_squared_to(ppos_m) > 400.0):
+		elif is_empty and pcar != car and (_target_state in ["ascent", "landing_descent"] or player_grounded or ppos_m == Vector3.INF or (car.curr_transform.origin / U).distance_squared_to(ppos_m) > 400.0):
 			# 规则：当前警车是空的，且玩家不在上面，且玩家已落地或在20m外（或目标车正在高速爬升） -> 减速退出车流并消失
 			car.set_meta("retiring_escort", true)
 			car.set_meta("escort_retire_t", 0.0)
@@ -3174,7 +3187,7 @@ func _is_wave_car_empty(car: Node3D) -> bool:
 	if _escort_has_living_enemies(car):
 		car.set_meta("had_enemies", true)
 		return false
-	return bool(car.get_meta("had_enemies", false)) or (_target_state == "ascent")
+	return bool(car.get_meta("had_enemies", false)) or (_target_state in ["ascent", "landing_descent"])
 
 
 func _begin_wave_car_retire(car: Node3D) -> void:
@@ -3202,7 +3215,7 @@ func _begin_wave_car_retire(car: Node3D) -> void:
 func _can_retire_wave_car(car: Node3D, ppos_m: Vector3, air: bool) -> bool:
 	if _player_car == car:
 		return false
-	if _target_state == "ascent" or not air or ppos_m == Vector3.INF:
+	if _target_state in ["ascent", "landing_descent"] or not air or ppos_m == Vector3.INF:
 		return true
 	return (car.curr_transform.origin / U).distance_squared_to(ppos_m) > 196.0
 
@@ -3340,8 +3353,12 @@ func _update_target_group(dt: float) -> void:
 			_update_target_transition(dt)
 		"ascent":
 			_update_target_ascent(dt)
+		"landing_descent":
+			_update_target_landing_descent(dt)
 		"arrived":
 			_update_target_arrived(dt)
+		"departing":
+			_update_target_departing(dt)
 		"return":
 			_update_target_return(dt)
 		_:
@@ -3403,7 +3420,7 @@ func _update_target_group(dt: float) -> void:
 			if _target_car != wcar and is_instance_valid(_target_car) and not wavoid.has(_target_car):
 				wavoid.append(_target_car)
 			_step_pursuer_car(wcar, wave_comp, wave_anchor, wavoid, pref_s, dt)
-	if _target_state in ["transition", "high", "ascent"] and _target_car != null and is_instance_valid(_target_car):
+	if _target_state in ["transition", "high", "ascent", "landing_descent"] and _target_car != null and is_instance_valid(_target_car):
 		# Separated high/ascent trajectory: final-wave cars stay in tight formation at y >= 94m
 		# (or rise smoothly with _target_car) and latch "docked"/"ever_docked" cleanly without
 		# ever running 3D A* or dropping down into the y=64m main traffic stream.
@@ -3514,7 +3531,7 @@ func _step_separated_wave_car(car: Node3D, goal_m: Vector3, goal_vel_m: Vector3,
 	var h_err := Vector3(to_goal.x, 0.0, to_goal.z)
 	var hdist := h_err.length()
 	var dy := to_goal.y
-	var fast_climb := (_target_state == "ascent") or goal_vel_m.length() > 50.0 or vel_m.length() > 42.0
+	var fast_climb := (_target_state in ["ascent", "landing_descent"]) or goal_vel_m.length() > 50.0 or vel_m.length() > 42.0
 	var docked_now := bool(car.get_meta("docked", false))
 	var max_ch := 68.0 if fast_climb else (68.0 if hdist > 10.0 else 36.0)
 	var max_cy := 48.0 if fast_climb else 36.0
@@ -4117,7 +4134,7 @@ func _record_target_accel_telemetry(dt: float, analytic_vel_m := Vector3.INF) ->
 	var dt_eff := maxf(dt, 0.0001)
 	var step_vel_m := (_target_frame_curr.origin - _target_frame_prev.origin) / (U * dt_eff)
 	var cur_vel_m := analytic_vel_m if analytic_vel_m != Vector3.INF else step_vel_m
-	if _target_has_prev_vel and not _target_snap and dt > 0.0001 and _target_state in ["transition", "high", "ascent"]:
+	if _target_has_prev_vel and not _target_snap and dt > 0.0001 and _target_state in ["transition", "high", "ascent", "landing_descent"]:
 		var inst_a := (cur_vel_m - _target_prev_vel_m).length() / dt_eff
 		# Guard against any real spatial jump exceeding float32 ULP tolerance (0.12 m).
 		if analytic_vel_m != Vector3.INF:
@@ -4140,7 +4157,7 @@ func _record_target_accel_telemetry(dt: float, analytic_vel_m := Vector3.INF) ->
 					_target_in_loop_accel = false
 			else:
 				_target_loop_coast_t = 0.0
-		elif _target_state == "ascent":
+		elif _target_state in ["ascent", "landing_descent"]:
 			if is_acc:
 				_target_ascent_coast_t = 0.0
 				if not _target_in_ascent_accel:
@@ -4943,33 +4960,118 @@ func _update_target_ascent(dt: float) -> void:
 		return
 	_target_ascent_t += dt
 	var land_m := _target_landing.origin / U
+	var overhead_entry_m := Vector3(land_m.x, land_m.y + 30.0, land_m.z - 26.0)
+	var finished_a := _step_target_nav(dt, 132.0, 66.0, Vector3.RIGHT, false, false, 260.0)
+	var pos_m: Vector3 = _target_car.curr_transform.origin / U
+	# Hard vertical safety floor above central tower footprint (zero underside clipping).
+	if absf(pos_m.x) <= 56.0 and pos_m.z >= 5392.0 and pos_m.z <= 5508.0 and pos_m.y < land_m.y + 14.0:
+		pos_m.y = land_m.y + 14.0
+		var clamped_xf := Transform3D(_target_car.curr_transform.basis, pos_m * U)
+		_target_frame_curr = clamped_xf
+		_target_car.set_motion(_target_frame_curr, _target_frame_prev, dt)
+	var d_rem := pos_m.distance_to(overhead_entry_m)
+	var prog := 0.85 if finished_a else clampf((1.0 - d_rem / maxf(_target_ascent_total_m, 10.0)) * 0.85, 0.0, 0.85)
+	_target_ascent_progress = maxf(_target_ascent_progress, prog)
+	_record_target_accel_telemetry(dt, Vector3(_target_car.get_meta("pilot_vel_m", Vector3.ZERO)))
+	if (finished_a or d_rem <= 22.0) and pos_m.y >= land_m.y + 18.0:
+		_clear_target_nav()
+		_target_state = "landing_descent"
+		_target_descent_t = 0.0
+		_target_descent_start_m = Vector3(pos_m.x, maxf(pos_m.y, land_m.y + 20.0), pos_m.z)
+		var cur_f := Vector3(-_target_car.curr_transform.basis.z.x, 0.0, -_target_car.curr_transform.basis.z.z)
+		_target_descent_start_fwd = cur_f.normalized() if cur_f.length_squared() > 1e-4 else Vector3.BACK
+		_target_car.set_engine(0.75)
+		print("[traffic] target reached tower overhead, beginning 5s spiral descent from %s" % str(_target_descent_start_m))
+
+
+func _eval_landing_descent_m(u: float) -> Vector3:
+	var cu := clampf(u, 0.0, 1.0)
+	var land_m := _target_landing.origin / U
+	var off0 := Vector2(_target_descent_start_m.x - land_m.x, _target_descent_start_m.z - land_m.z)
+	var raw_r := off0.length()
+	var r0 := maxf(raw_r, 20.0)
+	var a0 := atan2(off0.y, off0.x) if raw_r > 1.0 else -PI * 0.5
+	var h0 := maxf(_target_descent_start_m.y - land_m.y, 18.0)
+	var ang := a0 + TAU * (1.0 - pow(1.0 - cu, 1.45))
+	var r := r0 * pow(1.0 - smoothstep(0.0, 0.90, cu), 1.35)
+	var y := land_m.y + h0 * (1.0 - smoothstep(0.0, 1.0, cu))
+	var spiral := Vector3(land_m.x + cos(ang) * r, y, land_m.z + sin(ang) * r)
+	if raw_r < 19.9:
+		return _target_descent_start_m.lerp(spiral, smoothstep(0.0, 0.12, cu))
+	return spiral
+
+
+func _update_target_landing_descent(dt: float) -> void:
+	if _target_car == null or not is_instance_valid(_target_car):
+		return
+	var prev_pos_m := _target_frame_prev.origin / U
+	_target_descent_t += dt
+	var u := clampf(_target_descent_t / TARGET_DESCENT_DUR_S, 0.0, 1.0)
 	var land_fwd := Vector3(-_target_landing.basis.z.x, 0.0, -_target_landing.basis.z.z).normalized()
 	if land_fwd.length_squared() < 1e-4:
 		land_fwd = Vector3.BACK
-	var finished_a := _step_target_nav(dt, 132.0, 66.0, land_fwd, true, false, 260.0)
-	var pos_m: Vector3 = _target_car.curr_transform.origin / U
-	var d_rem := pos_m.distance_to(land_m)
-	var prog := 1.0 if finished_a else clampf(1.0 - d_rem / maxf(_target_ascent_total_m, 10.0), 0.0, 0.995)
-	_target_ascent_progress = maxf(_target_ascent_progress, prog)
-	if is_instance_valid(_target_car):
-		_target_car.set_headlight_beam_strength(1.0 - smoothstep(0.90, 0.975, _target_ascent_progress))
-	_record_target_accel_telemetry(dt, Vector3(_target_car.get_meta("pilot_vel_m", Vector3.ZERO)))
-	if finished_a:
-		_clear_target_nav()
-		_target_ascent_progress = 1.0
-		_target_state = "arrived"
-		_target_frame_curr = _target_landing
+	if u < 1.0:
+		var pos_m := _eval_landing_descent_m(u)
+		var pos_next_m := _eval_landing_descent_m(minf(u + 0.006, 1.0))
+		var tang := Vector3(pos_next_m.x - pos_m.x, 0.0, pos_next_m.z - pos_m.z)
+		var dir := tang.normalized() if tang.length_squared() > 1e-6 else land_fwd
+		dir = _target_descent_start_fwd.slerp(dir, smoothstep(0.0, 0.14, u))
+		dir = dir.slerp(land_fwd, smoothstep(0.72, 0.98, u)).normalized()
+		var pose := Transform3D(Basis.looking_at(dir, Vector3.UP), pos_m * U)
+		_target_frame_curr = pose
 		_target_car.set_motion(_target_frame_curr, _target_frame_prev, dt)
-		_target_car.set_meta("pilot_vel_m", Vector3.ZERO)
-		_target_car.set_headlight_beam_strength(0.0)
-		_target_snap = true
-		if _target_car.has_method("set_engine"):
-			_target_car.set_engine(0.35)
-		for c in _target_wave:
-			if is_instance_valid(c):
-				c.set_engine(0.28)
-		target_arrived.emit(_target_car)
-		print("[traffic] target arrived at tower landing %s" % str(_target_landing.origin / U))
+		var vel_m := (pos_m - prev_pos_m) / maxf(dt, 1e-4)
+		_target_car.set_meta("pilot_vel_m", vel_m)
+		_target_ascent_progress = lerpf(0.85, 0.995, u)
+		_target_car.set_headlight_beam_strength(1.0 - smoothstep(0.35, 0.90, u))
+		_target_car.set_engine(lerpf(0.75, 0.35, u))
+		_record_target_accel_telemetry(dt, vel_m)
+		return
+	_target_ascent_progress = 1.0
+	_target_state = "arrived"
+	_target_frame_curr = _target_landing
+	_target_car.set_motion(_target_frame_curr, _target_frame_prev, dt)
+	_target_car.set_meta("pilot_vel_m", Vector3.ZERO)
+	_target_car.set_headlight_beam_strength(0.0)
+	_target_snap = true
+	if _target_car.has_method("set_engine"):
+		_target_car.set_engine(0.35)
+	for c in _target_wave:
+		if is_instance_valid(c):
+			c.set_engine(0.28)
+	target_arrived.emit(_target_car)
+	print("[traffic] target arrived at tower landing %s" % str(_target_landing.origin / U))
+
+
+func begin_target_departure() -> void:
+	if _target_car == null or not is_instance_valid(_target_car):
+		return
+	if _target_state == "departing":
+		return
+	_clear_target_nav()
+	_target_state = "departing"
+	_target_depart_t = 0.0
+	_target_depart_start = _target_car.curr_transform
+	_target_car.set_engine(0.95)
+	print("[traffic] target ride-hailing car departing from tower deck")
+
+
+func _update_target_departing(dt: float) -> void:
+	if _target_car == null or not is_instance_valid(_target_car):
+		return
+	_target_depart_t += dt
+	var lift := smoothstep(0.10, 0.95, _target_depart_t)
+	var travel := pow(clampf((_target_depart_t - 0.35) / (TARGET_DEPART_DUR_S - 0.35), 0.0, 1.0), 1.75)
+	var flight := Vector3.ZERO.bezier_interpolate(
+		Vector3(-13.0, 4.0, 8.0), Vector3(-34.0, 22.0, 62.0), Vector3(-211.0, 155.0, 830.0), travel)
+	var pose := _target_depart_start
+	pose.origin += (Vector3.UP * 5.2 * lift + flight) * U
+	var heading := smoothstep(0.40, 1.65, _target_depart_t)
+	var outbound := Basis.looking_at(Vector3(-0.27, 0.16, 1.0).normalized(), Vector3.UP)
+	pose.basis = _target_depart_start.basis.slerp(outbound, heading)
+	_target_frame_curr = pose
+	_target_car.set_motion(_target_frame_curr, _target_frame_prev, dt)
+	_target_car.set_engine(lerpf(0.35, 1.0, smoothstep(0.08, 0.95, _target_depart_t)))
 
 
 func _update_target_arrived(_dt: float) -> void:
@@ -5320,7 +5422,7 @@ func spawn_final_wave_car(stage_idx: int, enemy_plan: String) -> Node3D:
 	var car_h := _car_height_m(car)
 	var car_r := car_half.length() + 2.5
 	var side := -1.0 if stage_idx % 3 == 0 else (1.0 if stage_idx % 3 == 1 else 0.0)
-	var separated_now := (_target_state in ["transition", "high", "ascent"])
+	var separated_now := (_target_state in ["transition", "high", "ascent", "landing_descent"])
 	var back_dist_m := 185.0 + float(stage_idx) * 18.0
 	var sp_m: Vector3
 	if separated_now and _routes.has("target") and _target_state == "high":
@@ -5438,7 +5540,7 @@ func _sample_segs_to_path(segs: Array, total_dur: float) -> RefCounted:
 func begin_target_high_loop() -> void:
 	if _target_car == null or not is_instance_valid(_target_car):
 		return
-	if _target_state in ["high", "transition", "ascent", "arrived"]:
+	if _target_state in ["high", "transition", "ascent", "landing_descent", "arrived", "departing"]:
 		return
 	if not _convoy_on_loop:
 		_target_high_pending = true
@@ -5491,13 +5593,14 @@ func begin_target_high_loop() -> void:
 func begin_target_ascent() -> void:
 	if _target_car == null or not is_instance_valid(_target_car):
 		return
-	if _target_state == "ascent" or _target_state == "arrived":
+	if _target_state in ["ascent", "landing_descent", "arrived", "departing"]:
 		return
 	_clear_target_nav()
 	_clear_pilot_state(_target_car)
 	_target_landing = _get_landing_transform()
 	var start_m: Vector3 = _target_car.curr_transform.origin / U
 	var landing_m: Vector3 = _target_landing.origin / U
+	var overhead_entry_m := Vector3(landing_m.x, landing_m.y + 30.0, landing_m.z - 26.0)
 	_target_nav_goals.clear()
 	if start_m.z < 3300.0 and _routes.has("loop"):
 		var exit_m := Vector3(400.0, 92.0, 3410.0) if start_m.x >= -150.0 else Vector3(-420.0, 92.0, 3410.0)
@@ -5506,16 +5609,16 @@ func begin_target_ascent() -> void:
 		var from_t: Vector3 = _target_nav_goals[_target_nav_goals.size() - 1] if not _target_nav_goals.is_empty() else start_m
 		_target_nav_goals.append_array(_build_corridor_arc_goals(_routes["target"], from_t, Vector3(0.0, 145.0, 4700.0), from_t.y, 145.0, 190.0, -1.0))
 	_target_nav_goals.append_array([
-		Vector3(0.0, 215.0, 4880.0),
-		Vector3(0.0, 330.0, 5060.0),
-		Vector3(0.0, 465.0, 5220.0),
-		Vector3(0.0, 595.0, 5350.0),
-		Vector3(0.0, landing_m.y + 4.0, landing_m.z - 65.0),
-		landing_m,
+		Vector3(0.0, 220.0, 4840.0),
+		Vector3(0.0, 355.0, 4980.0),
+		Vector3(0.0, 500.0, 5120.0),
+		Vector3(0.0, 640.0, 5240.0),
+		Vector3(0.0, landing_m.y + 34.0, landing_m.z - 120.0),
+		overhead_entry_m,
 	])
 	_target_nav_goal_idx = 0
 	_target_ascent = _make_path([start_m] + _target_nav_goals, false)
-	_target_ascent_total_m = maxf(start_m.distance_to(landing_m), 10.0)
+	_target_ascent_total_m = maxf(start_m.distance_to(overhead_entry_m), 10.0)
 	_target_ascent_dur = maxf(_target_ascent.total_length / 108.0, 4.0)
 	_target_ascent_t = 0.0
 	_target_ascent_progress = 0.0
@@ -5584,15 +5687,15 @@ func get_target_state() -> Dictionary:
 
 
 func get_target_ascent_progress() -> float:
-	if _target_state == "arrived":
+	if _target_state in ["arrived", "departing"]:
 		return 1.0
-	if _target_state != "ascent":
+	if not (_target_state in ["ascent", "landing_descent"]):
 		return 0.0
 	return _target_ascent_progress
 
 
 func is_target_arrived() -> bool:
-	return _target_state == "arrived"
+	return _target_state in ["arrived", "departing"]
 
 
 # ================================================================== player / frames
@@ -5798,9 +5901,11 @@ func _update_platforms() -> void:
 			continue
 		if not car.visible:
 			continue
+		if car == _target_car and _target_state == "departing":
+			continue
 		var is_ret := bool(car.get_meta("retiring_escort", false)) or bool(car.get_meta("retiring_wave", false))
 		if is_ret and _player_car != car:
-			if (_target_state == "ascent" and _player_car == _target_car) \
+			if (_target_state in ["ascent", "landing_descent"] and _player_car == _target_car) \
 					or (not has_p) \
 					or (car.curr_transform.origin.distance_squared_to(ppos) > (8.0 * U) * (8.0 * U)):
 				continue
@@ -6227,7 +6332,7 @@ func get_perf_stats() -> Dictionary:
 
 
 func is_target_separated() -> bool:
-	if not (_target_state in ["transition", "high", "ascent"]):
+	if not (_target_state in ["transition", "high", "ascent", "landing_descent"]):
 		return false
 	if _target_car == null or not is_instance_valid(_target_car):
 		return false

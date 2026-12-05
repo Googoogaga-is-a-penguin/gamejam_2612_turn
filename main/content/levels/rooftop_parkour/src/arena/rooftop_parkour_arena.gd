@@ -69,7 +69,7 @@ static func build(origin := Vector3.ZERO) -> Dictionary:
 		"node": root,
 		"kind": "rooftop_parkour",
 		"name_cn": "悬流踏破云飞",
-		"hint": "在雨夜楼顶与悬浮车流间跳跃穿行 · 击破警车防线 · 乘目标蓝灯警车登顶中心大厦",
+		"hint": "在雨夜楼顶与悬浮车流间跳跃穿行 · 击破警车防线 · 乘目标蓝灯网约车登顶中心大厦",
 		"floor_y": -80.0 * U,
 		"abyss_platform_r": 0.2,
 		"abyss_floor_y": -80.0 * U,
