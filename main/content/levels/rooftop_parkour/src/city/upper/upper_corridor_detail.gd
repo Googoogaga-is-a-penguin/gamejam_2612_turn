@@ -15,7 +15,6 @@ const U := 1.0 / 0.547
 const IDENTITY := Transform3D.IDENTITY
 
 const MAX_TRIS_D1 := 17200
-const MAX_TRIS_D0 := 2300
 const TRAJ_NEAR_DIST_M := 280.0
 const ASCENT_CLEAR_X_M := 68.0
 const CENTRAL_CLEAR_R_M := 72.0
@@ -336,7 +335,7 @@ static func is_segment_clear_of_target_trajectory(a_m: Vector3, b_m: Vector3, y:
 	return true
 
 
-static func build_chunk_corridor_details(plan: Dictionary, lots: Array, detail: int,
+static func build_chunk_corridor_details(plan: Dictionary, lots: Array, _detail: int,
 		_focus_m := Vector3.INF) -> Dictionary:
 	var empty := {"parts": [], "bridge_records": [], "billboards": []}
 	var cx := int(plan.get("cx", -1))
@@ -352,7 +351,7 @@ static func build_chunk_corridor_details(plan: Dictionary, lots: Array, detail: 
 	var geos := {}
 	var bridge_records: Array = []
 	var billboards: Array = []
-	var max_tris := MAX_TRIS_D1 if detail >= 1 else MAX_TRIS_D0
+	var max_tris := MAX_TRIS_D1
 	var rng := RandomNumberGenerator.new()
 	rng.seed = int(plan.get("seed", Lots.chunk_seed(cx, cz))) ^ 0x6a09e667
 
@@ -360,18 +359,18 @@ static func build_chunk_corridor_details(plan: Dictionary, lots: Array, detail: 
 	for gt in GATEWAY_TOWERS:
 		if int(gt["cx_i"]) == cx and int(gt["cz_i"]) == cz:
 			if _total_tris(geos) < max_tris - 200:
-				_build_gateway_megastructure(geos, billboards, gt, detail)
+				_build_gateway_megastructure(geos, billboards, gt, 1)
 
 	# 2. Cross-Canyon High-Altitude Light-Portal Skybridges (split cleanly at x = 0 per chunk!)
 	if cx == 7 or cx == 8:
 		for pb in CROSS_PORTAL_BRIDGES:
 			if int(pb["cz_i"]) == cz and _total_tris(geos) < max_tris - 120:
-				_build_half_portal_skybridge(geos, bridge_records, pb, cx, detail)
+				_build_half_portal_skybridge(geos, bridge_records, pb, cx, 1)
 
 	# 3. Same-Side Ceremonial Wing Skybridges in cz = 21 (linking Gateway Delta & Outer Wing)
 	if cz == 21 and (cx == 7 or cx == 8) and _total_tris(geos) < max_tris - 160:
 		var side_s := -1.0 if cx == 7 else 1.0
-		_build_wing_skybridges_cz21(geos, bridge_records, side_s, detail)
+		_build_wing_skybridges_cz21(geos, bridge_records, side_s, 1)
 
 	# 4. Mid-to-High Altitude (75..450 m) Trajectory-Facing Details on Existing Skyscrapers
 	var candidate_lots: Array = []
@@ -387,22 +386,22 @@ static func build_chunk_corridor_details(plan: Dictionary, lots: Array, detail: 
 			candidate_lots.append({"lot": lot, "dist": d_traj})
 	candidate_lots.sort_custom(func(a, b): return float(a["dist"]) < float(b["dist"]))
 
-	var lot_cap := 8 if detail >= 1 else 6
+	var lot_cap := 8
 	var enhanced := 0
 	var enhanced_lots: Array = []
 	for item in candidate_lots:
 		if enhanced >= lot_cap:
 			break
-		if _total_tris(geos) >= max_tris - (550 if detail >= 1 else 80):
+		if _total_tris(geos) >= max_tris - 550:
 			break
 		var lot_d: Dictionary = item["lot"]
-		_enhance_trajectory_tower(geos, billboards, lot_d, float(item["dist"]), detail, rng)
+		_enhance_trajectory_tower(geos, billboards, lot_d, float(item["dist"]), 1, rng)
 		enhanced_lots.append(lot_d)
 		enhanced += 1
 
 	# 5. High-Altitude Multi-Level Skybridges (y = 155..495 m) between tall trajectory-side towers
-	if enhanced_lots.size() >= 2 and _total_tris(geos) < max_tris - (350 if detail >= 1 else 60):
-		_build_corridor_high_skybridges(geos, bridge_records, enhanced_lots, detail)
+	if enhanced_lots.size() >= 2 and _total_tris(geos) < max_tris - 350:
+		_build_corridor_high_skybridges(geos, bridge_records, enhanced_lots, 1)
 
 	var chunk_seed01 := float(int(plan.get("seed", 1)) & 0xffff) / 65535.0
 	var parts: Array = []
@@ -412,7 +411,8 @@ static func build_chunk_corridor_details(plan: Dictionary, lots: Array, detail: 
 		var g: Geo = geos[mat_name]
 		if not g.is_empty():
 			parts.append({
-				"mesh": g.build(),
+				"mesh": null,
+				"arrays": g.build_arrays(),
 				"xf": IDENTITY,
 				"mat": String(mat_name),
 				"_style": 2,
@@ -428,7 +428,7 @@ static func build_chunk_corridor_details(plan: Dictionary, lots: Array, detail: 
 # =================================================================== 1. Gateway Megastructures
 
 static func _build_gateway_megastructure(geos: Dictionary, billboards: Array,
-		gt: Dictionary, detail: int) -> void:
+		gt: Dictionary, _detail: int) -> void:
 	var cx_m := float(gt["cx"])
 	var cz_m := float(gt["cz"])
 	var hx := float(gt["hx"])
@@ -467,38 +467,6 @@ static func _build_gateway_megastructure(geos: Dictionary, billboards: Array,
 	var base_c := Vector3(cx_m + core_shift_x, 0.0, cz_m)
 	var core_w := hx * 1.56
 	var core_d := hz * 1.72
-
-	if detail == 0:
-		# Crisp Far-LOD stepped V5 silhouette matching detail == 1 massing (< 220 tris)
-		var pod_h0 := 24.0
-		g_fa.add_box(Vector3(core_w, pod_h0, core_d), base_c + Vector3(0, pod_h0 * 0.5, 0), 0.0, col_fac, 1.0, uvo)
-		var t_fracs0 := [0.36, 0.68, 0.90, 1.0]
-		var t_scs0 := [0.92, 0.76, 0.60, 0.46]
-		var py0 := pod_h0
-		for ti in 4:
-			var ty1 := pod_h0 + (h - pod_h0) * float(t_fracs0[ti])
-			var sc0 := float(t_scs0[ti])
-			var tw0 := core_w * sc0
-			var td0 := core_d * sc0
-			g_gl.add_box(Vector3(tw0, ty1 - py0, td0), base_c + Vector3(0, (py0 + ty1) * 0.5, 0), 0.0, col_glass, 1.0, uvo)
-			g_nn.add_box(Vector3(tw0 + 0.8, 0.85, td0 + 0.8), base_c + Vector3(0, ty1 - 0.5, 0), 0.0, neon_pri if ti % 2 == 0 else neon_gold)
-			py0 = ty1
-		# Far cantilevered helipad silhouette & vertical lift light-spine facing canyon
-		var pad_list0: Array = gt["pads"]
-		for py_v in pad_list0:
-			var py_f := float(py_v)
-			var px_f := cx_m + inward * (hx - 7.5)
-			g_mt.add_cylinder(7.0, 1.4, 8, Vector3(px_f, py_f - 0.7, cz_m), col_champ)
-			g_nn.add_cylinder(6.4, 0.45, 8, Vector3(px_f, py_f + 0.75, cz_m), neon_gold)
-		g_nn.add_box(Vector3(0.9, h - 28.0, 1.4), Vector3(base_c.x + inward * (core_w * 0.36), 24.0 + (h - 28.0) * 0.5, cz_m), 0.0, neon_pri)
-		# Far star-ring crown silhouette
-		var cr_h0 := minf(18.0, y1_max - h)
-		if cr_h0 > 4.0:
-			g_mt.add_cylinder(core_w * 0.24, 1.4, 8, base_c + Vector3(0, h + cr_h0 * 0.42, 0), col_champ)
-			g_nn.add_cylinder(core_w * 0.25, 0.8, 8, base_c + Vector3(0, h + cr_h0 * 0.42 + 0.4, 0), neon_sec)
-			g_mt.add_cylinder(0.65, cr_h0, 6, base_c + Vector3(0, h, 0), col_champ)
-			g_nn.add_box(Vector3(1.2, 1.2, 1.2), base_c + Vector3(0, h + cr_h0 - 0.8, 0), 0.0, neon_warn)
-		return
 
 	# ---------------- Full Detail == 1 V5 Stepped Twin-Star Megastructure ----------------
 	# Ground plinth & illuminated double-height podium
@@ -754,7 +722,7 @@ static func _add_star_ring_crown(geos: Dictionary, apex_base: Vector3, crown_w: 
 # =================================================================== 2 & 3. High-Altitude Skybridges & Portals
 
 static func _build_half_portal_skybridge(geos: Dictionary, bridge_records: Array,
-		pb: Dictionary, cx: int, detail: int) -> void:
+		pb: Dictionary, cx: int, _detail: int) -> void:
 	# Chunk 7 builds [-x_span .. 0], Chunk 8 builds [0 .. +x_span] so geometry never crosses chunk border
 	var x_span := float(pb["x_span"])
 	var z := float(pb["z"])
@@ -794,9 +762,6 @@ static func _build_half_portal_skybridge(geos: Dictionary, bridge_records: Array
 		g_nn.add_box(Vector3(seg_len, 0.34, 0.28), mid + Vector3(0, -0.5, z_off), 0.0, tint)
 		g_nn.add_box(Vector3(seg_len, 0.26, 0.24), mid + Vector3(0, 3.95, z_off), 0.0, gold)
 
-	if detail == 0:
-		return
-
 	# Upper second-tier observation truss & portal arch ribs
 	g_gl.add_box(Vector3(seg_len, 2.2, width * 0.64), mid + Vector3(0, 5.3, 0), 0.0, glass)
 	g_mt.add_box(Vector3(seg_len + 0.3, 0.45, width * 0.72), mid + Vector3(0, 6.6, 0), 0.0, champ)
@@ -829,7 +794,7 @@ static func _build_wing_skybridges_cz21(geos: Dictionary, bridge_records: Array,
 
 static func _build_corridor_high_skybridges(geos: Dictionary, bridge_records: Array,
 		cand_lots: Array, detail: int) -> void:
-	var max_bridges := 3 if detail >= 1 else 1
+	var max_bridges := 3
 	var built := 0
 	for i in cand_lots.size():
 		if built >= max_bridges:
@@ -873,7 +838,7 @@ static func _build_corridor_high_skybridges(geos: Dictionary, bridge_records: Ar
 
 
 static func _emit_streamlined_skybridge(geos: Dictionary, bridge_records: Array,
-		start: Vector3, end: Vector3, y: float, width: float, tint_raw: Color, detail: int) -> void:
+		start: Vector3, end: Vector3, y: float, width: float, tint_raw: Color, _detail: int) -> void:
 	var dir := end - start
 	dir.y = 0.0
 	var length := dir.length()
@@ -900,8 +865,6 @@ static func _emit_streamlined_skybridge(geos: Dictionary, bridge_records: Array,
 	for s: float in [-1.0, 1.0]:
 		var off := bs * Vector3(0.0, 0.0, float(s) * (width * 0.5 + 0.28))
 		g_nn.add_box(Vector3(length + 1.0, 0.28, 0.24), mid + off + Vector3(0, y - 0.42, 0), yaw, tint)
-	if detail == 0:
-		return
 
 	# Double-deck upper sky-walk + diagonal Warren beacon ribs
 	g_mt.add_box(Vector3(length + 2.4, 0.55, width + 0.4), mid + Vector3(0, y + 3.55, 0), yaw, champ)
@@ -921,7 +884,7 @@ static func _emit_streamlined_skybridge(geos: Dictionary, bridge_records: Array,
 # =================================================================== 4. Existing Trajectory-Side Tower Enhancements
 
 static func _enhance_trajectory_tower(geos: Dictionary, _billboards: Array,
-		lot: Dictionary, dist_traj: float, detail: int, rng: RandomNumberGenerator) -> void:
+		lot: Dictionary, dist_traj: float, _detail: int, rng: RandomNumberGenerator) -> void:
 	var c: Vector3 = lot["center"]
 	var fp: Vector2 = lot["footprint"]
 	var h := float(lot["height"])
@@ -963,19 +926,6 @@ static func _enhance_trajectory_tower(geos: Dictionary, _billboards: Array,
 		return
 
 	var y_primary := clampf(local_traj_y + rng.randf_range(-18.0, 32.0), 82.0, y_top_usable)
-
-	if detail == 0:
-		# Lightweight far silhouette: mid-air sky-lobby collar + horizon neon ring (< 48 tris)
-		var sc0 := _shaft_inset_at_y(style, y_primary, h)
-		var w0 := face_w * sc0
-		var d0 := half_d * sc0
-		var p0 := c + n_face * (d0 * 0.55) + Vector3(0.0, y_primary, 0.0)
-		var hx0 := (w0 * 0.46 if absf(n_face.z) > 0.5 else d0 * 0.65)
-		var hz0 := (d0 * 0.65 if absf(n_face.z) > 0.5 else w0 * 0.46)
-		if is_box_clear_of_all_corridors(p0.x, p0.z, hx0, hz0, y_primary - 4.0, y_primary + 4.5, 4.0):
-			g_gl.add_box(Vector3(w0 * 0.86, 6.8, d0 * 1.15), p0, yaw, glass, 1.0, uvo)
-			g_nn.add_box(Vector3(w0 * 0.90, 0.55, d0 * 1.20), p0 + Vector3(0, -3.5, 0), yaw, neon_a)
-		return
 
 	# ---------------- Detail == 1 Trajectory-Facing Sky-Lobby, Louver Belts, Fins & Drone-Pad ----------------
 	var levels: Array[float] = [y_primary]

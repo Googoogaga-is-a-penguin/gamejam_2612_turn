@@ -364,7 +364,10 @@ func disc(mat: String, radius: float, center: Vector3, segs := 32,
 # ------------------------------------------------------------------ commit
 func commit(cast_off := ["glass", "glass_warm", "glass_rail", "neon", "lamp", "sign",
 		"furnace", "puddle", "ao", "steam_warm", "steam_cool",
-		"paint_white", "paint_yellow", "paint_red"]) -> void:
+		"paint_white", "paint_yellow", "paint_red",
+		"facade_office", "facade_res", "facade_dark", "brick_dark", "concrete_warm",
+		"interior_wall", "interior_floor",
+		"metal", "metal_dark", "steel", "steel_dark", "copper", "rust", "rubber", "solar"]) -> void:
 	for key in _order:
 		var entry: Dictionary = _batches[key]
 		var mat_name := String(entry["mat"])

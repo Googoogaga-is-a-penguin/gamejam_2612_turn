@@ -137,16 +137,17 @@ void fragment() {
 	float shore = texture(shore_tex, (p + vec2(2000.0, -2000.0)) / vec2(4000.0, 1000.0)).r * 64.0;
 	float shore_fade = smoothstep(0.0, 14.0, shore);
 
+	float dist0 = length(wpos - INV_VIEW_MATRIX[3].xyz) * metres_per_unit;
 	float h = wave_height(p, t) * (0.35 + 0.65 * shore_fade);
 	vec2 grad = vec2(0.0);
 	float e = 0.22;
 	float hx = wave_height(p + vec2(e, 0.0), t) * (0.35 + 0.65 * shore_fade);
 	float hz = wave_height(p + vec2(0.0, e), t) * (0.35 + 0.65 * shore_fade);
 	grad = vec2(hx - h, hz - h) / e;
-	rain_rings(p + vec2(t * 0.15, 0.0), t, h, grad);
+	if (dist0 < 220.0) {
+		rain_rings(p + vec2(t * 0.15, 0.0), t, h, grad);
+	}
 	grad *= (0.35 + 0.65 * shore_fade);
-
-	float dist0 = length(wpos - INV_VIEW_MATRIX[3].xyz) * metres_per_unit;
 
 	// micro chop, two frequencies, faded with distance so the far field is not salt-and-pepper
 	vec2 chop = vec2(
@@ -200,12 +201,14 @@ void fragment() {
 
 	// shoreline foam / wet edge
 	float foam_band = 1.0 - smoothstep(0.5, 5.5, shore);
-	float fn = fbm2(p * 3.4 + vec2(t * 0.7, -t * 0.4));
-	float foam = foam_band * smoothstep(0.35, 0.72, fn + foam_band * 0.25) * foam_strength;
-	foam *= 0.55 + 0.45 * sin(t * 1.7 + p.x * 0.8 + p.y * 0.6);
-	ALBEDO = mix(ALBEDO, vec3(0.30, 0.36, 0.37), clamp(foam, 0.0, 0.85));
-	ROUGHNESS = mix(ROUGHNESS, 0.55, clamp(foam, 0.0, 0.9));
-	EMISSION += vec3(0.055, 0.075, 0.08) * foam * 0.55;
+	if (foam_band > 0.001) {
+		float fn = fbm2(p * 3.4 + vec2(t * 0.7, -t * 0.4));
+		float foam = foam_band * smoothstep(0.35, 0.72, fn + foam_band * 0.25) * foam_strength;
+		foam *= 0.55 + 0.45 * sin(t * 1.7 + p.x * 0.8 + p.y * 0.6);
+		ALBEDO = mix(ALBEDO, vec3(0.30, 0.36, 0.37), clamp(foam, 0.0, 0.85));
+		ROUGHNESS = mix(ROUGHNESS, 0.55, clamp(foam, 0.0, 0.9));
+		EMISSION += vec3(0.055, 0.075, 0.08) * foam * 0.55;
+	}
 
 	// a touch of surface sheen from the city above (not the sky colour)
 	EMISSION += vec3(0.003, 0.006, 0.011) * (1.0 - shore_fade * 0.5);

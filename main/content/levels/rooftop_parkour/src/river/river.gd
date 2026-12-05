@@ -26,6 +26,7 @@ const SURFACE_SHADER := preload("res://rooftop_parkour/src/river/gfx/surface.gds
 const FOAM_SHADER := preload("res://rooftop_parkour/src/river/gfx/foam.gdshader")
 const WAKE_SHADER := preload("res://rooftop_parkour/src/river/gfx/wake.gdshader")
 const GLOW_SHADER := preload("res://rooftop_parkour/src/river/gfx/glow.gdshader")
+const GLOW_BATCH_SHADER := preload("res://rooftop_parkour/src/river/gfx/glow_batch.gdshader")
 const MIRROR_SHADER := preload("res://rooftop_parkour/src/river/gfx/mirror.gdshader")
 const BED_SHADER := preload("res://rooftop_parkour/src/river/gfx/bed.gdshader")
 
@@ -36,6 +37,8 @@ const RIVER_Z1 := 3000.0
 const WATER_Y := -8.0
 const CHUNK := 500.0
 const REFLECT_LAYER := 1  # bit 2: water/foam, excluded from the reflection camera
+const RIVER_AABB_MIN := Vector3((RIVER_X0 - 40.0) * U, (WATER_Y - 10.0) * U, (RIVER_Z0 - 40.0) * U)
+const RIVER_AABB_MAX := Vector3((RIVER_X1 + 40.0) * U, (WATER_Y + 10.0) * U, (RIVER_Z1 + 40.0) * U)
 
 @export var reflection_enabled := true
 @export var reflection_scale := 0.42
@@ -47,6 +50,7 @@ const REFLECT_LAYER := 1  # bit 2: water/foam, excluded from the reflection came
 var _built := false
 var _ctx: Dictionary = {}
 var _static_root: Node3D
+var _lights_root: Node3D
 var _water_root: Node3D
 var _boats_root: Node3D
 var _boat_light_root: Node3D
@@ -56,6 +60,7 @@ var _mat_surface: ShaderMaterial
 var _mat_foam: ShaderMaterial
 var _mat_wake: ShaderMaterial
 var _mat_glow: ShaderMaterial
+var _mat_glow_batch: ShaderMaterial
 var _mat_mirror: ShaderMaterial
 var _mat_bed: ShaderMaterial
 
@@ -68,6 +73,8 @@ var _refl_cam: Camera3D
 var _refl_frame := 0
 var _last_cam_xf := Transform3D()
 var _cam_valid := false
+var _refl_warmup_ticks := 2
+var _river_hidden := false
 var _lod_timer := 0.0
 var _time := 0.0
 var _stats := {}
@@ -283,6 +290,10 @@ func _build_materials() -> void:
 	_mat_glow.shader = GLOW_SHADER
 	_mat_glow.render_priority = -2
 
+	_mat_glow_batch = ShaderMaterial.new()
+	_mat_glow_batch.shader = GLOW_BATCH_SHADER
+	_mat_glow_batch.render_priority = -2
+
 	_mat_mirror = ShaderMaterial.new()
 	_mat_mirror.shader = MIRROR_SHADER
 	_mat_mirror.set_shader_parameter("energy", 0.95)
@@ -314,38 +325,49 @@ func _apply_weather() -> void:
 func _build_shore_field() -> void:
 	var w := 512
 	var h := 128
-	var img := Image.create(w, h, false, Image.FORMAT_RGBA8)
-	var dist := PackedFloat32Array()
-	dist.resize(w * h)
-	dist.fill(64.0)
+	var n_px := w * h
+	var dist2 := PackedFloat32Array()
+	dist2.resize(n_px)
+	dist2.fill(64.0 * 64.0)
 	var segs := Build.shore_segments()
 	var px_per_m := float(w) / (RIVER_X1 - RIVER_X0)
 	var py_per_m := float(h) / (RIVER_Z1 - RIVER_Z0)
+	var inv_px := 1.0 / px_per_m
+	var inv_py := 1.0 / py_per_m
 	for seg in segs:
 		var a: Vector2 = seg[0]
 		var b: Vector2 = seg[1]
-		var x0 := int(floor((minf(a.x, b.x) - RIVER_X0) * px_per_m)) - 6
-		var x1 := int(ceil((maxf(a.x, b.x) - RIVER_X0) * px_per_m)) + 6
-		var y0 := int(floor((minf(a.y, b.y) - RIVER_Z0) * py_per_m)) - 6
-		var y1 := int(ceil((maxf(a.y, b.y) - RIVER_Z0) * py_per_m)) + 6
-		x0 = maxi(x0, 0)
-		y0 = maxi(y0, 0)
-		x1 = mini(x1, w - 1)
-		y1 = mini(y1, h - 1)
+		var ax := a.x
+		var ay := a.y
+		var abx := b.x - ax
+		var aby := b.y - ay
+		var l2 := abx * abx + aby * aby
+		var inv_l2 := (1.0 / l2) if l2 >= 1e-6 else 0.0
+		var x0 := maxi(int(floor((minf(ax, b.x) - RIVER_X0) * px_per_m)) - 6, 0)
+		var x1 := mini(int(ceil((maxf(ax, b.x) - RIVER_X0) * px_per_m)) + 6, w - 1)
+		var y0 := maxi(int(floor((minf(ay, b.y) - RIVER_Z0) * py_per_m)) - 6, 0)
+		var y1 := mini(int(ceil((maxf(ay, b.y) - RIVER_Z0) * py_per_m)) + 6, h - 1)
 		for py in range(y0, y1 + 1):
-			var wz := RIVER_Z0 + (float(py) + 0.5) / py_per_m
+			var wz := RIVER_Z0 + (float(py) + 0.5) * inv_py
+			var dy0 := wz - ay
+			var row := py * w
 			for px in range(x0, x1 + 1):
-				var wx := RIVER_X0 + (float(px) + 0.5) / px_per_m
-				var p := Vector2(wx, wz)
-				var d := _seg_dist(p, a, b)
-				var idx := py * w + px
-				if d < dist[idx]:
-					dist[idx] = d
-	for py in h:
-		for px in w:
-			var d := dist[py * w + px]
-			var c := Color(clampf(d / 64.0, 0.0, 1.0), 0.0, 0.0, 1.0)
-			img.set_pixel(px, py, c)
+				var wx := RIVER_X0 + (float(px) + 0.5) * inv_px
+				var dx0 := wx - ax
+				var t := clampf((dx0 * abx + dy0 * aby) * inv_l2, 0.0, 1.0)
+				var ex := dx0 - abx * t
+				var ey := dy0 - aby * t
+				var d2 := ex * ex + ey * ey
+				var idx := row + px
+				if d2 < dist2[idx]:
+					dist2[idx] = d2
+	var bytes := PackedByteArray()
+	bytes.resize(n_px)
+	var scale_b := 255.0 / 64.0
+	for i in n_px:
+		var d2 := dist2[i]
+		bytes[i] = 255 if d2 >= 4096.0 else mini(255, int(round(sqrt(d2) * scale_b)))
+	var img := Image.create_from_data(w, h, false, Image.FORMAT_R8, bytes)
 	img.generate_mipmaps()
 	_shore_tex = ImageTexture.create_from_image(img)
 	_mat_water.set_shader_parameter("shore_tex", _shore_tex)
@@ -417,10 +439,12 @@ func _grid_mesh(w_m: float, h_m: float, cells: int) -> ArrayMesh:
 func _build_shore_geometry() -> void:
 	var glow_parent := Node3D.new()
 	glow_parent.name = "Glows"
+	glow_parent.set_meta(&"glow_batch", [])
 	_static_root.add_child(glow_parent)
 	var lights := Node3D.new()
 	lights.name = "Lights"
 	_static_root.add_child(lights)
+	_lights_root = lights
 
 	var near_mb = MB.new()
 	var far_mb = MB.new()
@@ -433,6 +457,7 @@ func _build_shore_geometry() -> void:
 	Build.build_far(far_mb, glow_parent, lights, _mat_glow)
 	Build.build_peninsula(near_mb, glow_parent, _mat_glow)
 	Build.build_bridge(far_mb, glow_parent, _mat_glow)
+	_stats["static_glows"] = Build.commit_glow_batch(glow_parent, _mat_glow_batch)
 
 	var near_mi: MeshInstance3D = near_mb.commit(_mat_surface, false)
 	near_mi.name = "NearBank"
@@ -557,7 +582,7 @@ func _build_boats() -> void:
 		var hull: MeshInstance3D = node.get_node_or_null("Bob/Hull")
 		if hull != null and hull.mesh != null:
 			_stats["boat_tris"] = int(_stats.get("boat_tris", 0)) + _mesh_tris(hull.mesh)
-		_boats.append({"node": node, "spec": spec, "x": float(spec["x"]),
+		_boats.append({"node": node, "bob": node.get_node_or_null("Bob"), "spec": spec, "x": float(spec["x"]),
 			"z": float(spec["z"]), "speed": float(spec["speed"]),
 			"dir": float(spec["dir"]), "phase": float(spec["phase"])})
 	_stats["boats"] = _boats.size()
@@ -583,15 +608,25 @@ func _mesh_tris(mesh: Mesh) -> int:
 func _build_reflection() -> void:
 	if not reflection_enabled:
 		return
+	var init_size := Vector2i(640, 360)
+	var root_vp := get_viewport()
+	if root_vp != null:
+		var vp_sz := root_vp.get_visible_rect().size
+		if vp_sz.x >= 8.0 and vp_sz.y >= 8.0:
+			init_size = Vector2i(maxi(320, int(vp_sz.x * reflection_scale)),
+				maxi(180, int(vp_sz.y * reflection_scale)))
 	_sv = SubViewport.new()
 	_sv.name = "ReflectionViewport"
-	_sv.size = Vector2i(640, 360)
+	_sv.size = init_size
 	_sv.transparent_bg = false
 	_sv.use_hdr_2d = false
 	_sv.scaling_3d_scale = 1.0
 	_sv.msaa_3d = Viewport.MSAA_DISABLED
 	_sv.positional_shadow_atlas_size = 0
-	_sv.render_target_update_mode = SubViewport.UPDATE_DISABLED
+	_sv.use_occlusion_culling = false
+	# Trigger one warmup render during loading so Vulkan allocates the exact-size framebuffer
+	# and compiles 1x-MSAA reflection pipelines behind the loading screen (no cold river_wave stall).
+	_sv.render_target_update_mode = SubViewport.UPDATE_ONCE
 	add_child(_sv)
 	_refl_cam = Camera3D.new()
 	_refl_cam.name = "ReflectionCamera"
@@ -601,6 +636,7 @@ func _build_reflection() -> void:
 	_refl_cam.cull_mask = 0xFFFFF & ~(1 << REFLECT_LAYER)
 	_refl_cam.keep_aspect = Camera3D.KEEP_HEIGHT
 	_sv.add_child(_refl_cam)
+	_refl_cam.look_at_from_position(Vector3(0.0, -140.0, 3600.0), Vector3(0.0, 100.0, 6500.0), Vector3.UP)
 	_refl_cam.current = true
 	_mat_water.set_shader_parameter("reflection_tex", _sv.get_texture())
 	_mat_water.set_shader_parameter("planar_mix", 1.0)
@@ -621,29 +657,55 @@ func _active_camera() -> Camera3D:
 	return null
 
 
-func _update_reflection(delta: float) -> void:
+func _is_river_in_frustum(cam: Camera3D) -> bool:
+	if not cam.is_inside_tree():
+		return true
+	var planes := cam.get_frustum()
+	for pl in planes:
+		var n := pl.normal
+		var n_vert := Vector3(
+			RIVER_AABB_MIN.x if n.x >= 0.0 else RIVER_AABB_MAX.x,
+			RIVER_AABB_MIN.y if n.y >= 0.0 else RIVER_AABB_MAX.y,
+			RIVER_AABB_MIN.z if n.z >= 0.0 else RIVER_AABB_MAX.z)
+		if pl.distance_to(n_vert) > 0.0:
+			return false
+	return true
+
+
+func _update_reflection(_delta: float) -> void:
 	if _sv == null or _refl_cam == null:
+		return
+	if _refl_warmup_ticks > 0:
+		_refl_warmup_ticks -= 1
 		return
 	var cam := _active_camera()
 	if cam == null:
 		return
+	var xf := cam.global_transform
+	var cp_m := xf.origin / U
+	var fwd := -xf.basis.z
+	if cp_m.z < 1925.0 or cp_m.z > 3095.0 or cp_m.y > 165.0 \
+			or (cp_m.z > 3045.0 and fwd.z > -0.25) \
+			or not _is_river_in_frustum(cam):
+		_cam_valid = false
+		if _sv.render_target_update_mode != SubViewport.UPDATE_DISABLED:
+			_sv.render_target_update_mode = SubViewport.UPDATE_DISABLED
+		return
 	var vp_size := get_viewport().get_visible_rect().size
 	if vp_size.x < 8.0 or vp_size.y < 8.0:
+		return
+	var moved := not _cam_valid or _last_cam_xf.origin.distance_to(xf.origin) > 0.05 \
+		or _last_cam_xf.basis.z.dot(xf.basis.z) < 0.99995
+	var interval := maxi(2, reflection_every_n_frames)
+	var still_interval := maxi(6, interval * 3)
+	_refl_frame += 1
+	var due := ((_refl_frame % interval) == 0) if moved else ((_refl_frame % still_interval) == 0)
+	if _cam_valid and not due:
 		return
 	var target := Vector2i(maxi(320, int(vp_size.x * reflection_scale)),
 		maxi(180, int(vp_size.y * reflection_scale)))
 	if _sv.size != target:
 		_sv.size = target
-	var xf := cam.global_transform
-	var cp_m := xf.origin / U
-	if cp_m.z > 3280.0 or cp_m.y > 165.0:
-		return
-	var moved := not _cam_valid or _last_cam_xf.origin.distance_to(xf.origin) > 0.05 \
-		or _last_cam_xf.basis.z.dot(xf.basis.z) < 0.99995
-	var interval := maxi(2, reflection_every_n_frames)
-	_refl_frame += 1
-	if _cam_valid and ((_refl_frame % interval) != 0 or not moved):
-		return
 	_last_cam_xf = xf
 	_cam_valid = true
 	var wy := WATER_Y * U
@@ -668,9 +730,37 @@ func tick(delta: float) -> void:
 		return
 	_time += delta
 	var acam := _active_camera()
-	if acam != null:
+	if acam != null and (acam.cull_mask & (1 << REFLECT_LAYER)) == 0:
 		acam.cull_mask = acam.cull_mask | (1 << REFLECT_LAYER)
-	_animate_boats(_time)
+	var cam_z_m := (acam.global_position.z / U) if acam != null else 0.0
+	if not _river_hidden and cam_z_m > 3100.0:
+		_river_hidden = true
+		if _water_root != null:
+			_water_root.visible = false
+		if _boats_root != null:
+			_boats_root.visible = false
+		if _static_root != null:
+			_static_root.visible = false
+		if _sv != null and _sv.render_target_update_mode != SubViewport.UPDATE_DISABLED:
+			_sv.render_target_update_mode = SubViewport.UPDATE_DISABLED
+		_cam_valid = false
+	elif _river_hidden and cam_z_m < 3060.0:
+		_river_hidden = false
+		if _water_root != null:
+			_water_root.visible = true
+		if _boats_root != null:
+			_boats_root.visible = true
+		if _static_root != null:
+			_static_root.visible = true
+	if _river_hidden:
+		return
+	var before_roof_c := acam != null and cam_z_m < 1925.0
+	if _lights_root != null:
+		var want_lights := not before_roof_c
+		if _lights_root.visible != want_lights:
+			_lights_root.visible = want_lights
+	if not before_roof_c:
+		_animate_boats(_time)
 	_update_reflection(delta)
 	if _debug_log:
 		_debug_t += delta
@@ -710,7 +800,7 @@ func _animate_boats(t: float) -> void:
 		if not is_static:
 			yaw += sin(t * 0.07 + b["phase"]) * 0.04
 		node.rotation.y = yaw
-		var child := node.get_node_or_null("Bob")
+		var child: Node3D = b["bob"]
 		if child != null:
 			child.rotation.z = sin(t * 0.7 + b["phase"]) * 0.018
 			child.rotation.x = sin(t * 0.52 + b["phase"] * 1.3) * 0.012

@@ -84,6 +84,7 @@ static func plan_chunk(cx: int, cz: int, detail: int) -> Dictionary:
 	var street := 9.0
 	var cell := (inner.size.x - street * 2.0) / 3.0
 	var cell_z := (inner.size.y - street * 2.0) / 3.0
+	var is_up_chunk := origin.z >= RIVER_Z1
 	for by in 3:
 		for bx in 3:
 			var block := Rect2(
@@ -92,42 +93,55 @@ static func plan_chunk(cx: int, cz: int, detail: int) -> Dictionary:
 				cell, cell_z)
 			# occasional whole-block plaza or tower court
 			var roll := rng.randf()
-			if roll < 0.055:
+			if roll < (0.025 if is_up_chunk else 0.055):
 				plazas.append(block.grow(-1.0))
 				continue
-			var parcels := _split_block(block, rng, 0 if detail == 0 else (1 if roll < 0.55 else 2))
+			var split_depth := (0 if roll < 0.42 else 1) if is_up_chunk else (1 if roll < 0.55 else 2)
+			var parcels := _split_block(block, rng, split_depth)
+			var added := 0
 			for p in parcels:
-				var pr: Rect2 = p
-				var shr := pr.grow(-rng.randf_range(0.4, 1.6))
-				if shr.size.x < 11.0 or shr.size.y < 11.0:
-					continue
-				# parcels whose footprint is a sliver get used as a forecourt
-				if shr.size.x / shr.size.y > 2.4 or shr.size.y / shr.size.x > 2.4:
-					if rng.randf() < 0.5:
-						plazas.append(shr)
-						continue
-				var c := shr.get_center()
-				var footprint := shr.size
-				var zone := "lower" if c.y < RIVER_Z0 else "upper"
-				var height := _height_for(zone, c.x, c.y, rng)
-				var style := _style_for(zone, height, rng)
-				var lot := {
-					"center": Vector3(c.x, 0.0, c.y),
-					"footprint": footprint,
-					"height": height,
-					"seed": rng.randi() & 0x7fffffff,
-					"zone": zone,
-					"style": style,
-				}
-				if _blocked(Vector2(c.x, c.y), footprint, height):
-					plazas.append(shr)
-					continue
-				lots.append(lot)
+				if _try_append_parcel(p, is_up_chunk, rng, lots, plazas):
+					added += 1
+			if added == 0 and is_up_chunk and split_depth == 0:
+				var fallback_parcels := _split_block(block, rng, 1)
+				for fp_r in fallback_parcels:
+					_try_append_parcel(fp_r, is_up_chunk, rng, lots, plazas)
 	return {
 		"cx": cx, "cz": cz, "origin": origin, "rect": rect,
 		"seed": chunk_seed(cx, cz), "lots": lots, "plazas": plazas,
-		"detail": detail, "keep": true,
+		"detail": 1 if origin.z >= RIVER_Z1 else detail, "keep": true,
 	}
+
+
+static func _try_append_parcel(p: Rect2, is_up_chunk: bool, rng: RandomNumberGenerator,
+		lots: Array, plazas: Array) -> bool:
+	var shr := p.grow(-rng.randf_range(0.2, 0.8) if is_up_chunk else -rng.randf_range(0.4, 1.6))
+	if shr.size.x < 11.0 or shr.size.y < 11.0:
+		return false
+	var aspect_lim := 3.2 if is_up_chunk else 2.4
+	var sliver_p := 0.25 if is_up_chunk else 0.5
+	if shr.size.x / shr.size.y > aspect_lim or shr.size.y / shr.size.x > aspect_lim:
+		if rng.randf() < sliver_p:
+			plazas.append(shr)
+			return false
+	var c := shr.get_center()
+	var footprint := shr.size
+	var zone := "lower" if c.y < RIVER_Z0 else "upper"
+	var height := _height_for(zone, c.x, c.y, rng)
+	var style := _style_for(zone, height, rng)
+	var lot := {
+		"center": Vector3(c.x, 0.0, c.y),
+		"footprint": footprint,
+		"height": height,
+		"seed": rng.randi() & 0x7fffffff,
+		"zone": zone,
+		"style": style,
+	}
+	if _blocked(Vector2(c.x, c.y), footprint, height):
+		plazas.append(shr)
+		return false
+	lots.append(lot)
+	return true
 
 
 static func _split_block(rect: Rect2, rng: RandomNumberGenerator, depth: int) -> Array:
@@ -179,21 +193,21 @@ static func _height_for(zone: String, x: float, z: float, rng: RandomNumberGener
 			h *= rng.randf_range(1.45, 1.95)
 		h *= rng.randf_range(0.62, 1.30)
 	else:
-		var t := clampf((z - 3000.0) / 2400.0, 0.0, 1.0)
-		# Low-rise Bund waterfront ramping up to the CBD core: the five hand
-		# built landmarks must be the only tall silhouettes on the bank.
-		h = lerpf(58.0, 395.0, pow(clampf(t, 0.0, 1.0), 0.55))
-		h *= lerpf(0.60, 1.0, edge)
-		# The upper loop flies at ~64 m over the promenade; keep the first row
-		# behind the malls low so it reads as a connected waterfront, not a
-		# second wall of towers.  Vary the cap per lot so the roofline is a
-		# jagged low-rise band instead of a single hard shelf.
-
+		if z < 3120.0:
+			var t_front := clampf((z - 3000.0) / 120.0, 0.0, 1.0)
+			var f_edge := 1.0 - smoothstep(0.68, 1.0, ax)
+			h = lerpf(62.0, 128.0, smoothstep(0.0, 1.0, t_front)) * lerpf(0.72, 1.0, f_edge)
+			h *= rng.randf_range(0.75, 1.25)
+			return clampf(h, 48.0, 185.0)
+		var t := clampf((z - 3100.0) / 1800.0, 0.0, 1.0)
+		var u_edge := 1.0 - smoothstep(0.68, 1.0, ax)
+		h = lerpf(155.0, 445.0, pow(t, 0.55)) * lerpf(0.72, 1.0, u_edge)
 		var d := Vector2(x, z).distance_to(TOWER_C)
-		h += 185.0 * smoothstep(1100.0, 260.0, d)
-		if rng.randf() < 0.07:
-			h *= rng.randf_range(1.35, 1.75)
-		h *= rng.randf_range(0.62, 1.30)
+		h += 180.0 * smoothstep(1150.0, 260.0, d)
+		if rng.randf() < 0.22:
+			h *= rng.randf_range(1.32, 1.72)
+		h *= rng.randf_range(0.74, 1.28)
+		return clampf(h, 85.0, 610.0)
 	return clampf(h, 18.0, 620.0)
 
 
@@ -316,12 +330,13 @@ static func get_landmark_boxes_m() -> Array:
 
 
 static func chunk_boxes_m(cx: int, cz: int, detail := 1) -> Array:
-	var key := (cx & 0xfff) | ((cz & 0xfff) << 12) | ((detail & 3) << 24)
+	var det_use := 1 if chunk_origin(cx, cz).z >= RIVER_Z1 else detail
+	var key := (cx & 0xfff) | ((cz & 0xfff) << 12) | ((det_use & 3) << 24)
 	if _box_cache.has(key):
 		return _box_cache[key]
 	var out: Array = []
 	if is_active(cx, cz):
-		var plan := plan_chunk(cx, cz, detail)
+		var plan := plan_chunk(cx, cz, det_use)
 		for lot in plan.get("lots", []):
 			var c: Vector3 = lot["center"]
 			var fp: Vector2 = lot["footprint"]

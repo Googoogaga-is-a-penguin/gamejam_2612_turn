@@ -82,6 +82,10 @@ static func shore_segments() -> Array:
 
 static func _glow(parent: Node3D, mat: Material, pos_m: Vector3, color: Color,
 		size_m: float, energy := 1.0, fade_m := 900.0) -> void:
+	if parent != null and parent.has_meta(&"glow_batch"):
+		var batch: Array = parent.get_meta(&"glow_batch")
+		batch.append([pos_m, color, size_m, energy, fade_m])
+		return
 	var q := MeshInstance3D.new()
 	var qm := QuadMesh.new()
 	qm.size = Vector2(size_m, size_m) * U
@@ -95,6 +99,45 @@ static func _glow(parent: Node3D, mat: Material, pos_m: Vector3, color: Color,
 	q.visibility_range_end = fade_m * U
 	q.visibility_range_end_margin = 60.0 * U
 	parent.add_child(q)
+
+
+static func commit_glow_batch(parent: Node3D, batch_mat: Material) -> int:
+	if parent == null or not parent.has_meta(&"glow_batch"):
+		return 0
+	var batch: Array = parent.get_meta(&"glow_batch")
+	parent.remove_meta(&"glow_batch")
+	var count := batch.size()
+	if count == 0:
+		return 0
+	var mm := MultiMesh.new()
+	mm.transform_format = MultiMesh.TRANSFORM_3D
+	mm.use_colors = true
+	mm.use_custom_data = true
+	var qm := QuadMesh.new()
+	qm.size = Vector2(1.0, 1.0)
+	mm.mesh = qm
+	mm.instance_count = count
+	for i in count:
+		var item: Array = batch[i]
+		var pos_m: Vector3 = item[0]
+		var col: Color = item[1]
+		var size_u := float(item[2]) * U
+		var energy := float(item[3])
+		var fade_u := float(item[4]) * U
+		var xf := Transform3D(Basis.from_scale(Vector3(size_u, size_u, size_u)), pos_m * U)
+		mm.set_instance_transform(i, xf)
+		var lin := col.srgb_to_linear()
+		mm.set_instance_color(i, Color(lin.r, lin.g, lin.b, energy))
+		mm.set_instance_custom_data(i, Color(fade_u, 60.0 * U, 0.0, 0.0))
+	var mmi := MultiMeshInstance3D.new()
+	mmi.name = "StaticGlowBatch"
+	mmi.multimesh = mm
+	mmi.material_override = batch_mat
+	mmi.layers = 1
+	mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	mmi.gi_mode = GeometryInstance3D.GI_MODE_DISABLED
+	parent.add_child(mmi)
+	return count
 
 
 static func _omni(parent: Node3D, pos_m: Vector3, color: Color, energy: float,

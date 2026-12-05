@@ -2182,58 +2182,48 @@ static func _lights(root: Node3D, ctx: Dictionary) -> void:
 
 	# ---- ZONE A: Roof Entry & Parkour Spawn ----
 	# Cold steel moonlight fill + warm tungsten & furnace highlights across wet concrete, pipes & arrows
-	_omni(root, Vector3(0.0, 86.0, 1797.0) + o, Color(0.68, 0.80, 0.98), 7.5, 42.0)
-	_omni(root, Vector3(-11.5, 83.2, 1791.2) + o, Color(1.0, 0.62, 0.26), 6.2, 20.0) # machine room blast door
-	_omni(root, Vector3(11.5, 83.0, 1789.0) + o, Color(1.0, 0.56, 0.22), 5.0, 20.0)
-	_omni(root, Vector3(11.5, 82.8, 1805.5) + o, Color(0.58, 0.82, 1.0), 4.8, 20.0)
-	_omni(root, Vector3(-11.5, 83.5, 1811.0) + o, Color(1.0, 0.54, 0.20), 4.8, 19.0) # pressurized tank
-	_omni(root, Vector3(0.0, 83.2, 1814.5) + o, Color(0.72, 0.84, 1.0), 6.8, 24.0)
-	_omni(root, Vector3(0.0, 81.8, 1818.6) + o, Color(1.0, 0.58, 0.22), 7.2, 18.0)   # A jump chevron highlight!
+	_omni(root, Vector3(0.0, 86.0, 1797.0) + o, Color(0.68, 0.80, 0.98), 7.5, 32.0)
+	_omni(root, Vector3(-11.5, 83.2, 1791.2) + o, Color(1.0, 0.62, 0.26), 6.2, 18.0) # machine room blast door
+	_omni(root, Vector3(11.5, 83.0, 1796.0) + o, Color(0.84, 0.72, 0.56), 5.4, 20.0) # east machinery fill
+	_omni(root, Vector3(-11.5, 83.5, 1811.0) + o, Color(1.0, 0.54, 0.20), 4.8, 17.0) # pressurized tank
+	_omni(root, Vector3(0.0, 82.8, 1816.5) + o, Color(0.92, 0.74, 0.52), 7.6, 20.0)   # A jump chevron & edge highlight
 	_spot(root, Vector3(0.0, 87.5, 1788.0) + o, Vector3(0.0, 80.0, 1796.5) + o,
-		Color(0.92, 0.94, 1.0), 11.0, 26.0, 48.0, true) # Hero shadow spotlight over Spawn Ring & 3 Yellow Arrows!
+		Color(0.92, 0.94, 1.0), 11.0, 24.0, 48.0, true) # Hero spotlight over Spawn Ring & 3 Yellow Arrows
 
 	# ---- ZONE B: Parking Deck, Locked Door, S-Channel & 320m Industrial Tower ----
-	# South face & Podium furnace glow (seen across the A -> B jump!)
-	_omni(root, Vector3(15.0, 83.0, 1833.2) + o, Color(1.0, 0.56, 0.22), 11.5, 30.0)
-	_omni(root, Vector3(0.0, 72.0, 1834.0) + o, Color(1.0, 0.52, 0.18), 8.5, 22.0)
+	# South face & Podium furnace glow (seen across the A -> B jump)
+	_omni(root, Vector3(8.0, 81.0, 1833.5) + o, Color(1.0, 0.55, 0.20), 11.5, 24.0)
 	# Landing mouth & Locked Maintenance Door corridor depth
 	_spot(root, Vector3(-2.5, B_DECK + 6.5, 1837.5) + o, Vector3(1.5, B_DECK, 1843.0) + o,
-		Color(1.0, 0.68, 0.36), 12.5, 26.0, 52.0, true)
-	_omni(root, Vector3(6.8, B_DECK + 2.1, 1841.5) + o, Color(1.0, 0.64, 0.28), 4.6, 10.0)
-	_omni(root, Vector3(10.8, B_DECK + 1.9, 1841.5) + o, Color(1.0, 0.68, 0.34), 4.2, 8.5)
-	_omni(root, Vector3(13.2, B_DECK + 1.7, 1841.5) + o, Color(0.45, 0.78, 1.0), 3.2, 6.5)
+		Color(1.0, 0.68, 0.36), 12.5, 22.0, 52.0, true)
+	_omni(root, Vector3(9.8, B_DECK + 2.0, 1841.5) + o, Color(1.0, 0.66, 0.32), 5.2, 10.5)
 
-	# S-channel overhead warm/cool rhythm + Turn Arrow accents + Tower West-Face pipe grazing
-	for i in 8:
-		var z := 1846.0 + float(i) * 9.2
+	# S-channel overhead warm/cool rhythm (merged from 8+3 overlapping omnis to 4 spaced + exit)
+	for i in 4:
+		var z := 1848.0 + float(i) * 18.0
 		var col := Color(0.76, 0.88, 1.0) if i % 2 == 0 else Color(1.0, 0.64, 0.30)
-		_omni(root, Vector3(1.2, B_DECK + 4.15, z) + o, col, 7.2, 22.0)
-	for turn_spec in [[4.55, 1857.0], [-4.55, 1873.0], [4.55, 1889.0]]:
-		_omni(root, Vector3(turn_spec[0], B_DECK + 2.8, turn_spec[1]) + o,
-			Color(1.0, 0.66, 0.28), 6.2, 15.0)
-	_omni(root, Vector3(0.0, B_DECK + 3.8, 1911.0) + o, Color(1.0, 0.58, 0.22), 8.2, 20.0)
-	# Grazing cool-steel & warm-steam lights washing up B-Tower's west exoskeleton & pipes!
-	for z in [1852.0, 1876.0, 1900.0]:
-		_omni(root, Vector3(5.2, 86.5, z) + o, Color(0.64, 0.80, 1.0), 11.5, 32.0)
-		_omni(root, Vector3(5.8, 104.0, z) + o, Color(1.0, 0.56, 0.22), 9.0, 34.0)
+		_omni(root, Vector3(1.2, B_DECK + 4.15, z) + o, col, 8.2, 17.0)
+	_omni(root, Vector3(0.0, B_DECK + 3.8, 1911.0) + o, Color(1.0, 0.58, 0.22), 8.2, 16.0)
+	# Grazing cool-steel & warm-steam lights washing up B-Tower's west exoskeleton & pipes
+	_omni(root, Vector3(5.5, 92.0, 1862.0) + o, Color(0.64, 0.80, 1.0), 11.0, 24.0)
+	_omni(root, Vector3(5.5, 96.0, 1894.0) + o, Color(1.0, 0.56, 0.22), 10.0, 24.0)
 
 	# ---- SKYBRIDGE ----
-	_omni(root, Vector3(0.0, BR_TOP + 3.2, BR_CZ - 1.8) + o, Color(1.0, 0.66, 0.32), 8.5, 18.0)
-	_omni(root, Vector3(0.0, BR_TOP + 3.2, BR_CZ + 1.8) + o, Color(0.66, 0.84, 1.0), 7.5, 18.0)
-	_omni(root, Vector3(4.8, BR_TOP - 0.8, BR_CZ) + o, Color(1.0, 0.50, 0.18), 5.5, 15.0)
+	_omni(root, Vector3(0.0, BR_TOP + 3.2, BR_CZ - 1.5) + o, Color(1.0, 0.66, 0.32), 8.5, 15.0)
+	_omni(root, Vector3(0.0, BR_TOP + 3.2, BR_CZ + 1.8) + o, Color(0.66, 0.84, 1.0), 7.5, 15.0)
 
 	# ---- ZONE C: Rooftop Equipment, "从这里往下跳" Sign & River Jump Mouth ----
-	_omni(root, Vector3(0.0, C_TOP + 6.5, 1960.0) + o, Color(0.70, 0.82, 1.0), 11.0, 38.0)
-	_omni(root, Vector3(-13.5, C_TOP + 3.6, 1974.0) + o, Color(1.0, 0.56, 0.22), 6.5, 22.0)
-	_omni(root, Vector3(10.0, C_TOP + 3.8, 1969.0) + o, Color(0.66, 0.82, 1.0), 6.0, 22.0)
+	_omni(root, Vector3(0.0, C_TOP + 6.5, 1960.0) + o, Color(0.70, 0.82, 1.0), 11.0, 30.0)
+	_omni(root, Vector3(-13.5, C_TOP + 3.6, 1974.0) + o, Color(1.0, 0.56, 0.22), 6.5, 18.0)
+	_omni(root, Vector3(10.0, C_TOP + 3.8, 1969.0) + o, Color(0.66, 0.82, 1.0), 6.0, 18.0)
 	# Dedicated floodlight & fill right on the East-Edge "从这里往下跳" Graffiti Sign & Yellow Arrow!
 	_spot(root, Vector3(12.2, C_TOP + 6.8, 1975.8) + o, Vector3(18.15, C_TOP + 3.8, 1976.0) + o,
 		Color(1.0, 0.86, 0.58), 11.5, 18.0, 52.0, false)
-	_omni(root, Vector3(16.2, C_TOP + 4.2, 1976.0) + o, Color(1.0, 0.76, 0.38), 6.8, 16.0)
+	_omni(root, Vector3(16.2, C_TOP + 4.2, 1976.0) + o, Color(1.0, 0.76, 0.38), 6.8, 14.0)
 	# Dedicated spotlight & warm beacon wash over C-Roof's 3 Central Ground Jump Chevrons (z = 1982..1986)!
 	_spot(root, Vector3(0.0, C_TOP + 7.2, 1978.0) + o, Vector3(0.0, C_TOP, 1984.8) + o,
-		Color(1.0, 0.82, 0.52), 12.0, 24.0, 50.0, true)
-	_omni(root, Vector3(0.0, C_TOP + 2.8, 1985.0) + o, Color(1.0, 0.62, 0.24), 6.5, 18.0)
+		Color(1.0, 0.82, 0.52), 12.0, 22.0, 50.0, true)
+	_omni(root, Vector3(0.0, C_TOP + 2.8, 1985.0) + o, Color(1.0, 0.62, 0.24), 6.5, 16.0)
 
 
 static func _omni(root: Node3D, pos_m: Vector3, color: Color, energy: float, range_m: float,
@@ -2248,8 +2238,8 @@ static func _omni(root: Node3D, pos_m: Vector3, color: Color, energy: float, ran
 	l.omni_attenuation = attenuation
 	l.shadow_enabled = false
 	l.distance_fade_enabled = true
-	l.distance_fade_begin = minf(maxf(range_m * 1.8, 34.0), 48.0) * U
-	l.distance_fade_length = 16.0 * U
+	l.distance_fade_begin = clampf(range_m * 1.25, 22.0, 34.0) * U
+	l.distance_fade_length = 10.0 * U
 	root.add_child(l)
 	return l
 
@@ -2272,7 +2262,7 @@ static func _spot(root: Node3D, pos_m: Vector3, target_m: Vector3, color: Color,
 		s.shadow_bias = 0.04
 		s.shadow_normal_bias = 1.4
 	s.distance_fade_enabled = true
-	s.distance_fade_begin = 46.0 * U
-	s.distance_fade_length = 16.0 * U
+	s.distance_fade_begin = clampf(range_m * 1.35, 26.0, 36.0) * U
+	s.distance_fade_length = 10.0 * U
 	root.add_child(s)
 	return s

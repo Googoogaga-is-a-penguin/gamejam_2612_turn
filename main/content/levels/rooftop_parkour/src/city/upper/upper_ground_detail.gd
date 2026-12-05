@@ -64,23 +64,9 @@ const N_GOLD := Color(1.00, 0.76, 0.34)
 const N_MAGENTA := Color(1.00, 0.24, 0.66)
 const N_TEAL := Color(0.12, 0.96, 0.78)
 
-# Precomputed normal & zero-allocation scratch buffers for sub-millisecond Geo emission
+# Precomputed immutable normal arrays for Geo emission (thread-safe read-only)
 static var _B5_AA_NORMS: PackedVector3Array
 static var _Q_UP_NORMS: PackedVector3Array
-static var _SV4: PackedVector3Array
-static var _SUV4: PackedVector2Array
-static var _SC4: PackedColorArray
-static var _SI6: PackedInt32Array
-static var _SV20: PackedVector3Array
-static var _SN20: PackedVector3Array
-static var _SUV20: PackedVector2Array
-static var _SC20: PackedColorArray
-static var _SI30: PackedInt32Array
-static var _SV24: PackedVector3Array
-static var _SN24: PackedVector3Array
-static var _SUV24: PackedVector2Array
-static var _SC24: PackedColorArray
-static var _SI36: PackedInt32Array
 static var _tables_ready := false
 static var _grid_cache_near := {} # parity (0/1) -> Dictionary of Geo templates
 static var _grid_cache_far: Dictionary = {}
@@ -89,7 +75,6 @@ static var _warm_done: bool = _warm_up()
 
 static func _warm_up() -> bool:
 	_ensure_tables()
-	_clone_cached_far_grid()
 	_clone_cached_near_grid(0)
 	_clone_cached_near_grid(1)
 	return true
@@ -107,12 +92,9 @@ static func _ensure_tables() -> void:
 		Vector3.BACK, Vector3.BACK, Vector3.BACK, Vector3.BACK,
 		Vector3.FORWARD, Vector3.FORWARD, Vector3.FORWARD, Vector3.FORWARD,
 	])
-	_SV4.resize(4); _SUV4.resize(4); _SC4.resize(4); _SI6.resize(6)
-	_SV20.resize(20); _SN20.resize(20); _SUV20.resize(20); _SC20.resize(20); _SI30.resize(30)
-	_SV24.resize(24); _SN24.resize(24); _SUV24.resize(24); _SC24.resize(24); _SI36.resize(36)
 
 
-static func add_upper_ground(parts: Array, plan: Dictionary, detail: int, lots: Array, _focus_m := Vector3.INF) -> void:
+static func add_upper_ground(parts: Array, plan: Dictionary, _detail: int, lots: Array, _focus_m := Vector3.INF) -> void:
 	var rect: Rect2 = plan.get("rect", Rect2())
 	if rect.size.x <= 0.0 or rect.position.y < 2950.0:
 		return
@@ -125,23 +107,15 @@ static func add_upper_ground(parts: Array, plan: Dictionary, detail: int, lots: 
 	var plazas: Array = plan.get("plazas", [])
 	var special := _is_special_chunk(rect)
 
+	var parity := seed_i & 1
 	var geos: Dictionary
-	if detail <= 0:
-		if not special:
-			geos = _clone_cached_far_grid()
-		else:
-			geos = _empty_geos()
-			_build_far_street_grid(geos, rect, true)
-		_build_far_plazas(geos, rect, seed_i, lots, plazas)
+	if not special:
+		geos = _clone_cached_near_grid(parity)
 	else:
-		var parity := seed_i & 1
-		if not special:
-			geos = _clone_cached_near_grid(parity)
-		else:
-			geos = _empty_geos()
-			_build_near_street_grid(geos, rect, parity, true)
-		_build_podium_forecourts(geos, rect, lots)
-		_build_thematic_plazas(geos, rect, seed_i, lots, plazas)
+		geos = _empty_geos()
+		_build_near_street_grid(geos, rect, parity, true)
+	_build_podium_forecourts(geos, rect, lots)
+	_build_thematic_plazas(geos, rect, seed_i, lots, plazas)
 
 	var xf := Transform3D(Basis.IDENTITY, origin_v)
 	var chunk_seed01 := float(seed_i & 0xffff) / 65535.0
@@ -149,7 +123,8 @@ static func add_upper_ground(parts: Array, plan: Dictionary, detail: int, lots: 
 		var g: Geo = geos[k]
 		if not g.is_empty():
 			parts.append({
-				"mesh": g.build(),
+				"mesh": null,
+				"arrays": g.build_arrays(),
 				"xf": xf,
 				"mat": k,
 				"_seed": chunk_seed01,
@@ -278,16 +253,18 @@ static func _q_up(g: Geo, lx: float, lz: float, sx: float, sz: float, y: float, 
 	var z0 := lz - hz
 	var z1 := lz + hz
 	var b0 := g.verts.size()
-	_SV4[0] = Vector3(x0, y, z0); _SV4[1] = Vector3(x0, y, z1); _SV4[2] = Vector3(x1, y, z1); _SV4[3] = Vector3(x1, y, z0)
-	_SUV4[0] = Vector2(x0 + uv_off.x, z0 + uv_off.y); _SUV4[1] = Vector2(x0 + uv_off.x, z1 + uv_off.y)
-	_SUV4[2] = Vector2(x1 + uv_off.x, z1 + uv_off.y); _SUV4[3] = Vector2(x1 + uv_off.x, z0 + uv_off.y)
-	_SC4.fill(col)
-	_SI6[0] = b0; _SI6[1] = b0 + 2; _SI6[2] = b0 + 1; _SI6[3] = b0; _SI6[4] = b0 + 3; _SI6[5] = b0 + 2
-	g.verts.append_array(_SV4)
+	var sv4 := PackedVector3Array([Vector3(x0, y, z0), Vector3(x0, y, z1), Vector3(x1, y, z1), Vector3(x1, y, z0)])
+	var suv4 := PackedVector2Array([
+		Vector2(x0 + uv_off.x, z0 + uv_off.y), Vector2(x0 + uv_off.x, z1 + uv_off.y),
+		Vector2(x1 + uv_off.x, z1 + uv_off.y), Vector2(x1 + uv_off.x, z0 + uv_off.y),
+	])
+	var sc4 := PackedColorArray([col, col, col, col])
+	var si6 := PackedInt32Array([b0, b0 + 2, b0 + 1, b0, b0 + 3, b0 + 2])
+	g.verts.append_array(sv4)
 	g.norms.append_array(_Q_UP_NORMS)
-	g.uvs.append_array(_SUV4)
-	g.cols.append_array(_SC4)
-	g.idx.append_array(_SI6)
+	g.uvs.append_array(suv4)
+	g.cols.append_array(sc4)
+	g.idx.append_array(si6)
 
 
 static func _q_up_yaw(g: Geo, lx: float, lz: float, sx: float, sz: float, y: float, yaw: float, col: Color) -> void:
@@ -302,15 +279,15 @@ static func _q_up_yaw(g: Geo, lx: float, lz: float, sx: float, sz: float, y: flo
 	var p2 := Vector2(lx, lz) + rx + fz
 	var p3 := Vector2(lx, lz) + rx - fz
 	var b0 := g.verts.size()
-	_SV4[0] = Vector3(p0.x, y, p0.y); _SV4[1] = Vector3(p1.x, y, p1.y); _SV4[2] = Vector3(p2.x, y, p2.y); _SV4[3] = Vector3(p3.x, y, p3.y)
-	_SUV4[0] = p0; _SUV4[1] = p1; _SUV4[2] = p2; _SUV4[3] = p3
-	_SC4.fill(col)
-	_SI6[0] = b0; _SI6[1] = b0 + 2; _SI6[2] = b0 + 1; _SI6[3] = b0; _SI6[4] = b0 + 3; _SI6[5] = b0 + 2
-	g.verts.append_array(_SV4)
+	var sv4 := PackedVector3Array([Vector3(p0.x, y, p0.y), Vector3(p1.x, y, p1.y), Vector3(p2.x, y, p2.y), Vector3(p3.x, y, p3.y)])
+	var suv4 := PackedVector2Array([p0, p1, p2, p3])
+	var sc4 := PackedColorArray([col, col, col, col])
+	var si6 := PackedInt32Array([b0, b0 + 2, b0 + 1, b0, b0 + 3, b0 + 2])
+	g.verts.append_array(sv4)
 	g.norms.append_array(_Q_UP_NORMS)
-	g.uvs.append_array(_SUV4)
-	g.cols.append_array(_SC4)
-	g.idx.append_array(_SI6)
+	g.uvs.append_array(suv4)
+	g.cols.append_array(sc4)
+	g.idx.append_array(si6)
 
 
 static func _box5_y(g: Geo, lx: float, lz: float, sx: float, sz: float, y0: float, y1: float, col: Color, yaw := 0.0) -> void:
@@ -321,31 +298,37 @@ static func _box5_y(g: Geo, lx: float, lz: float, sx: float, sz: float, y0: floa
 	var hx := sx * 0.5
 	var hz := sz * 0.5
 	var b0 := g.verts.size()
-	_SC20.fill(col)
+	var sc20 := PackedColorArray(); sc20.resize(20); sc20.fill(col)
 	var o0 := b0; var o1 := b0 + 4; var o2 := b0 + 8; var o3 := b0 + 12; var o4 := b0 + 16
-	_SI30[0]=o0; _SI30[1]=o0+2; _SI30[2]=o0+1; _SI30[3]=o0; _SI30[4]=o0+3; _SI30[5]=o0+2
-	_SI30[6]=o1; _SI30[7]=o1+2; _SI30[8]=o1+1; _SI30[9]=o1; _SI30[10]=o1+3; _SI30[11]=o1+2
-	_SI30[12]=o2; _SI30[13]=o2+2; _SI30[14]=o2+1; _SI30[15]=o2; _SI30[16]=o2+3; _SI30[17]=o2+2
-	_SI30[18]=o3; _SI30[19]=o3+2; _SI30[20]=o3+1; _SI30[21]=o3; _SI30[22]=o3+3; _SI30[23]=o3+2
-	_SI30[24]=o4; _SI30[25]=o4+2; _SI30[26]=o4+1; _SI30[27]=o4; _SI30[28]=o4+3; _SI30[29]=o4+2
+	var si30 := PackedInt32Array([
+		o0, o0+2, o0+1, o0, o0+3, o0+2,
+		o1, o1+2, o1+1, o1, o1+3, o1+2,
+		o2, o2+2, o2+1, o2, o2+3, o2+2,
+		o3, o3+2, o3+1, o3, o3+3, o3+2,
+		o4, o4+2, o4+1, o4, o4+3, o4+2,
+	])
 
 	if absf(yaw) < 0.0001:
 		var x0 := lx - hx; var x1 := lx + hx; var z0 := lz - hz; var z1 := lz + hz
 		var p0 := Vector3(x0, y0, z0); var p1 := Vector3(x1, y0, z0); var p2 := Vector3(x1, y1, z0); var p3 := Vector3(x0, y1, z0)
 		var p4 := Vector3(x0, y0, z1); var p5 := Vector3(x1, y0, z1); var p6 := Vector3(x1, y1, z1); var p7 := Vector3(x0, y1, z1)
-		_SV20[0]=p3; _SV20[1]=p7; _SV20[2]=p6; _SV20[3]=p2
-		_SV20[4]=p1; _SV20[5]=p2; _SV20[6]=p6; _SV20[7]=p5
-		_SV20[8]=p0; _SV20[9]=p4; _SV20[10]=p7; _SV20[11]=p3
-		_SV20[12]=p4; _SV20[13]=p5; _SV20[14]=p6; _SV20[15]=p7
-		_SV20[16]=p0; _SV20[17]=p3; _SV20[18]=p2; _SV20[19]=p1
-		_SUV20[0]=Vector2(x0,z0); _SUV20[1]=Vector2(x0,z1); _SUV20[2]=Vector2(x1,z1); _SUV20[3]=Vector2(x1,z0)
-		_SUV20[4]=Vector2(z0,y0); _SUV20[5]=Vector2(z0,y1); _SUV20[6]=Vector2(z1,y1); _SUV20[7]=Vector2(z1,y0)
-		_SUV20[8]=Vector2(z0,y0); _SUV20[9]=Vector2(z1,y0); _SUV20[10]=Vector2(z1,y1); _SUV20[11]=Vector2(z0,y1)
-		_SUV20[12]=Vector2(x0,y0); _SUV20[13]=Vector2(x1,y0); _SUV20[14]=Vector2(x1,y1); _SUV20[15]=Vector2(x0,y1)
-		_SUV20[16]=Vector2(x0,y0); _SUV20[17]=Vector2(x0,y1); _SUV20[18]=Vector2(x1,y1); _SUV20[19]=Vector2(x1,y0)
-		g.verts.append_array(_SV20)
+		var sv20 := PackedVector3Array([
+			p3, p7, p6, p2,
+			p1, p2, p6, p5,
+			p0, p4, p7, p3,
+			p4, p5, p6, p7,
+			p0, p3, p2, p1,
+		])
+		var suv20 := PackedVector2Array([
+			Vector2(x0,z0), Vector2(x0,z1), Vector2(x1,z1), Vector2(x1,z0),
+			Vector2(z0,y0), Vector2(z0,y1), Vector2(z1,y1), Vector2(z1,y0),
+			Vector2(z0,y0), Vector2(z1,y0), Vector2(z1,y1), Vector2(z0,y1),
+			Vector2(x0,y0), Vector2(x1,y0), Vector2(x1,y1), Vector2(x0,y1),
+			Vector2(x0,y0), Vector2(x0,y1), Vector2(x1,y1), Vector2(x1,y0),
+		])
+		g.verts.append_array(sv20)
 		g.norms.append_array(_B5_AA_NORMS)
-		g.uvs.append_array(_SUV20)
+		g.uvs.append_array(suv20)
 	else:
 		var cs := cos(yaw); var sn := sin(yaw)
 		var rx_x := cs * hx; var rx_z := -sn * hx
@@ -360,26 +343,32 @@ static func _box5_y(g: Geo, lx: float, lz: float, sx: float, sz: float, y0: floa
 		var q6 := Vector3(c5x, y1, c5z); var q7 := Vector3(c4x, y1, c4z)
 		var nr := Vector3(cs, 0.0, -sn); var nl := Vector3(-cs, 0.0, sn)
 		var nb := Vector3(sn, 0.0, cs); var nf := Vector3(-sn, 0.0, -cs)
-		_SV20[0]=q3; _SV20[1]=q7; _SV20[2]=q6; _SV20[3]=q2
-		_SV20[4]=q1; _SV20[5]=q2; _SV20[6]=q6; _SV20[7]=q5
-		_SV20[8]=q0; _SV20[9]=q4; _SV20[10]=q7; _SV20[11]=q3
-		_SV20[12]=q4; _SV20[13]=q5; _SV20[14]=q6; _SV20[15]=q7
-		_SV20[16]=q0; _SV20[17]=q3; _SV20[18]=q2; _SV20[19]=q1
-		_SN20[0]=Vector3.UP; _SN20[1]=Vector3.UP; _SN20[2]=Vector3.UP; _SN20[3]=Vector3.UP
-		_SN20[4]=nr; _SN20[5]=nr; _SN20[6]=nr; _SN20[7]=nr
-		_SN20[8]=nl; _SN20[9]=nl; _SN20[10]=nl; _SN20[11]=nl
-		_SN20[12]=nb; _SN20[13]=nb; _SN20[14]=nb; _SN20[15]=nb
-		_SN20[16]=nf; _SN20[17]=nf; _SN20[18]=nf; _SN20[19]=nf
-		_SUV20[0]=Vector2(0,0); _SUV20[1]=Vector2(0,sz); _SUV20[2]=Vector2(sx,sz); _SUV20[3]=Vector2(sx,0)
-		_SUV20[4]=Vector2(0,0); _SUV20[5]=Vector2(0,hy); _SUV20[6]=Vector2(sz,hy); _SUV20[7]=Vector2(sz,0)
-		_SUV20[8]=Vector2(0,0); _SUV20[9]=Vector2(sz,0); _SUV20[10]=Vector2(sz,hy); _SUV20[11]=Vector2(0,hy)
-		_SUV20[12]=Vector2(0,0); _SUV20[13]=Vector2(sx,0); _SUV20[14]=Vector2(sx,hy); _SUV20[15]=Vector2(0,hy)
-		_SUV20[16]=Vector2(0,0); _SUV20[17]=Vector2(0,hy); _SUV20[18]=Vector2(sx,hy); _SUV20[19]=Vector2(sx,0)
-		g.verts.append_array(_SV20)
-		g.norms.append_array(_SN20)
-		g.uvs.append_array(_SUV20)
-	g.cols.append_array(_SC20)
-	g.idx.append_array(_SI30)
+		var sv20 := PackedVector3Array([
+			q3, q7, q6, q2,
+			q1, q2, q6, q5,
+			q0, q4, q7, q3,
+			q4, q5, q6, q7,
+			q0, q3, q2, q1,
+		])
+		var sn20 := PackedVector3Array([
+			Vector3.UP, Vector3.UP, Vector3.UP, Vector3.UP,
+			nr, nr, nr, nr,
+			nl, nl, nl, nl,
+			nb, nb, nb, nb,
+			nf, nf, nf, nf,
+		])
+		var suv20 := PackedVector2Array([
+			Vector2(0,0), Vector2(0,sz), Vector2(sx,sz), Vector2(sx,0),
+			Vector2(0,0), Vector2(0,hy), Vector2(sz,hy), Vector2(sz,0),
+			Vector2(0,0), Vector2(sz,0), Vector2(sz,hy), Vector2(0,hy),
+			Vector2(0,0), Vector2(sx,0), Vector2(sx,hy), Vector2(0,hy),
+			Vector2(0,0), Vector2(0,hy), Vector2(sx,hy), Vector2(sx,0),
+		])
+		g.verts.append_array(sv20)
+		g.norms.append_array(sn20)
+		g.uvs.append_array(suv20)
+	g.cols.append_array(sc20)
+	g.idx.append_array(si30)
 
 
 static func _box_basis(g: Geo, size: Vector3, pos: Vector3, b: Basis, col: Color) -> void:
@@ -392,37 +381,45 @@ static func _box_basis(g: Geo, size: Vector3, pos: Vector3, b: Basis, col: Color
 	var nr := b * Vector3.RIGHT; var nl := b * Vector3.LEFT
 	var nu := b * Vector3.UP; var nd := b * Vector3.DOWN
 	var nb := b * Vector3.BACK; var nf := b * Vector3.FORWARD
-	_SV24[0]=p1; _SV24[1]=p2; _SV24[2]=p6; _SV24[3]=p5
-	_SV24[4]=p0; _SV24[5]=p4; _SV24[6]=p7; _SV24[7]=p3
-	_SV24[8]=p3; _SV24[9]=p7; _SV24[10]=p6; _SV24[11]=p2
-	_SV24[12]=p0; _SV24[13]=p1; _SV24[14]=p5; _SV24[15]=p4
-	_SV24[16]=p4; _SV24[17]=p5; _SV24[18]=p6; _SV24[19]=p7
-	_SV24[20]=p0; _SV24[21]=p3; _SV24[22]=p2; _SV24[23]=p1
-	_SN24[0]=nr; _SN24[1]=nr; _SN24[2]=nr; _SN24[3]=nr
-	_SN24[4]=nl; _SN24[5]=nl; _SN24[6]=nl; _SN24[7]=nl
-	_SN24[8]=nu; _SN24[9]=nu; _SN24[10]=nu; _SN24[11]=nu
-	_SN24[12]=nd; _SN24[13]=nd; _SN24[14]=nd; _SN24[15]=nd
-	_SN24[16]=nb; _SN24[17]=nb; _SN24[18]=nb; _SN24[19]=nb
-	_SN24[20]=nf; _SN24[21]=nf; _SN24[22]=nf; _SN24[23]=nf
-	_SUV24[0]=Vector2(0,0); _SUV24[1]=Vector2(0,size.y); _SUV24[2]=Vector2(size.z,size.y); _SUV24[3]=Vector2(size.z,0)
-	_SUV24[4]=Vector2(0,0); _SUV24[5]=Vector2(size.z,0); _SUV24[6]=Vector2(size.z,size.y); _SUV24[7]=Vector2(0,size.y)
-	_SUV24[8]=Vector2(0,0); _SUV24[9]=Vector2(0,size.z); _SUV24[10]=Vector2(size.x,size.z); _SUV24[11]=Vector2(size.x,0)
-	_SUV24[12]=Vector2(0,0); _SUV24[13]=Vector2(size.x,0); _SUV24[14]=Vector2(size.x,size.z); _SUV24[15]=Vector2(0,size.z)
-	_SUV24[16]=Vector2(0,0); _SUV24[17]=Vector2(size.x,0); _SUV24[18]=Vector2(size.x,size.y); _SUV24[19]=Vector2(0,size.y)
-	_SUV24[20]=Vector2(0,0); _SUV24[21]=Vector2(0,size.y); _SUV24[22]=Vector2(size.x,size.y); _SUV24[23]=Vector2(size.x,0)
-	_SC24.fill(col)
+	var sv24 := PackedVector3Array([
+		p1, p2, p6, p5,
+		p0, p4, p7, p3,
+		p3, p7, p6, p2,
+		p0, p1, p5, p4,
+		p4, p5, p6, p7,
+		p0, p3, p2, p1,
+	])
+	var sn24 := PackedVector3Array([
+		nr, nr, nr, nr,
+		nl, nl, nl, nl,
+		nu, nu, nu, nu,
+		nd, nd, nd, nd,
+		nb, nb, nb, nb,
+		nf, nf, nf, nf,
+	])
+	var suv24 := PackedVector2Array([
+		Vector2(0,0), Vector2(0,size.y), Vector2(size.z,size.y), Vector2(size.z,0),
+		Vector2(0,0), Vector2(size.z,0), Vector2(size.z,size.y), Vector2(0,size.y),
+		Vector2(0,0), Vector2(0,size.z), Vector2(size.x,size.z), Vector2(size.x,0),
+		Vector2(0,0), Vector2(size.x,0), Vector2(size.x,size.z), Vector2(0,size.z),
+		Vector2(0,0), Vector2(size.x,0), Vector2(size.x,size.y), Vector2(0,size.y),
+		Vector2(0,0), Vector2(0,size.y), Vector2(size.x,size.y), Vector2(size.x,0),
+	])
+	var sc24 := PackedColorArray(); sc24.resize(24); sc24.fill(col)
 	var o0 := b0; var o1 := b0 + 4; var o2 := b0 + 8; var o3 := b0 + 12; var o4 := b0 + 16; var o5 := b0 + 20
-	_SI36[0]=o0; _SI36[1]=o0+2; _SI36[2]=o0+1; _SI36[3]=o0; _SI36[4]=o0+3; _SI36[5]=o0+2
-	_SI36[6]=o1; _SI36[7]=o1+2; _SI36[8]=o1+1; _SI36[9]=o1; _SI36[10]=o1+3; _SI36[11]=o1+2
-	_SI36[12]=o2; _SI36[13]=o2+2; _SI36[14]=o2+1; _SI36[15]=o2; _SI36[16]=o2+3; _SI36[17]=o2+2
-	_SI36[18]=o3; _SI36[19]=o3+2; _SI36[20]=o3+1; _SI36[21]=o3; _SI36[22]=o3+3; _SI36[23]=o3+2
-	_SI36[24]=o4; _SI36[25]=o4+2; _SI36[26]=o4+1; _SI36[27]=o4; _SI36[28]=o4+3; _SI36[29]=o4+2
-	_SI36[30]=o5; _SI36[31]=o5+2; _SI36[32]=o5+1; _SI36[33]=o5; _SI36[34]=o5+3; _SI36[35]=o5+2
-	g.verts.append_array(_SV24)
-	g.norms.append_array(_SN24)
-	g.uvs.append_array(_SUV24)
-	g.cols.append_array(_SC24)
-	g.idx.append_array(_SI36)
+	var si36 := PackedInt32Array([
+		o0, o0+2, o0+1, o0, o0+3, o0+2,
+		o1, o1+2, o1+1, o1, o1+3, o1+2,
+		o2, o2+2, o2+1, o2, o2+3, o2+2,
+		o3, o3+2, o3+1, o3, o3+3, o3+2,
+		o4, o4+2, o4+1, o4, o4+3, o4+2,
+		o5, o5+2, o5+1, o5, o5+3, o5+2,
+	])
+	g.verts.append_array(sv24)
+	g.norms.append_array(sn24)
+	g.uvs.append_array(suv24)
+	g.cols.append_array(sc24)
+	g.idx.append_array(si36)
 
 
 static func _rect_ring_up(g: Geo, lx: float, lz: float, sx: float, sz: float, thick: float, y: float, col: Color) -> void:

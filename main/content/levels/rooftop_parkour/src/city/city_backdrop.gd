@@ -84,22 +84,27 @@ static func rooftop_view(origin_m: Vector3, include_central_tower: bool) -> Node
 
 
 static func build(upper_material: Material, lower_material: Material = null,
-		include_central_tower := true, stream_mask: Texture2D = null) -> Dictionary:
+		include_central_tower := true, stream_mask: Texture2D = null,
+		include_upper := true) -> Dictionary:
 	if lower_material == null:
 		lower_material = upper_material
 	if stream_mask != null:
 		for material: ShaderMaterial in [upper_material, lower_material]:
-			material.set_shader_parameter("use_stream_mask", true)
-			material.set_shader_parameter("stream_mask", stream_mask)
+			if material != null:
+				material.set_shader_parameter("use_stream_mask", true)
+				material.set_shader_parameter("stream_mask", stream_mask)
 	var upper_root := Node3D.new()
 	upper_root.name = "UpperBackdrop"
 	var upper_bands: Array = []
-	var cuts := [3000.0, 3250.0, 3500.0, 3750.0, 4000.0, 4250.0, 4500.0, 4750.0, 5000.0, 5250.0, 5500.0, 5750.0, 6000.0]
-	for i in cuts.size() - 1:
-		var mi := _band_mesh(cuts[i], cuts[i + 1], "upper", upper_material, include_central_tower and i == cuts.size() - 2, stream_mask)
-		mi.name = "UpperBand%d" % i
-		upper_root.add_child(mi)
-		upper_bands.append({"node": mi, "z0": cuts[i], "z1": cuts[i + 1]})
+	if include_upper:
+		var cuts := [3000.0, 3250.0, 3500.0, 3750.0, 4000.0, 4250.0, 4500.0, 4750.0, 5000.0, 5250.0, 5500.0, 5750.0, 6000.0]
+		for i in cuts.size() - 1:
+			var mi := _band_mesh(cuts[i], cuts[i + 1], "upper", upper_material, include_central_tower and i == cuts.size() - 2, stream_mask)
+			mi.name = "UpperBand%d" % i
+			upper_root.add_child(mi)
+			upper_bands.append({"node": mi, "z0": cuts[i], "z1": cuts[i + 1]})
+	else:
+		upper_root.visible = false
 	var lower_root := Node3D.new()
 	lower_root.name = "LowerBackdrop"
 	var lower_bands: Array = []

@@ -32,7 +32,6 @@ const ARCHETYPES := [
 	"supertall_portal",
 ]
 
-static var _result_cache: Dictionary = {}
 static var _warm_done: bool = _warm_up()
 
 const ROUTE_REACH := 285.0
@@ -107,8 +106,7 @@ static func _warm_up() -> bool:
 		"zone": "upper",
 		"style": 1,
 	}
-	build_lot(cal, 1, {})
-	build_lot(cal, 0, {})
+	build_lot(cal, 2, {})
 	var ride := {
 		"center": Vector3(380.0, 0.0, 3400.0),
 		"footprint": Vector2(54.0, 52.0),
@@ -117,7 +115,7 @@ static func _warm_up() -> bool:
 		"zone": "upper",
 		"style": 0,
 	}
-	build_lot(ride, 1, {})
+	build_lot(ride, 2, {})
 	return true
 
 
@@ -169,18 +167,7 @@ static func build_lot(lot: Dictionary, detail: int, mats = null) -> Dictionary:
 	elif raw_style == 1 and (seed_v % 3 == 0):
 		style = 0
 
-	var near := int(detail) >= 1
-	var hero := int(detail) >= 2
-	var mid := false
-	var force_near := mats is Dictionary and bool((mats as Dictionary).get("force_near", false))
-	if near and not hero and not force_near and not _route_near(Vector2(center.x, center.z)):
-		mid = true
-		near = false
-
-	var cache_key := "%d:%d:%.1f:%.1f:%.1f:%.1f:%.1f:%d" % [
-		int(detail), style, center.x, center.z, w, d, h, seed_v]
-	if _result_cache.has(cache_key):
-		return (_result_cache[cache_key] as Dictionary).duplicate()
+	var hero := true
 
 	var g = G.new(seed_v * 7919 + style * 131 + 17)
 	g.set_grime(0.06)
@@ -195,26 +182,23 @@ static func build_lot(lot: Dictionary, detail: int, mats = null) -> Dictionary:
 	var lights: Array = []
 	var slots: Array = []
 
-	if not near:
-		_far(g, style, w, d, h, rng, pal, platforms, lights, slots, mid)
-	else:
-		match style:
-			0:
-				_helical_twist_tower(g, w, d, h, rng, pal, hero, platforms, lights, slots)
-			1:
-				_parabolic_sail_tower(g, w, d, h, rng, pal, hero, platforms, lights, slots)
-			2:
-				_setback_terrace_tower(g, w, d, h, rng, pal, hero, platforms, lights, slots)
-			3:
-				_twin_skybridge_tower(g, w, d, h, rng, pal, hero, platforms, lights, slots)
-			4:
-				_crystal_diagrid_tower(g, w, d, h, rng, pal, hero, platforms, lights, slots)
-			5:
-				_bio_garden_cylinder_tower(g, w, d, h, rng, pal, hero, platforms, lights, slots)
-			6:
-				_galleria_podium_tower(g, w, d, h, rng, pal, hero, platforms, lights, slots)
-			_:
-				_supertall_portal_tower(g, w, d, h, rng, pal, hero, platforms, lights, slots)
+	match style:
+		0:
+			_helical_twist_tower(g, w, d, h, rng, pal, hero, platforms, lights, slots)
+		1:
+			_parabolic_sail_tower(g, w, d, h, rng, pal, hero, platforms, lights, slots)
+		2:
+			_setback_terrace_tower(g, w, d, h, rng, pal, hero, platforms, lights, slots)
+		3:
+			_twin_skybridge_tower(g, w, d, h, rng, pal, hero, platforms, lights, slots)
+		4:
+			_crystal_diagrid_tower(g, w, d, h, rng, pal, hero, platforms, lights, slots)
+		5:
+			_bio_garden_cylinder_tower(g, w, d, h, rng, pal, hero, platforms, lights, slots)
+		6:
+			_galleria_podium_tower(g, w, d, h, rng, pal, hero, platforms, lights, slots)
+		_:
+			_supertall_portal_tower(g, w, d, h, rng, pal, hero, platforms, lights, slots)
 
 	var origin := Vector3(center.x, center.y, center.z)
 	for p in platforms:
@@ -231,7 +215,7 @@ static func build_lot(lot: Dictionary, detail: int, mats = null) -> Dictionary:
 		var n: Vector3 = (s.get("normal", Vector3.BACK) as Vector3).normalized()
 		s["normal"] = n
 		s["yaw"] = atan2(n.x, n.z)
-		s["detail"] = 1 if near else 0
+		s["detail"] = 1
 
 	var by_mat := {}
 	for mk in [G.M_FACADE_A, G.M_FACADE_B, G.M_GLASS, G.M_CONCRETE, G.M_METAL, G.M_ROOF, G.M_NEON]:
@@ -239,7 +223,8 @@ static func build_lot(lot: Dictionary, detail: int, mats = null) -> Dictionary:
 		if ct > 0:
 			by_mat[mk] = ct
 
-	out["parts"] = g.commit(origin)
+	var arrays_only := (mats is Dictionary) and bool(mats.get("arrays_only", false))
+	out["parts"] = g.commit(origin, arrays_only)
 	out["platforms"] = platforms
 	out["lights"] = lights
 	out["billboards"] = slots
@@ -247,8 +232,6 @@ static func build_lot(lot: Dictionary, detail: int, mats = null) -> Dictionary:
 	out["height"] = h
 	out["tris"] = g.count()
 	out["tri_by_mat"] = by_mat
-	if _result_cache.size() < 112:
-		_result_cache[cache_key] = out
 	return out
 
 
@@ -386,6 +369,8 @@ static func _fin(g, base: Vector3, out: Vector3, tan: Vector3, height: float,
 
 static func _bands(g, poly: PackedVector2Array, y0: float, y1: float,
 		spacing: float, col: Color) -> void:
+	var prev_layer: int = g.get_layer()
+	g.set_layer(1)
 	var n := poly.size()
 	g.use(G.M_METAL, col, 1.0)
 	var y := y0 + spacing
@@ -401,10 +386,13 @@ static func _bands(g, poly: PackedVector2Array, y0: float, y1: float,
 				Vector3(b.x + off.x, y + 0.34, b.y + off.z),
 				Vector3(a.x + off.x, y + 0.34, a.y + off.z), o)
 		y += spacing
+	g.set_layer(prev_layer)
 
 
 static func _ribs(g, poly: PackedVector2Array, y0: float, y1: float,
 		spacing: float, depth: float, col: Color, thick := 0.24) -> void:
+	var prev_layer: int = g.get_layer()
+	g.set_layer(1)
 	var n := poly.size()
 	g.use(G.M_METAL, col, 1.0)
 	var total := 0
@@ -422,20 +410,26 @@ static func _ribs(g, poly: PackedVector2Array, y0: float, y1: float,
 			_fin(g, Vector3(p.x, y0, p.y), o, tan, y1 - y0, depth, thick)
 			total += 1
 			if total > 84:
+				g.set_layer(prev_layer)
 				return
+	g.set_layer(prev_layer)
 
 
 static func _neon_ring(g, poly: PackedVector2Array, y: float, col: Color,
 		glow := 1.4, depth := 0.36, thick := 0.28) -> void:
 	var n := poly.size()
+	var hh := thick * 0.5
 	g.use(G.M_NEON, col, glow)
 	for i in n:
 		var a := poly[i]
 		var b := poly[(i + 1) % n]
 		var o := _out(poly, i)
 		var off := o * depth
-		g.beam(Vector3(a.x + off.x, y, a.y + off.z),
-			Vector3(b.x + off.x, y, b.y + off.z), 0.45, thick)
+		g.quad_n(
+			Vector3(a.x + off.x, y - hh, a.y + off.z),
+			Vector3(b.x + off.x, y - hh, b.y + off.z),
+			Vector3(b.x + off.x, y + hh, b.y + off.z),
+			Vector3(a.x + off.x, y + hh, a.y + off.z), o)
 
 
 ## Mechanical Refuge Louver Interruption Floor (`机械避难层百叶`, zero flat emission on metal!)
@@ -449,15 +443,21 @@ static func _mech_louver_belt(g, poly: PackedVector2Array, y0: float, y1: float,
 	g.prism(lip, y0 - 0.35, y0 + 0.25, true, true)
 	g.prism(lip, y1 - 0.25, y1 + 0.35, true, true)
 	var step_h := (y1 - y0) / float(maxi(slats + 1, 2))
+	var prev_layer: int = g.get_layer()
+	g.set_layer(1)
+	g.use(G.M_METAL, pal["metal"], 1.0)
 	for si in slats:
 		var sy := y0 + step_h * float(si + 1)
 		g.prism(_poly_scale(poly, 1.005), sy - 0.14, sy + 0.14, true, false)
+	g.set_layer(prev_layer)
 
 
 ## Outrigger Champagne-Titanium X-Diagrid Structural Waist Truss (`斜交钢构腰带`)
 static func _diagrid_waist_belt(g, poly: PackedVector2Array, y0: float, y1: float,
 		pal: Dictionary, accent_neon := false) -> void:
 	var n := poly.size()
+	var prev_layer: int = g.get_layer()
+	g.set_layer(1)
 	g.use(G.M_METAL, pal["metal"], 1.0)
 	for i in n:
 		var a := poly[i]
@@ -472,6 +472,7 @@ static func _diagrid_waist_belt(g, poly: PackedVector2Array, y0: float, y1: floa
 			var p1 := a.lerp(b, float(k + 1) / float(segs))
 			g.beam(Vector3(p0.x + o.x, y0, p0.y + o.z), Vector3(p1.x + o.x, y1, p1.y + o.z), 0.44, 0.38)
 			g.beam(Vector3(p1.x + o.x, y0, p1.y + o.z), Vector3(p0.x + o.x, y1, p0.y + o.z), 0.44, 0.38)
+	g.set_layer(prev_layer)
 	if accent_neon:
 		_neon_ring(g, poly, y1 + 0.15, pal["neon_w"], 2.2, 0.26, 0.18)
 
@@ -493,6 +494,8 @@ static func _sky_atrium_collar(g, poly: PackedVector2Array, y0: float, y1: float
 	g.use(G.M_GLASS, pal["glass2"], 2.2)
 	g.prism(recess, y0 + 0.52, y1 - 0.35, false, false)
 	# Exterior champagne-titanium V-diagrid transfer columns bridging the open sky-atrium
+	var prev_layer: int = g.get_layer()
+	g.set_layer(1)
 	var n := poly.size()
 	g.use(G.M_METAL, pal["metal"], 1.0)
 	for i in n:
@@ -503,6 +506,7 @@ static func _sky_atrium_collar(g, poly: PackedVector2Array, y0: float, y1: float
 		var mid := (a + b) * 0.5
 		g.beam(Vector3(a.x, y0 + 0.3, a.y), Vector3(mid.x, y1 - 0.3, mid.y), 0.52, 0.52)
 		g.beam(Vector3(b.x, y0 + 0.3, b.y), Vector3(mid.x, y1 - 0.3, mid.y), 0.52, 0.52)
+	g.set_layer(prev_layer)
 	_neon_ring(g, recess, y0 + (y1 - y0) * 0.5, pal["bio_glow"], 2.4, 0.22, 0.20)
 	_neon_ring(g, deck, y0 - 0.15, pal["neon_w"], 2.3, 0.18, 0.18)
 
@@ -510,6 +514,8 @@ static func _sky_atrium_collar(g, poly: PackedVector2Array, y0: float, y1: float
 ## Setback Rooftop Terrace Details (`退台屋顶平台细节`: wet roof pad + mechanical pods + helipad/garden ring)
 static func _setback_terrace_details(g, outer_w: float, outer_d: float, y: float,
 		pal: Dictionary, with_helipad := false) -> void:
+	var prev_layer: int = g.get_layer()
+	g.set_layer(1)
 	var pad := _rect(outer_w * 0.94, outer_d * 0.94, minf(outer_w, outer_d) * 0.06)
 	g.use(G.M_ROOF, pal["roof"], 1.0)
 	g.prism(pad, y, y + 0.18, true, false)
@@ -525,6 +531,7 @@ static func _setback_terrace_details(g, outer_w: float, outer_d: float, y: float
 		g.cyl(Vector3(0, y + 0.18, 0), pr, 0.32, 12, true, false)
 		g.use(G.M_NEON, pal["neon_w"], 2.4)
 		g.ring(Vector3(0, y + 0.53, 0), Vector3.UP, pr * 0.78, pr * 0.88, 14)
+	g.set_layer(prev_layer)
 
 
 static func _podium_base(g, w: float, d: float, ph: float, pal: Dictionary) -> PackedVector2Array:
@@ -683,8 +690,12 @@ static func _parabolic_sail_tower(g, w: float, d: float, h: float,
 			if h >= 190.0 and s == int(tiers / 2):
 				_diagrid_waist_belt(g, cur_poly, prev_y, y1, pal, true)
 
+		var prev_lip_layer: int = g.get_layer()
+		if s != tiers - 1:
+			g.set_layer(1)
 		g.use(G.M_METAL, pal["metal"], 1.0)
 		g.prism(_poly_scale(cur_poly, 1.025), y1 - 0.32, y1 + 0.18, s == tiers - 1, false)
+		g.set_layer(prev_lip_layer)
 		if h >= 160.0 and s == int(tiers / 2) - 1:
 			_mech_louver_belt(g, cur_poly, y1 - minf(4.2, th * 0.35), y1, pal, 2)
 
@@ -731,6 +742,8 @@ static func _parabolic_sail_tower(g, w: float, d: float, h: float,
 		g.use(G.M_NEON, pal["neon_a"], 2.6)
 		g.beam(p0 + Vector3(bow_dir * 0.45, 0, 0), p1 + Vector3(bow_dir * 0.45, 0, 0), 0.26, 0.26)
 		if s < 10:
+			var prev_tie_layer: int = g.get_layer()
+			g.set_layer(1)
 			for sz: float in [-1.0, 1.0]:
 				var st0 := Vector3(-bow_dir * lerpf(w * 0.42, w * 0.22, t0), sy0, sz * lerpf(d * 0.34, d * 0.06, t0))
 				var st1 := Vector3(-bow_dir * lerpf(w * 0.42, w * 0.22, t1), sy1, sz * lerpf(d * 0.34, d * 0.06, t1))
@@ -741,6 +754,7 @@ static func _parabolic_sail_tower(g, w: float, d: float, h: float,
 				var tie_x := -bow_dir * lerpf(w * 0.42, w * 0.22, (t0 + t1) * 0.5)
 				var tie_z := lerpf(d * 0.34, d * 0.06, (t0 + t1) * 0.5)
 				g.beam(Vector3(tie_x, tie_y, -tie_z), Vector3(tie_x, tie_y, tie_z), 0.42, 0.42)
+			g.set_layer(prev_tie_layer)
 
 	_spire_needle(g, Vector2(-bow_dir * w * 0.08, 0.0), h, 38.0, pal, h)
 	platforms.append({"c": Vector3(0, h + 0.1, 0), "hx": w * 0.16, "hz": d * 0.16, "h": 1.0, "kind": "roof"})
@@ -982,6 +996,8 @@ static func _crystal_diagrid_tower(g, w: float, d: float, h: float,
 				_mech_louver_belt(g, cur_poly, y1 - minf(4.6, seg_h * 0.22), y1, pal, 2)
 
 		# Exterior Champagne-Titanium X-Diagrid Exoskeleton!
+		var prev_layer_d: int = g.get_layer()
+		g.set_layer(1)
 		var n := prev_poly.size()
 		g.use(G.M_METAL, pal["metal"], 1.0)
 		for i in n:
@@ -999,6 +1015,7 @@ static func _crystal_diagrid_tower(g, w: float, d: float, h: float,
 			g.beam(Vector3(b0.x + o.x, prev_y, b0.y + o.z), Vector3(m1.x + o.x, y1, m1.y + o.z), 0.36, 0.36)
 			g.beam(Vector3(m0.x + o.x, prev_y, m0.y + o.z), Vector3(a1.x + o.x, y1, a1.y + o.z), 0.36, 0.36)
 			g.beam(Vector3(a1.x + o.x, y1, a1.y + o.z), Vector3(b1.x + o.x, y1, b1.y + o.z), 0.42, 0.32)
+		g.set_layer(prev_layer_d)
 
 		if s % 2 == 1:
 			_neon_ring(g, cur_poly, y1, pal["neon_a"] if (s % 4 == 1) else pal["neon_b"], 2.3, 0.30, 0.20)
@@ -1084,6 +1101,8 @@ static func _bio_garden_cylinder_tower(g, w: float, d: float, h: float,
 			g.use(G.M_GLASS, pal["bio_glow"], 2.6)
 			g.prism(recess_poly, ay0 + 0.4, ay1 - 0.4, false, false)
 			# Diagonal exoskeleton V-braces across the recessed sky-garden atrium!
+			var prev_layer_b: int = g.get_layer()
+			g.set_layer(1)
 			g.use(G.M_METAL, pal["metal"], 1.0)
 			for bi in 6:
 				var a0 := TAU * float(bi) / 6.0
@@ -1094,6 +1113,7 @@ static func _bio_garden_cylinder_tower(g, w: float, d: float, h: float,
 				var p1 := Vector3(cos(a1) * rx, ay0 + 0.3, sin(a1) * rz)
 				g.beam(p0, pm, 0.44, 0.44)
 				g.beam(p1, pm, 0.44, 0.44)
+			g.set_layer(prev_layer_b)
 			_neon_ring(g, balcony_poly, ay0 + 0.1, pal["bio_glow"], 2.8, 0.18, 0.24)
 			_neon_ring(g, recess_poly, ay0 + atrium_h * 0.5, pal["neon_w"], 2.4, 0.22, 0.22)
 			_neon_ring(g, balcony_poly, ay1 + 0.1, pal["neon_b"], 2.4, 0.18, 0.20)
@@ -1298,144 +1318,3 @@ static func _supertall_portal_tower(g, w: float, d: float, h: float,
 	_spire_needle(g, Vector2.ZERO, h, 46.0, pal, h)
 	platforms.append({"c": Vector3(0, h + 0.1, 0), "hx": tw * 0.16, "hz": td * 0.16, "h": 1.0, "kind": "roof"})
 	lights.append({"pos": Vector3(0, obs_y + 5.0, td * 0.48), "color": pal["neon_w"], "energy": 3.6, "range": 62.0})
-
-
-# =================================================================== FAR LOD (< 750 tris)
-## Matching articulated silhouettes for all 8 V5 styles so detail=0/mid chunks line up seamlessly!
-
-static func _far(g, style: int, w: float, d: float, h: float,
-		rng: RandomNumberGenerator, pal: Dictionary,
-		platforms: Array, lights: Array, _slots: Array, mid := false) -> void:
-	var ph := minf(clampf(h * 0.09, 4.0, 28.0), h * 0.22)
-	var base := _rect(w * 0.96, d * 0.96, minf(w, d) * 0.05)
-	g.use(G.M_FACADE_A, pal["facade"], 1.0)
-	g.prism(base, 0.0, ph, false, false)
-	g.use(G.M_METAL, pal["metal"], 1.0)
-	g.prism(base, ph, ph + 0.55, true, false)
-
-	match style:
-		0: # Helical Twist (5 rotated tiers)
-			var span := minf(w, d) * 0.68
-			var twist_dir := 1.0 if (rng.randf() < 0.5) else -1.0
-			var segs := 6 if mid else 5
-			var sh := (h - ph - 0.55) / float(segs)
-			for s in segs:
-				var t0 := float(s) / float(segs)
-				var sc := lerpf(1.0, 0.74, t0)
-				var poly := _poly_rot(_rect(span * sc, span * sc * 0.88, span * 0.08), t0 * deg_to_rad(78.0) * twist_dir)
-				g.use(G.M_GLASS, pal["glass"], 1.0)
-				g.prism(poly, ph + 0.55 + float(s) * sh, ph + 0.55 + float(s + 1) * sh, s == segs - 1, false)
-				if s == segs - 1 or s == int(segs / 2):
-					_neon_ring(g, poly, ph + 0.55 + float(s + 1) * sh - 0.5, pal["neon_a"], 2.4, 0.25, 0.22)
-			_spire_needle(g, Vector2.ZERO, h, 28.0, pal, h)
-		1: # Parabolic Sail (4 tapered sail frustums + arch spine)
-			var bow := 1.0 if (rng.randf() < 0.5) else -1.0
-			var p_prev := _sail_poly(w * 0.84, d * 0.84, bow)
-			var y_prev := ph + 0.55
-			for s in 4:
-				var t1 := float(s + 1) / 4.0
-				var y1 := ph + 0.55 + (h - ph - 0.55) * t1
-				var sc := lerpf(0.84, 0.38, t1)
-				var p_cur := _poly_rot(_sail_poly(w * sc, d * sc, bow), 0.0, Vector2(-bow * w * 0.10 * t1, 0.0))
-				g.use(G.M_GLASS, pal["glass"], 1.0)
-				g.slab(p_cur, p_prev, y1, y_prev, s == 3)
-				if s == 2:
-					_neon_ring(g, p_cur, y1, pal["neon_w"], 2.3, 0.22, 0.20)
-				p_prev = p_cur
-				y_prev = y1
-			g.use(G.M_NEON, pal["neon_a"], 2.5)
-			var sail_top := h + (14.0 if h >= 170.0 else 0.0)
-			g.beam(Vector3(bow * w * 0.42, ph, 0), Vector3(bow * w * 0.05, sail_top, 0), 0.45, 0.45)
-			_spire_needle(g, Vector2(-bow * w * 0.08, 0.0), h, 30.0, pal, h)
-		2: # Setback Terrace (3 stepped volumes)
-			var scs := [0.88, 0.68, 0.48]
-			var lvls := [h * 0.40, h * 0.72, h]
-			var py := ph + 0.55
-			for i in 3:
-				var sp := _rect(w * float(scs[i]), d * float(scs[i]), minf(w, d) * float(scs[i]) * 0.06)
-				g.use(G.M_GLASS, pal["glass"], 1.0)
-				g.prism(sp, py, float(lvls[i]), true, false)
-				_neon_ring(g, sp, float(lvls[i]) - 0.5, pal["neon_a"] if i % 2 == 0 else pal["neon_w"], 2.3, 0.25, 0.20)
-				py = float(lvls[i])
-		3: # Twin Skybridge + Sky-Club Pod
-			var along_x := w >= d
-			var sm := w if along_x else d
-			var sc := d if along_x else w
-			var sw := sm * 0.34
-			var sd := sc * 0.70
-			var off := sm * 0.28
-			for idx in 2:
-				var ss := -1.0 if idx == 0 else 1.0
-				var hh := h if idx == 0 else h * 0.88
-				var pos := Vector3(ss * off, 0, 0) if along_x else Vector3(0, 0, ss * off)
-				var pd := Vector2(sw, sd) if along_x else Vector2(sd, sw)
-				var sp := _rect(pd.x, pd.y, minf(pd.x, pd.y) * 0.08)
-				g.push(Transform3D(Basis.IDENTITY, pos))
-				g.use(G.M_GLASS, pal["glass"], 1.0)
-				g.prism(sp, ph + 0.55, hh, true, false)
-				_neon_ring(g, sp, hh - 0.8, pal["neon_a"] if idx == 0 else pal["neon_b"], 2.4, 0.25, 0.20)
-				g.pop()
-			var by := ph + (h * 0.88 - ph) * 0.64
-			var brs := Vector3((off - sw * 0.4) * 2.0 + 2.0, 5.2, sd * 0.38) if along_x else Vector3(sd * 0.38, 5.2, (off - sw * 0.4) * 2.0 + 2.0)
-			g.use(G.M_GLASS, pal["glass2"], 2.2)
-			g.box(Vector3(0, by, 0), brs)
-			g.use(G.M_NEON, pal["neon_b"], 2.6)
-			g.box(Vector3(0, by - 2.8, 0), brs * Vector3(1.0, 0.08, 1.05))
-		4: # Crystal Diagrid Shard
-			var p0 := _rect(w * 0.84, d * 0.84, minf(w, d) * 0.20)
-			var pm := _rect(w * 0.68, d * 0.68, minf(w, d) * 0.17)
-			var p1 := _rect(w * 0.52, d * 0.52, minf(w, d) * 0.14)
-			var p2 := _poly_scale(p1, 0.28)
-			g.use(G.M_GLASS, pal["glass"], 1.0)
-			g.slab(pm, p0, h * 0.48, ph + 0.55, false)
-			g.slab(p1, pm, h * 0.86, h * 0.48, false)
-			g.use(G.M_GLASS, pal["glass2"], 2.3)
-			g.slab(p2, p1, h, h * 0.86, true)
-			_neon_ring(g, pm, h * 0.48, pal["neon_w"], 2.3, 0.24, 0.20)
-			_neon_ring(g, p1, h * 0.86, pal["neon_a"], 2.5, 0.25, 0.22)
-			_spire_needle(g, Vector2.ZERO, h, 32.0, pal, h)
-		5: # Bio-Garden Cylinder
-			var rx := w * 0.42
-			var rz := d * 0.42
-			var dp := _ellipse(rx * 2.0, rz * 2.0, 12)
-			var rp := _ellipse(rx * 1.5, rz * 1.5, 12)
-			var half_gap := minf(4.5, (h - ph) * 0.12)
-			var mid_y := ph + (h - ph) * 0.52
-			var top_cap := h - minf(4.0, (h - ph) * 0.12)
-			g.use(G.M_GLASS, pal["glass"], 1.0)
-			g.prism(dp, ph + 0.55, mid_y - half_gap, true, false)
-			g.prism(dp, mid_y + half_gap, top_cap, true, false)
-			g.use(G.M_GLASS, pal["bio_glow"], 2.5)
-			g.prism(rp, mid_y - half_gap, mid_y + half_gap, false, false)
-			_neon_ring(g, dp, mid_y - half_gap, pal["bio_glow"], 2.8, 0.20, 0.24)
-			_neon_ring(g, dp, top_cap - 0.2, pal["neon_w"], 2.5, 0.20, 0.22)
-		6: # Galleria Podium + Stepped Offset Tower
-			var tp0 := _rect(w * 0.56, d * 0.70, minf(w, d) * 0.08)
-			var tp1 := _rect(w * 0.44, d * 0.56, minf(w, d) * 0.07)
-			var ym6 := ph + (h - ph) * 0.56
-			g.push(Transform3D(Basis.IDENTITY, Vector3(w * 0.16, 0, 0)))
-			g.use(G.M_GLASS, pal["glass"], 1.0)
-			g.prism(tp0, ph + 0.55, ym6, true, false)
-			g.prism(tp1, ym6, h, true, false)
-			_neon_ring(g, tp0, ym6 - 0.4, pal["neon_a"], 2.3, 0.24, 0.18)
-			_neon_ring(g, tp1, h - 1.0, pal["neon_b"], 2.5, 0.25, 0.20)
-			g.pop()
-		_: # Supertall Portal (with 68% Sky-Observatory collar silhouette!)
-			var tp0 := _rect(w * 0.80, d * 0.80, minf(w, d) * 0.12)
-			var tpm := _rect(w * 0.70, d * 0.70, minf(w, d) * 0.11)
-			var tp1 := _rect(w * 0.62, d * 0.62, minf(w, d) * 0.10)
-			var cap_h7 := minf(18.0, (h - ph) * 0.25)
-			var obs_yf := ph + (h - cap_h7 - ph) * 0.68
-			g.use(G.M_GLASS, pal["glass"], 1.0)
-			g.slab(tpm, tp0, obs_yf, ph + 0.55, false)
-			g.slab(tp1, tpm, h - cap_h7, obs_yf, false)
-			g.use(G.M_GLASS, pal["glass2"], 2.2)
-			g.prism(_poly_scale(tpm, 1.10), obs_yf - 1.5, obs_yf + 5.5, true, true)
-			g.prism(_poly_scale(tp1, 0.78), h - cap_h7, h, true, false)
-			_neon_ring(g, _poly_scale(tpm, 1.10), obs_yf + 5.0, pal["neon_w"], 2.6, 0.24, 0.22)
-			_neon_ring(g, tp1, h - cap_h7 + 0.5, pal["neon_a"], 2.8, 0.28, 0.24)
-			_neon_ring(g, _poly_scale(tp1, 0.78), h - 1.0, pal["neon_w"], 2.8, 0.25, 0.24)
-			_spire_needle(g, Vector2.ZERO, h, 40.0, pal, h)
-
-	platforms.append({"c": Vector3(0, h + 0.1, 0), "hx": w * 0.24, "hz": d * 0.24, "h": 1.0, "kind": "roof"})
-	lights.append({"pos": Vector3(0, h * 0.55, 0), "color": pal["neon_a"], "energy": 2.0, "range": 40.0})
