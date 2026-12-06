@@ -33,10 +33,6 @@ static func new_instance() -> RefCounted:
 	return null
 
 
-static func is_llvmpipe() -> bool:
-	return RenderingServer.get_video_adapter_name().to_lower().contains("llvmpipe")
-
-
 static func get_frustum_planes(cam: Camera3D) -> PackedFloat32Array:
 	if cam == null or not is_instance_valid(cam):
 		return PackedFloat32Array()
@@ -185,76 +181,3 @@ static func get_walls_f32(walls: Array) -> PackedFloat32Array:
 	_walls_cache_id = wid
 	_walls_cache_sz = n
 	return _walls_f32
-
-static var _sw_mat_seen: Dictionary = {}
-static var _sw_shader_map: Dictionary = {}
-
-static func optimize_material_llvmpipe(mat: Material) -> void:
-	if mat == null:
-		return
-	var mid := mat.get_instance_id()
-	if _sw_mat_seen.has(mid):
-		return
-	_sw_mat_seen[mid] = true
-	if mat is StandardMaterial3D:
-		var sm := mat as StandardMaterial3D
-		if sm.shading_mode == BaseMaterial3D.SHADING_MODE_PER_PIXEL:
-			sm.shading_mode = BaseMaterial3D.SHADING_MODE_PER_VERTEX
-		sm.disable_receive_shadows = true
-		if not sm.emission_enabled and sm.shading_mode != BaseMaterial3D.SHADING_MODE_UNSHADED and sm.transparency == BaseMaterial3D.TRANSPARENCY_DISABLED:
-			sm.emission_enabled = true
-			sm.emission = Color(sm.albedo_color.r * 0.17, sm.albedo_color.g * 0.22, sm.albedo_color.b * 0.36)
-			sm.emission_energy_multiplier = 0.55
-	elif mat is ShaderMaterial:
-		var shm := mat as ShaderMaterial
-		if shm.shader == null:
-			return
-		var sid := shm.shader.get_instance_id()
-		if _sw_shader_map.has(sid):
-			shm.shader = _sw_shader_map[sid]
-			return
-		var code := shm.shader.code
-		var want_strip_iu := code.contains("instance uniform ") and not code.contains("module_shell")
-		var want_unshaded := code.contains("SW_UNSHADED_READY") and not code.contains("render_mode unshaded")
-		if want_strip_iu or want_unshaded:
-			var ncode := code
-			if want_strip_iu:
-				ncode = ncode.replace("instance uniform ", "uniform ")
-			if want_unshaded:
-				if ncode.contains("render_mode "):
-					var rpos := ncode.find("render_mode ")
-					var semi := ncode.find(";", rpos)
-					if semi > rpos:
-						ncode = ncode.substr(0, rpos) + "render_mode unshaded, fog_disabled" + ncode.substr(semi)
-				else:
-					ncode = ncode.replace("shader_type spatial;", "shader_type spatial;\nrender_mode unshaded, fog_disabled;")
-			var dup := Shader.new()
-			dup.code = ncode
-			_sw_shader_map[sid] = dup
-			shm.shader = dup
-
-static func optimize_subtree_materials_llvmpipe(root: Node) -> void:
-	if root == null or not is_llvmpipe():
-		return
-	var stack: Array[Node] = [root]
-	while not stack.is_empty():
-		var n: Node = stack.pop_back()
-		for c in n.get_children():
-			stack.append(c)
-		if n is MeshInstance3D:
-			var mi := n as MeshInstance3D
-			mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-			optimize_material_llvmpipe(mi.material_override)
-			if mi.mesh != null:
-				for s in mi.mesh.get_surface_count():
-					optimize_material_llvmpipe(mi.get_surface_override_material(s))
-					optimize_material_llvmpipe(mi.mesh.surface_get_material(s))
-		elif n is OmniLight3D or n is SpotLight3D:
-			(n as Light3D).visible = false
-		elif n is MultiMeshInstance3D:
-			var mmi := n as MultiMeshInstance3D
-			mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-			optimize_material_llvmpipe(mmi.material_override)
-			if mmi.multimesh != null and mmi.multimesh.mesh != null:
-				for s2 in mmi.multimesh.mesh.get_surface_count():
-					optimize_material_llvmpipe(mmi.multimesh.mesh.surface_get_material(s2))

@@ -71,18 +71,6 @@ void vertex() { c = INSTANCE_CUSTOM.rgb; }
 void fragment() { ALBEDO = c * 3.2; }
 """
 
-const FAR_BODY_SHADER := """
-shader_type spatial;
-render_mode unshaded, shadows_disabled;
-varying vec3 paint_c;
-varying float v_ny;
-void vertex() { paint_c = INSTANCE_CUSTOM.rgb; v_ny = NORMAL.y; }
-void fragment() {
-	vec3 base = mix(paint_c * 0.72, COLOR.rgb * 0.65, COLOR.a);
-	ALBEDO = base * (0.38 + 0.45 * max(v_ny, 0.0));
-}
-"""
-
 var cars: Array = []
 var _cars_t: Array[FlowCar] = []
 var _feeder_lanes: Array = []
@@ -114,7 +102,6 @@ var _mm_far_cnt := PackedInt32Array()
 var _car_kind_idx := PackedInt32Array()
 var _car_paint_custom: Array = []
 var _car_light_cols: Array = []
-var _far_body_mat: ShaderMaterial = null
 var _cursor := {}
 var _meshes_near := {}
 var _meshes_far := {}
@@ -793,21 +780,20 @@ func _build_meshes() -> void:
 
 
 func _build_mesh_kind(kind: String) -> void:
-	if _far_body_mat == null:
-		_far_body_mat = ShaderMaterial.new()
-		var fsh := Shader.new()
-		fsh.code = FAR_BODY_SHADER
-		_far_body_mat.shader = fsh
 	if VEHICLE_SCENES.has(kind):
 		var scene_path := String(VEHICLE_SCENES[kind])
-		var mesh := _bake_scene_mesh(scene_path)
-		if mesh == null or mesh.get_surface_count() == 0:
+		var lod_meshes := _bake_scene_mesh_lods(scene_path)
+		var mesh_near: ArrayMesh = lod_meshes["near"]
+		var mesh_far: ArrayMesh = lod_meshes["far"]
+		if mesh_near == null or mesh_near.get_surface_count() == 0:
 			push_error("[traffic_flow] failed to bake vehicle scene: %s" % scene_path)
-		_prepare_flow_material(mesh)
-		if TurnNativeBridge.is_llvmpipe():
-			_sw_weld_flow_mesh(mesh, 18)
-		_meshes_near[kind] = mesh
-		_meshes_far[kind] = _build_far_silhouette_mesh(kind)
+		_prepare_flow_material(mesh_near)
+		if mesh_far == null or mesh_far.get_surface_count() == 0:
+			mesh_far = mesh_near
+		else:
+			_prepare_flow_material(mesh_far)
+		_meshes_near[kind] = mesh_near
+		_meshes_far[kind] = mesh_far
 	elif kind in FACTORY_KINDS:
 		var info: Dictionary = VehicleFactory.get_deck_info(kind)
 		var deck_y_m: float = float(info.get("deck_y_m", 2.0))
@@ -815,81 +801,37 @@ func _build_mesh_kind(kind: String) -> void:
 		var inst_near: Node3D = VehicleFactory.create_vehicle(kind, 1, false)
 		var mesh_near := _bake_node_mesh(inst_near, to_meter)
 		inst_near.free()
-		if TurnNativeBridge.is_llvmpipe():
-			_sw_weld_flow_mesh(mesh_near, 18)
+		var inst_far: Node3D = VehicleFactory.create_vehicle(kind, 2, false)
+		var mesh_far := _bake_node_mesh(inst_far, to_meter)
+		inst_far.free()
 		_meshes_near[kind] = mesh_near
-		_meshes_far[kind] = _build_far_silhouette_mesh(kind)
+		_meshes_far[kind] = mesh_far
 
 
-func _build_far_silhouette_mesh(kind: String) -> ArrayMesh:
-	var def: Dictionary = FlowCar.KINDS.get(kind, FlowCar.KINDS["truck"])
-	var sz: Vector2 = def["size"]
-	var h: float = float(def["height"])
-	var hx: float = sz.x * 0.5
-	var hz: float = sz.y * 0.5
-	var st := SurfaceTool.new()
-	st.begin(Mesh.PRIMITIVE_TRIANGLES)
-	var hull_y0 := -h
-	var hull_y1 := -h * 0.34
-	_append_box_to_st(st, Vector3(0.0, (hull_y0 + hull_y1) * 0.5, 0.0), Vector3(hx, (hull_y1 - hull_y0) * 0.5, hz), Color(0.0, 0.0, 0.0, 0.0))
-	var cab_y0 := hull_y1
-	var cab_y1 := 0.0
-	_append_box_to_st(st, Vector3(0.0, (cab_y0 + cab_y1) * 0.5, hz * 0.04), Vector3(hx * 0.86, (cab_y1 - cab_y0) * 0.5, hz * 0.76), Color(0.06, 0.09, 0.14, 0.72))
-	st.generate_normals()
-	st.set_material(_far_body_mat)
-	var out := ArrayMesh.new()
-	st.commit(out)
-	return out
-
-
-static func _append_box_to_st(st: SurfaceTool, center: Vector3, half: Vector3, col: Color) -> void:
-	var x0 := center.x - half.x
-	var x1 := center.x + half.x
-	var y0 := center.y - half.y
-	var y1 := center.y + half.y
-	var z0 := center.z - half.z
-	var z1 := center.z + half.z
-	var c000 := Vector3(x0, y0, z0)
-	var c100 := Vector3(x1, y0, z0)
-	var c110 := Vector3(x1, y1, z0)
-	var c010 := Vector3(x0, y1, z0)
-	var c001 := Vector3(x0, y0, z1)
-	var c101 := Vector3(x1, y0, z1)
-	var c111 := Vector3(x1, y1, z1)
-	var c011 := Vector3(x0, y1, z1)
-	var faces := [
-		[c001, c101, c111, c011], # +Z
-		[c100, c000, c010, c110], # -Z
-		[c101, c100, c110, c111], # +X
-		[c000, c001, c011, c010], # -X
-		[c011, c111, c110, c010], # +Y
-		[c000, c100, c101, c001], # -Y
-	]
-	st.set_color(col)
-	for f in faces:
-		st.add_vertex(f[0])
-		st.add_vertex(f[1])
-		st.add_vertex(f[2])
-		st.add_vertex(f[0])
-		st.add_vertex(f[2])
-		st.add_vertex(f[3])
-
-
-func _bake_scene_mesh(scene_path: String) -> ArrayMesh:
+func _bake_scene_mesh_lods(scene_path: String) -> Dictionary:
 	if not ResourceLoader.exists(scene_path):
 		push_error("[traffic_flow] missing vehicle scene: %s" % scene_path)
-		return ArrayMesh.new()
+		var empty := ArrayMesh.new()
+		return {"near": empty, "far": empty}
 	var packed := load(scene_path) as PackedScene
 	if packed == null:
-		return ArrayMesh.new()
+		var empty := ArrayMesh.new()
+		return {"near": empty, "far": empty}
 	var inst := packed.instantiate() as Node3D
 	if inst == null:
-		return ArrayMesh.new()
+		var empty := ArrayMesh.new()
+		return {"near": empty, "far": empty}
 	add_child(inst)
-	var mesh := _bake_node_mesh(inst, Transform3D.IDENTITY)
+	var mesh_near := _bake_node_mesh(inst, Transform3D.IDENTITY)
+	var mesh_far := mesh_near
+	if inst.has_method("set_lod"):
+		inst.call("set_lod", 1)
+		var baked_far := _bake_node_mesh(inst, Transform3D.IDENTITY)
+		if baked_far != null and baked_far.get_surface_count() > 0:
+			mesh_far = baked_far
 	remove_child(inst)
 	inst.free()
-	return mesh
+	return {"near": mesh_near, "far": mesh_far}
 
 
 func _bake_node_mesh(root: Node3D, base_xf: Transform3D) -> ArrayMesh:
@@ -1099,7 +1041,7 @@ func film_render_flow(camera: Camera3D, snapshot: PackedFloat32Array) -> void:
 func _pack_multimeshes(has_cam: bool, cam_pos_m: Vector3, cam_fwd_x: float, cam_fwd_z: float, do_lights: bool, snapshot := PackedFloat32Array()) -> void:
 	_mm_near_cnt.fill(0)
 	_mm_far_cnt.fill(0)
-	var NEAR_D2 := (44.0 * 44.0) if TurnNativeBridge.is_llvmpipe() else (96.0 * 96.0)
+	var NEAR_D2 := 96.0 * 96.0
 	const FAR_D2 := 1550.0 * 1550.0
 	const LIGHT_D2 := 520.0 * 520.0
 	const LY_FR := -0.34 * U
@@ -3245,10 +3187,7 @@ func _init_native_flow() -> void:
 			cs[o + 19 + lci * 3 + 2] = lc.b
 	_native_flow.flow_init_cars(kc, tf_cnt, cs)
 	if _native_flow.has_method("flow_set_lod_distances"):
-		if TurnNativeBridge.is_llvmpipe():
-			_native_flow.flow_set_lod_distances(34.0, 380.0)
-		else:
-			_native_flow.flow_set_lod_distances(88.0, 520.0)
+		_native_flow.flow_set_lod_distances(88.0, 520.0)
 	_sync_native_flow_state()
 
 
@@ -3766,33 +3705,3 @@ func get_cars() -> Array:
 
 func set_active(on: bool) -> void:
 	visible = on
-
-
-func _sw_weld_flow_mesh(am: ArrayMesh, grid_res: int) -> void:
-	var tn := TurnNativeBridge.inst()
-	if am == null or tn == null:
-		return
-	var sc := am.get_surface_count()
-	var new_surfs: Array = []
-	var changed := false
-	for s in sc:
-		var mat := am.surface_get_material(s)
-		var prim := am.surface_get_primitive_type(s)
-		var arr := am.surface_get_arrays(s)
-		if prim == Mesh.PRIMITIVE_TRIANGLES and not arr.is_empty() and arr[Mesh.ARRAY_VERTEX] is PackedVector3Array:
-			var verts: PackedVector3Array = arr[Mesh.ARRAY_VERTEX]
-			var idx: PackedInt32Array = arr[Mesh.ARRAY_INDEX] if arr[Mesh.ARRAY_INDEX] is PackedInt32Array else PackedInt32Array()
-			var tri_n := (idx.size() if idx.size() >= 3 else verts.size()) / 3
-			if tri_n > 60:
-				var norms: PackedVector3Array = arr[Mesh.ARRAY_NORMAL] if arr[Mesh.ARRAY_NORMAL] is PackedVector3Array else PackedVector3Array()
-				var w: PackedInt32Array = tn.weld_mesh_indices(verts, norms, idx, grid_res, 0.12)
-				if w.size() >= 3 and w.size() < tri_n * 3:
-					arr[Mesh.ARRAY_INDEX] = w
-					changed = true
-		new_surfs.append({"prim": prim, "arr": arr, "mat": mat})
-	if changed:
-		am.clear_surfaces()
-		for ns in new_surfs:
-			am.add_surface_from_arrays(ns["prim"], ns["arr"])
-			if ns["mat"] != null:
-				am.surface_set_material(am.get_surface_count() - 1, ns["mat"])

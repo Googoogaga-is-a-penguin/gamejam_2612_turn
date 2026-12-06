@@ -463,14 +463,12 @@ func _build_shore_geometry() -> void:
 	var near_mi: MeshInstance3D = near_mb.commit(_mat_surface, false)
 	near_mi.name = "NearBank"
 	near_mi.layers = 1
-	if TurnNativeBridge.is_llvmpipe():
-		TurnStaticBatch.split_band_xz(near_mi, 800.0 * U, 0.45)
+	TurnStaticBatch.split_band_xz(near_mi, 800.0 * U, 0.45)
 	_static_root.add_child(near_mi)
 	var far_mi: MeshInstance3D = far_mb.commit(_mat_surface, false)
 	far_mi.name = "FarBank"
 	far_mi.layers = 1
-	if TurnNativeBridge.is_llvmpipe():
-		TurnStaticBatch.split_band_xz(far_mi, 800.0 * U, 0.85)
+	TurnStaticBatch.split_band_xz(far_mi, 800.0 * U, 0.85)
 	_static_root.add_child(far_mi)
 
 	_build_foam_ribbon(shore_mb)
@@ -611,7 +609,7 @@ func _mesh_tris(mesh: Mesh) -> int:
 # ================================================================== reflection
 
 func _build_reflection() -> void:
-	if not reflection_enabled or TurnNativeBridge.is_llvmpipe():
+	if not reflection_enabled:
 		if _mat_water != null:
 			_mat_water.set_shader_parameter("planar_mix", 0.0)
 		return
@@ -762,18 +760,8 @@ func tick(delta: float) -> void:
 	if _river_hidden:
 		return
 	var before_roof_c := acam != null and cam_z_m < 1925.0
-	if TurnNativeBridge.is_llvmpipe():
-		var show_riv := not (acam != null and cam_z_m < 1916.0)
-		if _water_root != null and _water_root.visible != show_riv:
-			_water_root.visible = show_riv
-		if _boats_root != null and _boats_root.visible != show_riv:
-			_boats_root.visible = show_riv
-		if _static_root != null and _static_root.visible != show_riv:
-			_static_root.visible = show_riv
-		if not show_riv:
-			return
 	if _lights_root != null:
-		var want_lights := (not before_roof_c) and (not TurnNativeBridge.is_llvmpipe())
+		var want_lights := not before_roof_c
 		if _lights_root.visible != want_lights:
 			_lights_root.visible = want_lights
 	if not before_roof_c:

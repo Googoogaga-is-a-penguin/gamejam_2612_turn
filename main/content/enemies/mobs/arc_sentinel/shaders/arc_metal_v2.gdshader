@@ -163,46 +163,7 @@ void vertex() {
 	ax_z = normalize(MODEL_NORMAL_MATRIX * vec3(0.0, 0.0, 1.0));
 }
 
-
-// SW_UNSHADED_READY
-#if CURRENT_RENDERER == RENDERER_COMPATIBILITY
-vec3 sw_storm_shade(vec3 alb, vec3 emis, vec3 wn, vec3 p_wpos, vec3 cam_pos, float rough, float metal) {
-	const vec3 L = vec3(-0.4226, 0.6691, -0.6113); // MoonKey (-42 pitch, 145 yaw)
-	const vec3 L_col = vec3(0.56, 0.68, 0.92);
-	const vec3 sky_amb = vec3(0.085, 0.118, 0.235);
-	const vec3 gnd_amb = vec3(0.032, 0.038, 0.072);
-	const vec3 fog_c = vec3(0.030, 0.039, 0.082);
-	vec3 vd = normalize(cam_pos - p_wpos);
-	float ndl = max(dot(wn, L), 0.0);
-	vec3 amb = mix(gnd_amb, sky_amb, wn.y * 0.5 + 0.5);
-	vec3 diff = alb * (1.0 - metal * 0.72) * (amb + L_col * (ndl * 0.85));
-	vec3 H = normalize(L + vd);
-	float ndh = max(dot(wn, H), 0.0);
-	float s2 = ndh * ndh; float s4 = s2 * s2; float s8 = s4 * s4;
-	float spec_i = mix(s8 * s8, s4, rough) * (1.0 - rough * 0.78);
-	vec3 f0 = mix(vec3(0.045), alb, metal);
-	vec3 col = diff + mix(L_col, f0 * 1.6, metal * 0.6) * (spec_i * 0.75) + emis;
-	float dist_u = length(p_wpos - cam_pos);
-	float fog_f = clamp(1.0 - 1.0 / (1.0 + dist_u * 0.00022 + dist_u * dist_u * 0.00000008), 0.0, 0.92);
-	return mix(col, fog_c, fog_f);
-}
-#endif
-
 void fragment() {
-#if CURRENT_RENDERER == RENDERER_COMPATIBILITY
-	vec3 an = abs(onrm);
-	vec2 puv = (an.x > max(an.y, an.z)) ? opos.yz : ((an.y > an.z) ? opos.xz : opos.xy);
-	float panel = vnoise(puv * panel_scale + vec2(4.1, 2.7));
-	float one_m = 1.0 - clamp(dot(NORMAL, VIEW), 0.0, 1.0);
-	float fres = one_m * one_m * one_m;
-	float edge = clamp(fres * (0.55 + 0.90 * smoothstep(0.35, 0.75, panel)) * edge_wear * 2.0, 0.0, 1.0);
-	float rough = clamp(roughness_base + (panel - 0.5) * roughness_variation * 1.5, 0.05, 0.95);
-	rough = mix(rough, 0.16, edge * 0.45);
-	vec3 base = albedo_color.rgb * (1.0 + (panel - 0.5) * panel_variation * 3.5);
-	base = mix(base, edge_color.rgb, edge * 0.55);
-	vec3 wn_sw = normalize((MODEL_MATRIX * vec4(onrm, 0.0)).xyz);
-	ALBEDO = sw_storm_shade(base, vec3(0.0), wn_sw, wpos, CAMERA_POSITION_WORLD, rough, clamp(metallic, 0.0, 1.0));
-#else
 	// --- triplanar weights from the object-space normal ---------------------
 	vec3 tw = pow(abs(onrm), vec3(4.0));
 	tw /= max(tw.x + tw.y + tw.z, 0.0001);
@@ -284,5 +245,4 @@ void fragment() {
 	// scratches, edge wear). The normal stays smooth: metal reads as metal,
 	// not as rough stone. A tiny procedural bump is not worth the noise.
 
-#endif
 }

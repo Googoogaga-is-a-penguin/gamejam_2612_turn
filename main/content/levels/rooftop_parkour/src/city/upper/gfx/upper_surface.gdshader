@@ -33,7 +33,6 @@ varying vec3 vnrm;
 varying vec3 vcol;
 varying float vglow;
 varying vec2 vuv;
-varying vec3 vwpos;
 
 // ------------------------------------------------------------------ hash
 float h11(float p) {
@@ -63,9 +62,6 @@ float vnoise(vec2 p) {
 }
 
 float fbm(vec2 p) {
-#if CURRENT_RENDERER == RENDERER_COMPATIBILITY
-	return vnoise(p);
-#else
 	float s = 0.0;
 	float a = 0.5;
 	for (int i = 0; i < 4; i++) {
@@ -74,7 +70,6 @@ float fbm(vec2 p) {
 		a *= 0.5;
 	}
 	return s;
-#endif
 }
 
 // Surface-gradient bump mapping; works without tangents or textures.
@@ -104,7 +99,6 @@ void vertex() {
 	vcol = COLOR.rgb;
 	vglow = COLOR.a;
 	vuv = UV;
-	vwpos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
 }
 
 // ------------------------------------------------------------------ windows
@@ -201,87 +195,7 @@ void windows_curtain(vec2 uv, out vec3 emis, out float mask, out float frame, ou
 	reflect = 0.35 + 0.65 * smoothstep(0.0, 1.0, g);
 }
 
-
-// SW_UNSHADED_READY
-#if CURRENT_RENDERER == RENDERER_COMPATIBILITY
-vec3 sw_storm_shade(vec3 p_alb, vec3 p_emis, vec3 p_wn, vec3 p_wpos, vec3 p_cam, float p_rough, float p_metal) {
-	const vec3 L = vec3(-0.4226, 0.6691, -0.6113);
-	const vec3 L_col = vec3(0.56, 0.68, 0.92);
-	const vec3 sky_amb = vec3(0.085, 0.118, 0.235);
-	const vec3 gnd_amb = vec3(0.032, 0.038, 0.072);
-	const vec3 fog_c = vec3(0.030, 0.039, 0.082);
-	vec3 vd = normalize(p_cam - p_wpos);
-	float ndl = max(dot(p_wn, L), 0.0);
-	vec3 amb = mix(gnd_amb, sky_amb, p_wn.y * 0.5 + 0.5);
-	vec3 diff = p_alb * (1.0 - p_metal * 0.72) * (amb + L_col * (ndl * 0.85));
-	vec3 H = normalize(L + vd);
-	float ndh = max(dot(p_wn, H), 0.0);
-	float s2 = ndh * ndh; float s4 = s2 * s2; float s8 = s4 * s4;
-	float spec_i = mix(s8 * s8, s4, p_rough) * (1.0 - p_rough * 0.78);
-	vec3 f0 = mix(vec3(0.045), p_alb, p_metal);
-	vec3 col = diff + mix(L_col, f0 * 1.6, p_metal * 0.6) * (spec_i * 0.75) + p_emis;
-	float dist_u = length(p_wpos - p_cam);
-	float fog_f = clamp(1.0 - 1.0 / (1.0 + dist_u * 0.00022 + dist_u * dist_u * 0.00000008), 0.0, 0.92);
-	return mix(col, fog_c, fog_f);
-}
-#endif
-
 void fragment() {
-#if CURRENT_RENDERER == RENDERER_COMPATIBILITY
-	vec3 n_w = normalize(vnrm);
-	vec3 alb = vcol;
-	float rough = 0.55;
-	float metal = 0.0;
-	vec3 emis = vec3(0.0);
-	if (kind <= 2) {
-		vec2 pane = (kind == 2) ? vec2(2.65, 3.90) : vec2(3.15, 3.75);
-		vec2 cell = vuv / pane;
-		vec2 id = floor(cell);
-		vec2 f = fract(cell);
-		float frame = (kind == 2)
-			? (1.0 - step(0.04, min(f.x, 1.0 - f.x)) * step(0.03, min(f.y, 1.0 - f.y)))
-			: (1.0 - step(0.15, f.x) * step(f.x, 0.85) * step(0.20, f.y) * step(f.y, 0.86));
-		float mask = 1.0 - frame;
-		float r = h12(id + vec2(5.3, 1.7));
-		float r2 = h12(id * 2.3 + vec2(3.0, 9.0));
-		float r3 = h12(id * 7.1 + vec2(13.0, 2.0));
-		float office = step(0.60, h11(id.y * 0.31 + 5.0));
-		float lit = max(step(1.0 - lit_ratio, r), office * step(0.32, r2)) * (1.0 - step(0.96, r3));
-		vec3 c = mix(vec3(0.86, 0.92, 1.0), vec3(1.0, 0.74, 0.46), step(0.56, r2));
-		c = mix(c, vec3(0.50, 0.80, 1.0), step(0.76, r3));
-		float om = 1.0 - clamp(abs(dot(n_w, VIEW)), 0.0, 1.0);
-		vec3 sky = mix(sky_tint, horizon_tint, clamp(n_w.y * 1.6 + 0.35, 0.0, 1.0));
-		alb = mix(max(alb, vec3(0.12, 0.15, 0.20)), vec3(0.010, 0.015, 0.024), mask * 0.82);
-		emis = c * (lit * mask * (0.35 + 0.45 * f.y) * vglow) + sky * (mask * (0.14 + 0.45 * om * om * om));
-		metal = mix(0.25, 0.82, mask);
-		rough = mix(0.52, 0.08, mask);
-	} else if (kind == 6) {
-		float fl = 0.55 + 0.65 * abs(fract((vuv.y + TIME * 11.0) / 22.0) - 0.5);
-		emis = alb * ((0.85 + 1.55 * vglow) * fl * glow_scale);
-		alb *= 0.22; rough = 0.28; metal = 0.15;
-	} else if (kind == 7) {
-		bool scr = vuv.x > -0.02 && vuv.x < 1.02 && vuv.y > -0.02 && vuv.y < 1.02;
-		if (scr) {
-			float edge = min(min(vuv.x, 1.0 - vuv.x), min(vuv.y, 1.0 - vuv.y));
-			float panel = step(0.08, edge);
-			float glyph = step(0.52, h12(floor(vuv * vec2(23.0, 15.0)) + 7.0));
-			vec3 sc = vcol * 2.6 * (0.15 + glyph * 1.5);
-			emis = sc * panel * (0.65 + 0.65 * vglow);
-			alb = mix(vec3(0.22, 0.25, 0.28), sc * 0.18, panel);
-			rough = mix(0.65, 0.16, panel);
-		} else {
-			metal = 0.75; rough = 0.52;
-		}
-	} else if (kind == 4) {
-		metal = 0.90; rough = 0.34;
-	} else {
-		rough = (kind == 8 || kind == 5) ? 0.35 : 0.72;
-	}
-	if (kind != 6) {
-		emis += alb * mix(0.10, 0.22, max(n_w.y, 0.0)) * (0.55 + 0.45 * night);
-	}
-	ALBEDO = sw_storm_shade(max(alb, vec3(0.004)), emis * glow_scale, n_w, vwpos, CAMERA_POSITION_WORLD, rough, metal);
-#else
 	vec3 n_w = normalize(vnrm);
 	vec3 alb = vcol;
 	float rough = 0.55;
@@ -487,11 +401,8 @@ void fragment() {
 	AO = ao;
 	AO_LIGHT_AFFECT = 0.28;
 
-#if CURRENT_RENDERER != RENDERER_COMPATIBILITY
 	if (kind <= 5 || kind == 8) {
 		vec3 nb = bump_map(n_w, vpos, hgt, bump * 0.05);
 		NORMAL = normalize((VIEW_MATRIX * vec4(nb, 0.0)).xyz);
 	}
-#endif
-#endif
 }

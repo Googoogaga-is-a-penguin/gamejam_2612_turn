@@ -874,7 +874,7 @@ func _cull_and_lod_non_flow_cars() -> void:
 	var cpos := cam.global_position
 	var planes := TurnNativeBridge.get_frustum_planes(cam)
 	var has_pl := planes.size() == 24
-	var near_lod_d2 := ((40.0 * U) * (40.0 * U)) if TurnNativeBridge.is_llvmpipe() else ((72.0 * U) * (72.0 * U))
+	var near_lod_d2 := (72.0 * U) * (72.0 * U)
 	for arr in [_non_flow_cars, _escorts, _target_wave]:
 		for c in arr:
 			if c == null or not is_instance_valid(c) or not c.visible:

@@ -175,8 +175,6 @@ func configure(kind: String, scene: PackedScene) -> void:
 	set_engine(engine_power)
 	set_lod(0)
 	_batch_vehicle_static_meshes()
-	if TurnNativeBridge.is_llvmpipe():
-		TurnNativeBridge.optimize_subtree_materials_llvmpipe(self)
 	prev_transform = global_transform
 	curr_transform = global_transform
 

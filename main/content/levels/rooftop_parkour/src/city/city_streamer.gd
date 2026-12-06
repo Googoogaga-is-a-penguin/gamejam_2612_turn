@@ -1,5 +1,4 @@
 extends Node3D
-const TurnNativeBridge = preload("res://core/turn_native_bridge.gd")
 ## Streaming cyberpunk city for the rooftop_parkour level.
 ##
 ## Public API (called by the level root after instantiation):
@@ -246,10 +245,9 @@ func setup_async(ctx: Dictionary, loading: Node = null) -> void:
 			if not no_sky:
 				bg_out[7] = FarSkyline.build()
 		))
-	var use_sw_upper_bd := TurnNativeBridge.is_llvmpipe()
 	if not no_bd:
 		task_ids.append(WorkerThreadPool.add_task(func() -> void:
-			bg_out[8] = Backdrop.build(Backdrop.make_material(true) if use_sw_upper_bd else null, Backdrop.make_material(false), false, stream_mask, use_sw_upper_bd)
+			bg_out[8] = Backdrop.build(null, Backdrop.make_material(false), false, stream_mask, false)
 		))
 	# Build the shared media atlas on the main thread concurrently with background startup workers.
 	CityMedia.material()
@@ -279,9 +277,6 @@ func setup_async(ctx: Dictionary, loading: Node = null) -> void:
 	apm.size = Vector2(64000.0 * U, 64000.0 * U)
 	var amat := StandardMaterial3D.new()
 	amat.albedo_color = Color(0.010, 0.014, 0.028)
-	if TurnNativeBridge.is_llvmpipe():
-		amat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-		amat.albedo_color = Color(0.008, 0.012, 0.026)
 	amat.roughness = 0.18
 	amat.metallic = 0.32
 	abyss.mesh = apm
@@ -306,17 +301,8 @@ func setup_async(ctx: Dictionary, loading: Node = null) -> void:
 		_bd_lower_bands = []
 	else:
 		var bd: Dictionary = bg_out[8]
-		if use_sw_upper_bd and is_instance_valid(bd.get("upper_root")):
-			_bd_upper = bd["upper_root"]
-			_bd_upper_bands = bd["upper_bands"]
-		else:
-			if is_instance_valid(bd.get("upper_root")):
-				(bd["upper_root"] as Node).free()
-			var empty_upper2 := Node3D.new()
-			empty_upper2.name = "UpperBackdrop"
-			empty_upper2.visible = false
-			_bd_upper = empty_upper2
-			_bd_upper_bands = []
+		if is_instance_valid(bd.get("upper_root")):
+			(bd["upper_root"] as Node).free()
 		_bd_lower = bd["lower_root"]
 		_bd_lower_bands = bd["lower_bands"]
 	add_child(_bd_upper)
@@ -450,13 +436,8 @@ func _start() -> void:
 		_bd_lower = empty_lower
 		_bd_lower_bands = []
 	else:
-		var use_sw_bd_sync := TurnNativeBridge.is_llvmpipe()
-		var bd := Backdrop.build(Backdrop.make_material(true) if use_sw_bd_sync else null, Backdrop.make_material(false), false, _make_backdrop_mask(), use_sw_bd_sync)
-		if use_sw_bd_sync and is_instance_valid(bd.get("upper_root")):
-			_bd_upper.free()
-			_bd_upper = bd["upper_root"]
-			_bd_upper_bands = bd["upper_bands"]
-		elif is_instance_valid(bd.get("upper_root")):
+		var bd := Backdrop.build(null, Backdrop.make_material(false), false, _make_backdrop_mask(), false)
+		if is_instance_valid(bd.get("upper_root")):
 			(bd["upper_root"] as Node).free()
 		_bd_lower = bd["lower_root"]
 		_bd_lower_bands = bd["lower_bands"]
@@ -607,8 +588,6 @@ func _upper_chunk_dot(cx: int, cz: int, fwd: Vector2) -> float:
 
 
 func _upper_want_radius(dot: float) -> float:
-	if TurnNativeBridge.is_llvmpipe():
-		return 640.0 if dot >= -0.15 else 300.0
 	if dot >= 0.10:
 		return UPPER_FWD_R
 	if dot >= -0.25:
@@ -617,8 +596,6 @@ func _upper_want_radius(dot: float) -> float:
 
 
 func _upper_keep_radius(dot: float) -> float:
-	if TurnNativeBridge.is_llvmpipe():
-		return 720.0 if dot >= -0.25 else 380.0
 	if dot >= -0.35:
 		return UPPER_KEEP_FWD_R
 	return UPPER_KEEP_BACK_R
@@ -677,9 +654,7 @@ func _update_chunk_lod_tiers() -> void:
 			if is_instance_valid(cmi) and (cmi as MeshInstance3D).cast_shadow != want_sh:
 				(cmi as MeshInstance3D).cast_shadow = want_sh
 		var coi = st.get("occluder_node", null)
-		if is_instance_valid(coi) and TurnNativeBridge.is_llvmpipe():
-			(coi as OccluderInstance3D).visible = false
-		elif is_instance_valid(coi) and (not live_cap or occ_toggles < 2):
+		if is_instance_valid(coi) and (not live_cap or occ_toggles < 2):
 			var oc_inst := coi as OccluderInstance3D
 			if oc_inst.visible and d_now > OCC_DISABLE_R:
 				oc_inst.visible = false
@@ -704,7 +679,7 @@ func _refresh_queue(preserve_focus := false) -> void:
 	_update_chunk_lod_tiers()
 	_todo_detail.clear()
 	_todo_far.clear()
-	var scan_r := FAR_R if TurnNativeBridge.is_llvmpipe() else maxf(FAR_R, UPPER_FWD_R)
+	var scan_r := maxf(FAR_R, UPPER_FWD_R)
 	var min_fx := minf(_focus.x, _lookahead_focus.x)
 	var max_fx := maxf(_focus.x, _lookahead_focus.x)
 	var min_fz := minf(_focus.z, _lookahead_focus.z)
@@ -897,11 +872,6 @@ func _pump_queue(frame_t0_us := 0) -> void:
 		var detail := 1 if is_up else int(e["detail"])
 		e["detail"] = detail
 		var dist_now := _rect_dist(cx, cz, _focus)
-		if TurnNativeBridge.is_llvmpipe():
-			var sw_lim := 640.0 if is_up else 340.0
-			if dist_now > sw_lim:
-				continue
-			_pump_cooldown = 8
 		var mat_use := _chunk_material_for(cx, cz, detail)
 		var mats_ref := _mats
 		var focus_ref := _lookahead_focus if (_lookahead_focus != Vector3.ZERO and _rect_dist(cx, cz, _lookahead_focus) < dist_now) else _focus

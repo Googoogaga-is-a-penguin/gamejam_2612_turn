@@ -41,9 +41,6 @@ var plume_mm: MultiMesh
 var plume_node: MultiMeshInstance3D
 var streak_mm: MultiMesh
 var streak_node: MultiMeshInstance3D
-var _sw_mod_mm: MultiMesh
-var _sw_mod_mmi: MultiMeshInstance3D
-var _is_sw_mod := false
 
 var center := Vector3.ZERO
 var spread := 1.8
@@ -124,26 +121,17 @@ func build(p_rig: PhantomRig, slots: Array, count: int) -> void:
 	print("[phantom] modules=", active, " pool=", rig.slots.size())
 	_plume_custom = PackedFloat32Array()
 	_plume_custom.resize(active * 4)
-	_is_sw_mod = RenderingServer.get_video_adapter_name().to_lower().contains("llvmpipe")
-	var sw_dummy_mesh: BoxMesh = null
-	if _is_sw_mod:
-		sw_dummy_mesh = BoxMesh.new()
-		sw_dummy_mesh.size = Vector3(0.095, 0.115, 0.024)
 	for i in active:
 		var s: Dictionary = picked[i]
 		var mi := MeshInstance3D.new()
 		mi.top_level = true
-		if _is_sw_mod:
-			mi.mesh = sw_dummy_mesh
-			mi.visible = false
-		if not _is_sw_mod:
-			mi.mesh = meshes[int(s["mesh"])]
-			mi.material_override = _mat
-			mi.set_instance_shader_parameter("fx_tint", PM.TINTS[int(s["tint"])])
-			mi.set_instance_shader_parameter("fx_seed", float(s["seed"]))
-			mi.set_instance_shader_parameter("fx_edge", float(s["edge"]))
-			mi.set_instance_shader_parameter("fx_signal", float(s["signal"]))
-			mi.set_instance_shader_parameter("fx_phase", 0.0)
+		mi.mesh = meshes[int(s["mesh"])]
+		mi.material_override = _mat
+		mi.set_instance_shader_parameter("fx_tint", PM.TINTS[int(s["tint"])])
+		mi.set_instance_shader_parameter("fx_seed", float(s["seed"]))
+		mi.set_instance_shader_parameter("fx_edge", float(s["edge"]))
+		mi.set_instance_shader_parameter("fx_signal", float(s["signal"]))
+		mi.set_instance_shader_parameter("fx_phase", 0.0)
 		mi.name = "M%d" % i
 		var sz: Vector3 = s["size"]
 		var ref: Vector3 = MESH_REF[int(s["mesh"])]
@@ -157,27 +145,6 @@ func build(p_rig: PhantomRig, slots: Array, count: int) -> void:
 		_plume_custom[i * 4 + 1] = 0.0
 		_plume_custom[i * 4 + 2] = 0.0
 		_plume_custom[i * 4 + 3] = 1.0
-	if _is_sw_mod:
-		var bm := BoxMesh.new()
-		bm.size = Vector3(0.095, 0.115, 0.024)
-		var swm := StandardMaterial3D.new()
-		swm.albedo_color = Color(0.04, 0.045, 0.055)
-		swm.metallic = 0.85
-		swm.roughness = 0.28
-		swm.emission_enabled = true
-		swm.emission = Color(1.0, 0.34, 0.08)
-		swm.emission_energy_multiplier = 0.45
-		bm.material = swm
-		_sw_mod_mm = MultiMesh.new()
-		_sw_mod_mm.transform_format = MultiMesh.TRANSFORM_3D
-		_sw_mod_mm.mesh = bm
-		_sw_mod_mm.instance_count = active
-		_sw_mod_mmi = MultiMeshInstance3D.new()
-		_sw_mod_mmi.name = "ModulesSW"
-		_sw_mod_mmi.top_level = true
-		_sw_mod_mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		_sw_mod_mmi.multimesh = _sw_mod_mm
-		add_child(_sw_mod_mmi)
 	# --- plumes: one MultiMesh draw call for the whole swarm
 	plume_node = MultiMeshInstance3D.new()
 	plume_node.name = "Thrusters"
@@ -300,9 +267,6 @@ func update_assembled(breath_amp: float, t: float, period := 6.0) -> void:
 
 
 func update_plumes(_dt: float) -> void:
-	if _is_sw_mod and _sw_mod_mm != null:
-		for i in mods.size():
-			_sw_mod_mm.set_instance_transform(i, (mods[i]["node"] as Node3D).global_transform)
 	if plume_mm == null:
 		return
 	if thruster_intensity <= 0.015:
@@ -339,10 +303,9 @@ func update_plumes(_dt: float) -> void:
 func _set_phase(v: float, boost: float) -> void:
 	if absf(v - _phase_cache) > 0.01:
 		_phase_cache = v
-		if not _is_sw_mod:
-			for m in mods:
-				var mi: MeshInstance3D = m["node"]
-				mi.set_instance_shader_parameter("fx_phase", v)
+		for m in mods:
+			var mi: MeshInstance3D = m["node"]
+			mi.set_instance_shader_parameter("fx_phase", v)
 	_boost = boost
 
 
@@ -593,7 +556,7 @@ func centroid() -> Vector3:
 	var n := 0
 	for m in mods:
 		var mi: MeshInstance3D = m["node"]
-		if _is_sw_mod or mi.visible:
+		if mi.visible:
 			c += mi.global_position
 			n += 1
 	if n == 0:

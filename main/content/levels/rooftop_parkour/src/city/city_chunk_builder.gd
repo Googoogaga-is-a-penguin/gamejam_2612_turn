@@ -85,9 +85,8 @@ static func build(cx: int, cz: int, detail: int, mats: Dictionary, material: Mat
 	var mid_x := origin_m.x + Lots.CHUNK * 0.5
 	var mid_z := origin_m.z + Lots.CHUNK * 0.5
 	var quad_parts: Array = [[], [], [], []]
-	var is_sw_cb := RenderingServer.get_video_adapter_name().to_lower().contains("llvmpipe")
 	if is_upper_chunk:
-		var up_lot_det := 1 if is_sw_cb else 2
+		var up_lot_det := 2
 		for lot in lots:
 			var style := int(lot["style"])
 			var seed01 := _seed01(int(lot["seed"]))

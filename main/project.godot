@@ -26,7 +26,6 @@ window/stretch/aspect="expand"
 [rendering]
 rendering_device/driver.windows="d3d12"
 renderer/rendering_method="forward_plus"
-renderer/rendering_method.linuxbsd="gl_compatibility"
 renderer/rendering_method.mobile="gl_compatibility"
 limits/global_shader_variables/buffer_size=65536
 occlusion_culling/use_occlusion_culling=true

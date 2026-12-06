@@ -1,5 +1,4 @@
 extends Node3D
-const TurnNativeBridge = preload("res://core/turn_native_bridge.gd")
 ## Central V5 Twin-Star Double-Helix Megatower (660 m), rooftop Nebula Antenna Plaza
 ## and Dual-Tone Cyan x Magenta Nebula Cloud Sea between y = 280 m and 380 m.
 ## Owned by the rooftop_parkour level (module "central").
@@ -106,8 +105,7 @@ func setup(ctx: Dictionary) -> void:
 	_build_materials()
 	_build_world()
 	_register_arena_platform()
-	if not TurnNativeBridge.is_llvmpipe():
-		_ensure_sleeping_fold()
+	_ensure_sleeping_fold()
 	set_process(true)
 
 
@@ -157,15 +155,9 @@ func setup_async(ctx: Dictionary, _loading: Node = null) -> void:
 	_build_overlay()
 	_build_collision()
 	_register_arena_platform()
-	if not TurnNativeBridge.is_llvmpipe():
-		if tree != null:
-			await tree.process_frame
-		_ensure_sleeping_fold()
-	else:
-		for lc in _lift_cabs:
-			if is_instance_valid(lc): lc.visibility_range_end = 1400.0 * U
-		for gd in _gondolas:
-			if is_instance_valid(gd): gd.visibility_range_end = 1400.0 * U
+	if tree != null:
+		await tree.process_frame
+	_ensure_sleeping_fold()
 	set_process(true)
 
 
@@ -1543,8 +1535,6 @@ func _build_clouds(parent: Node, _height_offset := 0.0, _with_puffs := true) -> 
 	mi.gi_mode = GeometryInstance3D.GI_MODE_DISABLED
 	mi.extra_cull_margin = 2400.0
 	mi.ignore_occlusion_culling = true
-	if TurnNativeBridge.is_llvmpipe():
-		mi.visible = false
 	parent.add_child(mi)
 	_cloud_layers.append(mi)
 
@@ -1563,20 +1553,9 @@ func _build_overlay() -> void:
 	add_child(_overlay)
 
 
-func _update_cloud_volumetric_gate(cam_y_m: float) -> void:
-	if not TurnNativeBridge.is_llvmpipe():
-		return
-	var want_vis := cam_y_m >= 165.0
-	for cl in _cloud_layers:
-		if is_instance_valid(cl) and cl.visible != want_vis:
-			cl.visible = want_vis
-
-
 func _update_cloud_overlay() -> void:
 	var vp_c := get_viewport() if is_inside_tree() else null
 	var cam_c := vp_c.get_camera_3d() if vp_c != null else null
-	if cam_c != null:
-		_update_cloud_volumetric_gate(cam_c.global_position.y / U)
 	if _overlay == null or _overlay_mat == null:
 		return
 	# CloudVolumetricSea raymarches seamlessly inside [260m, 404m] with zero near-plane clipping;

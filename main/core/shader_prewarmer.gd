@@ -168,9 +168,7 @@ func mark_material_warm(mat: Material, persist_key := true) -> void:
 
 func pause_startup() -> void:
 	set_process(false)
-	if RenderingServer.get_video_adapter_name().to_lower().contains("llvmpipe"):
-		_teardown_viewport()
-	elif _viewport != null and is_instance_valid(_viewport):
+	if _viewport != null and is_instance_valid(_viewport):
 		_viewport.render_target_update_mode = SubViewport.UPDATE_DISABLED
 	if _cursor > 0:
 		RuntimeCache.save()

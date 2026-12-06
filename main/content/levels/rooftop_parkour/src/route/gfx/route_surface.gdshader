@@ -28,75 +28,13 @@ uniform float seed = 0.0;
 
 varying vec3 v_wp;
 varying vec3 v_wn;
-#if CURRENT_RENDERER == RENDERER_COMPATIBILITY
-varying vec3 v_sw_lit;
-varying float v_sw_spec4;
-varying float v_sw_fog;
-#endif
 
-// SW_UNSHADED_READY
 void vertex() {
 	v_wp = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
 	v_wn = normalize((MODEL_MATRIX * vec4(NORMAL, 0.0)).xyz);
-#if CURRENT_RENDERER == RENDERER_COMPATIBILITY
-	const vec3 L = vec3(-0.4226, 0.6691, -0.6113);
-	const vec3 L_col = vec3(0.56, 0.68, 0.92);
-	const vec3 sky_amb = vec3(0.085, 0.118, 0.235);
-	const vec3 gnd_amb = vec3(0.032, 0.038, 0.072);
-	float ndl = max(dot(v_wn, L), 0.0);
-	v_sw_lit = mix(gnd_amb, sky_amb, v_wn.y * 0.5 + 0.5) + L_col * (ndl * 0.85);
-	vec3 d_cam = CAMERA_POSITION_WORLD - v_wp;
-	float dist2 = dot(d_cam, d_cam);
-	float inv_d = inversesqrt(max(dist2, 0.001));
-	vec3 H = normalize(L + d_cam * inv_d);
-	float ndh = max(dot(v_wn, H), 0.0);
-	float s2 = ndh * ndh;
-	v_sw_spec4 = s2 * s2;
-	float dist_u = dist2 * inv_d;
-	v_sw_fog = clamp(1.0 - 1.0 / (1.0 + dist_u * 0.00022 + dist2 * 0.00000008), 0.0, 0.92);
-#endif
 }
 
 void fragment() {
-#if CURRENT_RENDERER == RENDERER_COMPATIBILITY
-	vec3 an = abs(v_wn);
-	vec3 mp = v_wp * R_WORLD_TO_M;
-	vec2 p = (an.y > max(an.x, an.z)) ? mp.xz : ((an.x > an.z) ? vec2(mp.z, mp.y) : vec2(mp.x, mp.y));
-	float ps = max(panel_size, 0.6);
-	vec2 sp = p / ps;
-	vec2 cell_p = floor(sp);
-	vec2 fp = abs(sp - cell_p - 0.5);
-	float rnd = r_hash21(cell_p + seed * 4.3);
-	float broad = r_hash21(floor(p * (noise_scale * 0.35)) + seed);
-	float seam = step(0.482, max(fp.x, fp.y));
-	vec3 col = base_color * COLOR.rgb * (0.88 + 0.20 * broad) * (0.94 + 0.12 * rnd);
-	float rough = roughness_base;
-	float metal = metallic_base;
-	vec3 emis = vec3(0.0);
-	if (style <= 1) {
-		col = mix(col, dirt_color * 1.25, seam * 0.60 + grime * (1.0 - broad) * 0.22);
-		float pud = step(0.64, broad) * step(0.72, an.y) * wetness;
-		col = mix(col, col * 0.42 + vec3(0.012, 0.016, 0.026), pud * 0.78);
-		rough = mix(0.64, 0.08, pud);
-		metal = mix(metal, 0.14, pud);
-		emis = vec3(0.022, 0.035, 0.068) * pud;
-	} else if (style == 2 || style == 3) {
-		col = mix(col, dirt_color, seam * 0.55);
-		col = mix(col, rust_color, clamp((broad - 0.48) * 2.0 * rust, 0.0, 0.62));
-		rough = clamp(roughness_base - wetness * 0.10, 0.20, 0.86);
-	} else if (style == 7) {
-		vec2 bp = p * vec2(2.941, 9.524);
-		float row = floor(bp.y);
-		vec2 bf = abs(fract(vec2(bp.x + mod(row, 2.0) * 0.5, bp.y)) - 0.5);
-		float mort = step(0.43, max(bf.x, bf.y));
-		col = mix(mix(base_color * COLOR.rgb, alt_color, rnd * 0.45), dirt_color * 1.8, mort * 0.80);
-		rough = mix(0.70, 0.92, mort);
-	}
-	vec3 alb = max(col, vec3(0.0)) * (1.0 - seam * 0.22);
-	float spec_i = v_sw_spec4 * (1.0 - rough * 0.78) * 0.55;
-	vec3 lit_c = alb * (1.0 - metal * 0.72) * v_sw_lit + mix(vec3(0.56, 0.68, 0.92), alb * 1.5, metal * 0.6) * spec_i + emis;
-	ALBEDO = mix(lit_c, vec3(0.030, 0.039, 0.082), v_sw_fog);
-#else
 	vec3 n = normalize(v_wn);
 	vec3 an = abs(n);
 	vec3 mp = v_wp * R_WORLD_TO_M;
@@ -123,16 +61,10 @@ void fragment() {
 	// Shared multi-scale procedural fields (sampled once, reused across all styles)
 	float macro_p = r_noise2(p * 0.21 + vec2(3.7, 5.1) + seed);
 	float broad = r_fbm2(p * noise_scale * 0.52 + seed, 2);
-#if CURRENT_RENDERER == RENDERER_COMPATIBILITY
-	float fine = (det_med > 0.02) ? r_noise2_raw(p * noise_scale * 8.5 + seed * 1.9) : 0.5;
-	float micro = 0.5;
-	float streaks = r_noise2_raw(vec2(p.x * 2.4, p.y * 0.20) + seed * 2.0);
-#else
 	float fine = r_noise2(p * noise_scale * 8.5 + seed * 1.9);
 	float micro = r_noise2(p * noise_scale * 32.0 + seed * 3.1);
 	float streaks = r_noise2(vec2(p.x * 2.4, p.y * 0.20) + seed * 2.0) * 0.65
 		+ r_noise2(vec2(p.x * 5.8, p.y * 0.45) + seed * 3.7) * 0.35;
-#endif
 
 	vec3 col = tint;
 	float rough = roughness_base;
@@ -319,13 +251,6 @@ void fragment() {
 	AO_LIGHT_AFFECT = 0.55;
 
 	// Filter the finished bump normal at oblique and distant rooftop pixels.
-#if CURRENT_RENDERER == RENDERER_COMPATIBILITY
-	if (dist_m < 18.0) {
-		NORMAL = r_bump(NORMAL, VERTEX, height, bump_strength * 0.75);
-	}
-#else
 	vec3 bumped = r_bump(NORMAL, VERTEX, height, bump_strength * mix(0.45, 1.0, far_fade));
 	NORMAL = normalize(mix(NORMAL, bumped, rooftop_floor ? roof_detail : 1.0));
-#endif
-#endif
 }

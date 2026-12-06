@@ -40,76 +40,13 @@ float interval_coverage(float pos, float lo, float hi, float footprint) {
 	return clamp(overlap / (2.0 * half_pixel), 0.0, 1.0);
 }
 
-#if CURRENT_RENDERER == RENDERER_COMPATIBILITY
-varying vec3 v_sw_lit;
-varying float v_sw_spec4;
-varying float v_sw_fog;
-#endif
-
-// SW_UNSHADED_READY
 void vertex() {
 	v_wp = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
 	v_wn = normalize((MODEL_MATRIX * vec4(NORMAL, 0.0)).xyz);
 	v_col = COLOR;
-#if CURRENT_RENDERER == RENDERER_COMPATIBILITY
-	const vec3 L = vec3(-0.4226, 0.6691, -0.6113);
-	const vec3 L_col = vec3(0.56, 0.68, 0.92);
-	const vec3 sky_amb = vec3(0.085, 0.118, 0.235);
-	const vec3 gnd_amb = vec3(0.032, 0.038, 0.072);
-	float ndl = max(dot(v_wn, L), 0.0);
-	v_sw_lit = mix(gnd_amb, sky_amb, v_wn.y * 0.5 + 0.5) + L_col * (ndl * 0.85);
-	vec3 d_cam = CAMERA_POSITION_WORLD - v_wp;
-	float dist2 = dot(d_cam, d_cam);
-	float inv_d = inversesqrt(max(dist2, 0.001));
-	vec3 H = normalize(L + d_cam * inv_d);
-	float ndh = max(dot(v_wn, H), 0.0);
-	float s2 = ndh * ndh;
-	v_sw_spec4 = s2 * s2;
-	float dist_u = dist2 * inv_d;
-	v_sw_fog = clamp(1.0 - 1.0 / (1.0 + dist_u * 0.00022 + dist2 * 0.00000008), 0.0, 0.92);
-#endif
 }
 
 void fragment() {
-#if CURRENT_RENDERER == RENDERER_COMPATIBILITY
-	vec3 mp = v_wp * R_WORLD_TO_M;
-	float u = (abs(v_wn.x) > abs(v_wn.z)) ? mp.z : mp.x;
-	float v = mp.y;
-	vec2 grid = vec2(u / max(bay_w, 0.5), v / max(floor_h, 0.5));
-	vec2 cell = floor(grid);
-	vec2 f = grid - cell;
-	float rnd = r_hash21(cell + seed * 13.7);
-	float wm = (facade_mode == 2) ? 0.18 : 0.14;
-	float wx = step(wm + 0.015, f.x) * step(f.x, 1.0 - wm - 0.015);
-	float wy = step(0.275, f.y) * step(f.y, 0.85);
-	float win = wx * wy;
-	float iron_trim = clamp((step(0.21, f.y) * step(f.y, 0.275) + step(0.85, f.y) * step(f.y, 0.91)) * wx, 0.0, 1.0);
-	vec3 wall_base = (facade_mode == 1) ? brick_color : spandrel_color;
-	vec3 col = mix(wall_base * v_col.rgb * (0.88 + 0.18 * rnd), frame_color, iron_trim * 0.85);
-	float rough = mix(0.80, 0.38, iron_trim);
-	float metal = mix(0.04, 0.75, iron_trim);
-	vec3 em = vec3(0.0);
-	if (win > 0.5) {
-		vec2 wuv = (f - vec2(wm, 0.275)) / vec2(max(1.0 - 2.0 * wm, 0.1), 0.575);
-		float bar_m = clamp(step(abs(wuv.x - 0.5), 0.022) + step(abs(wuv.y - 0.66), 0.020), 0.0, 1.0);
-		col = mix(glass_color, frame_color * 0.75, bar_m);
-		rough = mix(0.10, 0.42, bar_m);
-		metal = mix(0.55, 0.78, bar_m);
-		if ((facade_mode == 2) && (mod(cell.y + 2.0, 5.0) < 1.0)) {
-			float slats = step(0.45, fract(wuv.y * 10.0));
-			em = mix(warm_color, teal_color, 0.25) * step(rnd, lit_ratio * 1.45) * (1.0 - slats) * window_glow * 0.85;
-		} else {
-			float grp = r_hash21(vec2(floor(cell.x * 0.5), cell.y) + seed * 19.0);
-			if (rnd < lit_ratio * (0.75 + 0.55 * step(grp, 0.55))) {
-				vec3 wc = mix(warm_color, cool_color, step(0.68, fract(rnd * 7.31)));
-				em = wc * ((0.38 + 0.62 * wuv.y) * (0.62 + 0.40 * fract(rnd * 13.7)) * (1.0 - bar_m * 0.85) * window_glow);
-			}
-		}
-	}
-	float spec_i = v_sw_spec4 * (1.0 - rough * 0.78) * 0.55;
-	vec3 lit_c = max(col, vec3(0.0)) * (1.0 - metal * 0.72) * v_sw_lit + mix(vec3(0.56, 0.68, 0.92), col * 1.5, metal * 0.6) * spec_i + max(em, vec3(0.0));
-	ALBEDO = mix(lit_c, vec3(0.030, 0.039, 0.082), v_sw_fog);
-#else
 	vec3 n = normalize(v_wn);
 	vec3 mp = v_wp * R_WORLD_TO_M;
 	vec3 up_ref = vec3(0.0, 1.0, 0.0);
@@ -293,8 +230,5 @@ void fragment() {
 	AO = clamp(ao, 0.45, 1.0);
 	AO_LIGHT_AFFECT = 0.55;
 
-#if CURRENT_RENDERER != RENDERER_COMPATIBILITY
 	NORMAL = r_bump(NORMAL, VERTEX, h, 1.25 * mix(1.0, 0.35, lod));
-#endif
-#endif
 }

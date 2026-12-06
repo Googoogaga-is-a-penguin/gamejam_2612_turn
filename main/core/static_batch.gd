@@ -1,6 +1,5 @@
 extends RefCounted
 class_name TurnStaticBatch
-const TurnNativeBridge = preload("res://core/turn_native_bridge.gd")
 ## 关卡静态几何运行时合批。
 ##
 ## 每关的竞技场由上千个 MeshInstance3D 组成（程序化生成，一个面片一个节点），
@@ -476,7 +475,6 @@ static func split_band_xz(mi: MeshInstance3D, cell_x: float, weld_min_cell := 0.
 	if mi == null or mi.mesh == null or mi.mesh.get_surface_count() == 0:
 		return
 	var mesh: Mesh = mi.mesh
-	var tn = TurnNativeBridge.inst() if (weld_min_cell > 0.0 and TurnNativeBridge.is_llvmpipe()) else null
 	var made := 0
 	for s in mesh.get_surface_count():
 		if mesh.surface_get_primitive_type(s) != Mesh.PRIMITIVE_TRIANGLES:
@@ -491,15 +489,6 @@ static func split_band_xz(mi: MeshInstance3D, cell_x: float, weld_min_cell := 0.
 		var idx = src[Mesh.ARRAY_INDEX]
 		var has_idx: bool = idx is PackedInt32Array and (idx as PackedInt32Array).size() >= 3
 		var tricount: int = ((idx as PackedInt32Array).size() if has_idx else vcount) / 3
-		if tn != null and tricount > 120:
-			var norms: PackedVector3Array = src[Mesh.ARRAY_NORMAL] if src[Mesh.ARRAY_NORMAL] is PackedVector3Array else PackedVector3Array()
-			var idx_in: PackedInt32Array = idx if has_idx else PackedInt32Array()
-			var welded: PackedInt32Array = tn.weld_mesh_indices(verts, norms, idx_in, 128, weld_min_cell)
-			if welded.size() >= 3 and welded.size() < tricount * 3:
-				idx = welded
-				src[Mesh.ARRAY_INDEX] = welded
-				has_idx = true
-				tricount = welded.size() / 3
 		var buckets := {}
 		for t in tricount:
 			var a: int = idx[t * 3] if has_idx else t * 3
