@@ -284,7 +284,13 @@ static func _build_template(rig: Node3D, sig := "") -> Dictionary:
 						and not _is_fx(c, rig):
 					own.append(c)
 			if not own.is_empty():
-				owners[attach] = own
+				# 不能覆盖：通用遍历已把嵌套在 attachment 下的网格（护甲、刀刃等）收进 owners[attach]。
+				if owners.has(attach):
+					for m in own:
+						if not (owners[attach] as Array).has(m):
+							(owners[attach] as Array).append(m)
+				else:
+					owners[attach] = own
 		for i in skel.get_bone_count():
 			var attach: Node3D = by_bone.get(String(skel.get_bone_name(i)))
 			if attach == null:
