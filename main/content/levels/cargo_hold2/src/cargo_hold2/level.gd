@@ -37,7 +37,6 @@ var service_ladder := ServiceLadder.new()
 var player_previous := Vector3.ZERO
 var _guard_tip := false
 var _route_sent := false
-var _radio_cut := false
 var _radio_opened := false
 var _opening_dialogue_done := false
 var _tutorial_delay := 0.0
@@ -162,7 +161,6 @@ func _reset_cargo_state_pre_death() -> void:
 	total_enemies = enemies.size()
 	_guard_tip = false
 	_route_sent = false
-	_radio_cut = false
 	_radio_opened = false
 	_opening_dialogue_done = false
 	_tutorial_delay = 0.0
@@ -426,11 +424,8 @@ func _step_evacuation(dt: float, ctx: Dictionary) -> void:
 		arena["guide"].show()
 		instruction_changed.emit("")
 		radio_sequence.emit([
-			{"text": "快走 路线发给你了 去实验室,那里有...", "voice": "01_warehouse/nova_07", "dur": 3.1},
+			{"text": "快走 路线发给你了 去实验室,那里有...", "voice": "01_warehouse/nova_07_radio_cut", "dur": 3.1},
 		], false)
-	if state_t >= 4.6 and not _radio_cut:
-		_radio_cut = true
-		Snd.play_at("cargo_radio", player.rig.global_position, {"gain": 0.76, "prio": 4})
 	var at: Vector3 = player.rig.global_position
 	var inner: Dictionary = gate["inner"]
 	if _inner_hatch_time > 0.0 or (not bool(gate["closed"]) and at.y < CargoArena.EXIT_ROOF_Y

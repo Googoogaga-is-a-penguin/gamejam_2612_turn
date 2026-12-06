@@ -193,11 +193,21 @@ static func label(value: String, size: int, color := TEXT) -> Label:
 	return result
 
 
-static func button(title: String, action := Callable()) -> Button:
+static func bind_button_audio(control: BaseButton, click_cue := "ui_button_click") -> void:
+	control.mouse_entered.connect(func() -> void:
+		if not control.disabled:
+			TurnEnemyAudio.play_ui("ui_hover_blip", 0.32)
+	)
+	if not click_cue.is_empty():
+		control.pressed.connect(func() -> void: TurnEnemyAudio.play_ui(click_cue))
+
+
+static func button(title: String, action := Callable(), click_cue := "ui_button_click") -> Button:
 	var result := Button.new()
 	result.text = title
 	result.alignment = HORIZONTAL_ALIGNMENT_LEFT
 	result.custom_minimum_size.y = 56
+	bind_button_audio(result, click_cue)
 	if action.is_valid():
 		result.pressed.connect(action)
 	return result

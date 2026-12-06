@@ -14,6 +14,19 @@ const DeathFractureRef = preload("res://core/death_fracture.gd")
 const Style = preload("res://ui/turn_style.gd")
 const LevelFilm = preload("res://ui/replay/level_film.gd")
 const OPTIONS_PATH := "user://turn_options.cfg"
+const LEVEL_MUSIC := {
+	"cargo_hold_02": "cargo_opening",
+	"galleria": "calm_combat",
+	"panopticon": "calm_combat",
+	"warehouse": "intense_combat",
+	"city_street": "intense_combat",
+	"roof_entry": "intense_combat",
+	"rooftop_parkour": "intense_combat",
+	"antenna_plaza": "fold_boss",
+	"space_hull": "calm_combat",
+	"hangar": "leviathan_boss",
+}
+
 const AUTHORED_SCREEN_EFFECTS := &"turn_authored_screen_effects"
 # x is the general scale; y preserves the parkour level's lower baseline.
 const QUALITY_SCALES := {
@@ -31,6 +44,9 @@ var progress := LevelProgress.new()
 var progress_save_failed := false
 var _active := -1
 var _changing := false
+var _music := AudioStreamPlayer.new()
+var _music_cue := ""
+var _music_gain := 0.0
 var _services: Script
 var _arguments := PackedStringArray()
 var _options := ConfigFile.new()
@@ -75,6 +91,11 @@ func _ready() -> void:
 	selected_level_index = maxi(0, progress.resume_index())
 	if _options.load(OPTIONS_PATH) == OK and _options.has_section_key("game", "display.fullscreen"):
 		_set_fullscreen(bool(_options.get_value("game", "display.fullscreen")))
+	_music.name = "BackgroundMusic"
+	_music.process_mode = Node.PROCESS_MODE_PAUSABLE
+	add_child(_music)
+	_music.finished.connect(_on_music_finished)
+	play_music("menu_space")
 	_set_vsync(bool(get_option("display.vsync", false)))
 	_apply_render_options()
 	_build_debug_hud()
@@ -96,6 +117,8 @@ func _ready() -> void:
 
 
 func _exit_tree() -> void:
+	_music.stop()
+	_music.stream = null
 	RuntimeCache.flush()
 	CookedAssets.clear_cache()
 	DeathFractureRef._geo.clear()
@@ -767,7 +790,45 @@ func _on_level_param_changed(key: String, _value: Variant) -> void:
 		_god_mode_badge.visible = _god_mode and _active >= 0
 
 
+func play_music(cue: String) -> void:
+	if cue == _music_cue:
+		return
+	_music.stop()
+	_music.stream = null
+	_music_cue = cue
+	_music_gain = 0.0
+	if cue.is_empty():
+		return
+	var path := "res://runtime/audio/recordings/music/%s.mp3" % cue
+	if not ResourceLoader.exists(path, "AudioStream"):
+		return
+	var track := load(path) as AudioStreamMP3
+	if track == null:
+		return
+	track.loop = cue != "ending"
+	_music.stream = track
+	_music.volume_db = -80.0
+	_music.play()
+
+
+func _on_music_finished() -> void:
+	if _music_cue == "ending" and _active < 0:
+		play_music("menu_space")
+
+
+func _update_music(delta: float) -> void:
+	if not _music.playing:
+		return
+	var master := clampf(float(get_option("audio.master", 1.0)), 0.0, 1.0)
+	var background := clampf(float(get_option("audio.bg_volume", 0.6)), 0.0, 1.0)
+	var duck := 0.30 if TurnEnemyAudio.is_voice_playing() else 1.0
+	var target := 0.38 * master * background * duck
+	_music_gain = lerpf(_music_gain, target, 1.0 - exp(-delta * (20.0 if target < _music_gain else 4.0)))
+	_music.volume_db = linear_to_db(maxf(0.0001, _music_gain)) if master * background > 0.0 else -80.0
+
+
 func _process(delta: float) -> void:
+	_update_music(delta)
 	_update_debug_hud(delta)
 	var cg_level := _active_cg_level()
 	if _cg_skip_prompt != null:
@@ -1004,6 +1065,10 @@ func _switch(index: int, extra_arguments := PackedStringArray()) -> void:
 			(current as Node3D).visible = prev_current_visible
 		_end_loading()
 		current.process_mode = current_mode
+	if index >= 0:
+		play_music(String(LEVEL_MUSIC.get(to_id, "calm_combat")))
+	elif _music_cue != "ending" or not _music.playing:
+		play_music("menu_space")
 	if not antenna_landing.is_empty():
 		current.get("level").apply_landing_weather(antenna_landing.weather)
 	if index >= 0 and ("--load-bench" in OS.get_cmdline_user_args() or "--load-prof" in OS.get_cmdline_user_args()):

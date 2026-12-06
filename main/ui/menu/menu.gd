@@ -61,6 +61,7 @@ class _SectorCard extends Control:
 		focus_mode = Control.FOCUS_ALL
 		mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
 		mouse_entered.connect(func() -> void: _hovered = true; queue_redraw())
+		mouse_entered.connect(func() -> void: TurnEnemyAudio.play_ui("ui_hover_blip", 0.32))
 		mouse_exited.connect(func() -> void: _hovered = false; queue_redraw())
 		focus_entered.connect(func() -> void: selected.emit(index))
 
@@ -655,21 +656,21 @@ func _show_home() -> void:
 	nav_col.add_theme_constant_override("separation", 8)
 	deck_row.add_child(nav_col)
 
-	var up_btn := Style.button("▲", _step_home_command.bind(-1))
+	var up_btn := Style.button("▲", _step_home_command.bind(-1), "")
 	up_btn.alignment = HORIZONTAL_ALIGNMENT_CENTER
 	up_btn.custom_minimum_size = Vector2(54, 44)
 	up_btn.add_theme_font_size_override("font_size", 18)
 	up_btn.add_theme_color_override("font_color", Style.FOCUS)
 	nav_col.add_child(up_btn)
 
-	var down_btn := Style.button("▼", _step_home_command.bind(1))
+	var down_btn := Style.button("▼", _step_home_command.bind(1), "")
 	down_btn.alignment = HORIZONTAL_ALIGNMENT_CENTER
 	down_btn.custom_minimum_size = Vector2(54, 44)
 	down_btn.add_theme_font_size_override("font_size", 18)
 	down_btn.add_theme_color_override("font_color", Style.FOCUS)
 	nav_col.add_child(down_btn)
 
-	_cmd_button = Style.button("", _execute_home_command)
+	_cmd_button = Style.button("", _execute_home_command, "ui_dial_spin")
 	_cmd_button.custom_minimum_size = Vector2(520, 106)
 	_cmd_button.add_theme_stylebox_override("normal", Style.primary_surface())
 	deck_row.add_child(_cmd_button)
@@ -740,6 +741,7 @@ func _step_home_command(direction: int) -> void:
 		return
 	var next_idx := posmod(_cmd_index + direction, _commands.size())
 	_cmd_transitioning = true
+	TurnEnemyAudio.play_ui("ui_dial_spin")
 	var rect := _cmd_button.get_global_rect()
 	var tw := create_tween()
 	tw.tween_property(_cmd_button, "modulate:a", 0.0, 0.09)
@@ -856,14 +858,14 @@ func _show_catalog() -> void:
 	controls_row.add_theme_constant_override("separation", 12)
 	dock.add_child(controls_row)
 
-	var prev_btn := Style.button("◀", _step_level.bind(-1))
+	var prev_btn := Style.button("◀", _step_level.bind(-1), "")
 	prev_btn.alignment = HORIZONTAL_ALIGNMENT_CENTER
 	prev_btn.custom_minimum_size = Vector2(60, 56)
 	prev_btn.add_theme_font_size_override("font_size", 20)
 	prev_btn.add_theme_color_override("font_color", Style.FOCUS)
 	controls_row.add_child(prev_btn)
 
-	var next_btn := Style.button("▶", _step_level.bind(1))
+	var next_btn := Style.button("▶", _step_level.bind(1), "")
 	next_btn.alignment = HORIZONTAL_ALIGNMENT_CENTER
 	next_btn.custom_minimum_size = Vector2(60, 56)
 	next_btn.add_theme_font_size_override("font_size", 20)
@@ -925,6 +927,7 @@ func _select(index: int, animate := true, direction := 0) -> void:
 	var next_tex := load("res://assets/ui/level_previews/%s.webp" % Catalog.preview_id(index)) as Texture2D
 	if animate and _bg_shards != null and _picture.texture != null:
 		var dir := direction if direction != 0 else (1 if index > prev_index else -1)
+		TurnEnemyAudio.play_ui("ui_click_sound_effect")
 		_bg_shards.play(_picture.texture, next_tex, dir, func() -> void:
 			_picture.texture = next_tex
 		)
