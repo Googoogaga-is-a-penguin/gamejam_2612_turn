@@ -138,7 +138,7 @@ func start_level_async(loading: Node = null) -> void:
 	_lp0 = Time.get_ticks_usec()
 	if not _skip_modules():
 		await _setup_waves_async(loading)
-		if _started_before and waves != null and is_instance_valid(waves) and waves.has_method("after_respawn"):
+		if resuming and waves != null and is_instance_valid(waves) and waves.has_method("after_respawn"):
 			waves.after_respawn()
 	_lp("setup_waves", _lp0)
 	_finalize_start_level(resuming)
@@ -172,7 +172,7 @@ func start_level() -> void:
 	if not _skip_modules():
 		_setup_waves()
 		_prewarm_parking_wave()
-		if _started_before and waves != null and is_instance_valid(waves) and waves.has_method("after_respawn"):
+		if resuming and waves != null and is_instance_valid(waves) and waves.has_method("after_respawn"):
 			waves.after_respawn()
 	_lp("setup_waves", _lp0)
 	_finalize_start_level(resuming)
@@ -243,12 +243,6 @@ func _finalize_start_level(resuming: bool) -> void:
 	if hud != null:
 		# 集成版 HUD 的 set_level 只接收关卡索引（campaign_hud 已重写共享 main 的调用）。
 		hud.set_level(index)
-	if TurnNativeBridge.is_llvmpipe():
-		if arena_node != null and is_instance_valid(arena_node):
-			TurnNativeBridge.optimize_subtree_materials_llvmpipe(arena_node)
-		TurnNativeBridge.optimize_subtree_materials_llvmpipe(self)
-		if player != null and player.rig != null:
-			TurnNativeBridge.optimize_subtree_materials_llvmpipe(player.rig)
 	print("[rooftop] start_level phase=%s checkpoint=%s modules=%s" % [
 		phase, checkpoint_phase, str(modules.keys())])
 
@@ -321,6 +315,8 @@ func _place_at(xf: Transform3D, keep_hp: bool) -> void:
 		player._last_carried_xf = Transform3D.IDENTITY
 	if "_prev_step_y" in player:
 		player._prev_step_y = xf.origin.y
+	if "_last_platform" in player:
+		player._last_platform = xf.origin.y
 	player.rig.position = xf.origin
 	player.rig.ground_height = xf.origin.y
 	player.rig.vertical_velocity = 0.0
@@ -666,8 +662,10 @@ func _mount_player_on_car(car: Node3D, keep_hp: bool) -> void:
 		return
 	var traffic = _traffic_node()
 	_place_at(_car_stand_xf(car), keep_hp)
-	if traffic != null and traffic.has_method("_update_platforms"):
-		traffic.call("_update_platforms")
+	if traffic != null:
+		traffic.set("_car_cache_serial", -1)
+		if traffic.has_method("_update_platforms"):
+			traffic.call("_update_platforms")
 	if waves != null and is_instance_valid(waves) and waves.has_method("_sync_ride_platforms"):
 		waves.call("_sync_ride_platforms")
 	if "riding_car" in player:
@@ -682,17 +680,100 @@ func _mount_player_on_car(car: Node3D, keep_hp: bool) -> void:
 		traffic.call("_update_player_state")
 
 
+func _sync_traffic_flow_for_respawn(traffic) -> void:
+	if traffic == null or not is_instance_valid(traffic):
+		return
+	traffic.set("_car_cache_serial", -1)
+	var flow = traffic.get("_flow")
+	if flow == null or not is_instance_valid(flow):
+		return
+	if flow.get("_native_flow") == null or not flow.has_method("_sync_one_car_from_native"):
+		return
+	var cars_t = flow.get("_cars_t")
+	var cpx = flow.get("_car_px")
+	var cpy = flow.get("_car_py")
+	var cpz = flow.get("_car_pz")
+	var crzx = flow.get("_car_rzx")
+	var crzz = flow.get("_car_rzz")
+	var cs = flow.get("_car_s")
+	var cspd = flow.get("_car_spd")
+	var cloop = flow.get("_car_is_loop")
+	if not (cars_t is Array) or not (cpx is PackedFloat32Array):
+		return
+	var n := mini(cars_t.size(), cpx.size())
+	for ci in n:
+		if cpy[ci] < -1e8:
+			continue
+		flow.call("_sync_one_car_from_native", ci, cpx[ci], cpy[ci], cpz[ci],
+			crzx[ci], crzz[ci], cs[ci], cspd[ci], cloop[ci], true, false, 60.0)
+		var c = cars_t[ci]
+		if c != null and is_instance_valid(c):
+			c.prev_transform = c.curr_transform
+			c.step_delta = Vector3.ZERO
+			c.yaw_delta = 0.0
+			c.just_teleported = false
+
+
+func _finalize_respawn_car(traffic, rcar, cp_phase: String, force_target: bool) -> Node3D:
+	if traffic == null or not is_instance_valid(traffic):
+		return rcar
+	var flow = traffic.get("_flow")
+	if not force_target and cp_phase == "river_wave" and flow != null and is_instance_valid(flow):
+		var bad_pos := (rcar == null or not is_instance_valid(rcar))
+		if not bad_pos:
+			var rxf: Transform3D = rcar.curr_transform if "curr_transform" in rcar else rcar.global_transform
+			var rm := rxf.origin / U
+			if String(rcar.get("route_kind")) != "feeder" or rm.z > 2150.0 or absf(rm.x) > 180.0:
+				bad_pos = true
+		if bad_pos and flow.has_method("closest_car_to"):
+			var near_c = flow.call("closest_car_to", Vector3(0.0, 62.0, 2016.0), 400.0, "feeder")
+			if near_c != null and is_instance_valid(near_c):
+				rcar = near_c
+				traffic.set("_player_car", rcar)
+				traffic.set("_last_player_car", rcar)
+				traffic.set("_debug_anchor_car", rcar)
+				if traffic.has_method("reset_active_wave_cars_for_respawn"):
+					traffic.call("reset_active_wave_cars_for_respawn", rcar, cp_phase)
+	if rcar == null or not is_instance_valid(rcar):
+		return null
+	if flow != null and is_instance_valid(flow) and "flow_index" in rcar and "just_teleported" in rcar:
+		if flow.get("_native_flow") != null:
+			var fi := int(rcar.get("flow_index"))
+			var cs = flow.get("_car_s")
+			var cloop = flow.get("_car_is_loop")
+			if cs is PackedFloat32Array and cloop is PackedByteArray and fi >= 0 and fi < cs.size() and fi < cloop.size():
+				var want_loop := 1 if bool(rcar.get("is_loop")) else 0
+				if absf(cs[fi] - float(rcar.get("flow_s"))) > 0.05 or int(cloop[fi]) != want_loop:
+					rcar.set("just_teleported", true)
+					if flow.has_method("_sync_native_flow_state"):
+						flow.call("_sync_native_flow_state")
+					if flow.has_method("_step_native"):
+						flow.call("_step_native", 0.0)
+					if rcar.has_method("refresh_position"):
+						rcar.call("refresh_position", float(traffic.get("_time")), true)
+					rcar.set("just_teleported", false)
+	if "curr_transform" in rcar and "prev_transform" in rcar:
+		rcar.prev_transform = rcar.curr_transform
+	if "step_delta" in rcar:
+		rcar.step_delta = Vector3.ZERO
+	if "yaw_delta" in rcar:
+		rcar.yaw_delta = 0.0
+	return rcar
+
+
 func _mount_respawn_car_if_river(keep_hp: bool) -> bool:
 	if not RIVER_PHASES.has(checkpoint_phase) or checkpoint_phase == "finish":
 		return false
 	var traffic = _traffic_node()
 	if traffic == null or not traffic.has_method("prepare_respawn_car"):
 		return false
+	_sync_traffic_flow_for_respawn(traffic)
 	# Direct target-car respawn: boarded the target car (or already in the ascent) means the
 	# player must ALWAYS come back on top of _target_car, never on a random flow car.
 	var force_target := checkpoint_phase == "ascent" \
 		or (checkpoint_phase == "target_appears" and _target_boarded_checkpoint)
 	var rcar = traffic.prepare_respawn_car("target_boarded" if force_target else checkpoint_phase, force_target)
+	rcar = _finalize_respawn_car(traffic, rcar, checkpoint_phase, force_target)
 	if rcar == null or not is_instance_valid(rcar):
 		return false
 	_mount_player_on_car(rcar, keep_hp)
@@ -1654,9 +1735,8 @@ func _configure_route_async() -> void:
 		_arena_builder.call("clear_route_override")
 
 
-func _load_res_async(path: String, _type_hint: String) -> Resource:
-	return load(path)
-	if false:
+func _load_res_async(path: String, type_hint: String) -> Resource:
+	if ResourceLoader.load_threaded_request(path, type_hint) != OK:
 		return load(path)
 	var progress := []
 	var status := ResourceLoader.load_threaded_get_status(path, progress)
@@ -2092,6 +2172,9 @@ func _respawn(reason: String) -> bool:
 	_skip_ride_car = null
 	if projectiles != null and projectiles.has_method("clear"):
 		projectiles.clear()
+	var df := LevelDeath.find(self)
+	if df != null and df.has_method("reset"):
+		df.reset()
 	for e in enemies:
 		if is_instance_valid(e) and e.has_method("respawn"):
 			e.respawn()
@@ -2183,28 +2266,13 @@ func step(dt: float, ctx: Dictionary) -> void:
 	if has_fplanes:
 		_cull_world_meshes(cam_step, fplanes)
 		_cull_fp_lower_body(cam_step)
-		if TurnNativeBridge.is_llvmpipe() and (_enemy_tick & 15) == 1:
-			_cull_sw_point_lights(cam_step.global_position)
-			var city_mod = modules.get("city")
-			if city_mod is Node and is_instance_valid(city_mod):
-				TurnNativeBridge.optimize_subtree_materials_llvmpipe(city_mod)
 	var ppos: Vector3 = player.rig.global_position if (player != null and player.rig != null) else Vector3.ZERO
 	var cull_proc_d2 := (32.0 * U) * (32.0 * U)
 	var enemy_rad_w := 1.65 * U
-	var is_sw_step := TurnNativeBridge.is_llvmpipe()
 	for idx in enemies.size():
 		var e = enemies[idx]
 		if not is_instance_valid(e):
 			continue
-		if is_sw_step and e is Node and not (e as Node).has_meta(&"sw_mat_opt"):
-			(e as Node).set_meta(&"sw_mat_opt", true)
-			TurnNativeBridge.optimize_subtree_materials_llvmpipe(e as Node)
-			var erig = e.get("rig")
-			if erig is Node and is_instance_valid(erig):
-				TurnNativeBridge.optimize_subtree_materials_llvmpipe(erig as Node)
-				var emf = erig.get("module_field") if "module_field" in erig else (erig as Node).get_node_or_null("ModuleField")
-				if emf is Node and is_instance_valid(emf):
-					TurnNativeBridge.optimize_subtree_materials_llvmpipe(emf as Node)
 		if phase == "parking" and not _autotest_running and bool(e.get("alive")) and ppos != Vector3.ZERO and e is Node3D:
 			var n3: Node3D = e as Node3D
 			var r_in = e.get("rig")
@@ -2445,8 +2513,6 @@ var _cull_rescan_tick := -1000
 var _fp_lower_cached_rig: Object = null
 var _fp_lower_meshes: Array[Node3D] = []
 var _fp_lower_hidden := false
-var _sw_lights_list: Array[Light3D] = []
-var _sw_lights_rescan_tick := -1000
 
 
 func _rebuild_world_cull_list() -> void:
@@ -2523,9 +2589,6 @@ func _cull_fp_lower_body(cam: Camera3D) -> void:
 	if _fp_lower_cached_rig != inner:
 		_fp_lower_cached_rig = inner
 		if rig_obj is Node:
-			if TurnNativeBridge.is_llvmpipe():
-				for gi in (rig_obj as Node).find_children("*", "GeometryInstance3D", true, false):
-					(gi as GeometryInstance3D).cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 			_batch_vesper_exact_leaves(rig_obj as Node)
 		_fp_lower_meshes.clear()
 		_fp_lower_hidden = false
@@ -2548,49 +2611,6 @@ func _cull_fp_lower_body(cam: Camera3D) -> void:
 		for nd in _fp_lower_meshes:
 			if is_instance_valid(nd):
 				nd.visible = not want_hide
-
-
-func _cull_sw_point_lights(cam_pos: Vector3) -> void:
-	if _enemy_tick - _sw_lights_rescan_tick >= 90 or _sw_lights_list.is_empty():
-		_sw_lights_rescan_tick = _enemy_tick
-		_sw_lights_list.clear()
-		var an = arena.get("node") if arena is Dictionary else null
-		if an is Node and is_instance_valid(an):
-			_collect_point_lights(an)
-		_collect_point_lights(self)
-	var max_d2 := (14.0 * U) * (14.0 * U)
-	var b0_i := -1
-	var b1_i := -1
-	var b0_d2 := max_d2
-	var b1_d2 := max_d2
-	var allow_local := false
-	if allow_local:
-		for i in _sw_lights_list.size():
-			var l := _sw_lights_list[i]
-			if not is_instance_valid(l) or not l.is_inside_tree():
-				continue
-			var d2 := l.global_position.distance_squared_to(cam_pos)
-			if d2 < b0_d2:
-				b1_d2 = b0_d2; b1_i = b0_i
-				b0_d2 = d2; b0_i = i
-			elif d2 < b1_d2:
-				b1_d2 = d2; b1_i = i
-	for i in _sw_lights_list.size():
-		var l := _sw_lights_list[i]
-		if not is_instance_valid(l):
-			continue
-		var want := (i == b0_i or i == b1_i)
-		if l.visible != want:
-			l.visible = want
-
-
-func _collect_point_lights(node: Node) -> void:
-	if node == null or not is_instance_valid(node):
-		return
-	if node is OmniLight3D or node is SpotLight3D:
-		_sw_lights_list.append(node as Light3D)
-	for ch in node.get_children():
-		_collect_point_lights(ch)
 
 
 func _batch_vesper_exact_leaves(rig_root: Node) -> void:
@@ -2675,7 +2695,7 @@ func _batch_vesper_exact_leaves(rig_root: Node) -> void:
 		out.name = "VesperBatchLeaf"
 		out.mesh = am
 		out.material_override = g["mat"]
-		out.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF if TurnNativeBridge.is_llvmpipe() else ref.cast_shadow
+		out.cast_shadow = ref.cast_shadow
 		out.layers = ref.layers
 		out.gi_mode = ref.gi_mode
 		(g["parent"] as Node).add_child(out)

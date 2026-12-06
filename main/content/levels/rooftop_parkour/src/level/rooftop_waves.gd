@@ -201,19 +201,13 @@ const _BATCH_SKIP_TAGS := [
 
 const _PBR_BATCH_SHADER_CODE := """
 shader_type spatial;
-// SW_UNSHADED_READY
 varying vec4 v_col;
 varying vec2 v_re;
 varying vec2 v_em;
-varying vec3 v_wnrm;
-varying float v_cdist;
 void vertex() {
 	v_col = COLOR;
 	v_re = UV;
 	v_em = UV2;
-	v_wnrm = normalize((MODEL_MATRIX * vec4(NORMAL, 0.0)).xyz);
-	vec3 wpos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
-	v_cdist = length(wpos - INV_VIEW_MATRIX[3].xyz);
 }
 void fragment() {
 	vec3 base = v_col.rgb;
@@ -238,24 +232,10 @@ void fragment() {
 		else if (hc == 4) ec = vec3(0.92, 0.95, 1.0);
 		em_out = ec * v_em.x;
 	}
-#if CURRENT_RENDERER == RENDERER_COMPATIBILITY
-	vec3 wn = normalize(v_wnrm);
-	vec3 wv = normalize((INV_VIEW_MATRIX * vec4(VIEW, 0.0)).xyz);
-	vec3 ldir = vec3(-0.426, 0.669, 0.609);
-	float ndl = max(dot(wn, ldir), 0.0);
-	vec3 h = normalize(ldir + wv);
-	float spec = pow(max(dot(wn, h), 0.0), mix(48.0, 8.0, rough)) * mix(0.35, 0.04, rough);
-	vec3 amb = mix(vec3(0.035, 0.045, 0.085), vec3(0.11, 0.15, 0.28), wn.y * 0.5 + 0.5);
-	vec3 lit = base * (amb + vec3(0.56, 0.66, 0.86) * ndl * (1.0 - v_col.a * 0.45))
-		+ mix(vec3(0.68, 0.80, 1.0), base * 1.4, v_col.a) * spec + em_out;
-	float fog_f = 1.0 - exp(-v_cdist * 0.00014);
-	ALBEDO = mix(lit, vec3(0.030, 0.040, 0.082), clamp(fog_f, 0.0, 0.85));
-#else
 	ALBEDO = base;
 	METALLIC = v_col.a;
 	ROUGHNESS = rough;
 	EMISSION = em_out;
-#endif
 }
 """
 
@@ -265,11 +245,7 @@ static var _pbr_batch_mat: ShaderMaterial = null
 static func _get_pbr_batch_mat() -> ShaderMaterial:
 	if _pbr_batch_mat == null:
 		var sh := Shader.new()
-		var code := _PBR_BATCH_SHADER_CODE
-		if RenderingServer.get_video_adapter_name().to_lower().contains("llvmpipe"):
-			code = code.replace("shader_type spatial;", "shader_type spatial;
-render_mode unshaded, fog_disabled;")
-		sh.code = code
+		sh.code = _PBR_BATCH_SHADER_CODE
 		_pbr_batch_mat = ShaderMaterial.new()
 		_pbr_batch_mat.shader = sh
 	return _pbr_batch_mat
@@ -975,7 +951,7 @@ func spawn_parking_wave() -> Array:
 	for e in moved:
 		if e == null or not is_instance_valid(e):
 			continue
-		e.visible = true
+		_restore_unit_render_visible(e)
 		e.process_mode = Node.PROCESS_MODE_INHERIT
 		_append_enemy(e)
 		group.append(e)
@@ -2124,6 +2100,11 @@ func after_respawn() -> void:
 	var level_cp := String(_level.get("checkpoint_phase")) if _level != null else ""
 	var active_wave := _current
 	match level_cp:
+		"roof_a":
+			if not bool(_cleared.get("parking", false)):
+				_reset_parking_wave_for_respawn()
+				if active_wave == "parking":
+					active_wave = ""
 		"river_wave":
 			if not bool(_cleared.get("river", false)):
 				active_wave = ""
@@ -2726,16 +2707,69 @@ func _mark_car(car) -> void:
 ##       waves.spawn_wave_for_phase("debug_parking")
 
 
-func _set_unit_hidden(u, hide_it: bool) -> void:
+func _restore_unit_render_visible(u) -> void:
 	if u == null or not is_instance_valid(u):
 		return
 	if u is Node3D:
-		(u as Node3D).visible = not hide_it
-		if hide_it:
-			(u as Node3D).process_mode = Node.PROCESS_MODE_DISABLED
+		(u as Node3D).visible = true
 	var r = u.get("rig")
 	if r is Node3D and is_instance_valid(r):
-		(r as Node3D).visible = not hide_it
+		(r as Node3D).visible = true
+		var mf = r.get("module_field") if "module_field" in r else r.get_node_or_null("ModuleField")
+		if mf is Node3D and is_instance_valid(mf):
+			(mf as Node3D).visible = true
+			for mc in (mf as Node3D).get_children():
+				if mc is Node3D:
+					(mc as Node3D).visible = true
+
+
+func _reset_parking_wave_for_respawn() -> void:
+	_parking_active = false
+	if _groups.has("parking"):
+		var pgroup = _groups["parking"]
+		if pgroup is Array:
+			for e in pgroup:
+				if e == null or not is_instance_valid(e):
+					continue
+				_remove_enemy(e)
+				if e.has_method("respawn"):
+					e.respawn()
+				_restore_unit_render_visible(e)
+				if e is Node:
+					(e as Node).process_mode = Node.PROCESS_MODE_DISABLED
+				if not _prewarmed_parking.has(e):
+					_prewarmed_parking.append(e)
+		_groups.erase("parking")
+	_cleared.erase("parking")
+	if _current == "parking":
+		_current = ""
+	for pu in _prewarmed_parking:
+		if pu == null or not is_instance_valid(pu):
+			continue
+		_remove_enemy(pu)
+		if pu.has_method("respawn"):
+			pu.respawn()
+		_restore_unit_render_visible(pu)
+		if pu is Node:
+			(pu as Node).process_mode = Node.PROCESS_MODE_DISABLED
+	if _level != null:
+		_level.set("total_enemies", 0)
+		if _level.has_method("_sync_enemy_counts"):
+			_level.call("_sync_enemy_counts")
+
+
+func _set_unit_hidden(u, hide_it: bool) -> void:
+	if u == null or not is_instance_valid(u):
+		return
+	if hide_it:
+		if u is Node3D:
+			(u as Node3D).visible = false
+			(u as Node3D).process_mode = Node.PROCESS_MODE_DISABLED
+		var r = u.get("rig")
+		if r is Node3D and is_instance_valid(r):
+			(r as Node3D).visible = false
+	else:
+		_restore_unit_render_visible(u)
 
 
 func on_phase(p: String) -> void:
