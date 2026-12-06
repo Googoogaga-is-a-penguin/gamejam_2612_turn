@@ -8,6 +8,10 @@ class_name TurnCookedAssets
 ## Pass `--no-cooked` on the game command line to bypass cooked assets for A/B testing.
 
 const Bundle = preload("res://core/cooked_bundle.gd")
+const TurnNativeBridge = preload("res://core/turn_native_bridge.gd")
+static var _sw_welded_meshes: Dictionary = {}
+static var _sw_patched_shaders: Dictionary = {}
+static var _sw_mutex := Mutex.new()
 const COOKED_ROOT := "res://runtime/cooked"
 const TAG_NODE := "__cn__"
 const TAG_MAT := "__cm__"
@@ -32,6 +36,8 @@ static func enabled() -> bool:
 static func clear_cache() -> void:
 	_cache_mutex.lock()
 	_res_cache.clear()
+	_sw_welded_meshes.clear()
+	_sw_patched_shaders.clear()
 	_cache_mutex.unlock()
 
 
@@ -96,6 +102,8 @@ static func load_cached(path: String) -> Resource:
 		return null
 	var res := ResourceLoader.load(path)
 	if res != null:
+		if TurnNativeBridge.is_llvmpipe():
+			_sw_optimize_bundle_resource(res, path)
 		_cache_mutex.lock()
 		if _res_cache.has(path):
 			res = _res_cache[path]
@@ -162,6 +170,8 @@ static func instantiate_cooked_subtree(scn_path: String, meta_path: String, targ
 	var extra: Dictionary = decode_value(bundle.data.get("extra", {}), holder, mat_dup_cache)
 	if not mat_dup_cache.is_empty():
 		_apply_material_replacements(holder, mat_dup_cache)
+	if TurnNativeBridge.is_llvmpipe():
+		_sw_optimize_rig_subtree(holder, scn_path)
 	var kids := holder.get_children()
 	for child in kids:
 		_clear_removed_owner(child, holder)
@@ -488,3 +498,177 @@ static func _apply_material_replacements(node: Node, mat_dup_cache: Dictionary) 
 						mi.set_surface_override_material(s, mat_dup_cache[sid])
 	for child in node.get_children():
 		_apply_material_replacements(child, mat_dup_cache)
+
+
+static func _sw_optimize_rig_subtree(root: Node, scn_path: String) -> void:
+	var tn := TurnNativeBridge.inst()
+	var is_vesper := scn_path.contains("vesper")
+	var in_cargo := false
+	var ml := Engine.get_main_loop()
+	if ml is SceneTree and (ml as SceneTree).current_scene != null:
+		in_cargo = String((ml as SceneTree).current_scene.scene_file_path).contains("cargo")
+	var grid_res := 18 if not is_vesper else 26
+	var min_cell := 0.026 if not is_vesper else 0.012
+	var stack: Array[Node] = [root]
+	while not stack.is_empty():
+		var n: Node = stack.pop_back()
+		for c in n.get_children():
+			stack.append(c)
+		if not (n is MeshInstance3D):
+			continue
+		var mi := n as MeshInstance3D
+		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		if is_vesper and not in_cargo:
+			_sw_strip_vesper_instance_uniform(mi.material_override)
+		var m := mi.mesh
+		if m == null:
+			continue
+		var mid := m.get_instance_id()
+		if _sw_welded_meshes.has(mid):
+			continue
+		_sw_welded_meshes[mid] = true
+		if m is SphereMesh:
+			var sm := m as SphereMesh
+			sm.radial_segments = clampi(sm.radial_segments / 3, 8, 12)
+			sm.rings = clampi(sm.rings / 3, 4, 6)
+		elif m is CylinderMesh:
+			var cm := m as CylinderMesh
+			cm.radial_segments = clampi(cm.radial_segments / 3, 8, 12)
+			cm.rings = mini(cm.rings, 1)
+		elif m is CapsuleMesh:
+			var cpm := m as CapsuleMesh
+			cpm.radial_segments = clampi(cpm.radial_segments / 3, 8, 12)
+			cpm.rings = clampi(cpm.rings / 3, 2, 4)
+		elif m is TorusMesh:
+			var tm := m as TorusMesh
+			tm.rings = clampi(tm.rings / 3, 8, 12)
+			tm.ring_segments = clampi(tm.ring_segments / 3, 6, 8)
+		elif m is ArrayMesh and tn != null:
+			var am := m as ArrayMesh
+			var sc := am.get_surface_count()
+			var new_surfs: Array = []
+			var any_changed := false
+			for s in sc:
+				var mat := am.surface_get_material(s)
+				if is_vesper and not in_cargo:
+					_sw_strip_vesper_instance_uniform(mat)
+				var prim := am.surface_get_primitive_type(s)
+				var arr := am.surface_get_arrays(s)
+				if prim != Mesh.PRIMITIVE_TRIANGLES or arr.is_empty():
+					new_surfs.append({"prim": prim, "arr": arr, "mat": mat})
+					continue
+				var verts: PackedVector3Array = arr[Mesh.ARRAY_VERTEX]
+				var idx: PackedInt32Array = arr[Mesh.ARRAY_INDEX] if arr[Mesh.ARRAY_INDEX] is PackedInt32Array else PackedInt32Array()
+				var tri_n := (idx.size() if idx.size() >= 3 else verts.size()) / 3
+				if tri_n > 16:
+					var norms: PackedVector3Array = arr[Mesh.ARRAY_NORMAL] if arr[Mesh.ARRAY_NORMAL] is PackedVector3Array else PackedVector3Array()
+					var is_blade := is_vesper and (String(mi.name).to_lower().contains("blade") or String(mi.name).to_lower().contains("sword"))
+					var mc := 0.002 if is_blade else min_cell
+					var welded: PackedInt32Array = tn.weld_mesh_indices(verts, norms, idx, grid_res, mc)
+					if welded.size() >= 3 and welded.size() < tri_n * 3:
+						arr[Mesh.ARRAY_INDEX] = welded
+						any_changed = true
+				new_surfs.append({"prim": prim, "arr": arr, "mat": mat})
+			if any_changed:
+				am.clear_surfaces()
+				for ns in new_surfs:
+					am.add_surface_from_arrays(ns["prim"], ns["arr"])
+					if ns["mat"] != null:
+						am.surface_set_material(am.get_surface_count() - 1, ns["mat"])
+
+
+static func _sw_strip_vesper_instance_uniform(mat: Material) -> void:
+	if not (mat is ShaderMaterial):
+		return
+	var sm := mat as ShaderMaterial
+	if sm.shader == null:
+		return
+	var sid := sm.shader.get_instance_id()
+	if _sw_patched_shaders.has(sid):
+		return
+	_sw_patched_shaders[sid] = true
+	var code := sm.shader.code
+	if code.contains("instance uniform vec4 cargo_"):
+		var dup := Shader.new()
+		dup.code = code.replace("instance uniform vec4 cargo_", "uniform vec4 cargo_")
+		sm.shader = dup
+
+
+static func _sw_weld_array_mesh(am: ArrayMesh, grid_res: int, min_tris: int, min_cell := 0.0) -> void:
+	if am == null:
+		return
+	var mid := am.get_instance_id()
+	_sw_mutex.lock()
+	if _sw_welded_meshes.has(mid):
+		_sw_mutex.unlock()
+		return
+	_sw_welded_meshes[mid] = true
+	_sw_mutex.unlock()
+	var tn := TurnNativeBridge.inst()
+	if tn == null:
+		return
+	var sc := am.get_surface_count()
+	var new_surfs: Array = []
+	var any_changed := false
+	for s in sc:
+		var mat := am.surface_get_material(s)
+		var prim := am.surface_get_primitive_type(s)
+		var arr := am.surface_get_arrays(s)
+		if prim != Mesh.PRIMITIVE_TRIANGLES or arr.is_empty() or not (arr[Mesh.ARRAY_VERTEX] is PackedVector3Array):
+			new_surfs.append({"prim": prim, "arr": arr, "mat": mat})
+			continue
+		var verts: PackedVector3Array = arr[Mesh.ARRAY_VERTEX]
+		var idx: PackedInt32Array = arr[Mesh.ARRAY_INDEX] if arr[Mesh.ARRAY_INDEX] is PackedInt32Array else PackedInt32Array()
+		var tri_n := (idx.size() if idx.size() >= 3 else verts.size()) / 3
+		if tri_n > min_tris:
+			var norms: PackedVector3Array = arr[Mesh.ARRAY_NORMAL] if arr[Mesh.ARRAY_NORMAL] is PackedVector3Array else PackedVector3Array()
+			var welded: PackedInt32Array = tn.weld_mesh_indices(verts, norms, idx, grid_res, min_cell)
+			if welded.size() >= 3 and welded.size() < tri_n * 3:
+				arr[Mesh.ARRAY_INDEX] = welded
+				any_changed = true
+		new_surfs.append({"prim": prim, "arr": arr, "mat": mat})
+	if any_changed:
+		am.clear_surfaces()
+		for ns in new_surfs:
+			am.add_surface_from_arrays(ns["prim"], ns["arr"])
+			if ns["mat"] != null:
+				am.surface_set_material(am.get_surface_count() - 1, ns["mat"])
+
+
+static func _sw_walk_variant_meshes(v: Variant, grid_res: int, min_tris: int, min_cell := 0.0, depth := 0) -> void:
+	if depth > 7 or v == null:
+		return
+	if v is ArrayMesh:
+		_sw_weld_array_mesh(v as ArrayMesh, grid_res, min_tris, min_cell)
+	elif v is PackedScene:
+		var ps := v as PackedScene
+		var st := ps.get_state()
+		if st != null:
+			for ni in st.get_node_count():
+				for pi in st.get_node_property_count(ni):
+					var pv = st.get_node_property_value(ni, pi)
+					if pv is ArrayMesh:
+						_sw_weld_array_mesh(pv as ArrayMesh, grid_res, min_tris, min_cell)
+	elif v is Dictionary:
+		for dv in (v as Dictionary).values():
+			_sw_walk_variant_meshes(dv, grid_res, min_tris, min_cell, depth + 1)
+	elif v is Array:
+		for av in (v as Array):
+			_sw_walk_variant_meshes(av, grid_res, min_tris, min_cell, depth + 1)
+
+
+static func _sw_optimize_bundle_resource(res: Resource, path: String) -> void:
+	if path.contains("vehicle_") and res is PackedScene:
+		_sw_walk_variant_meshes(res, 22, 24, 0.11)
+	elif path.contains("vehicles") and res is Bundle:
+		_sw_walk_variant_meshes((res as Bundle).data, 22, 24, 0.11)
+	elif path.contains("lower_archetypes") and res is Bundle:
+		_sw_walk_variant_meshes((res as Bundle).data, 36, 80, 0.32)
+	elif path.contains("city_backdrop") and res is PackedScene:
+		_sw_walk_variant_meshes(res, 128, 200, 3.2)
+	elif path.contains("city_landmarks") and res is PackedScene:
+		_sw_walk_variant_meshes(res, 64, 100, 1.4)
+	elif path.contains("city_far_skyline") and res is PackedScene:
+		_sw_walk_variant_meshes(res, 96, 200, 6.0)
+	elif path.contains("central_deck") and res is PackedScene:
+		_sw_walk_variant_meshes(res, 48, 80, 0.45)

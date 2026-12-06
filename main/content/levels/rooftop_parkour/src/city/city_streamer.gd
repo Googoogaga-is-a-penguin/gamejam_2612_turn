@@ -246,9 +246,10 @@ func setup_async(ctx: Dictionary, loading: Node = null) -> void:
 			if not no_sky:
 				bg_out[7] = FarSkyline.build()
 		))
+	var use_sw_upper_bd := TurnNativeBridge.is_llvmpipe()
 	if not no_bd:
 		task_ids.append(WorkerThreadPool.add_task(func() -> void:
-			bg_out[8] = Backdrop.build(null, Backdrop.make_material(false), false, stream_mask, false)
+			bg_out[8] = Backdrop.build(Backdrop.make_material(true) if use_sw_upper_bd else null, Backdrop.make_material(false), false, stream_mask, use_sw_upper_bd)
 		))
 	# Build the shared media atlas on the main thread concurrently with background startup workers.
 	CityMedia.material()
@@ -278,6 +279,9 @@ func setup_async(ctx: Dictionary, loading: Node = null) -> void:
 	apm.size = Vector2(64000.0 * U, 64000.0 * U)
 	var amat := StandardMaterial3D.new()
 	amat.albedo_color = Color(0.010, 0.014, 0.028)
+	if TurnNativeBridge.is_llvmpipe():
+		amat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		amat.albedo_color = Color(0.008, 0.012, 0.026)
 	amat.roughness = 0.18
 	amat.metallic = 0.32
 	abyss.mesh = apm
@@ -290,20 +294,29 @@ func setup_async(ctx: Dictionary, loading: Node = null) -> void:
 	if bg_out[7] != null:
 		_far = bg_out[7]
 		add_child(_far)
-	var empty_upper := Node3D.new()
-	empty_upper.name = "UpperBackdrop"
-	empty_upper.visible = false
-	_bd_upper = empty_upper
-	_bd_upper_bands = []
 	if no_bd:
+		var empty_upper := Node3D.new()
+		empty_upper.name = "UpperBackdrop"
+		empty_upper.visible = false
+		_bd_upper = empty_upper
+		_bd_upper_bands = []
 		var empty_lower := Node3D.new()
 		empty_lower.name = "LowerBackdrop"
 		_bd_lower = empty_lower
 		_bd_lower_bands = []
 	else:
 		var bd: Dictionary = bg_out[8]
-		if is_instance_valid(bd.get("upper_root")):
-			(bd["upper_root"] as Node).free()
+		if use_sw_upper_bd and is_instance_valid(bd.get("upper_root")):
+			_bd_upper = bd["upper_root"]
+			_bd_upper_bands = bd["upper_bands"]
+		else:
+			if is_instance_valid(bd.get("upper_root")):
+				(bd["upper_root"] as Node).free()
+			var empty_upper2 := Node3D.new()
+			empty_upper2.name = "UpperBackdrop"
+			empty_upper2.visible = false
+			_bd_upper = empty_upper2
+			_bd_upper_bands = []
 		_bd_lower = bd["lower_root"]
 		_bd_lower_bands = bd["lower_bands"]
 	add_child(_bd_upper)
@@ -311,6 +324,7 @@ func setup_async(ctx: Dictionary, loading: Node = null) -> void:
 	set_process(false)
 	_last_tick_ms = Time.get_ticks_msec()
 	_focus = _resolve_focus()
+	Backdrop.update_visibility(_bd_upper_bands, _bd_lower_bands, _focus.z, _cam_fwd_xz().y)
 	_refresh_queue()
 	_stats_t = -2.0
 	if tree != null:
@@ -436,8 +450,13 @@ func _start() -> void:
 		_bd_lower = empty_lower
 		_bd_lower_bands = []
 	else:
-		var bd := Backdrop.build(null, Backdrop.make_material(false), false, _make_backdrop_mask(), false)
-		if is_instance_valid(bd.get("upper_root")):
+		var use_sw_bd_sync := TurnNativeBridge.is_llvmpipe()
+		var bd := Backdrop.build(Backdrop.make_material(true) if use_sw_bd_sync else null, Backdrop.make_material(false), false, _make_backdrop_mask(), use_sw_bd_sync)
+		if use_sw_bd_sync and is_instance_valid(bd.get("upper_root")):
+			_bd_upper.free()
+			_bd_upper = bd["upper_root"]
+			_bd_upper_bands = bd["upper_bands"]
+		elif is_instance_valid(bd.get("upper_root")):
 			(bd["upper_root"] as Node).free()
 		_bd_lower = bd["lower_root"]
 		_bd_lower_bands = bd["lower_bands"]
@@ -499,6 +518,7 @@ func _on_frame() -> void:
 		_queue_t = QUEUE_INTERVAL
 	if _queue_t >= QUEUE_INTERVAL:
 		_queue_t = 0.0
+		Backdrop.update_visibility(_bd_upper_bands, _bd_lower_bands, _focus.z, _cam_fwd_xz().y)
 		_refresh_queue()
 	else:
 		_update_upper_visibility()
@@ -583,6 +603,8 @@ func _upper_chunk_dot(cx: int, cz: int, fwd: Vector2) -> float:
 
 
 func _upper_want_radius(dot: float) -> float:
+	if TurnNativeBridge.is_llvmpipe():
+		return 640.0 if dot >= -0.15 else 300.0
 	if dot >= 0.10:
 		return UPPER_FWD_R
 	if dot >= -0.25:
@@ -591,6 +613,8 @@ func _upper_want_radius(dot: float) -> float:
 
 
 func _upper_keep_radius(dot: float) -> float:
+	if TurnNativeBridge.is_llvmpipe():
+		return 720.0 if dot >= -0.25 else 380.0
 	if dot >= -0.35:
 		return UPPER_KEEP_FWD_R
 	return UPPER_KEEP_BACK_R
@@ -676,7 +700,7 @@ func _refresh_queue(preserve_focus := false) -> void:
 	_update_chunk_lod_tiers()
 	_todo_detail.clear()
 	_todo_far.clear()
-	var scan_r := maxf(FAR_R, UPPER_FWD_R)
+	var scan_r := FAR_R if TurnNativeBridge.is_llvmpipe() else maxf(FAR_R, UPPER_FWD_R)
 	var min_fx := minf(_focus.x, _lookahead_focus.x)
 	var max_fx := maxf(_focus.x, _lookahead_focus.x)
 	var min_fz := minf(_focus.z, _lookahead_focus.z)
@@ -869,6 +893,11 @@ func _pump_queue(frame_t0_us := 0) -> void:
 		var detail := 1 if is_up else int(e["detail"])
 		e["detail"] = detail
 		var dist_now := _rect_dist(cx, cz, _focus)
+		if TurnNativeBridge.is_llvmpipe():
+			var sw_lim := 640.0 if is_up else 340.0
+			if dist_now > sw_lim:
+				continue
+			_pump_cooldown = 8
 		var mat_use := _chunk_material_for(cx, cz, detail)
 		var mats_ref := _mats
 		var focus_ref := _lookahead_focus if (_lookahead_focus != Vector3.ZERO and _rect_dist(cx, cz, _lookahead_focus) < dist_now) else _focus
@@ -1660,3 +1689,20 @@ func on_phase(_phase: String) -> void:
 
 func on_checkpoint(_phase: String) -> void:
 	pass
+
+
+func _sw_split_backdrop_bands(bd_root: Node3D) -> void:
+	var StaticBatchRef = preload("res://core/static_batch.gd")
+	var bands: Array[MeshInstance3D] = []
+	for ch in bd_root.get_children():
+		if ch is MeshInstance3D and (ch as MeshInstance3D).mesh != null:
+			bands.append(ch as MeshInstance3D)
+	for b in bands:
+		var holder := Node3D.new()
+		holder.name = b.name + "_Sectors"
+		bd_root.add_child(holder)
+		b.reparent(holder, false)
+		for binfo in _bd_lower_bands:
+			if binfo.get("node") == b:
+				binfo["node"] = holder
+		StaticBatchRef._split_instance(b, holder, true, false)

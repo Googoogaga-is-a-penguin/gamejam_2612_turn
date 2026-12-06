@@ -23,7 +23,7 @@ float v_noise2(vec2 p) {
 }
 
 float v_fbm2(vec2 p, int oct) {
-#ifdef OUTPUT_IS_SRGB
+#if CURRENT_RENDERER == RENDERER_COMPATIBILITY
 	return v_noise2(p);
 #else
 	float v = 0.0;
@@ -40,7 +40,7 @@ float v_fbm2(vec2 p, int oct) {
 }
 
 float v_turb2(vec2 p, int oct) {
-#ifdef OUTPUT_IS_SRGB
+#if CURRENT_RENDERER == RENDERER_COMPATIBILITY
 	return abs(v_noise2(p) * 2.0 - 1.0);
 #else
 	float v = 0.0;
@@ -101,7 +101,7 @@ float v_scratches(vec2 uv, float scale, float seed) {
 
 // Derivative bump (stable at grazing angles).
 vec3 v_bump(vec3 N, vec3 P, float h, float strength) {
-#ifdef OUTPUT_IS_SRGB
+#if CURRENT_RENDERER == RENDERER_COMPATIBILITY
 	return N;
 #else
 	vec3 dpdx = dFdx(P);
@@ -143,7 +143,7 @@ float l_noise(vec2 p) {
 }
 
 float l_fbm(vec2 p) {
-#ifdef OUTPUT_IS_SRGB
+#if CURRENT_RENDERER == RENDERER_COMPATIBILITY
 	return l_noise(p);
 #else
 	float v = 0.0;
@@ -158,7 +158,7 @@ float l_fbm(vec2 p) {
 }
 
 vec2 l_cell(vec2 p) {
-#ifdef OUTPUT_IS_SRGB
+#if CURRENT_RENDERER == RENDERER_COMPATIBILITY
 	vec2 n0 = floor(p);
 	return vec2(length(fract(p) - 0.5), l_hash21(n0));
 #else
@@ -234,7 +234,7 @@ float t_noise2(vec2 p) {
 }
 
 float t_fbm2(vec2 p, int oct) {
-#ifdef OUTPUT_IS_SRGB
+#if CURRENT_RENDERER == RENDERER_COMPATIBILITY
 	return t_noise2(p);
 #else
 	float a = 0.5;
@@ -251,7 +251,7 @@ float t_fbm2(vec2 p, int oct) {
 }
 
 float t_turb2(vec2 p, int oct) {
-#ifdef OUTPUT_IS_SRGB
+#if CURRENT_RENDERER == RENDERER_COMPATIBILITY
 	return abs(t_noise2(p) * 2.0 - 1.0);
 #else
 	float a = 0.5;
@@ -294,7 +294,7 @@ float t_scratches(vec2 uv, float scale, float seed) {
 }
 
 vec3 t_bump(vec3 N, vec3 P, float h, float strength) {
-#ifdef OUTPUT_IS_SRGB
+#if CURRENT_RENDERER == RENDERER_COMPATIBILITY
 	return N;
 #else
 	vec3 dpdx = dFdx(P);

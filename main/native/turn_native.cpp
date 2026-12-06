@@ -224,6 +224,14 @@ struct VarViewScope {
 		g_api.size_f32(&f32_raw[k], nullptr, &n, 0);
 		return n > 0 ? g_api.p_f32_idx_c(&f32_raw[k], 0) : nullptr;
 	}
+	const Vec3f *v3(GDExtensionConstVariantPtr v, int64_t &n) {
+		n = 0;
+		if (!v || g_api.variant_get_type(v) != GDEXTENSION_VARIANT_TYPE_PACKED_VECTOR3_ARRAY) return nullptr;
+		void *ptr = g_api.ptr_v3arr(const_cast<void *>(v));
+		if (!ptr) return nullptr;
+		g_api.size_v3(ptr, nullptr, &n, 0);
+		return n > 0 ? reinterpret_cast<const Vec3f *>(g_api.p_v3_idx_c(ptr, 0)) : nullptr;
+	}
 };
 
 // Math helpers
@@ -1715,6 +1723,7 @@ enum MethodId : intptr_t {
 	M_LOS_BLOCKED_2D,
 	M_SOLVE_MOVE_AABB,
 	M_BAKE_SKY_PANO,
+	M_WELD_MESH_INDICES,
 };
 
 static inline double arg_float(GDExtensionConstVariantPtr v) {
@@ -2567,6 +2576,88 @@ static void dispatch_method(void *method_userdata, GDExtensionClassInstancePtr p
 			g_api.var_from_bool(r_return, &blocked);
 			break;
 		}
+		case M_WELD_MESH_INDICES: {
+			if (p_arg_count < 4) return;
+			int64_t nv = 0, nn = 0, ni = 0;
+			const Vec3f *verts = views.v3(p_args[0], nv);
+			const Vec3f *norms = views.v3(p_args[1], nn);
+			const int32_t *idx_in = views.i32(p_args[2], ni);
+			int grid = std::max(4, std::min(512, static_cast<int>(arg_int(p_args[3]))));
+			float min_cell = (p_arg_count >= 5) ? static_cast<float>(arg_float(p_args[4])) : 0.0f;
+			GdInt32Array out_arr;
+			if (!verts || nv <= 0 || (!idx_in && (nv % 3 != 0))) {
+				g_api.var_from_i32(r_return, &out_arr.raw);
+				break;
+			}
+			Vec3f bmin = verts[0], bmax = verts[0];
+			for (int64_t i = 1; i < nv; ++i) {
+				bmin.x = std::min(bmin.x, verts[i].x); bmax.x = std::max(bmax.x, verts[i].x);
+				bmin.y = std::min(bmin.y, verts[i].y); bmax.y = std::max(bmax.y, verts[i].y);
+				bmin.z = std::min(bmin.z, verts[i].z); bmax.z = std::max(bmax.z, verts[i].z);
+			}
+			float dx = std::max(bmax.x - bmin.x, 1e-5f);
+			float dy = std::max(bmax.y - bmin.y, 1e-5f);
+			float dz = std::max(bmax.z - bmin.z, 1e-5f);
+			float diag = std::sqrt(dx * dx + dy * dy + dz * dz);
+			float cell = std::max(diag / static_cast<float>(grid), std::max(min_cell, 1e-5f));
+			float inv_cell = 1.0f / cell;
+
+			int cap = 1;
+			while (cap < static_cast<int>(nv) * 2) cap <<= 1;
+			std::vector<uint64_t> keys(cap, ~0ULL);
+			std::vector<int32_t> vals(cap, -1);
+			std::vector<int32_t> remap(nv);
+			const int mask = cap - 1;
+			for (int64_t i = 0; i < nv; ++i) {
+				uint64_t gx = static_cast<uint64_t>(std::max(0, static_cast<int>((verts[i].x - bmin.x) * inv_cell))) & 0x7FFULL;
+				uint64_t gy = static_cast<uint64_t>(std::max(0, static_cast<int>((verts[i].y - bmin.y) * inv_cell))) & 0x7FFULL;
+				uint64_t gz = static_cast<uint64_t>(std::max(0, static_cast<int>((verts[i].z - bmin.z) * inv_cell))) & 0x7FFULL;
+				uint64_t oct = 0;
+				if (norms && nn == nv) {
+					oct = (norms[i].x >= 0.0f ? 1ULL : 0ULL) | (norms[i].y >= 0.0f ? 2ULL : 0ULL) | (norms[i].z >= 0.0f ? 4ULL : 0ULL);
+				}
+				uint64_t key = (oct << 36) | (gx << 24) | (gy << 12) | gz;
+				if (key == ~0ULL) key = ~1ULL;
+				int slot = static_cast<int>((key * 11400714819323198485ULL) >> 32) & mask;
+				while (keys[slot] != ~0ULL && keys[slot] != key) {
+					slot = (slot + 1) & mask;
+				}
+				if (keys[slot] == ~0ULL) {
+					keys[slot] = key;
+					vals[slot] = static_cast<int32_t>(i);
+				}
+				remap[i] = vals[slot];
+			}
+
+			int64_t tri_cnt = (idx_in && ni >= 3) ? (ni / 3) : (nv / 3);
+			std::vector<int32_t> tmp;
+			tmp.reserve(static_cast<size_t>(tri_cnt * 3));
+			for (int64_t t = 0; t < tri_cnt; ++t) {
+				int32_t i0 = idx_in ? idx_in[t * 3 + 0] : static_cast<int32_t>(t * 3 + 0);
+				int32_t i1 = idx_in ? idx_in[t * 3 + 1] : static_cast<int32_t>(t * 3 + 1);
+				int32_t i2 = idx_in ? idx_in[t * 3 + 2] : static_cast<int32_t>(t * 3 + 2);
+				if (i0 < 0 || i0 >= nv || i1 < 0 || i1 >= nv || i2 < 0 || i2 >= nv) continue;
+				int32_t a = remap[i0], b = remap[i1], c = remap[i2];
+				if (a == b || b == c || a == c) continue;
+				tmp.push_back(a);
+				tmp.push_back(b);
+				tmp.push_back(c);
+			}
+			if (tmp.empty() && tri_cnt > 0) {
+				int32_t i0 = idx_in ? idx_in[0] : 0;
+				int32_t i1 = idx_in ? idx_in[1] : 1;
+				int32_t i2 = idx_in ? idx_in[2] : 2;
+				if (i0 >= 0 && i0 < nv && i1 >= 0 && i1 < nv && i2 >= 0 && i2 < nv) {
+					tmp.push_back(i0); tmp.push_back(i1); tmp.push_back(i2);
+				}
+			}
+			out_arr.resize(static_cast<int64_t>(tmp.size()));
+			if (!tmp.empty()) {
+				std::memcpy(out_arr.write_ptr(), tmp.data(), tmp.size() * sizeof(int32_t));
+			}
+			g_api.var_from_i32(r_return, &out_arr.raw);
+			break;
+		}
 		case M_BAKE_SKY_PANO: {
 			if (p_arg_count < 3) return;
 			int w = std::max(8, std::min(2048, static_cast<int>(arg_int(p_args[0]))));
@@ -2831,6 +2922,7 @@ static void initialize_turn_native(void * /*p_userdata*/, GDExtensionInitializat
 	register_vararg_method("los_blocked_2d", M_LOS_BLOCKED_2D, GDEXTENSION_VARIANT_TYPE_BOOL);
 	register_vararg_method("solve_move_aabb", M_SOLVE_MOVE_AABB, GDEXTENSION_VARIANT_TYPE_VECTOR3);
 	register_vararg_method("bake_rooftop_sky_pano", M_BAKE_SKY_PANO, GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY);
+	register_vararg_method("weld_mesh_indices", M_WELD_MESH_INDICES, GDEXTENSION_VARIANT_TYPE_PACKED_INT32_ARRAY);
 }
 
 static void deinitialize_turn_native(void * /*p_userdata*/, GDExtensionInitializationLevel p_level) {

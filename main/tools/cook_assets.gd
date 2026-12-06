@@ -135,6 +135,8 @@ func _run() -> void:
 		if not summary.has("characters") or typeof(summary["characters"]) != TYPE_DICTIONARY:
 			summary["characters"] = {}
 		summary["characters"]["vesper"] = _cook_vesper()
+	elif only == "shaders":
+		summary["shaders"] = _cook_shader_materials()
 	elif only == "arc_sentinel":
 		print("[cook] === Cooking arc_sentinel (only) ===")
 		if not summary.has("enemies") or typeof(summary["enemies"]) != TYPE_DICTIONARY:

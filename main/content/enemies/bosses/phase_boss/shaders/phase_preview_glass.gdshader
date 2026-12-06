@@ -4,9 +4,21 @@ render_mode unshaded, blend_mix, depth_draw_always, cull_back, shadows_disabled;
 uniform sampler2D opaque_scene : hint_screen_texture, repeat_disable, filter_linear_mipmap;
 uniform float phase_amount : hint_range(0.0, 1.0) = 0.0;
 uniform float flow_time = 0.0;
+#if CURRENT_RENDERER == RENDERER_COMPATIBILITY
+uniform float part_seed = 0.0;
+#else
 instance uniform float part_seed : instance_index(4) = 0.0;
+#endif
+#if CURRENT_RENDERER == RENDERER_COMPATIBILITY
+uniform vec3 part_center = vec3(0.0);
+#else
 instance uniform vec3 part_center : instance_index(5) = vec3(0.0);
+#endif
+#if CURRENT_RENDERER == RENDERER_COMPATIBILITY
+uniform vec3 part_half_size = vec3(0.5);
+#else
 instance uniform vec3 part_half_size : instance_index(6) = vec3(0.5);
+#endif
 
 const vec3 IOR = vec3(1.49, 1.56, 1.64);
 const float NO_HIT = 1e5;

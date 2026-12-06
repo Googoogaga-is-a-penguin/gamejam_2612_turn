@@ -46,18 +46,21 @@ var _lights: Array = []     # {node, age, life, e0}
 var _rng := RandomNumberGenerator.new()
 var _mesh_cache := {}       # 网格缓存
 var _beams := {}            # 持续光束: Node3D -> MeshInstance3D
+var _is_sw := false
 
 
 func _ready() -> void:
 	top_level = true
 	global_transform = Transform3D.IDENTITY
 	_rng.seed = 0x7A4F11
+	_is_sw = RenderingServer.get_video_adapter_name().to_lower().contains("llvmpipe")
 
 	_build_particle_pool()
 	_build_lights()
 
 	_flash_layer = CanvasLayer.new()
 	_flash_layer.layer = 60
+	_flash_layer.visible = false
 	add_child(_flash_layer)
 	_flash = ColorRect.new()
 	var fm := ShaderMaterial.new()
@@ -65,6 +68,7 @@ func _ready() -> void:
 	_flash.material = fm
 	_flash.color = Color(1, 1, 1, 1)
 	_flash.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_flash.visible = false
 	_flash_layer.add_child(_flash)
 	_flash.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 
@@ -86,7 +90,12 @@ func advance(delta: float) -> void:
 	_tick_lights(dt)
 	shake_amount = maxf(0.0, shake_amount - delta * 2.4)
 	_flash_a = maxf(0.0, _flash_a - delta * 2.0)
-	if _flash != null:
+	var show_fl := _flash_a > 0.002
+	if _flash_layer != null and _flash_layer.visible != show_fl:
+		_flash_layer.visible = show_fl
+	if _flash != null and _flash.visible != show_fl:
+		_flash.visible = show_fl
+	if _flash != null and show_fl:
 		(_flash.material as ShaderMaterial).set_shader_parameter("strength", _flash_a)
 		(_flash.material as ShaderMaterial).set_shader_parameter("color", _flash_col)
 	_tick_layers(dt)
@@ -290,6 +299,8 @@ func particle_count() -> int:
 # ------------------------------------------------------------------ light pool
 func _emit_light(pos: Vector3, energy: float, life: float,
 		color := Color(1.0, 0.45, 0.14)) -> void:
+	if _is_sw:
+		return
 	var best: Dictionary = {}
 	for rec in _lights:
 		if float(rec["age"]) >= float(rec["life"]):
@@ -339,7 +350,7 @@ func spark(pos: Vector3, dir := Vector3.UP, power := 1.0) -> void:
 	_emit_particle(pos, Vector3.ZERO, 0.10, 0.55 + 0.45 * p,
 		Color(1.0, 0.72, 0.38, 1.1), {"grav": 0.0, "drag": 6.0, "grow": 1.6, "fade": 2.4})
 	# 方向性火花：一半沿命中法线喷溅，一半向上炸开
-	var n := int(8 + 12 * p)
+	var n := int((3 + 4 * p) if _is_sw else (8 + 12 * p))
 	for i in n:
 		var d := _dir_spread(base, 0.55) if i % 2 == 0 else _hemi(Vector3.UP, 0.8)
 		var speed := _rng.randf_range(6.0, 16.0) * (0.75 + 0.45 * p)
@@ -348,7 +359,7 @@ func spark(pos: Vector3, dir := Vector3.UP, power := 1.0) -> void:
 			Color(1.0, _rng.randf_range(0.42, 0.72), 0.18, 1.0),
 			{"grav": 16.0, "drag": 1.1, "fade": 1.4, "stretch": 1.0})
 	# 少量上浮烟尘
-	for i in 2:
+	for i in (0 if _is_sw else 2):
 		_emit_particle(pos + Vector3(_rng.randf_range(-0.2, 0.2), 0.1, _rng.randf_range(-0.2, 0.2)),
 			Vector3(_rng.randf_range(-0.6, 0.6), _rng.randf_range(0.6, 1.6), _rng.randf_range(-0.6, 0.6)),
 			_rng.randf_range(0.4, 0.7), _rng.randf_range(0.35, 0.6),
@@ -365,7 +376,7 @@ func clang(pos: Vector3, dir := Vector3.UP) -> void:
 	_clang_last_usec = now
 	_emit_particle(pos, Vector3.ZERO, 0.09, 0.8,
 		Color(1.0, 0.98, 0.92, 1.5), {"grav": 0.0, "drag": 7.0, "grow": 1.8, "fade": 2.6})
-	var n := 6 if dense else 16
+	var n := (3 if dense else 6) if _is_sw else (6 if dense else 16)
 	for i in n:
 		var d := _dir_spread(dir, 1.0)
 		var speed := _rng.randf_range(7.0, 19.0)
@@ -408,7 +419,7 @@ func impact_ring(pos: Vector3, radius := 3.0, power := 1.0) -> void:
 	root2.scale = Vector3(r0, r0, r0)
 	_push(root2, "ring", 0.46, {"r0": r0, "r1": radius, "energy": 1.7 * power, "pooled": true})
 	# 扬尘
-	for i in int(4 + 6 * power):
+	for i in int((1 + 2 * power) if _is_sw else (4 + 6 * power)):
 		var a := _rng.randf() * TAU
 		var r := radius * _rng.randf_range(0.2, 0.7)
 		_emit_particle(Vector3(pos.x + cos(a) * r, 0.12, pos.z + sin(a) * r),
@@ -609,6 +620,8 @@ func laser_mesh() -> Mesh:
 
 # ------------------------------------------------------------------ mesh helpers
 func _disc(segs := 48) -> ArrayMesh:
+	if _is_sw:
+		segs = mini(segs, 16)
 	if _mesh_cache.has("disc"):
 		return _mesh_cache["disc"]
 	var st := SurfaceTool.new()
@@ -647,7 +660,7 @@ func _arc_mesh(radius: float, arc: float, thickness := 1.0) -> ArrayMesh:
 		return _mesh_cache[key]
 	var st := SurfaceTool.new()
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)
-	var segs := 40
+	var segs := 14 if _is_sw else 40
 	for i in segs:
 		var u0 := float(i) / float(segs)
 		var u1 := float(i + 1) / float(segs)
@@ -728,6 +741,8 @@ func _beam_mesh(len: float, width: float) -> ArrayMesh:
 ## 双向贝塞尔月牙（刀气）：宽度 width，尖端朝 -Z，腹部在 +Z。
 ## 用两片互相垂直的月牙交叉，保证任何视角都能读出月牙轮廓（单张平面侧看会退化成线）。
 func _qi_crescent(width: float, depth: float, thickness: float, segs := 30, tilt := 0.0) -> ArrayMesh:
+	if _is_sw:
+		segs = mini(segs, 12)
 	var st := SurfaceTool.new()
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)
 	var bases: Array = [

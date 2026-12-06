@@ -128,6 +128,7 @@ func start_level_async(loading: Node = null) -> void:
 	await super.start_level_async(loading)
 	_lp("super_start_level", _lp0)
 	_setup_spawn_and_checkpoints()
+	_install_route_occluders()
 	_lp0 = Time.get_ticks_usec()
 	if not _skip_modules():
 		await _load_modules_async(loading)
@@ -160,6 +161,7 @@ func start_level() -> void:
 	super.start_level()
 	_lp("super_start_level", _lp0)
 	_setup_spawn_and_checkpoints()
+	_install_route_occluders()
 	_lp0 = Time.get_ticks_usec()
 	if not _skip_modules():
 		_load_modules()
@@ -241,6 +243,12 @@ func _finalize_start_level(resuming: bool) -> void:
 	if hud != null:
 		# 集成版 HUD 的 set_level 只接收关卡索引（campaign_hud 已重写共享 main 的调用）。
 		hud.set_level(index)
+	if TurnNativeBridge.is_llvmpipe():
+		if arena_node != null and is_instance_valid(arena_node):
+			TurnNativeBridge.optimize_subtree_materials_llvmpipe(arena_node)
+		TurnNativeBridge.optimize_subtree_materials_llvmpipe(self)
+		if player != null and player.rig != null:
+			TurnNativeBridge.optimize_subtree_materials_llvmpipe(player.rig)
 	print("[rooftop] start_level phase=%s checkpoint=%s modules=%s" % [
 		phase, checkpoint_phase, str(modules.keys())])
 
@@ -2175,8 +2183,11 @@ func step(dt: float, ctx: Dictionary) -> void:
 	if has_fplanes:
 		_cull_world_meshes(cam_step, fplanes)
 		_cull_fp_lower_body(cam_step)
-		if TurnNativeBridge.is_llvmpipe() and (_enemy_tick & 7) == 1:
+		if TurnNativeBridge.is_llvmpipe() and (_enemy_tick & 15) == 1:
 			_cull_sw_point_lights(cam_step.global_position)
+			var city_mod = modules.get("city")
+			if city_mod is Node and is_instance_valid(city_mod):
+				TurnNativeBridge.optimize_subtree_materials_llvmpipe(city_mod)
 	var ppos: Vector3 = player.rig.global_position if (player != null and player.rig != null) else Vector3.ZERO
 	var cull_proc_d2 := (32.0 * U) * (32.0 * U)
 	var enemy_rad_w := 1.65 * U
@@ -2192,8 +2203,18 @@ func step(dt: float, ctx: Dictionary) -> void:
 			var in_view := true
 			if has_fplanes:
 				in_view = TurnNativeBridge.sphere_in_frustum(epos + Vector3(0.0, 1.05 * U, 0.0), enemy_rad_w, fplanes)
-			if n3.visible != in_view:
-				n3.visible = in_view
+			if in_view and d2 > (8.5 * U) * (8.5 * U) and _sw_wall_segs_f32.size() >= 4:
+				var tn_los := TurnNativeBridge.inst()
+				if tn_los != null and cam_step != null:
+					var cp := cam_step.global_position
+					if absf(cp.y - epos.y) < 4.5 * U:
+						var b_c: bool = tn_los.los_blocked_2d(cp.x, cp.z, epos.x, epos.z, _sw_wall_segs_f32)
+						if b_c:
+							var b_l: bool = tn_los.los_blocked_2d(cp.x, cp.z, epos.x - 0.85 * U, epos.z, _sw_wall_segs_f32)
+							var b_r: bool = tn_los.los_blocked_2d(cp.x, cp.z, epos.x + 0.85 * U, epos.z, _sw_wall_segs_f32)
+							if b_l and b_r:
+								in_view = false
+			_set_enemy_render_visible(n3, r_in, in_view)
 			if d2 > cull_proc_d2:
 				if n3.process_mode != Node.PROCESS_MODE_DISABLED:
 					n3.process_mode = Node.PROCESS_MODE_DISABLED
@@ -2211,8 +2232,7 @@ func step(dt: float, ctx: Dictionary) -> void:
 				var in_view_b := true
 				if has_fplanes and ppos != Vector3.ZERO:
 					in_view_b = TurnNativeBridge.sphere_in_frustum(epos_b + Vector3(0.0, 1.05 * U, 0.0), enemy_rad_w, fplanes)
-				if n3b.visible != in_view_b:
-					n3b.visible = in_view_b
+				_set_enemy_render_visible(n3b, r_inb, in_view_b)
 		e.step(dt, ctx)
 		_clamp_enemy(e)
 	if shadow != null and is_instance_valid(shadow):
@@ -2532,7 +2552,7 @@ func _cull_sw_point_lights(cam_pos: Vector3) -> void:
 	var b1_i := -1
 	var b0_d2 := max_d2
 	var b1_d2 := max_d2
-	var allow_local := ROOF_PHASES.has(phase)
+	var allow_local := false
 	if allow_local:
 		for i in _sw_lights_list.size():
 			var l := _sw_lights_list[i]
@@ -2654,3 +2674,42 @@ func _batch_vesper_exact_leaves(rig_root: Node) -> void:
 				if mi3.get_parent() != null:
 					mi3.get_parent().remove_child(mi3)
 				mi3.queue_free()
+
+var _sw_occluder_root: Node3D = null
+var _sw_wall_segs_f32 := PackedFloat32Array()
+
+func _set_enemy_render_visible(n3: Node3D, r_in: Variant, vis: bool) -> void:
+	if n3.visible != vis:
+		n3.visible = vis
+	if r_in is Node3D and is_instance_valid(r_in):
+		var rn := r_in as Node3D
+		if rn.visible != vis:
+			rn.visible = vis
+		var mf = rn.get("module_field") if "module_field" in rn else rn.get_node_or_null("ModuleField")
+		if mf is Node3D and is_instance_valid(mf) and (mf as Node3D).visible != vis:
+			(mf as Node3D).visible = vis
+			for mc in (mf as Node3D).get_children():
+				if mc is Node3D and (mc as Node3D).visible != vis:
+					(mc as Node3D).visible = vis
+
+func _install_route_occluders() -> void:
+	if _sw_occluder_root != null and is_instance_valid(_sw_occluder_root):
+		return
+	var solids: Array = arena.get("solids", []) if arena is Dictionary else []
+	if solids.is_empty():
+		return
+	_sw_occluder_root = Node3D.new()
+	_sw_occluder_root.name = "RouteBoxOccluders"
+	add_child(_sw_occluder_root)
+	var segs := PackedFloat32Array()
+	var inset := 0.28 * U
+	for item in solids:
+		if not (item is AABB):
+			continue
+		var b: AABB = item as AABB
+		# Collect tall partition walls on Building B (y crossing 75m..78m) for 2D enemy LOS culling
+		if b.position.y <= 76.2 * U and (b.position.y + b.size.y) >= 77.2 * U and (b.size.x >= 2.2 * U or b.size.z >= 2.2 * U):
+			var x0 := b.position.x; var z0 := b.position.z
+			var x1 := x0 + b.size.x; var z1 := z0 + b.size.z
+			segs.append_array(PackedFloat32Array([x0, z0, x1, z0, x1, z0, x1, z1, x1, z1, x0, z1, x0, z1, x0, z0]))
+	_sw_wall_segs_f32 = segs

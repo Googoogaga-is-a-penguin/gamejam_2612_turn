@@ -644,6 +644,9 @@ func _apply_render_options() -> void:
 			if kv.size() > 1:
 				cli[kv[0]] = kv[1]
 	var quality := graphics_quality()
+	var is_sw_early := TurnNativeBridge.is_llvmpipe()
+	if is_sw_early and not _options.has_section_key("game", "display.quality"):
+		quality = "performance"
 	var performance := quality == "performance"
 	var scales: Vector2 = QUALITY_SCALES[quality]
 	var parkour := _active >= 0 and Catalog.level_id(_active) == "rooftop_parkour"
@@ -670,6 +673,7 @@ func _apply_render_options() -> void:
 			win.size = target_sz
 		vp.scaling_3d_mode = Viewport.SCALING_3D_MODE_BILINEAR
 		vp.scaling_3d_scale = 1.0
+		vp.use_occlusion_culling = false
 	else:
 		vp.scaling_3d_mode = Viewport.SCALING_3D_MODE_FSR if scale < 1.0 and forward_plus else Viewport.SCALING_3D_MODE_BILINEAR
 		vp.scaling_3d_scale = scale

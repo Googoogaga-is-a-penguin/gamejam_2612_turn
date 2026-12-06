@@ -51,7 +51,7 @@ float vnoise(vec2 p) {
 		mix(h12(i + vec2(0, 1)), h12(i + vec2(1, 1)), u.x), u.y), _fade);
 }
 float fbm2(vec2 p) {
-#ifdef OUTPUT_IS_SRGB
+#if CURRENT_RENDERER == RENDERER_COMPATIBILITY
 	return vnoise(p);
 #else
 	float s = 0.0;
@@ -65,7 +65,7 @@ float fbm2(vec2 p) {
 #endif
 }
 float fbm3(vec2 p) {
-#ifdef OUTPUT_IS_SRGB
+#if CURRENT_RENDERER == RENDERER_COMPATIBILITY
 	return vnoise(p);
 #else
 	float s = 0.0;
@@ -81,7 +81,7 @@ float fbm3(vec2 p) {
 
 // derivative bump mapping, no tangents needed (works on merged meshes)
 vec3 bump_map(vec3 n, vec3 p, float h, float strength) {
-#ifdef OUTPUT_IS_SRGB
+#if CURRENT_RENDERER == RENDERER_COMPATIBILITY
 	return n;
 #else
 	vec3 dpx = dFdx(p);

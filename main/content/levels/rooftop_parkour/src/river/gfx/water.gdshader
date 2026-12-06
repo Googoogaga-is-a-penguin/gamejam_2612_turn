@@ -99,6 +99,30 @@ vec3 neon_palette(float h) {
 // Works with or without the planar reflection: it is the guaranteed readable
 // "upper-city lights on the water" layer.
 vec3 fake_city_streaks(vec2 p, float t) {
+#if CURRENT_RENDERER == RENDERER_COMPATIBILITY
+	const float far_z = 3000.0;
+	float reach = clamp((far_z - p.y) / 1080.0, 0.0, 1.0);
+	if (reach <= 0.002 || reach >= 0.998) return vec3(0.0);
+	float zone = clamp(reach * 40.0, 0.0, 1.0) * (1.0 - reach);
+	vec3 acc = vec3(0.0);
+	for (int layer = 0; layer < 2; layer++) {
+		float spacing = (layer == 0) ? 56.0 : 128.0;
+		float cell = floor((p.x + 320.0) / spacing);
+		float h = h12(vec2(cell, float(layer) * 7.1));
+		if (h < 0.16) continue;
+		float h2 = h12(vec2(cell * 1.7 + 3.0, float(layer) + 2.0));
+		float cx = (cell + 0.5) * spacing - 320.0 + (h2 - 0.5) * spacing * 0.44;
+		float tri = abs(fract(p.y * 0.012 + t * 0.12 + cell * 0.37) * 2.0 - 1.0) * 2.0 - 1.0;
+		float dx = p.x - cx - tri * (1.2 + 2.5 * reach);
+		float w = (1.3 + 2.5 * reach) * ((layer == 0) ? 1.0 : 1.6);
+		float q = (dx * dx) / (w * w);
+		float core = 1.0 / ((1.0 + q) * (1.0 + q));
+		acc += neon_palette(h) * (core * (0.45 + 0.55 * h2) * ((layer == 0) ? 1.15 : 0.65));
+	}
+	float bg = max(0.0, 1.0 - max(far_z - p.y, 0.0) / 80.0);
+	acc += vec3(0.20, 0.58, 1.0) * (bg * bg * 0.24);
+	return acc * (zone * 2.0);
+#else
 	const float far_z = 3000.0;
 	float reach = clamp((far_z - p.y) / 1080.0, 0.0, 1.0);
 	float zone = smoothstep(0.0, 0.025, reach) * pow(1.0 - reach, 0.88);
@@ -119,7 +143,7 @@ vec3 fake_city_streaks(vec2 p, float t) {
 		float width = (1.15 + 2.45 * reach) * (layer == 0 ? 1.0 : (layer == 1 ? 1.45 : 2.1));
 		float core = exp(-dx * dx / (width * width));
 		core += 0.36 * exp(-dx * dx / (width * width * 0.24));
-#ifdef OUTPUT_IS_SRGB
+#if CURRENT_RENDERER == RENDERER_COMPATIBILITY
 		float shatter = 0.52 + 0.34 * sin(p.y * 0.22 - t * 1.4 + cell * 1.3);
 #else
 		float shatter = vnoise(vec2(p.x * 0.48, p.y * 0.14 + t * 0.70))
@@ -131,10 +155,11 @@ vec3 fake_city_streaks(vec2 p, float t) {
 	}
 	float bank_glow = exp(-max(far_z - p.y, 0.0) / 52.0);
 	acc += vec3(0.20, 0.58, 1.0) * bank_glow * 0.24;
-#ifndef OUTPUT_IS_SRGB
+#if CURRENT_RENDERER != RENDERER_COMPATIBILITY
 	acc *= 0.80 + 0.30 * vnoise(p * vec2(0.85, 0.45) + vec2(t * 0.65, 0.0));
 #endif
 	return acc * zone * 2.10;
+#endif
 }
 
 void fragment() {
@@ -144,7 +169,7 @@ void fragment() {
 	float shore_fade = smoothstep(0.0, 14.0, shore);
 
 	float dist0 = length(wpos - INV_VIEW_MATRIX[3].xyz) * metres_per_unit;
-#ifdef OUTPUT_IS_SRGB
+#if CURRENT_RENDERER == RENDERER_COMPATIBILITY
 	float sf_w = (0.35 + 0.65 * shore_fade) * wave_scale;
 	float ph0 = dot(p, vec2(0.1008, 0.0588)) + t * 0.72;
 	float ph1 = dot(p, vec2(-0.1404, 0.2418)) + t * 1.05;

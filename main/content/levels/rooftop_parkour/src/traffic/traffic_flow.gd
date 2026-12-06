@@ -73,13 +73,13 @@ void fragment() { ALBEDO = c * 3.2; }
 
 const FAR_BODY_SHADER := """
 shader_type spatial;
-render_mode shadows_disabled;
+render_mode unshaded, shadows_disabled;
 varying vec3 paint_c;
-void vertex() { paint_c = INSTANCE_CUSTOM.rgb; }
+varying float v_ny;
+void vertex() { paint_c = INSTANCE_CUSTOM.rgb; v_ny = NORMAL.y; }
 void fragment() {
-	ALBEDO = mix(paint_c * 1.15, COLOR.rgb, COLOR.a);
-	METALLIC = 0.45;
-	ROUGHNESS = 0.38;
+	vec3 base = mix(paint_c * 0.72, COLOR.rgb * 0.65, COLOR.a);
+	ALBEDO = base * (0.38 + 0.45 * max(v_ny, 0.0));
 }
 """
 
@@ -803,6 +803,8 @@ func _build_mesh_kind(kind: String) -> void:
 		if mesh == null or mesh.get_surface_count() == 0:
 			push_error("[traffic_flow] failed to bake vehicle scene: %s" % scene_path)
 		_prepare_flow_material(mesh)
+		if TurnNativeBridge.is_llvmpipe():
+			_sw_weld_flow_mesh(mesh, 18)
 		_meshes_near[kind] = mesh
 		_meshes_far[kind] = _build_far_silhouette_mesh(kind)
 	elif kind in FACTORY_KINDS:
@@ -812,6 +814,8 @@ func _build_mesh_kind(kind: String) -> void:
 		var inst_near: Node3D = VehicleFactory.create_vehicle(kind, 1, false)
 		var mesh_near := _bake_node_mesh(inst_near, to_meter)
 		inst_near.free()
+		if TurnNativeBridge.is_llvmpipe():
+			_sw_weld_flow_mesh(mesh_near, 18)
 		_meshes_near[kind] = mesh_near
 		_meshes_far[kind] = _build_far_silhouette_mesh(kind)
 
@@ -1066,7 +1070,7 @@ func _build_lights() -> void:
 func _pack_multimeshes(has_cam: bool, cam_pos_m: Vector3, cam_fwd_x: float, cam_fwd_z: float, do_lights: bool) -> void:
 	_mm_near_cnt.fill(0)
 	_mm_far_cnt.fill(0)
-	const NEAR_D2 := 96.0 * 96.0
+	var NEAR_D2 := (44.0 * 44.0) if TurnNativeBridge.is_llvmpipe() else (96.0 * 96.0)
 	const FAR_D2 := 1550.0 * 1550.0
 	const LIGHT_D2 := 520.0 * 520.0
 	const LY_FR := -0.34 * U
@@ -3720,3 +3724,33 @@ func get_cars() -> Array:
 
 func set_active(on: bool) -> void:
 	visible = on
+
+
+func _sw_weld_flow_mesh(am: ArrayMesh, grid_res: int) -> void:
+	var tn := TurnNativeBridge.inst()
+	if am == null or tn == null:
+		return
+	var sc := am.get_surface_count()
+	var new_surfs: Array = []
+	var changed := false
+	for s in sc:
+		var mat := am.surface_get_material(s)
+		var prim := am.surface_get_primitive_type(s)
+		var arr := am.surface_get_arrays(s)
+		if prim == Mesh.PRIMITIVE_TRIANGLES and not arr.is_empty() and arr[Mesh.ARRAY_VERTEX] is PackedVector3Array:
+			var verts: PackedVector3Array = arr[Mesh.ARRAY_VERTEX]
+			var idx: PackedInt32Array = arr[Mesh.ARRAY_INDEX] if arr[Mesh.ARRAY_INDEX] is PackedInt32Array else PackedInt32Array()
+			var tri_n := (idx.size() if idx.size() >= 3 else verts.size()) / 3
+			if tri_n > 60:
+				var norms: PackedVector3Array = arr[Mesh.ARRAY_NORMAL] if arr[Mesh.ARRAY_NORMAL] is PackedVector3Array else PackedVector3Array()
+				var w: PackedInt32Array = tn.weld_mesh_indices(verts, norms, idx, grid_res, 0.12)
+				if w.size() >= 3 and w.size() < tri_n * 3:
+					arr[Mesh.ARRAY_INDEX] = w
+					changed = true
+		new_surfs.append({"prim": prim, "arr": arr, "mat": mat})
+	if changed:
+		am.clear_surfaces()
+		for ns in new_surfs:
+			am.add_surface_from_arrays(ns["prim"], ns["arr"])
+			if ns["mat"] != null:
+				am.surface_set_material(am.get_surface_count() - 1, ns["mat"])

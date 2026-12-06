@@ -23,7 +23,11 @@ uniform vec3 shade_col : source_color = vec3(0.140, 0.300, 0.560);
 varying vec3 v_tangent;
 varying vec3 v_normal;
 varying vec3 print_wpos;
+#if CURRENT_RENDERER == RENDERER_COMPATIBILITY
+uniform vec4 cargo_print_clip = vec4(1e5, 0.0, 0.08, 0.24);
+#else
 instance uniform vec4 cargo_print_clip = vec4(1e5, 0.0, 0.08, 0.24);
+#endif
 
 float hash11(float p) {
 	p = fract(p * 0.1031);

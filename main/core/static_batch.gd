@@ -1,5 +1,6 @@
 extends RefCounted
 class_name TurnStaticBatch
+const TurnNativeBridge = preload("res://core/turn_native_bridge.gd")
 ## 关卡静态几何运行时合批。
 ##
 ## 每关的竞技场由上千个 MeshInstance3D 组成（程序化生成，一个面片一个节点），
@@ -174,7 +175,7 @@ static func apply(root: Node3D, verbose := false, protected := {}, immediate_fre
 	# of it. Chunking keeps identical geometry/materials but restores culling.
 	var split_chunks := 0
 	var giant: Array[MeshInstance3D] = []
-	_collect_giants(root, giant, protected, dbg)
+	_collect_giants(root, giant, protected, dbg, used)
 	for gi in giant:
 		split_chunks += _split_instance(gi, root, immediate_free, in_tree)
 	stats["split_chunks"] = split_chunks
@@ -200,14 +201,19 @@ static func apply(root: Node3D, verbose := false, protected := {}, immediate_fre
 	return stats
 
 
-const SPLIT_MIN_TRIS := 40000
-const SPLIT_CELL := 10.0
+const SPLIT_MIN_TRIS := 2600
+const SPLIT_CELL := 96.0
+const SPLIT_CELL_Y := 140.0
+const STD_ATTRS := [
+	Mesh.ARRAY_VERTEX, Mesh.ARRAY_NORMAL, Mesh.ARRAY_TANGENT,
+	Mesh.ARRAY_COLOR, Mesh.ARRAY_TEX_UV, Mesh.ARRAY_TEX_UV2,
+]
 
 
-static func _collect_giants(node: Node, out: Array[MeshInstance3D], protected := {}, dbg := {}) -> void:
+static func _collect_giants(node: Node, out: Array[MeshInstance3D], protected := {}, dbg := {}, used := {}) -> void:
 	for child in node.get_children():
 		if child is MeshInstance3D:
-			if protected.has(child):
+			if protected.has(child) or used.has(child):
 				continue
 			var mi: MeshInstance3D = child
 			var tris := 0
@@ -223,7 +229,7 @@ static func _collect_giants(node: Node, out: Array[MeshInstance3D], protected :=
 			continue
 		if _skip_subtree(child, protected, dbg):
 			continue
-		_collect_giants(child, out, protected, dbg)
+		_collect_giants(child, out, protected, dbg, used)
 
 
 static func _split_instance(mi: MeshInstance3D, root: Node3D, immediate_free := false, in_tree := true) -> int:
@@ -241,9 +247,9 @@ static func _split_instance(mi: MeshInstance3D, root: Node3D, immediate_free := 
 		var idx = src[Mesh.ARRAY_INDEX]
 		var has_idx: bool = idx != null and idx.size() > 0
 		var tricount: int = (idx.size() if has_idx else vcount) / 3
-		if tricount < SPLIT_MIN_TRIS / 4:
+		if tricount < 900 and mesh.get_surface_count() == 1:
 			continue
-		# bucket triangles by XZ cell of centroid; key packed into int64 for one sort
+		# bucket triangles by 3D XYZ cell of centroid so tall shafts & behind-camera roofs cull cleanly
 		var cell_keys := PackedInt64Array()
 		cell_keys.resize(tricount)
 		var used_cells := {}
@@ -254,9 +260,14 @@ static func _split_instance(mi: MeshInstance3D, root: Node3D, immediate_free := 
 			else:
 				a = t * 3; b = t * 3 + 1; c = t * 3 + 2
 			var p := (verts[a] + verts[b] + verts[c]) / 3.0
-			var ck: int = (int(floor(p.x / SPLIT_CELL)) + 4096) * 8192 + int(floor(p.z / SPLIT_CELL)) + 4096
+			var gx_c: int = clampi(int(floor(p.x / SPLIT_CELL)) + 2048, 0, 4095)
+			var gy_c: int = clampi(int(floor(p.y / SPLIT_CELL_Y)) + 512, 0, 1023)
+			var gz_c: int = clampi(int(floor(p.z / SPLIT_CELL)) + 2048, 0, 4095)
+			var ck: int = (gx_c << 22) | (gy_c << 12) | gz_c
 			cell_keys[t] = (ck << 20) | t
 			used_cells[ck] = true
+		if used_cells.size() < 2 and mesh.get_surface_count() > 1:
+			used_cells[-999] = true
 		if used_cells.size() < 2:
 			continue
 		cell_keys.sort()
@@ -312,9 +323,7 @@ static func _make_chunk(mi: MeshInstance3D, parent: Node, root: Node3D,
 	# rebuild every vertex attribute array with the compaction
 	var arrays := []
 	arrays.resize(Mesh.ARRAY_MAX)
-	for ai in Mesh.ARRAY_MAX:
-		if ai == Mesh.ARRAY_INDEX:
-			continue
+	for ai in STD_ATTRS:
 		var sarr = src[ai]
 		if sarr == null:
 			continue
@@ -459,3 +468,92 @@ static func _mesh_instance_ok(mi: MeshInstance3D, protected := {}, dbg := {}) ->
 		dbg[why] = int(dbg.get(why, 0)) + 1
 		return false
 	return true
+
+
+## Split a wide single-mesh band (such as 4.4km LowerBand / UpperBand / NearBank / FarBank)
+## into X-sector child MeshInstance3Ds so horizontal camera frustum culling drops off-FOV sectors.
+static func split_band_xz(mi: MeshInstance3D, cell_x: float, weld_min_cell := 0.0) -> void:
+	if mi == null or mi.mesh == null or mi.mesh.get_surface_count() == 0:
+		return
+	var mesh: Mesh = mi.mesh
+	var tn = TurnNativeBridge.inst() if (weld_min_cell > 0.0 and TurnNativeBridge.is_llvmpipe()) else null
+	var made := 0
+	for s in mesh.get_surface_count():
+		if mesh.surface_get_primitive_type(s) != Mesh.PRIMITIVE_TRIANGLES:
+			return
+		var src := mesh.surface_get_arrays(s)
+		if src.is_empty() or not (src[Mesh.ARRAY_VERTEX] is PackedVector3Array):
+			continue
+		var verts: PackedVector3Array = src[Mesh.ARRAY_VERTEX]
+		var vcount := verts.size()
+		if vcount < 3:
+			continue
+		var idx = src[Mesh.ARRAY_INDEX]
+		var has_idx: bool = idx is PackedInt32Array and (idx as PackedInt32Array).size() >= 3
+		var tricount: int = ((idx as PackedInt32Array).size() if has_idx else vcount) / 3
+		if tn != null and tricount > 120:
+			var norms: PackedVector3Array = src[Mesh.ARRAY_NORMAL] if src[Mesh.ARRAY_NORMAL] is PackedVector3Array else PackedVector3Array()
+			var idx_in: PackedInt32Array = idx if has_idx else PackedInt32Array()
+			var welded: PackedInt32Array = tn.weld_mesh_indices(verts, norms, idx_in, 128, weld_min_cell)
+			if welded.size() >= 3 and welded.size() < tricount * 3:
+				idx = welded
+				src[Mesh.ARRAY_INDEX] = welded
+				has_idx = true
+				tricount = welded.size() / 3
+		var buckets := {}
+		for t in tricount:
+			var a: int = idx[t * 3] if has_idx else t * 3
+			var b: int = idx[t * 3 + 1] if has_idx else t * 3 + 1
+			var c: int = idx[t * 3 + 2] if has_idx else t * 3 + 2
+			var cx_i := int(floor(((verts[a].x + verts[b].x + verts[c].x) / 3.0) / cell_x))
+			if not buckets.has(cx_i):
+				buckets[cx_i] = PackedInt32Array()
+			var barr: PackedInt32Array = buckets[cx_i]
+			barr.push_back(a); barr.push_back(b); barr.push_back(c)
+			buckets[cx_i] = barr
+		var mat: Material = mi.material_override
+		if mat == null:
+			mat = mi.get_surface_override_material(s)
+		if mat == null:
+			mat = mesh.surface_get_material(s)
+		var remap := PackedInt32Array()
+		remap.resize(vcount)
+		remap.fill(-1)
+		for cx_i in buckets.keys():
+			var tri_verts: PackedInt32Array = buckets[cx_i]
+			var order := PackedInt32Array()
+			var new_idx := PackedInt32Array()
+			new_idx.resize(tri_verts.size())
+			for j in tri_verts.size():
+				var v := tri_verts[j]
+				var nv := remap[v]
+				if nv < 0:
+					nv = order.size()
+					remap[v] = nv
+					order.push_back(v)
+				new_idx[j] = nv
+			for v_used in order:
+				remap[v_used] = -1
+			var arrays := []
+			arrays.resize(Mesh.ARRAY_MAX)
+			for ai in STD_ATTRS:
+				if src[ai] == null:
+					continue
+				arrays[ai] = _remap_array(src[ai], order, vcount)
+			arrays[Mesh.ARRAY_INDEX] = new_idx
+			var am := ArrayMesh.new()
+			am.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
+			if mat != null:
+				am.surface_set_material(0, mat)
+			var sec := MeshInstance3D.new()
+			sec.name = "Sec_%d_%d" % [s, cx_i]
+			sec.mesh = am
+			if mat != null:
+				sec.material_override = mat
+			sec.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			sec.layers = mi.layers
+			sec.gi_mode = mi.gi_mode
+			mi.add_child(sec)
+			made += 1
+	if made > 0:
+		mi.mesh = null

@@ -51,6 +51,7 @@ var _checkpoint_target := 0.0
 var _threats := PackedVector2Array()
 var _guard_fill := 1.0
 var _dash_fill := 1.0
+var _last_hud_sig := 0
 
 
 func _ready() -> void:
@@ -104,7 +105,16 @@ func _process(delta: float) -> void:
 		_visor_left = maxf(0.0, _visor_left - delta)
 		if _visor_left <= 0.0 and _visor != null and is_instance_valid(_visor):
 			_visor.hide_animated()
-	_canvas.queue_redraw()
+	var sig := hash([
+		int(_level_left * 30.0), int(_toast_left * 30.0), int(_tutorial_left * 20.0),
+		int(_objective_reveal * 60.0), int(minf(_objective_text_t, 0.3) * 60.0),
+		int(_checkpoint_reveal * 60.0), int(_guard_fill * 64.0), int(_dash_fill * 64.0),
+		_alive, _total, _first_person, _mask, _state, _hint, _boss, int(_boss_hp * 10.0),
+		int(_phase_fill * 64.0), _threats.size()
+	])
+	if sig != _last_hud_sig or _threats.size() > 0:
+		_last_hud_sig = sig
+		_canvas.queue_redraw()
 
 
 func set_level(index: int) -> void:
@@ -578,13 +588,19 @@ func _draw_tracked_text(cx: float, baseline: float, value: String, font_size: in
 
 
 func _draw_fade_line(from: Vector2, to: Vector2, color: Color, line_width: float) -> void:
-	const STEPS := 14
+	const STEPS := 8
+	var pts := PackedVector2Array()
+	var cols := PackedColorArray()
+	pts.resize(STEPS * 2)
+	cols.resize(STEPS)
 	for i in STEPS:
 		var t0 := float(i) / float(STEPS)
 		var t1 := float(i + 1) / float(STEPS)
 		var fade := 1.0 - (t0 + t1) * 0.5
-		_canvas.draw_line(from.lerp(to, t0), from.lerp(to, t1),
-			Color(color, color.a * fade), line_width, true)
+		pts[i * 2 + 0] = from.lerp(to, t0)
+		pts[i * 2 + 1] = from.lerp(to, t1)
+		cols[i] = Color(color, color.a * fade)
+	_canvas.draw_multiline_colors(pts, cols, line_width, false)
 
 
 ## 青→紫渐变信号光轨（多层辉光 + 两端渐隐），两端各接一对开放式斜切短翼。
@@ -594,11 +610,15 @@ func _draw_signal_rail(cx: float, y: float, half_length: float, alpha: float,
 		return
 	var left := cx - half_length
 	var right := cx + half_length
-	const STEPS := 30
-	var layers := [[7.0, 0.10], [3.0, 0.24], [1.2, 0.86]]
+	const STEPS := 14
+	var layers := [[6.0, 0.12], [1.4, 0.90]]
 	for layer: Array in layers:
 		var line_width := float(layer[0])
 		var layer_alpha := float(layer[1]) * alpha
+		var pts := PackedVector2Array()
+		var cols := PackedColorArray()
+		pts.resize(STEPS * 2)
+		cols.resize(STEPS)
 		for i in STEPS:
 			var t0 := float(i) / float(STEPS)
 			var t1 := float(i + 1) / float(STEPS)
@@ -606,8 +626,10 @@ func _draw_signal_rail(cx: float, y: float, half_length: float, alpha: float,
 			var from_t := 1.0 - t0 if reverse else t0
 			var to_t := 1.0 - t1 if reverse else t1
 			var color := Style.FOCUS.lerp(Style.ACCENT_ALT, (from_t + to_t) * 0.5)
-			_canvas.draw_line(Vector2(lerpf(left, right, t0), y), Vector2(lerpf(left, right, t1), y),
-				Color(color, layer_alpha * edge), line_width, true)
+			pts[i * 2 + 0] = Vector2(lerpf(left, right, t0), y)
+			pts[i * 2 + 1] = Vector2(lerpf(left, right, t1), y)
+			cols[i] = Color(color, layer_alpha * edge)
+		_canvas.draw_multiline_colors(pts, cols, line_width, false)
 	var left_color := Color(Style.ACCENT_ALT if reverse else Style.FOCUS, 0.85 * alpha)
 	var right_color := Color(Style.FOCUS if reverse else Style.ACCENT_ALT, 0.85 * alpha)
 	_canvas.draw_line(Vector2(left, y), Vector2(left - 12.0, y + 8.0), left_color, 1.4, true)
@@ -652,12 +674,10 @@ func _meter_arc(center: Vector2, side: float, fill: float, color: Color) -> void
 		var hi := maxf(a0, a1)
 		var on := float(i) + 0.001 < lit
 		if on:
-			_canvas.draw_arc(center, RADIUS, lo, hi, 6, Color(color, 0.065), WIDTH + 9.0, true)
-			_canvas.draw_arc(center, RADIUS, lo, hi, 6, Color(color, 0.18), WIDTH + 2.8, true)
-			_canvas.draw_arc(center, RADIUS, lo, hi, 6, Color(color, 0.42), WIDTH, true)
-			_canvas.draw_arc(center, RADIUS, lo, hi, 6, Color(0.92, 0.96, 1.0, 0.46), 1.1, true)
+			_canvas.draw_arc(center, RADIUS, lo, hi, 4, Color(color, 0.46), WIDTH, false)
+			_canvas.draw_arc(center, RADIUS, lo, hi, 4, Color(0.92, 0.96, 1.0, 0.46), 1.1, false)
 		else:
-			_canvas.draw_arc(center, RADIUS, lo, hi, 6, ARC_TRACK, WIDTH - 1.8, true)
+			_canvas.draw_arc(center, RADIUS, lo, hi, 4, ARC_TRACK, WIDTH - 1.8, false)
 	var end_a := start + dir * lit * (SEG_SPAN + SEG_GAP)
 	if lit > 0.05:
 		var cap := center + Vector2(cos(end_a), sin(end_a)) * RADIUS

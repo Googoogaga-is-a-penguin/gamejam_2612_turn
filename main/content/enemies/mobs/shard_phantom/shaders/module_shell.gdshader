@@ -20,11 +20,31 @@ uniform float edge_gain = 0.12;
 uniform float style = 0.0;
 uniform float bump_strength = 0.030;
 
+#if CURRENT_RENDERER == RENDERER_COMPATIBILITY
+uniform vec4 fx_tint : source_color = vec4(0.018, 0.018, 0.022, 1.0);
+#else
 instance uniform vec4 fx_tint : source_color = vec4(0.018, 0.018, 0.022, 1.0);
+#endif
+#if CURRENT_RENDERER == RENDERER_COMPATIBILITY
+uniform float fx_seed = 0.0;
+#else
 instance uniform float fx_seed = 0.0;
+#endif
+#if CURRENT_RENDERER == RENDERER_COMPATIBILITY
+uniform float fx_edge = 0.55;
+#else
 instance uniform float fx_edge = 0.55;
+#endif
+#if CURRENT_RENDERER == RENDERER_COMPATIBILITY
+uniform float fx_phase = 0.0;
+#else
 instance uniform float fx_phase = 0.0;
+#endif
+#if CURRENT_RENDERER == RENDERER_COMPATIBILITY
+uniform float fx_signal = 0.0;
+#else
 instance uniform float fx_signal = 0.0;
+#endif
 
 varying vec3 l_nrm;
 varying vec3 l_pos;
@@ -72,7 +92,7 @@ void vertex() {
 }
 
 void fragment() {
-#ifdef OUTPUT_IS_SRGB
+#if CURRENT_RENDERER == RENDERER_COMPATIBILITY
 	float panel = fract(sin(fx_seed * 91.73 + 1.7) * 43758.5453);
 	float border = min(min(UV.x, 1.0 - UV.x), min(UV.y, 1.0 - UV.y));
 	float facing = smoothstep(0.35, 0.92, abs(l_nrm.z));

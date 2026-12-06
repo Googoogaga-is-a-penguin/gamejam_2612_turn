@@ -79,7 +79,7 @@ float vnoise(vec2 p) {
 }
 
 float fbm(vec2 p) {
-#ifdef OUTPUT_IS_SRGB
+#if CURRENT_RENDERER == RENDERER_COMPATIBILITY
 	return vnoise(p);
 #else
 	float s = 0.0;
@@ -94,7 +94,7 @@ float fbm(vec2 p) {
 }
 
 float fbm3(vec2 p) {
-#ifdef OUTPUT_IS_SRGB
+#if CURRENT_RENDERER == RENDERER_COMPATIBILITY
 	return vnoise(p);
 #else
 	float s = 0.0;
@@ -148,7 +148,7 @@ vec3 normal_tex_world(vec3 n_world, vec3 p, vec2 uv, vec3 tn) {
 
 // Per-pane coated curtain-wall glass reflection & normal perturbation (zero flat emission!).
 vec3 fake_glass_reflection(inout vec3 wn, vec3 world_pos, vec3 cam_pos, vec2 uv, vec2 bay, float seed, float pane_mask, bool do_tilt) {
-#ifdef OUTPUT_IS_SRGB
+#if CURRENT_RENDERER == RENDERER_COMPATIBILITY
 	vec3 view_d = normalize(cam_pos - world_pos);
 	vec3 rdir = reflect(-view_d, wn);
 	float one_m = 1.0 - clamp(abs(dot(wn, view_d)), 0.0, 1.0);
@@ -750,7 +750,139 @@ void vertex() {
 	v_color = COLOR;
 }
 
+
+// SW_UNSHADED_READY
+#if CURRENT_RENDERER == RENDERER_COMPATIBILITY
+vec3 sw_storm_shade(vec3 p_alb, vec3 p_emis, vec3 p_wn, vec3 p_wpos, vec3 p_cam, float p_rough, float p_metal) {
+	const vec3 L = vec3(-0.4226, 0.6691, -0.6113);
+	const vec3 L_col = vec3(0.56, 0.68, 0.92);
+	const vec3 sky_amb = vec3(0.085, 0.118, 0.235);
+	const vec3 gnd_amb = vec3(0.032, 0.038, 0.072);
+	const vec3 fog_c = vec3(0.030, 0.039, 0.082);
+	vec3 vd = normalize(p_cam - p_wpos);
+	float ndl = max(dot(p_wn, L), 0.0);
+	vec3 amb = mix(gnd_amb, sky_amb, p_wn.y * 0.5 + 0.5);
+	vec3 diff = p_alb * (1.0 - p_metal * 0.72) * (amb + L_col * (ndl * 0.85));
+	vec3 H = normalize(L + vd);
+	float ndh = max(dot(p_wn, H), 0.0);
+	float s2 = ndh * ndh; float s4 = s2 * s2; float s8 = s4 * s4;
+	float spec_i = mix(s8 * s8, s4, p_rough) * (1.0 - p_rough * 0.78);
+	vec3 f0 = mix(vec3(0.045), p_alb, p_metal);
+	vec3 col = diff + mix(L_col, f0 * 1.6, p_metal * 0.6) * (spec_i * 0.75) + p_emis;
+	float dist_u = length(p_wpos - p_cam);
+	float fog_f = clamp(1.0 - 1.0 / (1.0 + dist_u * 0.00022 + dist_u * dist_u * 0.00000008), 0.0, 0.92);
+	return mix(col, fog_c, fog_f);
+}
+#endif
+
 void fragment() {
+#if CURRENT_RENDERER == RENDERER_COMPATIBILITY
+	int mid = int(floor(v_code.x / 16.0 + 0.001));
+	float style = v_code.x - float(mid) * 16.0;
+	float seed = v_code.y;
+	if (force_mat >= 0) { mid = force_mat; }
+	vec3 tint = (v_color.r + v_color.g + v_color.b < 0.001) ? vec3(1.0) : v_color.rgb;
+	float is_up = step(0.5, upper_mode);
+	vec3 N = normalize(v_wn);
+	vec3 alb = vec3(0.18);
+	vec3 emis = vec3(0.0);
+	float rough = 0.60;
+	float metal = 0.05;
+	float spec = 0.40;
+	if (mid <= 2) {
+		int st = (mid == 2) ? ((style > 4.5) ? 1 : 0) : int(style + 0.5);
+		vec2 bay = (is_up > 0.5) ? ((st == 1) ? vec2(1.85, 4.0) : vec2(2.35, 3.95)) : ((st == 0) ? vec2(2.85, 3.55) : vec2(2.45, 3.65));
+		vec2 open = (is_up > 0.5) ? vec2(0.84, 0.80) : vec2(0.54, 0.50);
+		float sill_r = (is_up > 0.5) ? 0.09 : 0.18;
+		vec2 cell = v_uv / bay;
+		vec2 id = floor(cell);
+		vec2 f = fract(cell);
+		float mech_p = floor(8.0 + 4.0 * h11(seed * 21.3));
+		float mech_row = step(abs(mod(id.y + floor(seed * 7.0), mech_p) - 4.0), 0.45) * step(2.5, id.y);
+		vec2 lo = vec2(0.5 - open.x * 0.5, sill_r);
+		vec2 hi = vec2(0.5 + open.x * 0.5, min(sill_r + open.y, 0.95));
+		float win = step(lo.x, f.x) * step(f.x, hi.x) * step(lo.y, f.y) * step(f.y, hi.y) * (1.0 - mech_row);
+		vec3 wall_t = texture(tex_concrete_a, v_uv * 0.25 + vec2(seed * 3.0, seed * 7.0)).rgb;
+		vec3 wall_c = (is_up > 0.5)
+			? mix(vec3(0.016, 0.030, 0.072), vec3(0.11, 0.12, 0.15), mech_row * 0.8 + (1.0 - win) * 0.5) * (0.85 + 0.30 * wall_t.g)
+			: wall_t * ((mid == 1) ? vec3(0.32, 0.18, 0.15) : mix(vec3(0.28, 0.29, 0.32), tint * 0.65, 0.45)) * (1.0 - wetness * 0.18);
+		float office_w = (is_up > 0.5) ? 2.0 : 1.0;
+		vec2 oid = vec2(floor(id.x / office_w), id.y);
+		float r = h12(oid + vec2(seed * 91.7, seed * 37.1));
+		float lit_thr = (is_up > 0.5) ? 0.68 : 0.74;
+		float lit = step(lit_thr, r) * step(0.14, h12(id * 1.93 + seed * 23.0)) * win;
+		float rp = h12(oid * 1.37 + seed * 71.0);
+		vec3 wcol = (is_up > 0.5)
+			? ((rp < 0.48) ? vec3(0.68, 0.85, 1.00) : ((rp < 0.78) ? vec3(0.26, 0.74, 1.00) : vec3(1.00, 0.80, 0.52)))
+			: ((rp < 0.58) ? vec3(1.00, 0.66, 0.32) : ((rp < 0.84) ? vec3(0.68, 0.84, 0.98) : vec3(1.00, 0.46, 0.16)));
+		float wy = clamp((f.y - lo.y) / max(hi.y - lo.y, 0.01), 0.0, 1.0);
+		vec3 unlit_g = mix(vec3(0.020, 0.028, 0.044), vec3(0.012, 0.030, 0.078), is_up);
+		alb = mix(wall_c, mix(unlit_g, wcol * 0.16, lit), win * 0.94);
+		emis = wcol * (lit * (0.45 + 0.65 * wy) * (0.55 + 0.45 * r) * 1.35 * emissive_boost);
+		if (is_up > 0.5 && abs(N.y) < 0.45) {
+			float pp = h11(seed * 19.1);
+			vec3 nc = (pp < 0.34) ? neon_a : ((pp < 0.67) ? neon_b : neon_c);
+			float v_sp = bay.x * 5.0;
+			float v_idx = floor(v_uv.x / v_sp);
+			float v_line = step(abs(fract(v_uv.x / v_sp) - 0.5) * v_sp, 0.085) * step(0.45, h11(v_idx * 1.7 + seed * 5.0));
+			float c_ph = fract(v_uv.y / 44.0 + TIME * 0.55 + h11(v_idx + seed * 9.0));
+			float comet = c_ph * c_ph * c_ph;
+			emis += nc * (v_line * (0.20 + 0.80 * comet) * 2.1 * emissive_boost);
+		}
+		if (win > 0.5) {
+			vec3 vd = normalize(v_cam_pos - v_world);
+			float om = 1.0 - clamp(abs(dot(N, vd)), 0.0, 1.0);
+			alb += vec3(0.06, 0.14, 0.34) * (om * om * om * 0.55);
+		}
+		rough = mix(0.65, 0.09, win);
+		metal = mix(0.18, 0.45, win);
+		spec = mix(0.38, 0.82, win);
+	} else if (mid == 3) {
+		vec3 ct = texture(tex_concrete_a, v_uv * 0.25 + vec2(seed * 3.0, seed * 9.0)).rgb;
+		alb = ct * mix(vec3(0.32, 0.32, 0.36), vec3(0.16, 0.18, 0.24), is_up) * (1.0 - wetness * 0.16);
+		rough = 0.58;
+	} else if (mid == 4) {
+		vec3 mt = texture(tex_metal_a, v_uv * 0.5 + vec2(seed * 5.0, seed * 3.0)).rgb;
+		alb = mt * mix(vec3(0.34, 0.36, 0.40), vec3(0.26, 0.26, 0.26), is_up);
+		metal = 0.72; rough = 0.32;
+	} else if (mid == 5) {
+		vec3 rt = texture(tex_roof_a, v_uv * 0.16 + vec2(seed * 2.0, seed * 6.0)).rgb;
+		alb = rt * mix(vec3(0.60, 0.62, 0.66), tint, 0.40) * (1.0 - wetness * 0.22);
+		rough = 0.36;
+	} else if (mid == 6) {
+		vec3 c = (tint.r + tint.g + tint.b < 0.08) ? mix(neon_a, neon_b, h11(seed * 3.0)) : tint;
+		float fl = 0.65 + 0.70 * abs(fract(v_uv.y * 0.05 - TIME * 0.65 + seed) * 2.0 - 1.0);
+		alb = c * 0.12;
+		emis = c * (2.15 * fl * emissive_boost);
+		rough = 0.22;
+	} else if (mid == 7) {
+		vec2 p0 = (v_uv.x > 1.5 || v_uv.y > 1.5 || v_uv.x < -0.1 || v_uv.y < -0.1) ? fract(v_uv / vec2(14.0, 8.0)) : v_uv;
+		float edge = min(min(p0.x, 1.0 - p0.x), min(p0.y, 1.0 - p0.y));
+		float panel = step(0.075, edge) * (1.0 - step(0.75, abs(N.y)));
+		vec3 pri = (tint.r + tint.g + tint.b > 0.25) ? tint : mix(neon_a, neon_b, step(0.5, h11(seed * 7.0)));
+		vec3 sec = mix(neon_c, vec3(0.16, 0.86, 1.00), step(0.5, h11(seed * 13.0)));
+		float glyph = step(0.48, h12(floor(p0 * vec2(16.0, 10.0)) + seed * 11.0));
+		vec3 gcol = mix(vec3(0.02, 0.04, 0.11), mix(pri, sec, p0.x), glyph * 0.85 + 0.15);
+		alb = mix(vec3(0.20, 0.22, 0.28), gcol * 0.18, panel);
+		emis = gcol * (panel * 1.55 * emissive_boost);
+		rough = mix(0.40, 0.12, panel);
+	} else {
+		vec2 cp = v_uv - floor(v_uv / 250.0) * 250.0;
+		float dx = min(min(cp.x, 250.0 - cp.x), min(abs(cp.x - 85.17), abs(cp.x - 164.83)));
+		float dz = min(min(cp.y, 250.0 - cp.y), min(abs(cp.y - 85.17), abs(cp.y - 164.83)));
+		float road = max(step(dx, 6.2), step(dz, 6.2)) * is_up;
+		vec2 pc = floor(v_uv / 38.0);
+		vec2 pf = fract(v_uv / 38.0) - 0.5;
+		float d2 = dot(pf, pf);
+		float pool = max(0.0, 1.0 - d2 * 9.0);
+		pool = pool * pool * step(0.42, h12(pc + seed * 3.7));
+		vec3 pcol = mix(neon_a, neon_b, step(0.52, h12(pc + 8.3)));
+		alb = mix(vec3(0.12, 0.14, 0.19), vec3(0.065, 0.078, 0.105), road) * tint * (1.0 - wetness * 0.22);
+		emis = pcol * (pool * 0.20 * wetness * ground_pool_gain);
+		rough = mix(0.28, 0.08, pool);
+	}
+	ALBEDO = sw_storm_shade(max(alb, vec3(0.0)), max(emis * mix(1.0, 0.95, far_lod), vec3(0.0)), N, v_world, v_cam_pos, clamp(rough, 0.04, 0.98), metal);
+#else
 	int mid = int(floor(v_code.x / 16.0 + 0.001));
 	float style = v_code.x - float(mid) * 16.0;
 	float seed = v_code.y;
@@ -774,7 +906,7 @@ void fragment() {
 	vec3 wn = N;
 
 	float cam_d_u = length(v_world - v_cam_pos);
-#ifdef OUTPUT_IS_SRGB
+#if CURRENT_RENDERER == RENDERER_COMPATIBILITY
 	bool near_norm = false;
 #else
 	bool near_norm = cam_d_u < 360.0;
@@ -907,4 +1039,5 @@ void fragment() {
 	METALLIC = clamp(metal, 0.0, 1.0);
 	EMISSION = max(emis * mix(1.0, 0.95, far_lod), vec3(0.0));
 	NORMAL = normalize((VIEW_MATRIX * vec4(wn, 0.0)).xyz);
+#endif
 }

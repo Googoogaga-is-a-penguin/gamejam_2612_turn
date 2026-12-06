@@ -106,7 +106,8 @@ func setup(ctx: Dictionary) -> void:
 	_build_materials()
 	_build_world()
 	_register_arena_platform()
-	_ensure_sleeping_fold()
+	if not TurnNativeBridge.is_llvmpipe():
+		_ensure_sleeping_fold()
 	set_process(true)
 
 
@@ -156,9 +157,15 @@ func setup_async(ctx: Dictionary, _loading: Node = null) -> void:
 	_build_overlay()
 	_build_collision()
 	_register_arena_platform()
-	if tree != null:
-		await tree.process_frame
-	_ensure_sleeping_fold()
+	if not TurnNativeBridge.is_llvmpipe():
+		if tree != null:
+			await tree.process_frame
+		_ensure_sleeping_fold()
+	else:
+		for lc in _lift_cabs:
+			if is_instance_valid(lc): lc.visibility_range_end = 1400.0 * U
+		for gd in _gondolas:
+			if is_instance_valid(gd): gd.visibility_range_end = 1400.0 * U
 	set_process(true)
 
 

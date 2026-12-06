@@ -54,7 +54,52 @@ void vertex() {
 	v_color = COLOR;
 }
 
+// SW_UNSHADED_READY
 void fragment() {
+#if CURRENT_RENDERER == RENDERER_COMPATIBILITY
+	int mid = int(floor(v_code.x / 16.0 + 0.001));
+	float seed = (v_color.a > 0.005 && v_color.a < 0.995) ? v_color.a : v_code.y;
+	vec3 tint = (v_color.r + v_color.g + v_color.b < 0.001) ? vec3(1.0) : v_color.rgb;
+	float is_up = step(0.5, upper_mode);
+	vec3 wall = vec3(0.08, 0.09, 0.12);
+	vec3 emis = vec3(0.0);
+	float rough = 0.60;
+	float metal = 0.10;
+	if (mid == 6) {
+		vec3 c = (tint.r + tint.g + tint.b < 0.10) ? (is_up > 0.5 ? vec3(0.16, 0.84, 1.0) : vec3(1.0, 0.50, 0.16)) : tint;
+		wall = c * 0.12;
+		emis = c * (1.25 * emissive_boost);
+		rough = 0.22;
+	} else if (mid == 7) {
+		vec2 uv = fract(v_uv);
+		vec3 c = (tint.r + tint.g + tint.b < 0.12) ? (is_up > 0.5 ? vec3(0.18, 0.82, 1.00) : vec3(1.00, 0.48, 0.18)) : tint;
+		float glyph = step(0.50, h12(floor(uv * vec2(12.0, 7.0)) + seed * 31.0));
+		vec3 col = mix(vec3(0.02, 0.04, 0.10), c, 0.25 + glyph * 0.75);
+		wall = col * 0.16;
+		emis = col * (1.75 * emissive_boost);
+		rough = 0.16;
+	} else if (mid >= 3) {
+		wall = mix(vec3(0.06, 0.07, 0.09), vec3(0.10, 0.12, 0.16), is_up) * tint;
+		metal = (mid == 4) ? 0.72 : 0.06;
+		rough = (mid == 4) ? 0.30 : 0.65;
+	} else {
+		float bay = 5.4;
+		vec2 cell = vec2(v_uv.x / bay, v_uv.y / 3.8);
+		vec2 ci = floor(cell);
+		vec2 cf2 = fract(cell);
+		float win = step(0.18, cf2.x) * step(cf2.x, 0.82) * step(0.24, cf2.y) * step(cf2.y, 0.78);
+		float lit = step(1.0 - clamp(lit_ratio, 0.16, 0.26), h12(ci * 1.17 + seed * 29.0)) * win;
+		vec3 wcol = (is_up > 0.5)
+			? mix(vec3(0.45, 0.75, 1.00), vec3(0.98, 0.78, 0.44), step(0.75, h11(ci.y * 0.79 + seed * 53.0)))
+			: mix(vec3(1.00, 0.60, 0.26), vec3(0.58, 0.76, 0.94), step(0.65, h12(ci * 0.71 + seed * 19.0)));
+		wall = mix(mix(vec3(0.06, 0.065, 0.08), vec3(0.04, 0.06, 0.12), is_up), vec3(0.015, 0.025, 0.055), win);
+		emis = wcol * (lit * 1.15 * emissive_boost);
+		rough = mix(0.65, 0.14, win);
+	}
+	float cam_d = length(v_world - v_cam_pos);
+	float hz = clamp((cam_d - haze_start) / max(haze_end - haze_start, 1.0), 0.0, 1.0);
+	ALBEDO = mix(wall * 0.55 + emis * (1.0 - hz * 0.75), haze_color, hz);
+#else
 	if (streamed_city_covers(v_world)) {
 		discard;
 	}
@@ -274,4 +319,5 @@ void fragment() {
 	ROUGHNESS = clamp(mix(rough, 0.65, hz), 0.05, 0.95);
 	SPECULAR = clamp(spec, 0.0, 1.0);
 	METALLIC = clamp(metal * (1.0 - hz), 0.0, 1.0);
+#endif
 }

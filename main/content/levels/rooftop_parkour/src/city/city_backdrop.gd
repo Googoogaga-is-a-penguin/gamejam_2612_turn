@@ -118,7 +118,23 @@ static func build(upper_material: Material, lower_material: Material = null,
 		"lower_root": lower_root, "lower_bands": lower_bands}
 
 
-static func update_visibility(upper_bands: Array, lower_bands: Array, z_m: float) -> void:
+static func update_visibility(upper_bands: Array, lower_bands: Array, z_m: float, cam_fwd_z := 0.0) -> void:
+	var is_sw := RenderingServer.get_video_adapter_name().to_lower().contains("llvmpipe")
+	if is_sw:
+		var max_uz := maxf(z_m + 1260.0, 3510.0)
+		for band: Dictionary in upper_bands:
+			var z0 := float(band["z0"])
+			var vis := z0 >= z_m + 600.0 and z0 < max_uz
+			var nd := band["node"] as Node3D
+			nd.visible = vis
+			if vis:
+				var bs := nd.get_node_or_null("BackdropScreens") as Node3D
+				if bs != null:
+					bs.visible = (z0 - z_m) <= 1680.0
+		for band: Dictionary in lower_bands:
+			var z1 := float(band["z1"])
+			band["node"].visible = (cam_fwd_z <= 0.42) and (z1 <= z_m - 600.0) and (z1 >= z_m - 1260.0)
+		return
 	for band: Dictionary in upper_bands:
 		band["node"].visible = float(band["z0"]) >= z_m + 640.0
 	for band: Dictionary in lower_bands:

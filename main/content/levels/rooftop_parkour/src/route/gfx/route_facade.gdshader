@@ -46,7 +46,77 @@ void vertex() {
 	v_col = COLOR;
 }
 
+
+// SW_UNSHADED_READY
+#if CURRENT_RENDERER == RENDERER_COMPATIBILITY
+vec3 sw_storm_shade(vec3 p_alb, vec3 p_emis, vec3 p_wn, vec3 p_wpos, vec3 p_cam, float p_rough, float p_metal) {
+	const vec3 L = vec3(-0.4226, 0.6691, -0.6113);
+	const vec3 L_col = vec3(0.56, 0.68, 0.92);
+	const vec3 sky_amb = vec3(0.085, 0.118, 0.235);
+	const vec3 gnd_amb = vec3(0.032, 0.038, 0.072);
+	const vec3 fog_c = vec3(0.030, 0.039, 0.082);
+	vec3 vd = normalize(p_cam - p_wpos);
+	float ndl = max(dot(p_wn, L), 0.0);
+	vec3 amb = mix(gnd_amb, sky_amb, p_wn.y * 0.5 + 0.5);
+	vec3 diff = p_alb * (1.0 - p_metal * 0.72) * (amb + L_col * (ndl * 0.85));
+	vec3 H = normalize(L + vd);
+	float ndh = max(dot(p_wn, H), 0.0);
+	float s2 = ndh * ndh; float s4 = s2 * s2; float s8 = s4 * s4;
+	float spec_i = mix(s8 * s8, s4, p_rough) * (1.0 - p_rough * 0.78);
+	vec3 f0 = mix(vec3(0.045), p_alb, p_metal);
+	vec3 col = diff + mix(L_col, f0 * 1.6, p_metal * 0.6) * (spec_i * 0.75) + p_emis;
+	float dist_u = length(p_wpos - p_cam);
+	float fog_f = clamp(1.0 - 1.0 / (1.0 + dist_u * 0.00022 + dist_u * dist_u * 0.00000008), 0.0, 0.92);
+	return mix(col, fog_c, fog_f);
+}
+#endif
+
 void fragment() {
+#if CURRENT_RENDERER == RENDERER_COMPATIBILITY
+	vec3 n = normalize(v_wn);
+	vec3 mp = v_wp * R_WORLD_TO_M;
+	float u = (abs(n.x) > abs(n.z)) ? mp.z : mp.x;
+	float v = mp.y;
+	vec2 grid = vec2(u / max(bay_w, 0.5), v / max(floor_h, 0.5));
+	vec2 cell = floor(grid);
+	vec2 f = fract(grid);
+	float rnd = r_hash21(cell + seed * 13.7);
+	float rnd2 = r_hash21(cell + seed * 7.1 + 31.3);
+	float wm = (facade_mode == 2) ? 0.18 : 0.14;
+	float wx = step(wm + 0.015, f.x) * step(f.x, 1.0 - wm - 0.015);
+	float wy = step(0.275, f.y) * step(f.y, 0.85);
+	float win = wx * wy;
+	float iron_trim = step(0.21, f.y) * step(f.y, 0.275) * wx + step(0.85, f.y) * step(f.y, 0.91) * wx;
+	vec3 wall_base = (facade_mode == 1) ? brick_color : spandrel_color;
+	vec3 wall_col = wall_base * v_col.rgb * (0.86 + 0.22 * r_noise2_raw(vec2(u, v) * 0.38 + seed));
+	wall_col = mix(wall_col, frame_color, clamp(iron_trim, 0.0, 1.0) * 0.85);
+	vec3 col = wall_col;
+	float rough = mix(0.80, 0.38, clamp(iron_trim, 0.0, 1.0));
+	float metal = mix(0.04, 0.75, clamp(iron_trim, 0.0, 1.0));
+	vec3 em = vec3(0.0);
+	if (win > 0.5) {
+		vec2 wuv = (f - vec2(wm, 0.275)) / vec2(max(1.0 - 2.0 * wm, 0.1), 0.575);
+		float bars = step(abs(wuv.x - 0.5), 0.022) + step(abs(wuv.y - 0.66), 0.020);
+		bool boiler = (facade_mode == 2) && (mod(cell.y + 2.0, 5.0) < 1.0);
+		float bar_m = clamp(bars, 0.0, 1.0);
+		col = mix(glass_color, frame_color * 0.75, bar_m);
+		rough = mix(0.10, 0.42, bar_m);
+		metal = mix(0.55, 0.78, bar_m);
+		if (boiler) {
+			float slats = step(0.45, fract(wuv.y * 10.0));
+			em = mix(warm_color, teal_color, 0.25) * step(rnd, lit_ratio * 1.45) * (1.0 - slats) * window_glow * 0.85;
+		} else {
+			float grp = r_hash21(vec2(floor(cell.x * 0.5), cell.y) + seed * 19.0);
+			float is_lit = step(rnd, lit_ratio * (0.75 + 0.55 * step(grp, 0.55)));
+			if (is_lit > 0.5) {
+				vec3 wc = mix(warm_color, cool_color, step(0.68, r_hash21(cell * 3.1 + seed)));
+				float grad = (0.36 + 0.64 * wuv.y) * (0.55 + 0.50 * rnd2) * (1.0 - bar_m * 0.85);
+				em = wc * grad * window_glow;
+			}
+		}
+	}
+	ALBEDO = sw_storm_shade(max(col, vec3(0.0)), max(em, vec3(0.0)), n, v_wp, CAMERA_POSITION_WORLD, rough, metal);
+#else
 	vec3 n = normalize(v_wn);
 	vec3 mp = v_wp * R_WORLD_TO_M;
 	vec3 up_ref = vec3(0.0, 1.0, 0.0);
@@ -230,7 +300,8 @@ void fragment() {
 	AO = clamp(ao, 0.45, 1.0);
 	AO_LIGHT_AFFECT = 0.55;
 
-#ifndef OUTPUT_IS_SRGB
+#if CURRENT_RENDERER != RENDERER_COMPATIBILITY
 	NORMAL = r_bump(NORMAL, VERTEX, h, 1.25 * mix(1.0, 0.35, lod));
+#endif
 #endif
 }

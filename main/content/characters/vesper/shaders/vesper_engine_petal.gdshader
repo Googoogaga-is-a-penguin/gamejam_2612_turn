@@ -16,7 +16,11 @@ uniform vec4 edge_color : source_color = vec4(0.30, 0.62, 1.0, 1.0);
 uniform float intensity : hint_range(0.0, 3.0) = 1.0;
 uniform float open_glow : hint_range(0.0, 1.0) = 0.0;
 
+#if CURRENT_RENDERER == RENDERER_COMPATIBILITY
+uniform vec4 cargo_print_clip = vec4(1e5, 0.0, 0.08, 0.24);
+#else
 instance uniform vec4 cargo_print_clip = vec4(1e5, 0.0, 0.08, 0.24);
+#endif
 varying vec3 print_wpos;
 
 void vertex() {

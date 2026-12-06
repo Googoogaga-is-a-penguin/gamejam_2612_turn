@@ -43,9 +43,17 @@ varying vec3 wnrm;
 varying vec3 fabrication_pos;
 
 // World-space tool contact (xyz) and deposition heat (w), used by the cargo opening.
+#if CURRENT_RENDERER == RENDERER_COMPATIBILITY
+uniform vec4 cargo_fabrication = vec4(0.0);
+#else
 instance uniform vec4 cargo_fabrication = vec4(0.0);
+#endif
 // World-space progressive 3D print clip: (print_y, active, seam_band, lattice_height)
+#if CURRENT_RENDERER == RENDERER_COMPATIBILITY
+uniform vec4 cargo_print_clip = vec4(1e5, 0.0, 0.08, 0.24);
+#else
 instance uniform vec4 cargo_print_clip = vec4(1e5, 0.0, 0.08, 0.24);
+#endif
 
 // ---------------------------------------------------------------------------
 // Noise
@@ -160,7 +168,7 @@ void fragment() {
 		}
 	}
 	if (!is_lattice) {
-#ifdef OUTPUT_IS_SRGB
+#if CURRENT_RENDERER == RENDERER_COMPATIBILITY
 	float contact_heat = (cargo_fabrication.w > 0.001)
 		? (cargo_fabrication.w * (1.0 - smoothstep(0.022, 0.176, distance(fabrication_pos, cargo_fabrication.xyz))))
 		: 0.0;

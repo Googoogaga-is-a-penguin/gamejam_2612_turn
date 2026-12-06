@@ -201,13 +201,19 @@ const _BATCH_SKIP_TAGS := [
 
 const _PBR_BATCH_SHADER_CODE := """
 shader_type spatial;
+// SW_UNSHADED_READY
 varying vec4 v_col;
 varying vec2 v_re;
 varying vec2 v_em;
+varying vec3 v_wnrm;
+varying float v_cdist;
 void vertex() {
 	v_col = COLOR;
 	v_re = UV;
 	v_em = UV2;
+	v_wnrm = normalize((MODEL_MATRIX * vec4(NORMAL, 0.0)).xyz);
+	vec3 wpos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+	v_cdist = length(wpos - INV_VIEW_MATRIX[3].xyz);
 }
 void fragment() {
 	vec3 base = v_col.rgb;
@@ -222,9 +228,7 @@ void fragment() {
 		base = mix(base, ecol, edge * 0.55);
 		rough = mix(rough, 0.16, edge * 0.45);
 	}
-	ALBEDO = base;
-	METALLIC = v_col.a;
-	ROUGHNESS = rough;
+	vec3 em_out = vec3(0.0);
 	if (v_em.x > 0.001) {
 		int hc = int(v_em.y + 0.5);
 		vec3 ec = vec3(1.0, 0.24, 0.04);
@@ -232,8 +236,26 @@ void fragment() {
 		else if (hc == 2) ec = vec3(1.0, 0.16, 0.03);
 		else if (hc == 3) ec = vec3(0.22, 0.68, 1.0);
 		else if (hc == 4) ec = vec3(0.92, 0.95, 1.0);
-		EMISSION = ec * v_em.x;
+		em_out = ec * v_em.x;
 	}
+#if CURRENT_RENDERER == RENDERER_COMPATIBILITY
+	vec3 wn = normalize(v_wnrm);
+	vec3 wv = normalize((INV_VIEW_MATRIX * vec4(VIEW, 0.0)).xyz);
+	vec3 ldir = vec3(-0.426, 0.669, 0.609);
+	float ndl = max(dot(wn, ldir), 0.0);
+	vec3 h = normalize(ldir + wv);
+	float spec = pow(max(dot(wn, h), 0.0), mix(48.0, 8.0, rough)) * mix(0.35, 0.04, rough);
+	vec3 amb = mix(vec3(0.035, 0.045, 0.085), vec3(0.11, 0.15, 0.28), wn.y * 0.5 + 0.5);
+	vec3 lit = base * (amb + vec3(0.56, 0.66, 0.86) * ndl * (1.0 - v_col.a * 0.45))
+		+ mix(vec3(0.68, 0.80, 1.0), base * 1.4, v_col.a) * spec + em_out;
+	float fog_f = 1.0 - exp(-v_cdist * 0.00014);
+	ALBEDO = mix(lit, vec3(0.030, 0.040, 0.082), clamp(fog_f, 0.0, 0.85));
+#else
+	ALBEDO = base;
+	METALLIC = v_col.a;
+	ROUGHNESS = rough;
+	EMISSION = em_out;
+#endif
 }
 """
 
@@ -243,7 +265,11 @@ static var _pbr_batch_mat: ShaderMaterial = null
 static func _get_pbr_batch_mat() -> ShaderMaterial:
 	if _pbr_batch_mat == null:
 		var sh := Shader.new()
-		sh.code = _PBR_BATCH_SHADER_CODE
+		var code := _PBR_BATCH_SHADER_CODE
+		if RenderingServer.get_video_adapter_name().to_lower().contains("llvmpipe"):
+			code = code.replace("shader_type spatial;", "shader_type spatial;
+render_mode unshaded, fog_disabled;")
+		sh.code = code
 		_pbr_batch_mat = ShaderMaterial.new()
 		_pbr_batch_mat.shader = sh
 	return _pbr_batch_mat
@@ -377,40 +403,46 @@ func _batch_enemy_static_leaves(root: Node) -> void:
 					continue
 				if mi.mesh == null or not mi.skeleton.is_empty() or mi.material_overlay != null or mi.transparency > 0.001:
 					continue
-				if mi.mesh.get_surface_count() != 1:
-					continue
 				var mesh := mi.mesh
-				var fmt := 0
+				var sc := mesh.get_surface_count()
+				if sc <= 0:
+					continue
 				if mesh is ArrayMesh:
-					if (mesh as ArrayMesh).surface_get_primitive_type(0) != Mesh.PRIMITIVE_TRIANGLES:
+					var all_tri := true
+					for si_chk in sc:
+						if (mesh as ArrayMesh).surface_get_primitive_type(si_chk) != Mesh.PRIMITIVE_TRIANGLES:
+							all_tri = false
+							break
+					if not all_tri:
 						continue
-					fmt = (mesh as ArrayMesh).surface_get_format(0)
-				elif not (mesh is PrimitiveMesh):
+				elif not (mesh is PrimitiveMesh) or sc != 1:
 					continue
 				var anc: Node3D = bone_anc if bone_anc != null else (cur as Node3D if cur is Node3D else null)
 				if anc == null:
 					continue
 				var rel_xf: Transform3D = (bone_rel * mi.transform) if bone_anc != null else mi.transform
-				var mat: Material = mi.material_override
-				if mat == null:
-					mat = mi.get_active_material(0)
-				var pbr_p := []
-				if _extract_batch_pbr(mat, pbr_p):
-					var pkey := "%d|%d|%d" % [anc.get_instance_id(), mi.layers, mi.gi_mode]
-					if not pbr_groups.has(pkey):
-						pbr_groups[pkey] = {"anchor": anc, "ref": mi, "items": []}
-					(pbr_groups[pkey]["items"] as Array).append({"mi": mi, "xf": rel_xf, "col": pbr_p[0], "re": pbr_p[1], "em": pbr_p[2]})
-				else:
-					var ekey := "%d|%d|%d|%d|%d" % [
-						anc.get_instance_id(),
-						mat.get_instance_id() if mat != null else 0,
-						mi.layers,
-						mi.gi_mode,
-						fmt,
-					]
-					if not exact_groups.has(ekey):
-						exact_groups[ekey] = {"anchor": anc, "mat": mat, "ref": mi, "items": []}
-					(exact_groups[ekey]["items"] as Array).append({"mi": mi, "xf": rel_xf})
+				for si in sc:
+					var fmt: int = (mesh as ArrayMesh).surface_get_format(si) if mesh is ArrayMesh else 0
+					var mat: Material = mi.material_override
+					if mat == null:
+						mat = mi.get_active_material(si)
+					var pbr_p := []
+					if _extract_batch_pbr(mat, pbr_p):
+						var pkey := "%d|%d|%d" % [anc.get_instance_id(), mi.layers, mi.gi_mode]
+						if not pbr_groups.has(pkey):
+							pbr_groups[pkey] = {"anchor": anc, "ref": mi, "items": []}
+						(pbr_groups[pkey]["items"] as Array).append({"mi": mi, "si": si, "sc": sc, "xf": rel_xf, "col": pbr_p[0], "re": pbr_p[1], "em": pbr_p[2]})
+					else:
+						var ekey := "%d|%d|%d|%d|%d" % [
+							anc.get_instance_id(),
+							mat.get_instance_id() if mat != null else 0,
+							mi.layers,
+							mi.gi_mode,
+							fmt,
+						]
+						if not exact_groups.has(ekey):
+							exact_groups[ekey] = {"anchor": anc, "mat": mat, "ref": mi, "items": []}
+						(exact_groups[ekey]["items"] as Array).append({"mi": mi, "si": si, "sc": sc, "xf": rel_xf})
 			else:
 				var next_anc: Node3D = bone_anc
 				var next_rel: Transform3D = bone_rel
@@ -432,11 +464,18 @@ func _batch_enemy_static_leaves(root: Node) -> void:
 						next_rel = Transform3D.IDENTITY
 				stack.append([ch, next_anc, next_rel])
 	# Commit PBR vertex-color merged groups
+	var consumed_surfs := {}
+	var candidate_mis := {}
 	var pbr_mat := _get_pbr_batch_mat()
 	for pkey in pbr_groups:
 		var pg: Dictionary = pbr_groups[pkey]
 		var items: Array = pg["items"]
-		if items.size() < 2:
+		var has_ms := false
+		for it_c in items:
+			if int(it_c["sc"]) > 1:
+				has_ms = true
+				break
+		if items.size() < 2 and not has_ms:
 			continue
 		var anc: Node3D = pg["anchor"]
 		var ref: MeshInstance3D = pg["ref"]
@@ -445,12 +484,13 @@ func _batch_enemy_static_leaves(root: Node) -> void:
 		var wrote_any := false
 		for it in items:
 			var smi: MeshInstance3D = it["mi"]
+			var si_use: int = int(it["si"])
 			var xf: Transform3D = it["xf"]
 			var vcol_p: Color = it["col"]
 			var vre_p: Vector2 = it["re"]
 			var vem_p: Vector2 = it["em"]
 			var mesh: Mesh = smi.mesh
-			var arrs: Array = mesh.surface_get_arrays(0) if mesh is ArrayMesh else (mesh as PrimitiveMesh).get_mesh_arrays()
+			var arrs: Array = mesh.surface_get_arrays(si_use) if mesh is ArrayMesh else (mesh as PrimitiveMesh).get_mesh_arrays()
 			if arrs.is_empty() or arrs[Mesh.ARRAY_VERTEX] == null:
 				continue
 			var verts: PackedVector3Array = arrs[Mesh.ARRAY_VERTEX]
@@ -501,17 +541,19 @@ func _batch_enemy_static_leaves(root: Node) -> void:
 		anc.add_child(out)
 		for it in items:
 			var smi: MeshInstance3D = it["mi"]
-			if is_instance_valid(smi):
-				smi.visible = false
-				var sp := smi.get_parent()
-				if sp != null:
-					sp.remove_child(smi)
-				smi.queue_free()
+			var mid_i := smi.get_instance_id()
+			consumed_surfs[mid_i] = int(consumed_surfs.get(mid_i, 0)) + 1
+			candidate_mis[mid_i] = smi
 	# Commit exact-material merged groups (emissives, shaders, clearcoat, textured)
 	for ekey in exact_groups:
 		var eg: Dictionary = exact_groups[ekey]
 		var items: Array = eg["items"]
-		if items.size() < 2:
+		var has_ms2 := false
+		for it_c2 in items:
+			if int(it_c2["sc"]) > 1:
+				has_ms2 = true
+				break
+		if items.size() < 2 and not has_ms2:
 			continue
 		var anc: Node3D = eg["anchor"]
 		var ref: MeshInstance3D = eg["ref"]
@@ -519,8 +561,9 @@ func _batch_enemy_static_leaves(root: Node) -> void:
 		st.begin(Mesh.PRIMITIVE_TRIANGLES)
 		for it in items:
 			var smi: MeshInstance3D = it["mi"]
+			var si_use2: int = int(it["si"])
 			var xf: Transform3D = it["xf"]
-			st.append_from(smi.mesh, 0, xf)
+			st.append_from(smi.mesh, si_use2, xf)
 		var am: ArrayMesh = st.commit()
 		if am == null or am.get_surface_count() == 0:
 			continue
@@ -534,12 +577,17 @@ func _batch_enemy_static_leaves(root: Node) -> void:
 		anc.add_child(out)
 		for it in items:
 			var smi: MeshInstance3D = it["mi"]
-			if is_instance_valid(smi):
-				smi.visible = false
-				var sp2 := smi.get_parent()
-				if sp2 != null:
-					sp2.remove_child(smi)
-				smi.queue_free()
+			var mid_i2 := smi.get_instance_id()
+			consumed_surfs[mid_i2] = int(consumed_surfs.get(mid_i2, 0)) + 1
+			candidate_mis[mid_i2] = smi
+	for mid_k in candidate_mis.keys():
+		var smi_del: MeshInstance3D = candidate_mis[mid_k]
+		if is_instance_valid(smi_del) and smi_del.mesh != null and int(consumed_surfs.get(mid_k, 0)) >= smi_del.mesh.get_surface_count():
+			smi_del.visible = false
+			var sp_d := smi_del.get_parent()
+			if sp_d != null:
+				sp_d.remove_child(smi_del)
+			smi_del.queue_free()
 
 
 func _append_enemy(e, archer := false) -> void:

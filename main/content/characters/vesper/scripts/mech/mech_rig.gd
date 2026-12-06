@@ -1302,11 +1302,29 @@ func set_body_hidden(hidden: bool) -> void:
 			cand.append(head)
 		if hair != null:
 			cand.append(hair)
+		var is_sw_fp := RenderingServer.get_video_adapter_name().to_lower().contains("llvmpipe")
+		if is_sw_fp:
+			if lower_body != null:
+				cand.append(lower_body)
+			if reactor_ring != null:
+				cand.append(reactor_ring)
+			if contact_shadow != null:
+				cand.append(contact_shadow)
+			for p in pauldrons:
+				if p is Node3D: cand.append(p)
+			for tn_n in thruster_nodes:
+				if tn_n is Node3D: cand.append(tn_n)
+			for ep in engine_petals:
+				if ep is Node3D: cand.append(ep)
+			for lt in [lens_light, chest_light, thruster_light, weapon_light]:
+				if lt != null: cand.append(lt)
 		if torso != null:
 			for c in torso.get_children():
 				if c is MeshInstance3D and c != _fp_neck_cap:
 					var mi := c as MeshInstance3D
-					if mi.mesh != null:
+					if is_sw_fp:
+						cand.append(mi)
+					elif mi.mesh != null:
 						var y_min := mi.position.y + mi.get_aabb().position.y
 						if y_min >= 0.48:
 							cand.append(mi)
