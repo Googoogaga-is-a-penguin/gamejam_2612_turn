@@ -210,19 +210,6 @@ def prepare_export_env(
             )
         else:
             missing.append(tpl_name)
-    if "turn_native.gdextension" not in entry_set:
-        missing.append("turn_native.gdextension")
-    expected_companion = {
-        "windows": "turn_native.windows.x86_64.dll",
-        "windows_arm64": "turn_native.windows.arm64.dll",
-        "linux": "libturn_native.linux.x86_64.so",
-    }.get(platform)
-    if expected_companion and not (artifact.parent / expected_companion).is_file():
-        missing.append(f"companion:{expected_companion}")
-    if platform == "macos":
-        with zipfile.ZipFile(artifact, "r") as zf_chk:
-            if not any(n.endswith("libturn_native.macos.dylib") for n in zf_chk.namelist()):
-                missing.append("companion:libturn_native.macos.dylib")
     if missing:
         raise RuntimeError(
             f"Missing export template(s) in {templates_dir}: {', '.join(missing)}"
@@ -367,9 +354,11 @@ def verify_package(platform: str, artifact: Path) -> tuple[int, int]:
     if not artifact.is_file() or artifact.stat().st_size == 0:
         raise RuntimeError(f"Missing or empty {platform} artifact: {artifact}")
 
+    zip_names: list[str] = []
     if platform == "macos":
         with zipfile.ZipFile(artifact, "r") as zf:
             names = zf.namelist()
+            zip_names = names
             if not any("/Contents/MacOS/" in n and not n.endswith("/") for n in names):
                 raise RuntimeError(f"macOS archive missing Contents/MacOS binary: {artifact}")
             if not any(n.endswith("/Contents/Info.plist") for n in names):
@@ -393,6 +382,20 @@ def verify_package(platform: str, artifact: Path) -> tuple[int, int]:
     for base in REQUIRED_SCRIPT_BASES:
         if f"{base}.gd" not in entry_set and f"{base}.gdc" not in entry_set:
             missing.append(f"{base}.gd/.gdc")
+    if not any(p in entry_set for p in ("turn_native.gdextension", "turn_native.gdextension.remap")):
+        missing.append("turn_native.gdextension")
+    expected_companion = {
+        "windows": "turn_native.windows.x86_64.dll",
+        "windows_arm64": "turn_native.windows.arm64.dll",
+        "linux": "libturn_native.linux.x86_64.so",
+        "macos": "libturn_native.macos.dylib",
+    }.get(platform)
+    if expected_companion:
+        if platform == "macos":
+            if not any(n.endswith(expected_companion) for n in zip_names):
+                missing.append(f"companion:{expected_companion}")
+        elif not (artifact.parent / expected_companion).is_file():
+            missing.append(f"companion:{expected_companion}")
     if missing:
         raise RuntimeError(
             f"[{platform}] Exported PCK missing required resource(s): {', '.join(missing)}"
