@@ -2191,10 +2191,20 @@ func step(dt: float, ctx: Dictionary) -> void:
 	var ppos: Vector3 = player.rig.global_position if (player != null and player.rig != null) else Vector3.ZERO
 	var cull_proc_d2 := (32.0 * U) * (32.0 * U)
 	var enemy_rad_w := 1.65 * U
+	var is_sw_step := TurnNativeBridge.is_llvmpipe()
 	for idx in enemies.size():
 		var e = enemies[idx]
 		if not is_instance_valid(e):
 			continue
+		if is_sw_step and e is Node and not (e as Node).has_meta(&"sw_mat_opt"):
+			(e as Node).set_meta(&"sw_mat_opt", true)
+			TurnNativeBridge.optimize_subtree_materials_llvmpipe(e as Node)
+			var erig = e.get("rig")
+			if erig is Node and is_instance_valid(erig):
+				TurnNativeBridge.optimize_subtree_materials_llvmpipe(erig as Node)
+				var emf = erig.get("module_field") if "module_field" in erig else (erig as Node).get_node_or_null("ModuleField")
+				if emf is Node and is_instance_valid(emf):
+					TurnNativeBridge.optimize_subtree_materials_llvmpipe(emf as Node)
 		if phase == "parking" and not _autotest_running and bool(e.get("alive")) and ppos != Vector3.ZERO and e is Node3D:
 			var n3: Node3D = e as Node3D
 			var r_in = e.get("rig")
@@ -2450,7 +2460,7 @@ func _rebuild_world_cull_list() -> void:
 			_collect_static_cull_meshes(mod_node)
 	var n := _cull_nodes.size()
 	_cull_aabbs_f32.resize(n * 6)
-	var pad := 16.0 * U
+	var pad := 2.5 * U
 	for i in n:
 		var mi: MeshInstance3D = _cull_nodes[i]
 		var wb: AABB = mi.global_transform * mi.get_aabb()
@@ -2467,7 +2477,7 @@ func _collect_static_cull_meshes(node: Node) -> void:
 	if node == null or not is_instance_valid(node):
 		return
 	var nm := String(node.name)
-	if nm == "CloudVolumetricSea" or nm == "CloudOverlayQuad" or "Boat" in nm or "Traffic" in nm:
+	if nm == "CloudVolumetricSea" or nm == "CloudOverlayQuad" or nm == "UpperBackdrop" or nm == "LowerBackdrop" or nm == "CityChunks" or nm == "FarSkyline" or "Boat" in nm or "Traffic" in nm:
 		return
 	if node is Node3D and not (node as Node3D).visible and not node.has_meta(&"frustum_culled"):
 		return
@@ -2512,9 +2522,10 @@ func _cull_fp_lower_body(cam: Camera3D) -> void:
 		return
 	if _fp_lower_cached_rig != inner:
 		_fp_lower_cached_rig = inner
-		if TurnNativeBridge.is_llvmpipe() and rig_obj is Node:
-			for gi in (rig_obj as Node).find_children("*", "GeometryInstance3D", true, false):
-				(gi as GeometryInstance3D).cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		if rig_obj is Node:
+			if TurnNativeBridge.is_llvmpipe():
+				for gi in (rig_obj as Node).find_children("*", "GeometryInstance3D", true, false):
+					(gi as GeometryInstance3D).cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 			_batch_vesper_exact_leaves(rig_obj as Node)
 		_fp_lower_meshes.clear()
 		_fp_lower_hidden = false
@@ -2664,7 +2675,7 @@ func _batch_vesper_exact_leaves(rig_root: Node) -> void:
 		out.name = "VesperBatchLeaf"
 		out.mesh = am
 		out.material_override = g["mat"]
-		out.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		out.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF if TurnNativeBridge.is_llvmpipe() else ref.cast_shadow
 		out.layers = ref.layers
 		out.gi_mode = ref.gi_mode
 		(g["parent"] as Node).add_child(out)

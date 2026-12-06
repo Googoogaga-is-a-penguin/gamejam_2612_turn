@@ -500,6 +500,20 @@ static func _apply_material_replacements(node: Node, mat_dup_cache: Dictionary) 
 		_apply_material_replacements(child, mat_dup_cache)
 
 
+static func _sw_sanitize_surface_arrays(arr: Array) -> Array:
+	var clean := []
+	clean.resize(Mesh.ARRAY_MAX)
+	for ai in [Mesh.ARRAY_VERTEX, Mesh.ARRAY_NORMAL, Mesh.ARRAY_COLOR, Mesh.ARRAY_TEX_UV, Mesh.ARRAY_TEX_UV2, Mesh.ARRAY_INDEX]:
+		if ai < arr.size() and arr[ai] != null:
+			clean[ai] = arr[ai]
+	if Mesh.ARRAY_TANGENT < arr.size() and arr[Mesh.ARRAY_TANGENT] is PackedFloat32Array:
+		var tg := arr[Mesh.ARRAY_TANGENT] as PackedFloat32Array
+		var vc := (arr[Mesh.ARRAY_VERTEX] as PackedVector3Array).size() if arr[Mesh.ARRAY_VERTEX] is PackedVector3Array else 0
+		if tg.size() == vc * 4:
+			clean[Mesh.ARRAY_TANGENT] = tg
+	return clean
+
+
 static func _sw_optimize_rig_subtree(root: Node, scn_path: String) -> void:
 	var tn := TurnNativeBridge.inst()
 	var is_vesper := scn_path.contains("vesper")
@@ -572,7 +586,7 @@ static func _sw_optimize_rig_subtree(root: Node, scn_path: String) -> void:
 			if any_changed:
 				am.clear_surfaces()
 				for ns in new_surfs:
-					am.add_surface_from_arrays(ns["prim"], ns["arr"])
+					am.add_surface_from_arrays(ns["prim"], _sw_sanitize_surface_arrays(ns["arr"]))
 					if ns["mat"] != null:
 						am.surface_set_material(am.get_surface_count() - 1, ns["mat"])
 
@@ -630,7 +644,7 @@ static func _sw_weld_array_mesh(am: ArrayMesh, grid_res: int, min_tris: int, min
 	if any_changed:
 		am.clear_surfaces()
 		for ns in new_surfs:
-			am.add_surface_from_arrays(ns["prim"], ns["arr"])
+			am.add_surface_from_arrays(ns["prim"], _sw_sanitize_surface_arrays(ns["arr"]))
 			if ns["mat"] != null:
 				am.surface_set_material(am.get_surface_count() - 1, ns["mat"])
 

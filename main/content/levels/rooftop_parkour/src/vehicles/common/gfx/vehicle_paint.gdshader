@@ -87,7 +87,13 @@ varying float v_obj_y;
 varying vec3 obj_pos;
 varying flat float v_inst;
 varying vec3 v_inst_color;
+#if CURRENT_RENDERER == RENDERER_COMPATIBILITY
+varying vec3 v_sw_lit;
+varying float v_sw_spec;
+varying float v_sw_fog;
+#endif
 
+// SW_UNSHADED_READY
 void vertex() {
 	lp = VERTEX;
 	ln = NORMAL;
@@ -100,9 +106,47 @@ void vertex() {
 	obj_pos = VERTEX;
 	v_inst = INSTANCE_CUSTOM.a;
 	v_inst_color = INSTANCE_CUSTOM.rgb;
+#if CURRENT_RENDERER == RENDERER_COMPATIBILITY
+	vec3 wp = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+	const vec3 L = vec3(-0.4226, 0.6691, -0.6113);
+	float ndl = max(dot(v_wn, L), 0.0);
+	v_sw_lit = mix(vec3(0.042, 0.052, 0.095), vec3(0.11, 0.15, 0.29), v_wn.y * 0.5 + 0.5) + vec3(0.62, 0.74, 0.98) * (ndl * 0.88);
+	vec3 dc = CAMERA_POSITION_WORLD - wp;
+	float d2 = dot(dc, dc);
+	float inv_d = inversesqrt(max(d2, 0.001));
+	vec3 H = normalize(L + dc * inv_d);
+	float ndh = max(dot(v_wn, H), 0.0);
+	float s2 = ndh * ndh;
+	v_sw_spec = s2 * s2;
+	float du = d2 * inv_d;
+	v_sw_fog = clamp(1.0 - 1.0 / (1.0 + du * 0.00022 + d2 * 0.00000008), 0.0, 0.92);
+#endif
 }
 
 void fragment() {
+#if CURRENT_RENDERER == RENDERER_COMPATIBILITY
+	vec3 c = tint;
+	float met = 0.68;
+	if (style == 0) {
+		c = use_instance_color ? v_inst_color : mix(paint_deep, paint_color, 0.72);
+	} else if (style == 1) {
+		c = use_instance_color ? v_inst_color : mix(paint_deep, paint_color, 0.75);
+	} else if (style == 2) {
+		float up = step(livery_split, lp.y);
+		float st = 1.0 - step(0.055, abs(lp.y - stripe_y));
+		c = mix(mix(col_lower, col_upper, up), col_stripe, st);
+		met = 0.52;
+	} else if (style == 3) {
+		c = use_instance_color ? v_inst_color : mix(paint_col, accent_col, step(0.5, vcol.g) * 0.55);
+		met = 0.45;
+	} else if (style == 4) {
+		c = mix(carbon_dark, carbon_light, 0.5);
+	} else {
+		c = use_instance_color ? mix(tint, v_inst_color, 0.82) : tint;
+	}
+	vec3 lit = c * (1.0 - met * 0.52) * v_sw_lit + mix(vec3(0.58, 0.72, 0.96), c * 1.4, met * 0.5) * (v_sw_spec * 0.48);
+	ALBEDO = mix(lit, vec3(0.030, 0.039, 0.082), v_sw_fog);
+#else
 	if (style == 0) {
 		// ------------------------------------------------------------ sedan
 		float w = 0.011;
@@ -426,4 +470,5 @@ void fragment() {
 		METALLIC = metallic;
 		ROUGHNESS = clamp(roughness + (n - 0.5) * 0.34 + grime * 0.10, 0.04, 1.0);
 	}
+#endif
 }

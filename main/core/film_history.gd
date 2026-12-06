@@ -30,6 +30,8 @@ class Track:
 	var saved_pose := Transform3D.IDENTITY
 	var saved_visible := true
 	var saved_value := 0.0
+	var is_static := false
+	var vis_kind := 0
 
 
 var duration := 0.0
@@ -105,6 +107,7 @@ func _register_node(node: Node3D) -> Track:
 	var parent := node.get_parent() as Node3D
 	if not node.top_level and _is_level_node(parent):
 		track.parent = _register_node(parent)
+	track.vis_kind = 1 if node is Light3D else (2 if node is GeometryInstance3D else 0)
 	if node is MeshInstance3D and node.mesh != null:
 		track.mesh = node.mesh
 		track.material = node.material_override
@@ -112,9 +115,17 @@ func _register_node(node: Node3D) -> Track:
 		track.cast_shadow = node.cast_shadow
 		for i in node.get_surface_override_material_count():
 			track.surface_overrides.append(node.get_surface_override_material(i))
+		if track.parent != null and node.get_script() == null and node.get_child_count() == 0:
+			var nm := String(node.name)
+			if nm.begins_with("Batch") or nm.begins_with("VesperBatch") or nm.begins_with("Truck") or nm.begins_with("VehBatch") or nm.begins_with("UpperBand") or nm.begins_with("LowerBand") or nm.begins_with("Skyline"):
+				track.is_static = true
 	_tracks.append(track)
-	_active.append(track)
 	_ids[id] = track
+	if track.is_static:
+		_append(track, duration, node.transform, 1, _get_visual_value_fast(node, track.vis_kind))
+		track.last_observed = duration
+	else:
+		_active.append(track)
 	if node is Skeleton3D:
 		for index in node.get_bone_count():
 			var bone_track := Track.new()
@@ -138,12 +149,18 @@ func record(time: float) -> void:
 			_register_node(node)
 	_pending.clear()
 	var hidden: Variant = _player.get("_fp_hidden") if is_instance_valid(_player) else null
-	var fp_hidden: Array = hidden if hidden is Array else []
+	var fp_hidden_ids := {}
+	if hidden is Array:
+		for hn in (hidden as Array):
+			if is_instance_valid(hn):
+				fp_hidden_ids[(hn as Object).get_instance_id()] = true
+	var has_fp_hidden := not fp_hidden_ids.is_empty()
 	var neck_cap: Variant = _player.get("_fp_neck_cap") if is_instance_valid(_player) else null
+	var scene_ok := is_instance_valid(_scene) and _scene.is_inside_tree()
 	for i in range(_active.size() - 1, -1, -1):
 		var track := _active[i]
 		var node := track.live.get_ref() as Node3D
-		if not _is_level_node(node):
+		if not scene_ok or not is_instance_valid(node) or not node.is_inside_tree():
 			track.ended = time
 			_active[i] = _active.back()
 			_active.pop_back()
@@ -153,12 +170,13 @@ func record(time: float) -> void:
 			_sample(track, time, bone_pose, 1, 0.0)
 			continue
 		var pose := node.transform
-		var flag := int(node.visible)
+		var vis := node.visible
+		var flag := int(vis)
 		if node == neck_cap:
 			flag = 3
-		elif not node.visible and node in fp_hidden:
+		elif not vis and has_fp_hidden and fp_hidden_ids.has(node.get_instance_id()):
 			flag = 2
-		var value := _get_visual_value(node)
+		var value := _get_visual_value_fast(node, track.vis_kind)
 		_sample(track, time, pose, flag, value)
 
 
@@ -364,6 +382,14 @@ func _make_ghost(track: Track) -> Node3D:
 	parent.add_child(node)
 	track.ghost = node
 	return node
+
+
+func _get_visual_value_fast(node: Node3D, kind: int) -> float:
+	if kind == 2:
+		return (node as GeometryInstance3D).transparency
+	if kind == 1:
+		return (node as Light3D).light_energy
+	return 0.0
 
 
 func _get_visual_value(node: Node3D) -> float:

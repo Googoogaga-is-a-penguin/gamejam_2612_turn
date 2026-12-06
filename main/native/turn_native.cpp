@@ -1,10 +1,18 @@
 #include "gdextension_interface.h"
-#include <algorithm>
-#include <cmath>
-#include <cstdint>
-#include <cstring>
-#include <cstdio>
-#include <vector>
+#include <stdint.h>
+#include <stddef.h>
+#include <math.h>
+#include <string.h>
+
+#if defined(_WIN32)
+#define TURN_EXPORT __declspec(dllexport)
+#else
+#define TURN_EXPORT __attribute__((visibility("default")))
+#endif
+
+struct TurnPlacementTag {};
+inline void *operator new(size_t, void *p, TurnPlacementTag) noexcept { return p; }
+inline void operator delete(void *, void *, TurnPlacementTag) noexcept {}
 
 namespace {
 
@@ -43,6 +51,9 @@ struct OpaqueBytes8 {
 
 static struct ApiTable {
 	GDExtensionClassLibraryPtr library = nullptr;
+	GDExtensionInterfaceMemAlloc2 mem_alloc2 = nullptr;
+	GDExtensionInterfaceMemRealloc2 mem_realloc2 = nullptr;
+	GDExtensionInterfaceMemFree2 mem_free2 = nullptr;
 	GDExtensionInterfaceStringNameNewWithLatin1Chars sn_new_latin1 = nullptr;
 	GDExtensionInterfaceVariantGetType variant_get_type = nullptr;
 	GDExtensionInterfaceVariantDestroy variant_destroy = nullptr;
@@ -109,6 +120,132 @@ static struct ApiTable {
 	OpaqueBytes8 sn_RefCounted{};
 	OpaqueBytes8 sn_TurnNative{};
 } g_api;
+
+template <typename T>
+static inline T turn_min(T a, T b) { return a < b ? a : b; }
+template <typename T>
+static inline T turn_max(T a, T b) { return a > b ? a : b; }
+template <typename T, size_t N>
+static inline void turn_fill_arr(T (&arr)[N], const T &val) {
+	for (size_t i = 0; i < N; ++i) arr[i] = val;
+}
+
+template <typename T>
+class TurnVec {
+	T *ptr_ = nullptr;
+	size_t sz_ = 0;
+	size_t cap_ = 0;
+
+	static T *raw_alloc(size_t n) {
+		if (n == 0) return nullptr;
+		return static_cast<T *>(g_api.mem_alloc2(n * sizeof(T), 0));
+	}
+	static void raw_free(T *p) {
+		if (p) g_api.mem_free2(p, 0);
+	}
+
+public:
+	TurnVec() = default;
+	explicit TurnVec(size_t n) { resize(n); }
+	TurnVec(size_t n, const T &val) { assign(n, val); }
+	TurnVec(const TurnVec &o) {
+		if (o.sz_ > 0) {
+			ptr_ = raw_alloc(o.sz_);
+			sz_ = cap_ = o.sz_;
+			for (size_t i = 0; i < sz_; ++i) new (ptr_ + i, TurnPlacementTag{}) T(o.ptr_[i]);
+		}
+	}
+	TurnVec(TurnVec &&o) noexcept : ptr_(o.ptr_), sz_(o.sz_), cap_(o.cap_) {
+		o.ptr_ = nullptr; o.sz_ = 0; o.cap_ = 0;
+	}
+	TurnVec &operator=(const TurnVec &o) {
+		if (this == &o) return *this;
+		clear();
+		reserve(o.sz_);
+		for (size_t i = 0; i < o.sz_; ++i) new (ptr_ + i, TurnPlacementTag{}) T(o.ptr_[i]);
+		sz_ = o.sz_;
+		return *this;
+	}
+	TurnVec &operator=(TurnVec &&o) noexcept {
+		if (this == &o) return *this;
+		clear();
+		raw_free(ptr_);
+		ptr_ = o.ptr_; sz_ = o.sz_; cap_ = o.cap_;
+		o.ptr_ = nullptr; o.sz_ = 0; o.cap_ = 0;
+		return *this;
+	}
+	~TurnVec() {
+		clear();
+		raw_free(ptr_);
+	}
+	size_t size() const { return sz_; }
+	bool empty() const { return sz_ == 0; }
+	T *data() { return ptr_; }
+	const T *data() const { return ptr_; }
+	T *begin() { return ptr_; }
+	T *end() { return ptr_ + sz_; }
+	const T *begin() const { return ptr_; }
+	const T *end() const { return ptr_ + sz_; }
+	T &operator[](size_t i) { return ptr_[i]; }
+	const T &operator[](size_t i) const { return ptr_[i]; }
+
+	void clear() {
+		for (size_t i = 0; i < sz_; ++i) ptr_[i].~T();
+		sz_ = 0;
+	}
+	void reserve(size_t ncap) {
+		if (ncap <= cap_) return;
+		T *np = raw_alloc(ncap);
+		for (size_t i = 0; i < sz_; ++i) {
+			new (np + i, TurnPlacementTag{}) T(static_cast<T &&>(ptr_[i]));
+			ptr_[i].~T();
+		}
+		raw_free(ptr_);
+		ptr_ = np;
+		cap_ = ncap;
+	}
+	void resize(size_t n) {
+		if (n < sz_) {
+			for (size_t i = n; i < sz_; ++i) ptr_[i].~T();
+			sz_ = n;
+		} else if (n > sz_) {
+			reserve(n);
+			for (size_t i = sz_; i < n; ++i) new (ptr_ + i, TurnPlacementTag{}) T();
+			sz_ = n;
+		}
+	}
+	void assign(size_t n, const T &val) {
+		clear();
+		reserve(n);
+		for (size_t i = 0; i < n; ++i) new (ptr_ + i, TurnPlacementTag{}) T(val);
+		sz_ = n;
+	}
+	void assign(const T *first, const T *last) {
+		size_t n = (last > first) ? static_cast<size_t>(last - first) : 0;
+		clear();
+		reserve(n);
+		for (size_t i = 0; i < n; ++i) new (ptr_ + i, TurnPlacementTag{}) T(first[i]);
+		sz_ = n;
+	}
+	T *erase(T *pos) {
+		if (pos < ptr_ || pos >= ptr_ + sz_) return ptr_ + sz_;
+		size_t idx = static_cast<size_t>(pos - ptr_);
+		for (size_t i = idx; i + 1 < sz_; ++i) ptr_[i] = static_cast<T &&>(ptr_[i + 1]);
+		ptr_[sz_ - 1].~T();
+		--sz_;
+		return ptr_ + idx;
+	}
+	void push_back(const T &val) {
+		if (sz_ == cap_) reserve(cap_ == 0 ? 8 : cap_ * 2);
+		new (ptr_ + sz_, TurnPlacementTag{}) T(val);
+		++sz_;
+	}
+	void push_back(T &&val) {
+		if (sz_ == cap_) reserve(cap_ == 0 ? 8 : cap_ * 2);
+		new (ptr_ + sz_, TurnPlacementTag{}) T(static_cast<T &&>(val));
+		++sz_;
+	}
+};
 
 struct GdByteArray {
 	OpaqueBytes16 raw{};
@@ -243,24 +380,24 @@ static inline int clampi_c(int v, int lo, int hi) {
 }
 static inline float fposmod_c(float x, float y) {
 	if (y <= 1e-6f) return 0.0f;
-	float r = std::fmod(x, y);
+	float r = fmodf(x, y);
 	if (r < 0.0f) r += y;
 	if (r >= y) r = 0.0f;
 	return r;
 }
 static inline float move_toward_c(float from, float to, float delta) {
 	float diff = to - from;
-	if (std::fabs(diff) <= delta) return to;
+	if (fabsf(diff) <= delta) return to;
 	return from + (diff > 0.0f ? delta : -delta);
 }
 static inline Vec2f step_dodge_axis_c(float val, float vel, float target, float max_v, float accel, float dt) {
 	float err = target - val;
-	if (std::fabs(err) < 0.002f && std::fabs(vel) < 0.05f) {
+	if (fabsf(err) < 0.002f && fabsf(vel) < 0.05f) {
 		return { target, 0.0f };
 	}
-	float stop_spd = std::sqrt(2.0f * accel * std::fabs(err));
-	float dt_s = std::max(dt, 0.001f);
-	float des_mag = std::min(max_v, std::min(stop_spd, std::fabs(err) / dt_s));
+	float stop_spd = sqrtf(2.0f * accel * fabsf(err));
+	float dt_s = turn_max(dt, 0.001f);
+	float des_mag = turn_min(max_v, turn_min(stop_spd, fabsf(err) / dt_s));
 	float des_v = (err >= 0.0f ? 1.0f : -1.0f) * des_mag;
 	float next_vel = move_toward_c(vel, des_v, accel * dt);
 	float next_val = val + next_vel * dt;
@@ -282,10 +419,10 @@ static inline bool obb_overlaps_xz(
 	float ea_z = haz + half_m;
 	float eb_x = hbx + half_m;
 	float eb_z = hbz + half_m;
-	if (std::fabs(dx * axx + dz * axz) >= ea_x + std::fabs(bxx * axx + bxz * axz) * eb_x + std::fabs(bzx * axx + bzz * axz) * eb_z) return false;
-	if (std::fabs(dx * azx + dz * azz) >= ea_z + std::fabs(bxx * azx + bxz * azz) * eb_x + std::fabs(bzx * azx + bzz * azz) * eb_z) return false;
-	if (std::fabs(dx * bxx + dz * bxz) >= eb_x + std::fabs(axx * bxx + axz * bxz) * ea_x + std::fabs(azx * bxx + azz * bxz) * ea_z) return false;
-	if (std::fabs(dx * bzx + dz * bzz) >= eb_z + std::fabs(axx * bzx + axz * bzz) * ea_x + std::fabs(azx * bzx + azz * bzz) * ea_z) return false;
+	if (fabsf(dx * axx + dz * axz) >= ea_x + fabsf(bxx * axx + bxz * axz) * eb_x + fabsf(bzx * axx + bzz * axz) * eb_z) return false;
+	if (fabsf(dx * azx + dz * azz) >= ea_z + fabsf(bxx * azx + bxz * azz) * eb_x + fabsf(bzx * azx + bzz * azz) * eb_z) return false;
+	if (fabsf(dx * bxx + dz * bxz) >= eb_x + fabsf(axx * bxx + axz * bxz) * ea_x + fabsf(azx * bxx + azz * bxz) * ea_z) return false;
+	if (fabsf(dx * bzx + dz * bzz) >= eb_z + fabsf(axx * bzx + axz * bzz) * ea_x + fabsf(azx * bzx + azz * bzz) * ea_z) return false;
 	return true;
 }
 
@@ -355,9 +492,9 @@ static constexpr Vec2f kDodgeCands[14] = {
 class TurnNative {
 public:
 	// ---- Flow path LUTs ----
-	std::vector<Vec3f> f_pos, f_tan, l_pos, l_tan;
-	std::vector<float> f_curv, f_min_c70, f_max_c70, l_curv, l_min_c70, l_max_c70;
-	std::vector<uint8_t> f_pinch, f_merge, l_pinch, l_merge;
+	TurnVec<Vec3f> f_pos, f_tan, l_pos, l_tan;
+	TurnVec<float> f_curv, f_min_c70, f_max_c70, l_curv, l_min_c70, l_max_c70;
+	TurnVec<uint8_t> f_pinch, f_merge, l_pinch, l_merge;
 	float f_len = 2696.0f, l_len = 4893.0f, loop_handoff_s = 0.0f;
 	int f_count = 0, l_count = 0;
 
@@ -365,53 +502,55 @@ public:
 	struct ObsBox {
 		float cx, cz, hx, hz, y0, y1;
 	};
-	std::vector<ObsBox> obs_boxes;
+	TurnVec<ObsBox> obs_boxes;
 	static constexpr int kObsHashSize = 1024;
 	static constexpr int kObsHashMask = 1023;
 	struct ObsCellEntry {
 		int gx, gz, oi, next;
 	};
 	int obs_head[kObsHashSize];
-	std::vector<ObsCellEntry> obs_entries;
+	TurnVec<ObsCellEntry> obs_entries;
 
 	// ---- Flow cars static & dynamic SoA ----
 	int n_cars = 0;
 	int n_lanes = 5;
-	std::vector<int> target_feeder_counts;
-	std::vector<std::vector<int>> feeder_lanes;
-	std::vector<std::vector<int>> loop_lanes;
+	TurnVec<int> target_feeder_counts;
+	TurnVec<TurnVec<int>> feeder_lanes;
+	TurnVec<TurnVec<int>> loop_lanes;
 
-	std::vector<float> car_hx, car_hz, car_hy, car_rad, car_des_spd, car_lat, car_yoff, car_dir, car_bob_ph;
-	std::vector<int> car_kind_idx, car_lane;
-	std::vector<float> car_paint_r, car_paint_g, car_paint_b;
-	std::vector<float> light_f_sx, light_r_sx, light_s_sz, light_f_lz, light_r_lz, light_s_lx;
-	std::vector<float> light_cols; // 12 floats per car (4 * rgb)
+	TurnVec<float> car_hx, car_hz, car_hy, car_rad, car_des_spd, car_lat, car_yoff, car_dir, car_bob_ph;
+	TurnVec<int> car_kind_idx, car_lane;
+	TurnVec<float> car_paint_r, car_paint_g, car_paint_b;
+	TurnVec<float> light_f_sx, light_r_sx, light_s_sz, light_f_lz, light_r_lz, light_s_lx;
+	TurnVec<float> light_cols; // 12 floats per car (4 * rgb)
 
 	// Dynamic state
-	std::vector<float> car_s, car_spd, car_lane_off, car_lane_off_t;
-	std::vector<float> car_dlat, car_dlat_t, car_dlat_v, car_dy, car_dy_t, car_dy_v, car_dhold;
-	std::vector<float> car_av_t, car_av_dur, car_av_lat, car_av_y, car_av_cd;
-	std::vector<int> car_av_cnt;
-	std::vector<uint8_t> car_av_act, car_dodge_used, car_is_loop, car_vis, car_tele;
-	std::vector<uint8_t> car_in_pinch, car_in_merge, car_is_dodging, car_close_ahead, car_special;
+	TurnVec<float> car_s, car_spd, car_lane_off, car_lane_off_t;
+	TurnVec<float> car_dlat, car_dlat_t, car_dlat_v, car_dy, car_dy_t, car_dy_v, car_dhold;
+	TurnVec<float> car_av_t, car_av_dur, car_av_lat, car_av_y, car_av_cd;
+	TurnVec<int> car_av_cnt;
+	TurnVec<uint8_t> car_av_act, car_dodge_used, car_is_loop, car_vis, car_tele;
+	TurnVec<uint8_t> car_in_pinch, car_in_merge, car_is_dodging, car_close_ahead, car_special;
 
-	std::vector<float> car_px, car_py, car_pz, car_rxx, car_rxz, car_rzx, car_rzz;
-	std::vector<float> prev_vx, prev_vz;
-	std::vector<uint8_t> had_prev_v;
-	std::vector<int> car_cx, car_cz, car_h, hash_next;
+	TurnVec<float> car_px, car_py, car_pz, car_rxx, car_rxz, car_rzx, car_rzz;
+	TurnVec<float> prev_vx, prev_vz;
+	TurnVec<uint8_t> had_prev_v;
+	TurnVec<int> car_cx, car_cz, car_h, hash_next;
 	int hash_head[kHashSize];
 	uint8_t cell_has_special[kHashSize];
 
 	int step_tick = 0;
 	int collision_count = 0;
 	float main_max_accel_mps2 = 0.0f;
+	float flow_near_d2 = 88.0f * 88.0f;
+	float flow_light_d2 = 520.0f * 520.0f;
 
-	std::vector<int> fut_stamp;
-	std::vector<float> fut_px, fut_py, fut_pz, fut_rxx, fut_rxz, fut_rzx, fut_rzz;
+	TurnVec<int> fut_stamp;
+	TurnVec<float> fut_px, fut_py, fut_pz, fut_rxx, fut_rxz, fut_rzx, fut_rzz;
 
 	// External non-flow cars
 	int ext_n = 0;
-	std::vector<float> ext_data; // 13 floats per ext car
+	TurnVec<float> ext_data; // 13 floats per ext car
 
 	// Persistent Godot output arrays for zero-copy return to GDScript
 	static constexpr int kFlowKinds = 6;
@@ -424,14 +563,14 @@ public:
 
 	// ---- Ambient Traffic state ----
 	struct AmbLut {
-		std::vector<float> px, py, pz, rx, rz;
+		TurnVec<float> px, py, pz, rx, rz;
 		int max_i = 0;
 	};
-	std::vector<AmbLut> amb_luts;
+	TurnVec<AmbLut> amb_luts;
 	struct AmbKindGroup {
 		int count = 0;
-		std::vector<int> lut_idx;
-		std::vector<float> length, s, spd, lane_u, y_u, phase, bob_u, rand_a;
+		TurnVec<int> lut_idx;
+		TurnVec<float> length, s, spd, lane_u, y_u, phase, bob_u, rand_a;
 		GdFloat32Array buf;
 	};
 	static constexpr int kAmbMaxKinds = 12;
@@ -443,8 +582,8 @@ public:
 	GdByteArray gd_cull_out;
 
 	TurnNative() {
-		std::fill(std::begin(obs_head), std::end(obs_head), -1);
-		std::fill(std::begin(hash_head), std::end(hash_head), -1);
+		turn_fill_arr(obs_head, -1);
+		turn_fill_arr(hash_head, -1);
 	}
 
 	// ------------------------------------------------------------------
@@ -453,16 +592,16 @@ public:
 	bool is_pose_clear_of_obstacles(float px, float py, float pz,
 			float rxx, float rxz, float rzx, float rzz,
 			float hx, float hz, float hy, float margin_xz = 1.2f) const {
-		float ex = std::fabs(rxx) * hx + std::fabs(rzx) * hz;
-		float ez = std::fabs(rxz) * hx + std::fabs(rzz) * hz;
-		if (std::fabs(px) < 62.0f + ex && pz - ez < 1990.0f && py > 0.0f && (py - hy) < 76.0f) {
+		float ex = fabsf(rxx) * hx + fabsf(rzx) * hz;
+		float ez = fabsf(rxz) * hx + fabsf(rzz) * hz;
+		if (fabsf(px) < 62.0f + ex && pz - ez < 1990.0f && py > 0.0f && (py - hy) < 76.0f) {
 			return false;
 		}
 		if (obs_boxes.empty()) return true;
-		int gx0 = static_cast<int>(std::floor((px - ex - margin_xz) / kObsCellM));
-		int gx1 = static_cast<int>(std::floor((px + ex + margin_xz) / kObsCellM));
-		int gz0 = static_cast<int>(std::floor((pz - ez - margin_xz) / kObsCellM));
-		int gz1 = static_cast<int>(std::floor((pz + ez + margin_xz) / kObsCellM));
+		int gx0 = static_cast<int>(floorf((px - ex - margin_xz) / kObsCellM));
+		int gx1 = static_cast<int>(floorf((px + ex + margin_xz) / kObsCellM));
+		int gz0 = static_cast<int>(floorf((pz - ez - margin_xz) / kObsCellM));
+		int gz1 = static_cast<int>(floorf((pz + ez + margin_xz) / kObsCellM));
 		for (int gz = gz0; gz <= gz1; ++gz) {
 			for (int gx = gx0; gx <= gx1; ++gx) {
 				int h = (((gx + 2048) * 73856093) ^ ((gz + 2048) * 19349663)) & kObsHashMask;
@@ -470,7 +609,7 @@ public:
 					if (obs_entries[e].gx != gx || obs_entries[e].gz != gz) continue;
 					const ObsBox &b = obs_boxes[obs_entries[e].oi];
 					if (py <= b.y0 + 0.1f || (py - hy - 0.5f) >= b.y1) continue;
-					if (std::fabs(px - b.cx) < b.hx + ex + margin_xz && std::fabs(pz - b.cz) < b.hz + ez + margin_xz) {
+					if (fabsf(px - b.cx) < b.hx + ex + margin_xz && fabsf(pz - b.cz) < b.hz + ez + margin_xz) {
 						return false;
 					}
 				}
@@ -483,13 +622,13 @@ public:
 		if (is_loop) {
 			if (l_count < 2) return 0.0f;
 			float d = fposmod_c(s_m, l_len);
-			int i0 = std::min(static_cast<int>(d), l_count - 2);
+			int i0 = turn_min(static_cast<int>(d), l_count - 2);
 			float t = d - static_cast<float>(i0);
 			return l_curv[i0] + (l_curv[i0 + 1] - l_curv[i0]) * t;
 		}
 		if (f_count < 2) return 0.0f;
 		float d2 = clampf_c(s_m, 0.0f, f_len);
-		int i2 = std::min(static_cast<int>(d2), f_count - 2);
+		int i2 = turn_min(static_cast<int>(d2), f_count - 2);
 		float t2 = d2 - static_cast<float>(i2);
 		return f_curv[i2] + (f_curv[i2 + 1] - f_curv[i2]) * t2;
 	}
@@ -497,30 +636,30 @@ public:
 	inline void sample_spline(bool is_loop, float s_m, Vec3f &pt, Vec3f &tan_out, uint8_t &pinch_out, uint8_t &merge_out) const {
 		if (is_loop) {
 			float d = fposmod_c(s_m, l_len);
-			int i0 = std::min(static_cast<int>(d), l_count - 2);
+			int i0 = turn_min(static_cast<int>(d), l_count - 2);
 			float t = d - static_cast<float>(i0);
 			const Vec3f &p0 = l_pos[i0], &p1 = l_pos[i0 + 1];
 			const Vec3f &t0 = l_tan[i0], &t1 = l_tan[i0 + 1];
 			pt = { p0.x + (p1.x - p0.x) * t, p0.y + (p1.y - p0.y) * t, p0.z + (p1.z - p0.z) * t };
 			tan_out = { t0.x + (t1.x - t0.x) * t, t0.y + (t1.y - t0.y) * t, t0.z + (t1.z - t0.z) * t };
-			pinch_out = l_pinch[std::min(i0, l_count - 1)];
-			merge_out = l_merge[std::min(i0, l_count - 1)];
+			pinch_out = l_pinch[turn_min(i0, l_count - 1)];
+			merge_out = l_merge[turn_min(i0, l_count - 1)];
 		} else {
 			float d2 = clampf_c(s_m, 0.0f, f_len);
-			int i2 = std::min(static_cast<int>(d2), f_count - 2);
+			int i2 = turn_min(static_cast<int>(d2), f_count - 2);
 			float t2 = d2 - static_cast<float>(i2);
 			const Vec3f &p0 = f_pos[i2], &p1 = f_pos[i2 + 1];
 			const Vec3f &t0 = f_tan[i2], &t1 = f_tan[i2 + 1];
 			pt = { p0.x + (p1.x - p0.x) * t2, p0.y + (p1.y - p0.y) * t2, p0.z + (p1.z - p0.z) * t2 };
 			tan_out = { t0.x + (t1.x - t0.x) * t2, t0.y + (t1.y - t0.y) * t2, t0.z + (t1.z - t0.z) * t2 };
-			pinch_out = f_pinch[std::min(i2, f_count - 1)];
-			merge_out = f_merge[std::min(i2, f_count - 1)];
+			pinch_out = f_pinch[turn_min(i2, f_count - 1)];
+			merge_out = f_merge[turn_min(i2, f_count - 1)];
 		}
 	}
 
 	void rebuild_flat_hash(float cell_m) {
-		std::fill(std::begin(hash_head), std::end(hash_head), -1);
-		std::memset(cell_has_special, 0, sizeof(cell_has_special));
+		turn_fill_arr(hash_head, -1);
+		memset(cell_has_special, 0, sizeof(cell_has_special));
 		float inv_c = 1.0f / cell_m;
 		for (int i = 0; i < n_cars; ++i) {
 			if (car_py[i] < -1e8f) {
@@ -528,8 +667,8 @@ public:
 				car_h[i] = 0;
 				continue;
 			}
-			int cx = static_cast<int>(std::floor(car_px[i] * inv_c)) + 4096;
-			int cz = static_cast<int>(std::floor(car_pz[i] * inv_c)) + 4096;
+			int cx = static_cast<int>(floorf(car_px[i] * inv_c)) + 4096;
+			int cz = static_cast<int>(floorf(car_pz[i] * inv_c)) + 4096;
 			car_cx[i] = cx;
 			car_cz[i] = cz;
 			int h = ((cx * 73856093) ^ (cz * 19349663)) & kHashMask;
@@ -549,8 +688,8 @@ public:
 			const float *ed = &ext_data[ei * 13];
 			float epx = ed[0], epy = ed[1], epz = ed[2], evy = ed[4];
 			if (epy > 105.0f && evy >= -15.0f) continue;
-			int ecx = static_cast<int>(std::floor(epx * inv_c)) + 4096;
-			int ecz = static_cast<int>(std::floor(epz * inv_c)) + 4096;
+			int ecx = static_cast<int>(floorf(epx * inv_c)) + 4096;
+			int ecz = static_cast<int>(floorf(epz * inv_c)) + 4096;
 			for (int dz = -2; dz <= 2; ++dz) {
 				int ncz = ecz + dz;
 				for (int dx = -2; dx <= 2; ++dx) {
@@ -559,7 +698,7 @@ public:
 					cell_has_special[h2] = 1;
 					for (int j = hash_head[h2]; j != -1; j = hash_next[j]) {
 						if (car_cx[j] == ncx && car_cz[j] == ncz) {
-							if (std::fabs(car_px[j] - epx) <= 56.0f && std::fabs(car_pz[j] - epz) <= 56.0f && std::fabs(car_py[j] - epy) <= 32.0f) {
+							if (fabsf(car_px[j] - epx) <= 56.0f && fabsf(car_pz[j] - epz) <= 56.0f && fabsf(car_py[j] - epy) <= 32.0f) {
 								car_special[j] = 1;
 							}
 						}
@@ -571,8 +710,8 @@ public:
 
 	int collect_flat_nbrs(int car_idx, float px, float pz, float cell_m, int cell_rad, int *nbr_buf) const {
 		float inv_c = 1.0f / cell_m;
-		int cx = static_cast<int>(std::floor(px * inv_c)) + 4096;
-		int cz = static_cast<int>(std::floor(pz * inv_c)) + 4096;
+		int cx = static_cast<int>(floorf(px * inv_c)) + 4096;
+		int cz = static_cast<int>(floorf(pz * inv_c)) + 4096;
 		int cnt = 0;
 		for (int dz = -cell_rad; dz <= cell_rad; ++dz) {
 			int ncz = cz + dz;
@@ -589,7 +728,7 @@ public:
 		return cnt;
 	}
 
-	void sort_lane(std::vector<int> &arr, float span) {
+	void sort_lane(TurnVec<int> &arr, float span) {
 		int n = static_cast<int>(arr.size());
 		for (int i = 1; i < n; ++i) {
 			int ci = arr[i];
@@ -606,14 +745,14 @@ public:
 		}
 	}
 
-	void step_lane_follow(std::vector<int> &arr, float span, float dt, bool is_feeder, int lane_i) {
+	void step_lane_follow(TurnVec<int> &arr, float span, float dt, bool is_feeder, int lane_i) {
 		int n = static_cast<int>(arr.size());
 		if (n == 0) return;
 		if (n >= 2) sort_lane(arr, span);
 		bool is_loop = !is_feeder;
-		const std::vector<float> &curv_arr = is_loop ? l_curv : f_curv;
-		const std::vector<float> &min_c_arr = is_loop ? l_min_c70 : f_min_c70;
-		const std::vector<float> &max_c_arr = is_loop ? l_max_c70 : f_max_c70;
+		const TurnVec<float> &curv_arr = is_loop ? l_curv : f_curv;
+		const TurnVec<float> &min_c_arr = is_loop ? l_min_c70 : f_min_c70;
+		const TurnVec<float> &max_c_arr = is_loop ? l_max_c70 : f_max_c70;
 		float p_len = is_loop ? l_len : f_len;
 		int p_max_i = (is_loop ? l_count : f_count) - 2;
 		bool has_tbl = p_max_i >= 0;
@@ -625,7 +764,7 @@ public:
 			if (has_tbl) {
 				float s_v = car_s[cid];
 				float d = is_loop ? fposmod_c(s_v, p_len) : clampf_c(s_v, 0.0f, p_len);
-				int i0 = std::min(static_cast<int>(d), p_max_i);
+				int i0 = turn_min(static_cast<int>(d), p_max_i);
 				fsc[i] = clampf_c(1.0f + ld * curv_arr[i0], 0.25f, 1.55f);
 				float mc = ld >= 0.0f ? min_c_arr[i0] : max_c_arr[i0];
 				fmsc[i] = clampf_c(1.0f + ld * mc, 0.25f, 1.55f);
@@ -656,7 +795,7 @@ public:
 			}
 		}
 
-		float dt_sep = 34.0f * std::max(dt, 0.0001f);
+		float dt_sep = 34.0f * turn_max(dt, 0.0001f);
 		constexpr float kHeadClr = kCarPlayerHeadroomM + 0.35f;
 		for (int i = 0; i < n; ++i) {
 			int cid = arr[i];
@@ -677,7 +816,7 @@ public:
 				ds = car_s[acid] - car_s[cid];
 				if (ds <= 0.0f) ds += span;
 				a_scale = fsc[ni];
-				float eff_scale = std::min(min_scale, std::min(a_scale, fmsc[ni]));
+				float eff_scale = turn_min(min_scale, turn_min(a_scale, fmsc[ni]));
 				float world_gap = ds * eff_scale - (car_half_l + car_hz[acid]);
 				if (world_gap < 10.0f) is_close = 1;
 				if (car_is_dodging[cid] != 0 || car_is_dodging[acid] != 0) {
@@ -687,9 +826,9 @@ public:
 				if (!vert_clear && world_gap < 16.0f) {
 					float ahead_world = car_spd[acid] * a_scale;
 					if (world_gap < kMinGapM) {
-						target_world = std::min(target_world, std::max(2.0f, ahead_world - (kMinGapM - world_gap) * 3.8f));
+						target_world = turn_min(target_world, turn_max(2.0f, ahead_world - (kMinGapM - world_gap) * 3.8f));
 					} else {
-						target_world = std::min(target_world, ahead_world + std::max(0.0f, (world_gap - kMinGapM) * 1.4f));
+						target_world = turn_min(target_world, ahead_world + turn_max(0.0f, (world_gap - kMinGapM) * 1.4f));
 					}
 				}
 			}
@@ -706,9 +845,9 @@ public:
 							if (m_gap < 20.0f) {
 								float lc_spd = car_spd[lcid] * clampf_c(1.0f + car_lat[lcid] * curv_at_fast(true, ls) * car_dir[lcid], 0.25f, 1.55f);
 								if (m_gap < kMinGapM + 1.0f) {
-									target_world = std::min(target_world, std::max(2.0f, lc_spd - (kMinGapM + 1.0f - m_gap) * 3.5f));
+									target_world = turn_min(target_world, turn_max(2.0f, lc_spd - (kMinGapM + 1.0f - m_gap) * 3.5f));
 								} else {
-									target_world = std::min(target_world, lc_spd + std::max(0.0f, (m_gap - (kMinGapM + 1.0f)) * 1.4f));
+									target_world = turn_min(target_world, lc_spd + turn_max(0.0f, (m_gap - (kMinGapM + 1.0f)) * 1.4f));
 								}
 							}
 						}
@@ -725,21 +864,21 @@ public:
 						if (sep2 > 0.0f && sep2 < req2 + 12.0f) {
 							float fc_spd = car_spd[fcid] * clampf_c(1.0f + car_lat[fcid] * curv_at_fast(false, car_s[fcid]) * car_dir[fcid], 0.25f, 1.55f);
 							if (sep2 < req2) {
-								target_world = std::min(target_world, std::max(2.0f, fc_spd - (req2 - sep2) * 2.4f));
+								target_world = turn_min(target_world, turn_max(2.0f, fc_spd - (req2 - sep2) * 2.4f));
 							} else {
-								target_world = std::min(target_world, fc_spd + (sep2 - req2) * 1.2f);
+								target_world = turn_min(target_world, fc_spd + (sep2 - req2) * 1.2f);
 							}
 						}
 					}
 				}
 			}
-			float target_s = std::min(target_world / std::max(scale_here, 0.55f), des_spd * 1.08f);
+			float target_s = turn_min(target_world / turn_max(scale_here, 0.55f), des_spd * 1.08f);
 			float rate = target_s < cur_spd ? 22.0f : 14.0f;
 			float next_spd = move_toward_c(cur_spd, target_s, rate * dt);
 			if (has_ahead && !vert_clear) {
-				float edge_s = ds * std::min(scale_here, a_scale) - (car_half_l + car_hz[acid]);
+				float edge_s = ds * turn_min(scale_here, a_scale) - (car_half_l + car_hz[acid]);
 				if (edge_s < 2.4f) {
-					float tspd_s = std::max(1.0f, car_spd[acid] * (edge_s < 0.8f ? 0.68f : 0.86f));
+					float tspd_s = turn_max(1.0f, car_spd[acid] * (edge_s < 0.8f ? 0.68f : 0.86f));
 					next_spd = move_toward_c(next_spd, tspd_s, dt_sep);
 				}
 			}
@@ -785,7 +924,7 @@ public:
 			if (rxb_l2 < 1e-6f) {
 				rxb_x = 1.0f; rxb_z = 0.0f; bzx = b_dir; bzz = 0.0f;
 			} else {
-				float inv = 1.0f / std::sqrt(rxb_l2);
+				float inv = 1.0f / sqrtf(rxb_l2);
 				rxb_x *= inv; rxb_z *= inv;
 				bzx = rxb_z * b_dir; bzz = -rxb_x * b_dir;
 			}
@@ -811,7 +950,7 @@ public:
 		float a_lat_0 = car_lat[ai] + car_lane_off[ai];
 		float a_y_0 = car_yoff[ai];
 		float a_cur_dlat = car_dlat[ai], a_cur_dy = car_dy[ai];
-		bool a_plain = (std::fabs(dlat) < 0.04f && std::fabs(a_cur_dlat) < 0.04f && std::fabs(dy) < 0.04f && std::fabs(a_cur_dy) < 0.04f);
+		bool a_plain = (fabsf(dlat) < 0.04f && fabsf(a_cur_dlat) < 0.04f && fabsf(dy) < 0.04f && fabsf(a_cur_dy) < 0.04f);
 		int a_lane = car_lane[ai];
 		float lat_rate = is_return ? 4.0f : 5.2f;
 		float y_rate = is_return ? 4.0f : 8.6f;
@@ -862,7 +1001,7 @@ public:
 				if (rxa_l2 < 1e-6f) {
 					rxa_x = 1.0f; rxa_z = 0.0f; rza_x = a_dir; rza_z = 0.0f;
 				} else {
-					float inv = 1.0f / std::sqrt(rxa_l2);
+					float inv = 1.0f / sqrtf(rxa_l2);
 					rxa_x *= inv; rxa_z *= inv;
 					rza_x = rxa_z * a_dir; rza_z = -rxa_x * a_dir;
 				}
@@ -885,8 +1024,8 @@ public:
 		float t_max = nt > 0 ? t_samples[nt - 1] : 0.0f;
 		float pa_x0 = pa_x[0], pa_y0 = pa_y[0], pa_z0 = pa_z[0];
 		float pa_fx0 = pa_rzx[0], pa_fz0 = pa_rzz[0];
-		float a_y_lo = std::min(pa_y0, pa_y[nt - 1]);
-		float a_y_hi = std::max(pa_y0, pa_y[nt - 1]);
+		float a_y_lo = turn_min(pa_y0, pa_y[nt - 1]);
+		float a_y_hi = turn_max(pa_y0, pa_y[nt - 1]);
 		float a_rad = car_rad[ai];
 
 		for (int ni = 0; ni < nbr_cnt; ++ni) {
@@ -903,7 +1042,7 @@ public:
 			float r_sum2 = r_sum * r_sum;
 			bool same_dir = (pa_fx0 * car_rzx[j] + pa_fz0 * car_rzz[j]) > 0.5f;
 			float max_reach = same_dir ? (r_sum + 12.0f * t_max) : (r_sum + 72.0f * t_max);
-			if (std::fabs(rx0) > max_reach || std::fabs(rz0) > max_reach) continue;
+			if (fabsf(rx0) > max_reach || fabsf(rz0) > max_reach) continue;
 			if (!b_dodging) {
 				float by0 = car_py[j];
 				if ((a_y_lo - hay - margin_y - 2.0f >= by0) || (by0 - car_hy[j] - margin_y - 2.0f >= a_y_hi)) continue;
@@ -953,7 +1092,7 @@ public:
 					if (rxb_l2 < 1e-6f) {
 						rxb_x = 1.0f; rxb_z = 0.0f; bzx = car_dir[j]; bzz = 0.0f;
 					} else {
-						float inv = 1.0f / std::sqrt(rxb_l2);
+						float inv = 1.0f / sqrtf(rxb_l2);
 						rxb_x *= inv; rxb_z *= inv;
 						bzx = rxb_z * car_dir[j]; bzz = -rxb_x * car_dir[j];
 					}
@@ -964,7 +1103,7 @@ public:
 					pbx = pt_b.x + rxb_x * b_lat;
 					pby = pt_b.y + car_yoff[j] + d_y_b;
 					pbz = pt_b.z + rxb_z * b_lat;
-					if (std::fabs(pax - pbx) > 26.0f || std::fabs(paz - pbz) > 26.0f) continue;
+					if (fabsf(pax - pbx) > 26.0f || fabsf(paz - pbz) > 26.0f) continue;
 					if ((pay - hay - margin_y >= pby) || (pby - hby - margin_y >= pay)) continue;
 					bxx = -bzz; bxz = bzx;
 				}
@@ -980,7 +1119,7 @@ public:
 			float epx0 = ed[0], epy0 = ed[1], epz0 = ed[2];
 			float evx = ed[3], evy = ed[4], evz = ed[5];
 			if (epy0 > 105.0f && evy >= -15.0f) continue;
-			if (std::fabs(pa_x0 - epx0) > 65.0f || std::fabs(pa_z0 - epz0) > 65.0f || std::fabs(pa_y0 - epy0) > 36.0f) continue;
+			if (fabsf(pa_x0 - epx0) > 65.0f || fabsf(pa_z0 - epz0) > 65.0f || fabsf(pa_y0 - epy0) > 36.0f) continue;
 			float erxx = ed[6], erxz = ed[7], erzx = ed[8], erzz = ed[9];
 			float ehx = ed[10], ehz = ed[11], ehy = ed[12];
 			for (int ti = 0; ti < nt; ++ti) {
@@ -989,7 +1128,7 @@ public:
 				float epy = epy0 + evy * t_off;
 				float epz = epz0 + evz * t_off;
 				float pax = pa_x[ti], paz = pa_z[ti];
-				if (std::fabs(pax - epx) > 26.0f || std::fabs(paz - epz) > 26.0f) continue;
+				if (fabsf(pax - epx) > 26.0f || fabsf(paz - epz) > 26.0f) continue;
 				float pay = pa_y[ti];
 				if ((pay - hay - margin_y >= epy) || (epy - ehy - margin_y >= pay)) continue;
 				if (obb_overlaps_xz(pax, paz, pa_rxx[ti], pa_rxz[ti], pa_rzx[ti], pa_rzz[ti], hax, haz,
@@ -1004,7 +1143,7 @@ public:
 	Vec2f pick_clear_dodge_cand(int ai, const int *buf, int nbr_cnt, const float *t_samples, int nt, float margin_xz, float margin_y) {
 		float a_base_lat = car_lat[ai];
 		for (const Vec2f &cand : kDodgeCands) {
-			if (std::fabs(a_base_lat + cand.x) > 24.0f) continue;
+			if (fabsf(a_base_lat + cand.x) > 24.0f) continue;
 			if (is_dodge_trajectory_clear(ai, cand.x, cand.y, buf, nbr_cnt, t_samples, nt, margin_xz, margin_y, false, false)) {
 				return cand;
 			}
@@ -1048,8 +1187,8 @@ public:
 						if (j != i && car_cx[j] == ncx && car_cz[j] == ncz) {
 							float ddx = car_px[j] - a_px;
 							float ddz = car_pz[j] - a_pz;
-							bool in_near = std::fabs(ddx) <= 34.0f && std::fabs(ddz) <= 34.0f;
-							if (in_near || (wide_scan && std::fabs(ddx) <= scan_max_d && std::fabs(ddz) <= scan_max_d && (car_is_loop[j] != a_loop || (a_fx * car_rzx[j] + a_fz * car_rzz[j]) < 0.3f))) {
+							bool in_near = fabsf(ddx) <= 34.0f && fabsf(ddz) <= 34.0f;
+							if (in_near || (wide_scan && fabsf(ddx) <= scan_max_d && fabsf(ddz) <= scan_max_d && (car_is_loop[j] != a_loop || (a_fx * car_rzx[j] + a_fz * car_rzz[j]) < 0.3f))) {
 								if (nbr_cnt < 128) nbr_buf[nbr_cnt++] = j;
 								bool b_dodging = car_is_dodging[j] != 0;
 								bool skip_threat = false;
@@ -1075,7 +1214,7 @@ public:
 										} else if (car_lane[j] == a_lane) {
 											float ds_p = car_s[j] - car_s[i];
 											if (a_loop != 0) ds_p = fposmod_c(ds_p + l_len_half, l_len) - l_len_half;
-											holds_prio = std::fabs(ds_p) > 0.5f ? (ds_p < 0.0f) : (i < j);
+											holds_prio = fabsf(ds_p) > 0.5f ? (ds_p < 0.0f) : (i < j);
 										} else {
 											holds_prio = a_lane < car_lane[j];
 										}
@@ -1092,20 +1231,20 @@ public:
 			bool has_ext_near = false;
 			for (int ei = 0; ei < ext_n; ++ei) {
 				const float *ed = &ext_data[ei * 13];
-				if (std::fabs(ed[0] - a_px) <= 52.0f && std::fabs(ed[2] - a_pz) <= 52.0f && std::fabs(ed[1] - a_py) <= 32.0f) {
+				if (fabsf(ed[0] - a_px) <= 52.0f && fabsf(ed[2] - a_pz) <= 52.0f && fabsf(ed[1] - a_py) <= 32.0f) {
 					has_ext_near = true;
 					break;
 				}
 			}
 			if (nbr_cnt == 0 && !has_ext_near) continue;
 			if (a_dodging) {
-				bool has_vert = std::fabs(car_dy[i]) > 0.15f || std::fabs(car_dy_t[i]) > 0.15f;
+				bool has_vert = fabsf(car_dy[i]) > 0.15f || fabsf(car_dy_t[i]) > 0.15f;
 				const float *ret_t = has_vert ? kReturnVertTimes : kCheckTimes;
 				int ret_nt = has_vert ? 6 : 4;
 				if (car_dhold[i] <= 0.12f) {
 					if (is_dodge_trajectory_clear(i, 0.0f, 0.0f, nbr_buf, nbr_cnt, ret_t, ret_nt, 1.3f, kPlanMarginY, has_vert, !has_vert)) continue;
 				}
-				if (std::fabs(car_dlat_t[i]) > 0.05f || std::fabs(car_dy_t[i]) > 0.05f) {
+				if (fabsf(car_dlat_t[i]) > 0.05f || fabsf(car_dy_t[i]) > 0.05f) {
 					if (is_dodge_trajectory_clear(i, car_dlat_t[i], car_dy_t[i], nbr_buf, nbr_cnt, kCheckTimes, 4, 0.9f, kCandMarginY, false, true)) {
 						if (car_dhold[i] <= 0.12f) car_dhold[i] = 0.55f;
 						continue;
@@ -1144,7 +1283,7 @@ public:
 		for (int ni = 0; ni < nbr_cnt; ++ni) {
 			int j = nbr_buf[ni];
 			if (j == car_idx || car_py[j] < -1e8f) continue;
-			if (std::fabs(car_px[j] - px) > 26.0f || std::fabs(car_pz[j] - pz) > 26.0f) continue;
+			if (fabsf(car_px[j] - px) > 26.0f || fabsf(car_pz[j] - pz) > 26.0f) continue;
 			if ((py - hay - clear_y >= car_py[j]) || (car_py[j] - car_hy[j] - clear_y >= py)) continue;
 			if (obb_overlaps_xz(px, pz, rxx, rxz, rzx, rzz, hax, haz,
 					car_px[j], car_pz[j], car_rxx[j], car_rxz[j], car_rzx[j], car_rzz[j],
@@ -1152,7 +1291,7 @@ public:
 		}
 		for (int ei = 0; ei < ext_n; ++ei) {
 			const float *ed = &ext_data[ei * 13];
-			if (std::fabs(ed[0] - px) > 26.0f || std::fabs(ed[2] - pz) > 26.0f) continue;
+			if (fabsf(ed[0] - px) > 26.0f || fabsf(ed[2] - pz) > 26.0f) continue;
 			if ((py - hay - clear_y >= ed[1]) || (ed[1] - ed[12] - clear_y >= py)) continue;
 			if (obb_overlaps_xz(px, pz, rxx, rxz, rzx, rzz, hax, haz,
 					ed[0], ed[2], ed[6], ed[7], ed[8], ed[9], ed[10], ed[11], margin_xz)) return false;
@@ -1170,7 +1309,7 @@ public:
 			float span = (ra == 0) ? l_len : f_len;
 			float ds = car_s[b] - car_s[a];
 			if (ra == 0) ds = fposmod_c(ds + span * 0.5f, span) - span * 0.5f;
-			if (std::fabs(ds) > 0.5f) return ds < 0.0f;
+			if (fabsf(ds) > 0.5f) return ds < 0.0f;
 		}
 		if (car_lane[a] != car_lane[b]) return car_lane[a] < car_lane[b];
 		return a < b;
@@ -1182,12 +1321,12 @@ public:
 		sample_spline(car_is_loop[ci] != 0, car_s[ci], pt2, tan2, in_p, in_m);
 		car_in_pinch[ci] = in_p;
 		car_in_merge[ci] = in_m;
-		uint8_t is_d = (car_dhold[ci] > 0.0f || std::fabs(car_dlat[ci]) > 0.04f || std::fabs(car_dy[ci]) > 0.04f ||
-						std::fabs(car_dlat_t[ci]) > 0.04f || std::fabs(car_dy_t[ci]) > 0.04f || car_av_act[ci] != 0) ? 1 : 0;
+		uint8_t is_d = (car_dhold[ci] > 0.0f || fabsf(car_dlat[ci]) > 0.04f || fabsf(car_dy[ci]) > 0.04f ||
+						fabsf(car_dlat_t[ci]) > 0.04f || fabsf(car_dy_t[ci]) > 0.04f || car_av_act[ci] != 0) ? 1 : 0;
 		car_is_dodging[ci] = is_d;
 		car_special[ci] = (in_p != 0 || in_m != 0 || is_d != 0 || car_close_ahead[ci] != 0) ? 1 : 0;
 
-		float bob = std::sin(time * 1.35f + car_bob_ph[ci]) * 0.09f;
+		float bob = sinf(time * 1.35f + car_bob_ph[ci]) * 0.09f;
 		float lat_tot = car_lat[ci] + car_lane_off[ci];
 		float y_add = car_yoff[ci] + bob;
 		if (is_d != 0) {
@@ -1195,7 +1334,7 @@ public:
 			y_add += car_dy[ci];
 			if (car_av_act[ci] != 0 && car_av_dur[ci] > 0.001f) {
 				float uu = clampf_c(car_av_t[ci] / car_av_dur[ci], 0.0f, 1.0f);
-				float ss = std::sin(kPi * uu);
+				float ss = sinf(kPi * uu);
 				float bump = ss * ss;
 				lat_tot += car_av_lat[ci] * bump;
 				y_add += car_av_y[ci] * bump;
@@ -1208,8 +1347,8 @@ public:
 		if (r_l2 < 1e-6f) {
 			r_x = 1.0f; r_z = 0.0f; fx2 = cdir; fz2 = 0.0f;
 		} else {
-			if (std::fabs(r_l2 - 1.0f) > 0.01f) {
-				float inv = 1.0f / std::sqrt(r_l2);
+			if (fabsf(r_l2 - 1.0f) > 0.01f) {
+				float inv = 1.0f / sqrtf(r_l2);
 				r_x *= inv; r_z *= inv;
 			}
 			fx2 = r_z * cdir;
@@ -1256,7 +1395,7 @@ public:
 							float pby = car_py[j];
 							if (pby > -1e8f && !((pay - hay - kCheckY >= pby) || (pby - car_hy[j] - kCheckY >= pay))) {
 								float pbx = car_px[j], pbz = car_pz[j];
-								if (std::fabs(pax - pbx) <= 22.0f && std::fabs(paz - pbz) <= 22.0f) {
+								if (fabsf(pax - pbx) <= 22.0f && fabsf(paz - pbz) <= 22.0f) {
 									bool skip_pair = ca_plain && (car_is_loop[j] == ca_loop) && (car_lane[j] != ca_lane) && (car_is_dodging[j] == 0) && (car_in_pinch[j] == 0);
 									if (!skip_pair && obb_overlaps_xz(pax, paz, rxx, rxz, rzx, rzz, hax, haz,
 											pbx, pbz, car_rxx[j], car_rxz[j], car_rzx[j], car_rzz[j], car_hx[j], car_hz[j], 0.08f)) {
@@ -1273,7 +1412,7 @@ public:
 			if (conflict == -1 && ext_n > 0 && i != pcar_idx) {
 				for (int ei = 0; ei < ext_n; ++ei) {
 					const float *ed = &ext_data[ei * 13];
-					if (std::fabs(pax - ed[0]) > 22.0f || std::fabs(paz - ed[2]) > 22.0f) continue;
+					if (fabsf(pax - ed[0]) > 22.0f || fabsf(paz - ed[2]) > 22.0f) continue;
 					if ((pay - hay - kCheckY >= ed[1]) || (ed[1] - ed[12] - kCheckY >= pay)) continue;
 					if (obb_overlaps_xz(pax, paz, rxx, rxz, rzx, rzz, hax, haz,
 							ed[0], ed[2], ed[6], ed[7], ed[8], ed[9], ed[10], ed[11], 0.08f)) {
@@ -1298,7 +1437,7 @@ public:
 			for (const Vec2f &cand : kDodgeCands) {
 				float dlat = clampf_c(cand.x, -kMaxDodgeLatM, kMaxDodgeLatM);
 				float dy = clampf_c(cand.y, kMinDodgeYM, kMaxDodgeYM);
-				if (std::fabs(car_lat[m_idx] + dlat) > 24.0f) continue;
+				if (fabsf(car_lat[m_idx] + dlat) > 24.0f) continue;
 				float d_lat_delta = dlat - car_dlat[m_idx];
 				float cpx_c = mp_x + m_rxx * d_lat_delta;
 				float cpy_c = mp_y + (dy - car_dy[m_idx]);
@@ -1332,7 +1471,7 @@ public:
 					float ay = kAltYs[yi];
 					for (int li = 0; li < 3 && !resolved; ++li) {
 						float dlat_a = clampf_c(kAltLats[li], -kMaxDodgeLatM, kMaxDodgeLatM);
-						if (std::fabs(car_lat[m_idx] + dlat_a) > 24.0f) continue;
+						if (fabsf(car_lat[m_idx] + dlat_a) > 24.0f) continue;
 						float d_lat_d = dlat_a - car_dlat[m_idx];
 						float cpx_a = mp_x + m_rxx * d_lat_d;
 						float cpy_a = mp_y + (ay - car_dy[m_idx]);
@@ -1370,7 +1509,7 @@ public:
 							if (!(ca_plain && car_is_loop[j] == ca_loop && car_lane[j] != ca_lane && car_is_dodging[j] == 0 && car_in_pinch[j] == 0)) {
 								float pby = car_py[j];
 								if (pby > -1e8f && !((pay - car_hy[i] - kCarPlayerHeadroomM >= pby) || (pby - car_hy[j] - kCarPlayerHeadroomM >= pay))) {
-									if (std::fabs(pax - car_px[j]) <= 22.0f && std::fabs(paz - car_pz[j]) <= 22.0f) {
+									if (fabsf(pax - car_px[j]) <= 22.0f && fabsf(paz - car_pz[j]) <= 22.0f) {
 										if (obb_overlaps_xz(pax, paz, car_rxx[i], car_rxz[i], car_rzx[i], car_rzz[i], car_hx[i], car_hz[i],
 												car_px[j], car_pz[j], car_rxx[j], car_rxz[j], car_rzx[j], car_rzz[j], car_hx[j], car_hz[j], 0.0f)) {
 											collision_count += 1;
@@ -1398,9 +1537,9 @@ public:
 		int light_cnt = 0;
 		int max_lights = static_cast<int>(mm_light_buf.size() / 16);
 
-		constexpr float kNearD2 = 96.0f * 96.0f;
+		const float kNearD2 = flow_near_d2;
 		constexpr float kFarD2 = 1550.0f * 1550.0f;
-		constexpr float kLightD2 = 520.0f * 520.0f;
+		const float kLightD2 = flow_light_d2;
 		constexpr float kLyFr = -0.34f * kU;
 		constexpr float kLySd = -0.44f * kU;
 
@@ -1510,17 +1649,17 @@ public:
 
 
 static inline float sky_h12(float px, float py) {
-	float x = px * 0.1031f; x -= std::floor(x);
-	float y = py * 0.1031f; y -= std::floor(y);
+	float x = px * 0.1031f; x -= floorf(x);
+	float y = py * 0.1031f; y -= floorf(y);
 	float z = x;
 	float dot = x * (y + 33.33f) + y * (z + 33.33f) + z * (x + 33.33f);
 	x += dot; y += dot; z += dot;
 	float r = (x + y) * z;
-	return r - std::floor(r);
+	return r - floorf(r);
 }
 
 static inline float sky_vnoise(float px, float py) {
-	float ix = std::floor(px), iy = std::floor(py);
+	float ix = floorf(px), iy = floorf(py);
 	float fx = px - ix, fy = py - iy;
 	float ux = fx * fx * (3.0f - 2.0f * fx);
 	float uy = fy * fy * (3.0f - 2.0f * fy);
@@ -1565,7 +1704,7 @@ static void bake_rooftop_sky_rgb32f(int w, int h, const float *p, int64_t np, fl
 	float cloud_cover = gp(21, 0.81f);
 	float moon_energy = gp(22, 0.58f);
 	Vec3f mdir{ gp(23, 0.34f), gp(24, 0.46f), gp(25, -0.82f) };
-	float mlen = std::sqrt(mdir.x * mdir.x + mdir.y * mdir.y + mdir.z * mdir.z);
+	float mlen = sqrtf(mdir.x * mdir.x + mdir.y * mdir.y + mdir.z * mdir.z);
 	if (mlen > 1e-5f) { mdir.x /= mlen; mdir.y /= mlen; mdir.z /= mlen; }
 	float stars = gp(26, 0.10f);
 	float smog = gp(27, 0.68f);
@@ -1575,30 +1714,30 @@ static void bake_rooftop_sky_rgb32f(int w, int h, const float *p, int64_t np, fl
 	for (int iy = 0; iy < h; ++iy) {
 		float v = (static_cast<float>(iy) + 0.5f) / static_cast<float>(h);
 		float lat = (0.5f - v) * kPi;
-		float y = std::sin(lat);
-		float cos_lat = std::cos(lat);
+		float y = sinf(lat);
+		float cos_lat = cosf(lat);
 		float up = clampf_c(y, 0.0f, 1.0f);
 		float sm_mid = sky_smoothstep(-0.02f, 0.34f, y);
-		float sm_zen = sky_smoothstep(0.14f, 0.92f, std::pow(up, 0.62f));
-		float band = std::exp(-std::max(y, 0.0f) * 26.0f);
-		float low_haze = std::exp(-std::max(y, 0.0f) * 6.0f);
-		float exp9 = std::exp(-std::max(y, 0.0f) * 9.0f);
-		float under = std::exp(-std::max(y, 0.0f) * 7.0f);
-		float hz22 = std::exp(-std::max(y, 0.0f) * 22.0f);
+		float sm_zen = sky_smoothstep(0.14f, 0.92f, powf(up, 0.62f));
+		float band = expf(-turn_max(y, 0.0f) * 26.0f);
+		float low_haze = expf(-turn_max(y, 0.0f) * 6.0f);
+		float exp9 = expf(-turn_max(y, 0.0f) * 9.0f);
+		float under = expf(-turn_max(y, 0.0f) * 7.0f);
+		float hz22 = expf(-turn_max(y, 0.0f) * 22.0f);
 		float moon_block = 1.0f - 0.55f * (1.0f - sky_smoothstep(0.35f, 0.9f, y));
-		float horizon_f = std::exp(-std::fabs(y - 0.015f) * 16.0f);
+		float horizon_f = expf(-fabsf(y - 0.015f) * 16.0f);
 		float haze_mix = smog * rain_haze * horizon_f * 0.55f;
 		Vec3f haze_t{ horiz.x * 0.55f + glow1.x * 0.35f, horiz.y * 0.55f + glow1.y * 0.35f, horiz.z * 0.55f + glow1.z * 0.35f };
 
 		for (int ix = 0; ix < w; ++ix) {
 			float u = (static_cast<float>(ix) + 0.5f) / static_cast<float>(w);
 			float az = (u - 0.5f) * 2.0f * kPi;
-			float dx = cos_lat * std::cos(az);
-			float dz = cos_lat * std::sin(az);
+			float dx = cos_lat * cosf(az);
+			float dz = cos_lat * sinf(az);
 
-			float lobes = std::max(0.58f + 0.20f * std::sin(az * 2.0f + 1.7f)
-				+ 0.12f * std::sin(az * 5.0f - 0.6f) + 0.07f * std::sin(az * 11.0f + 2.3f), 0.18f);
-			float c_az2 = std::max(std::cos(az - 2.35f), 0.0f);
+			float lobes = turn_max(0.58f + 0.20f * sinf(az * 2.0f + 1.7f)
+				+ 0.12f * sinf(az * 5.0f - 0.6f) + 0.07f * sinf(az * 11.0f + 2.3f), 0.18f);
+			float c_az2 = turn_max(cosf(az - 2.35f), 0.0f);
 			float cyan_lobe = c_az2 * c_az2 * c_az2;
 			cyan_lobe *= cyan_lobe;
 
@@ -1617,7 +1756,7 @@ static void bake_rooftop_sky_rgb32f(int w, int h, const float *p, int64_t np, fl
 			col.z += glow1.z * g1_k + glow2.z * exp9 * cyan_lobe * 0.22f;
 
 			if (y > -0.03f) {
-				float py = std::max(y, 0.012f);
+				float py = turn_max(y, 0.012f);
 				float inv_py = 1.05f / (py + 0.075f);
 				float cx = dx * inv_py, cz = dz * inv_py;
 				float warp = sky_fbm(cx * 0.55f, cz * 0.55f, 2);
@@ -1643,8 +1782,8 @@ static void bake_rooftop_sky_rgb32f(int w, int h, const float *p, int64_t np, fl
 
 			float mdot = clampf_c(dx * mdir.x + y * mdir.y + dz * mdir.z, 0.0f, 1.0f);
 			if (mdot > 0.85f) {
-				float m70 = std::pow(mdot, 70.0f) * 0.06f * moon_energy;
-				float m2400 = (mdot > 0.992f) ? (std::pow(mdot, 2400.0f) * 1.6f * moon_energy * moon_block) : 0.0f;
+				float m70 = powf(mdot, 70.0f) * 0.06f * moon_energy;
+				float m2400 = (mdot > 0.992f) ? (powf(mdot, 2400.0f) * 1.6f * moon_energy * moon_block) : 0.0f;
 				col.x += 0.72f * m2400 + 0.34f * m70;
 				col.y += 0.78f * m2400 + 0.40f * m70;
 				col.z += 0.96f * m2400 + 0.62f * m70;
@@ -1653,11 +1792,11 @@ static void bake_rooftop_sky_rgb32f(int w, int h, const float *p, int64_t np, fl
 			if (y > 0.04f && stars > 0.001f) {
 				float inv_sy = 54.0f / (y + 0.30f);
 				float spx = dx * inv_sy, spz = dz * inv_sy;
-				float six = std::floor(spx), siz = std::floor(spz);
+				float six = floorf(spx), siz = floorf(spz);
 				float s = sky_h12(six, siz);
 				if (s >= 0.9965f) {
 					float fx_s = spx - six - 0.5f, fz_s = spz - siz - 0.5f;
-					float sbase = clampf_c(1.0f - std::sqrt(fx_s * fx_s + fz_s * fz_s) * 2.0f, 0.0f, 1.0f);
+					float sbase = clampf_c(1.0f - sqrtf(fx_s * fx_s + fz_s * fz_s) * 2.0f, 0.0f, 1.0f);
 					float s2 = sbase * sbase; s2 *= s2; s2 *= s2;
 					float st = s2 * sky_smoothstep(0.04f, 0.4f, y) * stars * (1.0f - cloud_cover * 0.75f) * 2.2f;
 					col.x += 0.80f * st;
@@ -1684,9 +1823,9 @@ static void bake_rooftop_sky_rgb32f(int w, int h, const float *p, int64_t np, fl
 			}
 
 			float *dst = out_rgb + (iy * w + ix) * 3;
-			dst[0] = std::max(col.x, 0.0f) * sky_gain;
-			dst[1] = std::max(col.y, 0.0f) * sky_gain;
-			dst[2] = std::max(col.z, 0.0f) * sky_gain;
+			dst[0] = turn_max(col.x, 0.0f) * sky_gain;
+			dst[1] = turn_max(col.y, 0.0f) * sky_gain;
+			dst[2] = turn_max(col.z, 0.0f) * sky_gain;
 		}
 	}
 }
@@ -1724,6 +1863,7 @@ enum MethodId : intptr_t {
 	M_SOLVE_MOVE_AABB,
 	M_BAKE_SKY_PANO,
 	M_WELD_MESH_INDICES,
+	M_FLOW_SET_LOD_DISTS,
 };
 
 static inline double arg_float(GDExtensionConstVariantPtr v) {
@@ -1870,16 +2010,16 @@ static void dispatch_method(void *method_userdata, GDExtensionClassInstancePtr p
 			const float *od = views.f32(p_args[0], nf);
 			int m = static_cast<int>(nf / 6);
 			self->obs_boxes.resize(m);
-			std::fill(std::begin(self->obs_head), std::end(self->obs_head), -1);
+			turn_fill_arr(self->obs_head, -1);
 			self->obs_entries.clear();
 			self->obs_entries.reserve(m * 4);
 			for (int oi = 0; oi < m; ++oi) {
 				const float *b = od + oi * 6;
 				self->obs_boxes[oi] = { b[0], b[1], b[2], b[3], b[4], b[5] };
-				int x0 = static_cast<int>(std::floor((b[0] - b[2] - 16.0f) / kObsCellM));
-				int x1 = static_cast<int>(std::floor((b[0] + b[2] + 16.0f) / kObsCellM));
-				int z0 = static_cast<int>(std::floor((b[1] - b[3] - 16.0f) / kObsCellM));
-				int z1 = static_cast<int>(std::floor((b[1] + b[3] + 16.0f) / kObsCellM));
+				int x0 = static_cast<int>(floorf((b[0] - b[2] - 16.0f) / kObsCellM));
+				int x1 = static_cast<int>(floorf((b[0] + b[2] + 16.0f) / kObsCellM));
+				int z0 = static_cast<int>(floorf((b[1] - b[3] - 16.0f) / kObsCellM));
+				int z1 = static_cast<int>(floorf((b[1] + b[3] + 16.0f) / kObsCellM));
 				for (int gz = z0; gz <= z1; ++gz) {
 					for (int gx = x0; gx <= x1; ++gx) {
 						int h = (((gx + 2048) * 73856093) ^ ((gz + 2048) * 19349663)) & TurnNative::kObsHashMask;
@@ -1908,12 +2048,12 @@ static void dispatch_method(void *method_userdata, GDExtensionClassInstancePtr p
 				self->mm_near_buf[k].resize(cnt * 20);
 				self->mm_far_buf[k].resize(cnt * 20);
 				if (cnt > 0) {
-					std::memset(self->mm_near_buf[k].write_ptr(), 0, sizeof(float) * cnt * 20);
-					std::memset(self->mm_far_buf[k].write_ptr(), 0, sizeof(float) * cnt * 20);
+					memset(self->mm_near_buf[k].write_ptr(), 0, sizeof(float) * cnt * 20);
+					memset(self->mm_far_buf[k].write_ptr(), 0, sizeof(float) * cnt * 20);
 				}
 			}
 			self->mm_light_buf.resize(n * 4 * 16);
-			if (n > 0) std::memset(self->mm_light_buf.write_ptr(), 0, sizeof(float) * n * 4 * 16);
+			if (n > 0) memset(self->mm_light_buf.write_ptr(), 0, sizeof(float) * n * 4 * 16);
 
 			self->car_hx.resize(n); self->car_hz.resize(n); self->car_hy.resize(n); self->car_rad.resize(n);
 			self->car_des_spd.resize(n); self->car_lat.resize(n); self->car_yoff.resize(n);
@@ -1954,7 +2094,7 @@ static void dispatch_method(void *method_userdata, GDExtensionClassInstancePtr p
 			for (int i = 0; i < n; ++i) {
 				const float *c = cs + i * 31;
 				self->car_hx[i] = c[0]; self->car_hz[i] = c[1]; self->car_hy[i] = c[2];
-				self->car_rad[i] = std::sqrt(c[0] * c[0] + c[1] * c[1]);
+				self->car_rad[i] = sqrtf(c[0] * c[0] + c[1] * c[1]);
 				self->car_des_spd[i] = c[3]; self->car_lat[i] = c[4]; self->car_yoff[i] = c[5];
 				self->car_dir[i] = c[6]; self->car_bob_ph[i] = c[7];
 				self->car_kind_idx[i] = clampi_c(static_cast<int>(c[8]), 0, TurnNative::kFlowKinds - 1);
@@ -1962,7 +2102,7 @@ static void dispatch_method(void *method_userdata, GDExtensionClassInstancePtr p
 				self->car_paint_r[i] = c[10]; self->car_paint_g[i] = c[11]; self->car_paint_b[i] = c[12];
 				self->light_f_sx[i] = c[13]; self->light_r_sx[i] = c[14]; self->light_s_sz[i] = c[15];
 				self->light_f_lz[i] = c[16]; self->light_r_lz[i] = c[17]; self->light_s_lx[i] = c[18];
-				std::memcpy(&self->light_cols[i * 12], c + 19, sizeof(float) * 12);
+				memcpy(&self->light_cols[i * 12], c + 19, sizeof(float) * 12);
 			}
 			break;
 		}
@@ -1972,7 +2112,7 @@ static void dispatch_method(void *method_userdata, GDExtensionClassInstancePtr p
 			int64_t ns = 0;
 			const float *st = views.f32(p_args[0], ns);
 			float cur_time = static_cast<float>(arg_float(p_args[1]));
-			int n = std::min(self->n_cars, static_cast<int>(ns / 20));
+			int n = turn_min(self->n_cars, static_cast<int>(ns / 20));
 			self->feeder_lanes.assign(self->n_lanes, {});
 			self->loop_lanes.assign(self->n_lanes, {});
 			for (int i = 0; i < n; ++i) {
@@ -2004,14 +2144,14 @@ static void dispatch_method(void *method_userdata, GDExtensionClassInstancePtr p
 				self->refresh_one_car_pose(i, cur_time);
 			}
 			// Sync exported output arrays right away
-			std::memcpy(self->gd_px.write_ptr(), self->car_px.data(), sizeof(float) * self->n_cars);
-			std::memcpy(self->gd_py.write_ptr(), self->car_py.data(), sizeof(float) * self->n_cars);
-			std::memcpy(self->gd_pz.write_ptr(), self->car_pz.data(), sizeof(float) * self->n_cars);
-			std::memcpy(self->gd_fx.write_ptr(), self->car_rzx.data(), sizeof(float) * self->n_cars);
-			std::memcpy(self->gd_fz.write_ptr(), self->car_rzz.data(), sizeof(float) * self->n_cars);
-			std::memcpy(self->gd_s.write_ptr(), self->car_s.data(), sizeof(float) * self->n_cars);
-			std::memcpy(self->gd_spd.write_ptr(), self->car_spd.data(), sizeof(float) * self->n_cars);
-			std::memcpy(self->gd_is_loop.write_ptr(), self->car_is_loop.data(), sizeof(uint8_t) * self->n_cars);
+			memcpy(self->gd_px.write_ptr(), self->car_px.data(), sizeof(float) * self->n_cars);
+			memcpy(self->gd_py.write_ptr(), self->car_py.data(), sizeof(float) * self->n_cars);
+			memcpy(self->gd_pz.write_ptr(), self->car_pz.data(), sizeof(float) * self->n_cars);
+			memcpy(self->gd_fx.write_ptr(), self->car_rzx.data(), sizeof(float) * self->n_cars);
+			memcpy(self->gd_fz.write_ptr(), self->car_rzz.data(), sizeof(float) * self->n_cars);
+			memcpy(self->gd_s.write_ptr(), self->car_s.data(), sizeof(float) * self->n_cars);
+			memcpy(self->gd_spd.write_ptr(), self->car_spd.data(), sizeof(float) * self->n_cars);
+			memcpy(self->gd_is_loop.write_ptr(), self->car_is_loop.data(), sizeof(uint8_t) * self->n_cars);
 			break;
 		}
 		case M_FLOW_STEP: {
@@ -2069,9 +2209,9 @@ static void dispatch_method(void *method_userdata, GDExtensionClassInstancePtr p
 							float ds = self->car_s[ai] - fs;
 							if (ds <= 0.0f) ds += span;
 							if (ds - (self->car_hz[ci] + self->car_hz[ai]) > 28.0f) continue;
-							if (std::fabs(self->curv_at_fast(is_loop, fs)) > 0.008f) continue;
+							if (fabsf(self->curv_at_fast(is_loop, fs)) > 0.008f) continue;
 							int nbr_cnt = self->collect_flat_nbrs(ci, self->car_px[ci], self->car_pz[ci], 32.0f, 2, nbr_buf);
-							for (float lat_a : { 3.0f, -3.0f }) {
+							const float lat_sides[2] = { 3.0f, -3.0f }; for (float lat_a : lat_sides) {
 								if (lane_i == 0 && lat_a < 0.0f) continue;
 								if (lane_i == self->n_lanes - 1 && lat_a > 0.0f) continue;
 								// Verify 7 samples along 2.6s pure-lateral bump
@@ -2081,7 +2221,7 @@ static void dispatch_method(void *method_userdata, GDExtensionClassInstancePtr p
 								for (int k = 0; k < 7 && ok; ++k) {
 									float u = static_cast<float>(k) / 6.0f;
 									float t_off = 2.6f * u;
-									float sn = std::sin(kPi * u);
+									float sn = sinf(kPi * u);
 									float bump = sn * sn;
 									float s_a = fs + self->car_dir[ci] * self->car_spd[ci] * t_off;
 									if (is_loop) s_a = fposmod_c(s_a, span);
@@ -2093,7 +2233,7 @@ static void dispatch_method(void *method_userdata, GDExtensionClassInstancePtr p
 									float rxa_l2 = rxa_x * rxa_x + rxa_z * rxa_z;
 									float rza_x, rza_z;
 									if (rxa_l2 < 1e-6f) { rxa_x = 1.0f; rxa_z = 0.0f; rza_x = self->car_dir[ci]; rza_z = 0.0f; }
-									else { float inv = 1.0f / std::sqrt(rxa_l2); rxa_x *= inv; rxa_z *= inv; rza_x = rxa_z * self->car_dir[ci]; rza_z = -rxa_x * self->car_dir[ci]; }
+									else { float inv = 1.0f / sqrtf(rxa_l2); rxa_x *= inv; rxa_z *= inv; rza_x = rxa_z * self->car_dir[ci]; rza_z = -rxa_x * self->car_dir[ci]; }
 									float tot_lat_a = car_base_lat + lat_a * bump;
 									float pax = pt_a.x + rxa_x * tot_lat_a;
 									float pay = pt_a.y + car_base_y;
@@ -2113,11 +2253,11 @@ static void dispatch_method(void *method_userdata, GDExtensionClassInstancePtr p
 										float rxb_l2 = rxb_x * rxb_x + rxb_z * rxb_z;
 										float rzb_x, rzb_z;
 										if (rxb_l2 < 1e-6f) { rxb_x = 1.0f; rxb_z = 0.0f; rzb_x = self->car_dir[j]; rzb_z = 0.0f; }
-										else { float inv = 1.0f / std::sqrt(rxb_l2); rxb_x *= inv; rxb_z *= inv; rzb_x = rxb_z * self->car_dir[j]; rzb_z = -rxb_x * self->car_dir[j]; }
+										else { float inv = 1.0f / sqrtf(rxb_l2); rxb_x *= inv; rxb_z *= inv; rzb_x = rxb_z * self->car_dir[j]; rzb_z = -rxb_x * self->car_dir[j]; }
 										float ob_lat = 0.0f, ob_y = 0.0f;
 										if (self->car_av_act[j] != 0 && (self->car_av_t[j] + t_off) < self->car_av_dur[j]) {
 											float uo = clampf_c((self->car_av_t[j] + t_off) / self->car_av_dur[j], 0.0f, 1.0f);
-											float so = std::sin(kPi * uo);
+											float so = sinf(kPi * uo);
 											ob_lat = self->car_av_lat[j] * so * so;
 											ob_y = self->car_av_y[j] * so * so;
 										}
@@ -2125,7 +2265,7 @@ static void dispatch_method(void *method_userdata, GDExtensionClassInstancePtr p
 										float pbx = pt_b.x + rxb_x * tot_lat_b;
 										float pby = pt_b.y + self->car_yoff[j] + self->car_dy[j] + ob_y;
 										float pbz = pt_b.z + rxb_z * tot_lat_b;
-										if (std::fabs(pax - pbx) > 28.0f || std::fabs(paz - pbz) > 28.0f) continue;
+										if (fabsf(pax - pbx) > 28.0f || fabsf(paz - pbz) > 28.0f) continue;
 										if ((pay - self->car_hy[ci] - (kCarPlayerHeadroomM + 0.5f) >= pby) || (pby - self->car_hy[j] - (kCarPlayerHeadroomM + 0.5f) >= pay)) continue;
 										if (obb_overlaps_xz(pax, paz, -rza_z, rza_x, rza_x, rza_z, self->car_hx[ci], self->car_hz[ci],
 												pbx, pbz, -rzb_z, rzb_x, rzb_x, rzb_z, self->car_hx[j], self->car_hz[j], 1.2f)) {
@@ -2164,7 +2304,7 @@ static void dispatch_method(void *method_userdata, GDExtensionClassInstancePtr p
 				}
 				if (self->car_is_dodging[ci] != 0) {
 					if (self->car_dhold[ci] > 0.0f) {
-						self->car_dhold[ci] = std::max(0.0f, self->car_dhold[ci] - dt);
+						self->car_dhold[ci] = turn_max(0.0f, self->car_dhold[ci] - dt);
 					} else {
 						if (self->car_dlat_t[ci] != 0.0f) self->car_dlat_t[ci] = move_toward_c(self->car_dlat_t[ci], 0.0f, ret_step_dt);
 						if (self->car_dy_t[ci] != 0.0f) self->car_dy_t[ci] = move_toward_c(self->car_dy_t[ci], 0.0f, ret_step_dt);
@@ -2187,15 +2327,15 @@ static void dispatch_method(void *method_userdata, GDExtensionClassInstancePtr p
 							self->car_av_cd[ci] = 16.0f;
 						}
 					}
-					if (self->car_dhold[ci] <= 0.0f && std::fabs(self->car_dlat[ci]) <= 0.04f && std::fabs(self->car_dy[ci]) <= 0.04f &&
-							std::fabs(self->car_dlat_t[ci]) <= 0.04f && std::fabs(self->car_dy_t[ci]) <= 0.04f && self->car_av_act[ci] == 0) {
+					if (self->car_dhold[ci] <= 0.0f && fabsf(self->car_dlat[ci]) <= 0.04f && fabsf(self->car_dy[ci]) <= 0.04f &&
+							fabsf(self->car_dlat_t[ci]) <= 0.04f && fabsf(self->car_dy_t[ci]) <= 0.04f && self->car_av_act[ci] == 0) {
 						self->car_is_dodging[ci] = 0;
 					}
 				}
-				if (self->car_av_cd[ci] > 0.0f) self->car_av_cd[ci] = std::max(0.0f, self->car_av_cd[ci] - dt);
+				if (self->car_av_cd[ci] > 0.0f) self->car_av_cd[ci] = turn_max(0.0f, self->car_av_cd[ci] - dt);
 			}
 
-			std::vector<int> wrapped_list;
+			TurnVec<int> wrapped_list;
 			if (any_wrap) {
 				float ppos_mx = (pcar_idx >= 0 && pcar_idx < self->n_cars) ? self->car_px[pcar_idx] : 1e12f;
 				float ppos_mz = (pcar_idx >= 0 && pcar_idx < self->n_cars) ? self->car_pz[pcar_idx] : 0.0f;
@@ -2222,7 +2362,7 @@ static void dispatch_method(void *method_userdata, GDExtensionClassInstancePtr p
 							bool near_player = (lci == pcar_idx) || (pcar_idx >= 0 && (ddx * ddx + ddz * ddz) < 240.0f * 240.0f);
 							if (static_cast<int>(f_arr.size()) < target_fc && !near_player) {
 								float tail_s = self->f_len;
-								for (int fc_id : f_arr) tail_s = std::min(tail_s, self->car_s[fc_id]);
+								for (int fc_id : f_arr) tail_s = turn_min(tail_s, self->car_s[fc_id]);
 								if (tail_s > 20.0f) {
 									self->car_s[lci] = wrapped_s;
 									self->car_is_loop[lci] = 0;
@@ -2241,9 +2381,9 @@ static void dispatch_method(void *method_userdata, GDExtensionClassInstancePtr p
 			}
 
 			// 4) Fused spline evaluation + motion accel telemetry + near-focus list
-			std::vector<int> near_list;
+			TurnVec<int> near_list;
 			near_list.reserve(48);
-			float dt_safe = std::max(dt, 0.0001f);
+			float dt_safe = turn_max(dt, 0.0001f);
 			float inv_dt = 1.0f / dt_safe;
 			bool has_dt = dt > 0.0001f;
 			for (int ci = 0; ci < self->n_cars; ++ci) {
@@ -2263,7 +2403,7 @@ static void dispatch_method(void *method_userdata, GDExtensionClassInstancePtr p
 						float vz_m = (self->car_pz[ci] - old_pz) * inv_dt;
 						if (self->had_prev_v[ci] != 0) {
 							float dvx = vx_m - self->prev_vx[ci], dvz = vz_m - self->prev_vz[ci];
-							float acc = std::sqrt(dvx * dvx + dvz * dvz) * inv_dt;
+							float acc = sqrtf(dvx * dvx + dvz * dvz) * inv_dt;
 							if (acc > self->main_max_accel_mps2) self->main_max_accel_mps2 = acc;
 						}
 						self->prev_vx[ci] = vx_m;
@@ -2283,22 +2423,22 @@ static void dispatch_method(void *method_userdata, GDExtensionClassInstancePtr p
 			self->resolve_residual_overlaps_and_audit(time, pcar_idx);
 
 			// Copy flat pose arrays for zero-copy GDScript reads
-			std::memcpy(self->gd_px.write_ptr(), self->car_px.data(), sizeof(float) * self->n_cars);
-			std::memcpy(self->gd_py.write_ptr(), self->car_py.data(), sizeof(float) * self->n_cars);
-			std::memcpy(self->gd_pz.write_ptr(), self->car_pz.data(), sizeof(float) * self->n_cars);
-			std::memcpy(self->gd_fx.write_ptr(), self->car_rzx.data(), sizeof(float) * self->n_cars);
-			std::memcpy(self->gd_fz.write_ptr(), self->car_rzz.data(), sizeof(float) * self->n_cars);
-			std::memcpy(self->gd_s.write_ptr(), self->car_s.data(), sizeof(float) * self->n_cars);
-			std::memcpy(self->gd_spd.write_ptr(), self->car_spd.data(), sizeof(float) * self->n_cars);
-			std::memcpy(self->gd_is_loop.write_ptr(), self->car_is_loop.data(), sizeof(uint8_t) * self->n_cars);
+			memcpy(self->gd_px.write_ptr(), self->car_px.data(), sizeof(float) * self->n_cars);
+			memcpy(self->gd_py.write_ptr(), self->car_py.data(), sizeof(float) * self->n_cars);
+			memcpy(self->gd_pz.write_ptr(), self->car_pz.data(), sizeof(float) * self->n_cars);
+			memcpy(self->gd_fx.write_ptr(), self->car_rzx.data(), sizeof(float) * self->n_cars);
+			memcpy(self->gd_fz.write_ptr(), self->car_rzz.data(), sizeof(float) * self->n_cars);
+			memcpy(self->gd_s.write_ptr(), self->car_s.data(), sizeof(float) * self->n_cars);
+			memcpy(self->gd_spd.write_ptr(), self->car_spd.data(), sizeof(float) * self->n_cars);
+			memcpy(self->gd_is_loop.write_ptr(), self->car_is_loop.data(), sizeof(uint8_t) * self->n_cars);
 
 			self->gd_near_indices.resize(static_cast<int64_t>(near_list.size()));
 			if (!near_list.empty()) {
-				std::memcpy(self->gd_near_indices.write_ptr(), near_list.data(), sizeof(int32_t) * near_list.size());
+				memcpy(self->gd_near_indices.write_ptr(), near_list.data(), sizeof(int32_t) * near_list.size());
 			}
 			self->gd_wrapped_indices.resize(static_cast<int64_t>(wrapped_list.size()));
 			if (!wrapped_list.empty()) {
-				std::memcpy(self->gd_wrapped_indices.write_ptr(), wrapped_list.data(), sizeof(int32_t) * wrapped_list.size());
+				memcpy(self->gd_wrapped_indices.write_ptr(), wrapped_list.data(), sizeof(int32_t) * wrapped_list.size());
 			}
 
 			// 6) Pack all 13 MultiMesh buffers with exact 6-plane frustum culling!
@@ -2367,6 +2507,17 @@ static void dispatch_method(void *method_userdata, GDExtensionClassInstancePtr p
 			self->main_max_accel_mps2 = 0.0f;
 			break;
 		}
+		case M_FLOW_SET_LOD_DISTS: {
+			if (p_arg_count >= 2) {
+				float nd = static_cast<float>(arg_float(p_args[0]));
+				float ld = static_cast<float>(arg_float(p_args[1]));
+				self->flow_near_d2 = nd * nd;
+				self->flow_light_d2 = ld * ld;
+			}
+			bool ok_lod = true;
+			g_api.var_from_bool(r_return, &ok_lod);
+			break;
+		}
 		case M_AMBIENT_INIT: {
 			// args: lut_sizes (PackedInt32Array), lut_flat (PackedFloat32Array: 5 floats/pt), kind_counts (PackedInt32Array), car_flat (PackedFloat32Array: 9 floats/car)
 			if (p_arg_count < 4) return;
@@ -2383,13 +2534,13 @@ static void dispatch_method(void *method_userdata, GDExtensionClassInstancePtr p
 				auto &lut = self->amb_luts[r];
 				lut.px.resize(cnt); lut.py.resize(cnt); lut.pz.resize(cnt);
 				lut.rx.resize(cnt); lut.rz.resize(cnt);
-				lut.max_i = std::max(0, cnt - 2);
+				lut.max_i = turn_max(0, cnt - 2);
 				for (int i = 0; i < cnt && (off + 5) <= nlf; ++i, off += 5) {
 					lut.px[i] = lfl[off + 0]; lut.py[i] = lfl[off + 1]; lut.pz[i] = lfl[off + 2];
 					lut.rx[i] = lfl[off + 3]; lut.rz[i] = lfl[off + 4];
 				}
 			}
-			self->amb_kind_n = std::min(static_cast<int>(nkc), TurnNative::kAmbMaxKinds);
+			self->amb_kind_n = turn_min(static_cast<int>(nkc), TurnNative::kAmbMaxKinds);
 			self->gd_amb_counts.resize(self->amb_kind_n);
 			int coff = 0;
 			for (int k = 0; k < self->amb_kind_n; ++k) {
@@ -2399,7 +2550,7 @@ static void dispatch_method(void *method_userdata, GDExtensionClassInstancePtr p
 				g.lut_idx.resize(cnt); g.length.resize(cnt); g.s.resize(cnt); g.spd.resize(cnt);
 				g.lane_u.resize(cnt); g.y_u.resize(cnt); g.phase.resize(cnt); g.bob_u.resize(cnt); g.rand_a.resize(cnt);
 				g.buf.resize(cnt * 16);
-				if (cnt > 0) std::memset(g.buf.write_ptr(), 0, sizeof(float) * cnt * 16);
+				if (cnt > 0) memset(g.buf.write_ptr(), 0, sizeof(float) * cnt * 16);
 				for (int i = 0; i < cnt && (coff + 9) <= ncf; ++i, coff += 9) {
 					g.lut_idx[i] = static_cast<int>(cfl[coff + 0]);
 					g.length[i] = cfl[coff + 1];
@@ -2445,13 +2596,13 @@ static void dispatch_method(void *method_userdata, GDExtensionClassInstancePtr p
 					if (ridx < 0 || ridx >= static_cast<int>(self->amb_luts.size())) continue;
 					const auto &lut = self->amb_luts[ridx];
 					float d = s * lut_inv_step;
-					int i0 = std::min(static_cast<int>(d), lut.max_i);
+					int i0 = turn_min(static_cast<int>(d), lut.max_i);
 					float f = d - static_cast<float>(i0);
 					float rx = lut.rx[i0] + (lut.rx[i0 + 1] - lut.rx[i0]) * f;
 					float rz = lut.rz[i0] + (lut.rz[i0 + 1] - lut.rz[i0]) * f;
 					float lane_u = g.lane_u[i];
 					float ox = lut.px[i0] + (lut.px[i0 + 1] - lut.px[i0]) * f + rx * lane_u;
-					float oy = lut.py[i0] + (lut.py[i0 + 1] - lut.py[i0]) * f + g.y_u[i] + std::sin(t_bob + g.phase[i]) * g.bob_u[i];
+					float oy = lut.py[i0] + (lut.py[i0 + 1] - lut.py[i0]) * f + g.y_u[i] + sinf(t_bob + g.phase[i]) * g.bob_u[i];
 					float oz = lut.pz[i0] + (lut.pz[i0 + 1] - lut.pz[i0]) * f + rz * lane_u;
 					if (has_cam && n_planes > 0 && !sphere_in_frustum(ox, oy, oz, kAmbRadW, planes, n_planes)) {
 						continue;
@@ -2486,7 +2637,7 @@ static void dispatch_method(void *method_userdata, GDExtensionClassInstancePtr p
 			for (int i = 0; i < count; ++i) {
 				const float *p = pf + i * 8;
 				Vec3f c0;
-				float d = std::sqrt(seg_seg_dist_sq_c(s0, s1, { p[0], p[1], p[2] }, { p[3], p[4], p[5] }, &c0)) - p[6];
+				float d = sqrtf(seg_seg_dist_sq_c(s0, s1, { p[0], p[1], p[2] }, { p[3], p[4], p[5] }, &c0)) - p[6];
 				if (d < best_d) {
 					best_d = d;
 					best_pt = c0;
@@ -2553,17 +2704,17 @@ static void dispatch_method(void *method_userdata, GDExtensionClassInstancePtr p
 			int64_t nw = 0;
 			const float *wf = views.f32(p_args[4], nw);
 			int count = static_cast<int>(nw / 4);
-			float min_x = std::min(ax, bx), max_x = std::max(ax, bx);
-			float min_z = std::min(az, bz), max_z = std::max(az, bz);
+			float min_x = turn_min(ax, bx), max_x = turn_max(ax, bx);
+			float min_z = turn_min(az, bz), max_z = turn_max(az, bz);
 			float rx = bx - ax, rz = bz - az;
 			GDExtensionBool blocked = 0;
 			for (int i = 0; i < count; ++i) {
 				const float *w = wf + i * 4;
 				float cx = w[0], cz = w[1], dx = w[2], dz = w[3];
-				if (std::max(cx, dx) < min_x || std::min(cx, dx) > max_x || std::max(cz, dz) < min_z || std::min(cz, dz) > max_z) continue;
+				if (turn_max(cx, dx) < min_x || turn_min(cx, dx) > max_x || turn_max(cz, dz) < min_z || turn_min(cz, dz) > max_z) continue;
 				float sx = dx - cx, sz = dz - cz;
 				float denom = rx * sz - rz * sx;
-				if (std::fabs(denom) < 1e-6f) continue;
+				if (fabsf(denom) < 1e-6f) continue;
 				float qx = cx - ax, qz = cz - az;
 				float t = (qx * sz - qz * sx) / denom;
 				if (t <= 0.001f || t >= 0.999f) continue;
@@ -2582,7 +2733,7 @@ static void dispatch_method(void *method_userdata, GDExtensionClassInstancePtr p
 			const Vec3f *verts = views.v3(p_args[0], nv);
 			const Vec3f *norms = views.v3(p_args[1], nn);
 			const int32_t *idx_in = views.i32(p_args[2], ni);
-			int grid = std::max(4, std::min(512, static_cast<int>(arg_int(p_args[3]))));
+			int grid = turn_max(4, turn_min(512, static_cast<int>(arg_int(p_args[3]))));
 			float min_cell = (p_arg_count >= 5) ? static_cast<float>(arg_float(p_args[4])) : 0.0f;
 			GdInt32Array out_arr;
 			if (!verts || nv <= 0 || (!idx_in && (nv % 3 != 0))) {
@@ -2591,27 +2742,27 @@ static void dispatch_method(void *method_userdata, GDExtensionClassInstancePtr p
 			}
 			Vec3f bmin = verts[0], bmax = verts[0];
 			for (int64_t i = 1; i < nv; ++i) {
-				bmin.x = std::min(bmin.x, verts[i].x); bmax.x = std::max(bmax.x, verts[i].x);
-				bmin.y = std::min(bmin.y, verts[i].y); bmax.y = std::max(bmax.y, verts[i].y);
-				bmin.z = std::min(bmin.z, verts[i].z); bmax.z = std::max(bmax.z, verts[i].z);
+				bmin.x = turn_min(bmin.x, verts[i].x); bmax.x = turn_max(bmax.x, verts[i].x);
+				bmin.y = turn_min(bmin.y, verts[i].y); bmax.y = turn_max(bmax.y, verts[i].y);
+				bmin.z = turn_min(bmin.z, verts[i].z); bmax.z = turn_max(bmax.z, verts[i].z);
 			}
-			float dx = std::max(bmax.x - bmin.x, 1e-5f);
-			float dy = std::max(bmax.y - bmin.y, 1e-5f);
-			float dz = std::max(bmax.z - bmin.z, 1e-5f);
-			float diag = std::sqrt(dx * dx + dy * dy + dz * dz);
-			float cell = std::max(diag / static_cast<float>(grid), std::max(min_cell, 1e-5f));
+			float dx = turn_max(bmax.x - bmin.x, 1e-5f);
+			float dy = turn_max(bmax.y - bmin.y, 1e-5f);
+			float dz = turn_max(bmax.z - bmin.z, 1e-5f);
+			float diag = sqrtf(dx * dx + dy * dy + dz * dz);
+			float cell = turn_max(diag / static_cast<float>(grid), turn_max(min_cell, 1e-5f));
 			float inv_cell = 1.0f / cell;
 
 			int cap = 1;
 			while (cap < static_cast<int>(nv) * 2) cap <<= 1;
-			std::vector<uint64_t> keys(cap, ~0ULL);
-			std::vector<int32_t> vals(cap, -1);
-			std::vector<int32_t> remap(nv);
+			TurnVec<uint64_t> keys(cap, ~0ULL);
+			TurnVec<int32_t> vals(cap, -1);
+			TurnVec<int32_t> remap(nv);
 			const int mask = cap - 1;
 			for (int64_t i = 0; i < nv; ++i) {
-				uint64_t gx = static_cast<uint64_t>(std::max(0, static_cast<int>((verts[i].x - bmin.x) * inv_cell))) & 0x7FFULL;
-				uint64_t gy = static_cast<uint64_t>(std::max(0, static_cast<int>((verts[i].y - bmin.y) * inv_cell))) & 0x7FFULL;
-				uint64_t gz = static_cast<uint64_t>(std::max(0, static_cast<int>((verts[i].z - bmin.z) * inv_cell))) & 0x7FFULL;
+				uint64_t gx = static_cast<uint64_t>(turn_max(0, static_cast<int>((verts[i].x - bmin.x) * inv_cell))) & 0x7FFULL;
+				uint64_t gy = static_cast<uint64_t>(turn_max(0, static_cast<int>((verts[i].y - bmin.y) * inv_cell))) & 0x7FFULL;
+				uint64_t gz = static_cast<uint64_t>(turn_max(0, static_cast<int>((verts[i].z - bmin.z) * inv_cell))) & 0x7FFULL;
 				uint64_t oct = 0;
 				if (norms && nn == nv) {
 					oct = (norms[i].x >= 0.0f ? 1ULL : 0ULL) | (norms[i].y >= 0.0f ? 2ULL : 0ULL) | (norms[i].z >= 0.0f ? 4ULL : 0ULL);
@@ -2630,7 +2781,7 @@ static void dispatch_method(void *method_userdata, GDExtensionClassInstancePtr p
 			}
 
 			int64_t tri_cnt = (idx_in && ni >= 3) ? (ni / 3) : (nv / 3);
-			std::vector<int32_t> tmp;
+			TurnVec<int32_t> tmp;
 			tmp.reserve(static_cast<size_t>(tri_cnt * 3));
 			for (int64_t t = 0; t < tri_cnt; ++t) {
 				int32_t i0 = idx_in ? idx_in[t * 3 + 0] : static_cast<int32_t>(t * 3 + 0);
@@ -2653,15 +2804,15 @@ static void dispatch_method(void *method_userdata, GDExtensionClassInstancePtr p
 			}
 			out_arr.resize(static_cast<int64_t>(tmp.size()));
 			if (!tmp.empty()) {
-				std::memcpy(out_arr.write_ptr(), tmp.data(), tmp.size() * sizeof(int32_t));
+				memcpy(out_arr.write_ptr(), tmp.data(), tmp.size() * sizeof(int32_t));
 			}
 			g_api.var_from_i32(r_return, &out_arr.raw);
 			break;
 		}
 		case M_BAKE_SKY_PANO: {
 			if (p_arg_count < 3) return;
-			int w = std::max(8, std::min(2048, static_cast<int>(arg_int(p_args[0]))));
-			int h = std::max(4, std::min(1024, static_cast<int>(arg_int(p_args[1]))));
+			int w = turn_max(8, turn_min(2048, static_cast<int>(arg_int(p_args[0]))));
+			int h = turn_max(4, turn_min(1024, static_cast<int>(arg_int(p_args[1]))));
 			int64_t np = 0;
 			const float *params = views.f32(p_args[2], np);
 			GdByteArray bytes;
@@ -2688,10 +2839,10 @@ static void dispatch_method(void *method_userdata, GDExtensionClassInstancePtr p
 			float r2 = radius * radius;
 
 			// Broadphase filter: collect only boxes near sweep AABB
-			float sw_min_x = std::min(from_p.x, target_p.x) - radius - 2.0f;
-			float sw_max_x = std::max(from_p.x, target_p.x) + radius + 2.0f;
-			float sw_min_z = std::min(from_p.z, target_p.z) - radius - 2.0f;
-			float sw_max_z = std::max(from_p.z, target_p.z) + radius + 2.0f;
+			float sw_min_x = turn_min(from_p.x, target_p.x) - radius - 2.0f;
+			float sw_max_x = turn_max(from_p.x, target_p.x) + radius + 2.0f;
+			float sw_min_z = turn_min(from_p.z, target_p.z) - radius - 2.0f;
+			float sw_max_z = turn_max(from_p.z, target_p.z) + radius + 2.0f;
 			int act_idx[256];
 			int act_n = 0;
 			for (int i = 0; i < count; ++i) {
@@ -2717,7 +2868,7 @@ static void dispatch_method(void *method_userdata, GDExtensionClassInstancePtr p
 
 			Vec3f pos = from_p;
 			// 1. Vertical clip
-			if (std::fabs(pos.y - target_p.y) > 1e-5f) {
+			if (fabsf(pos.y - target_p.y) > 1e-5f) {
 				float y = target_p.y;
 				bool rising = target_p.y > pos.y;
 				for (int k = 0; k < act_n; ++k) {
@@ -2725,9 +2876,9 @@ static void dispatch_method(void *method_userdata, GDExtensionClassInstancePtr p
 					if (!foot_overlaps(b, pos)) continue;
 					if (rising) {
 						float head_lim = b[1] - height;
-						if (pos.y <= head_lim + kEps && y > head_lim) y = std::min(y, head_lim);
+						if (pos.y <= head_lim + kEps && y > head_lim) y = turn_min(y, head_lim);
 					} else {
-						if (pos.y >= b[4] - kEps && y < b[4]) y = std::max(y, b[4]);
+						if (pos.y >= b[4] - kEps && y < b[4]) y = turn_max(y, b[4]);
 					}
 				}
 				if (!rising) {
@@ -2743,8 +2894,8 @@ static void dispatch_method(void *method_userdata, GDExtensionClassInstancePtr p
 
 			// 2. Horizontal substeps + step-up
 			float fx = target_p.x - pos.x, fz = target_p.z - pos.z;
-			float flat_len = std::sqrt(fx * fx + fz * fz);
-			int steps = std::max(1, static_cast<int>(std::ceil(flat_len / 0.25f)));
+			float flat_len = sqrtf(fx * fx + fz * fz);
+			int steps = turn_max(1, static_cast<int>(ceilf(flat_len / 0.25f)));
 			float dx_s = fx / static_cast<float>(steps), dz_s = fz / static_cast<float>(steps);
 			for (int s = 0; s < steps; ++s) {
 				Vec3f next{ pos.x + dx_s, pos.y, pos.z + dz_s };
@@ -2759,7 +2910,7 @@ static void dispatch_method(void *method_userdata, GDExtensionClassInstancePtr p
 				for (int k = 0; k < act_n; ++k) {
 					const float *b = sf + act_idx[k] * 6;
 					if (goal.y >= b[4] - kEps || goal.y + height <= b[1]) continue;
-					if (foot_overlaps(b, goal)) need_y = std::max(need_y, b[4]);
+					if (foot_overlaps(b, goal)) need_y = turn_max(need_y, b[4]);
 				}
 				if (need_y > -1e19f && (need_y - pos.y) <= step_up) {
 					Vec3f up{ pos.x, need_y, pos.z };
@@ -2778,7 +2929,7 @@ static void dispatch_method(void *method_userdata, GDExtensionClassInstancePtr p
 					float dx = pos.x - clampf_c(pos.x, b[0], b[3]);
 					float dz = pos.z - clampf_c(pos.z, b[2], b[5]);
 					float d2 = dx * dx + dz * dz;
-					if (d2 >= r2 || radius - std::sqrt(std::max(d2, 0.0f)) <= kSkin) continue;
+					if (d2 >= r2 || radius - sqrtf(turn_max(d2, 0.0f)) <= kSkin) continue;
 					if (pos.y + height <= b[1] + kEps || pos.y >= b[4] - kEps) continue;
 					hit = true;
 					// Candidate 1: up
@@ -2790,10 +2941,10 @@ static void dispatch_method(void *method_userdata, GDExtensionClassInstancePtr p
 					float down_cost = (pos.y - down_y) + 0.5f;
 					if (down_cost < c_cost) { c_cost = down_cost; c_vec = { 0.0f, -(pos.y - down_y), 0.0f }; }
 					// Candidate 3: horizontal
-					float overlap = radius - std::sqrt(std::max(d2, 0.0f));
+					float overlap = radius - sqrtf(turn_max(d2, 0.0f));
 					if (d2 < 1e-8f) {
 						float left = pos.x - b[0], right = b[3] - pos.x, back = pos.z - b[2], front = b[5] - pos.z;
-						float m = std::min(std::min(left, right), std::min(back, front));
+						float m = turn_min(turn_min(left, right), turn_min(back, front));
 						float h_cost = m + radius + 250.0f;
 						if (h_cost < c_cost) {
 							c_cost = h_cost;
@@ -2804,7 +2955,7 @@ static void dispatch_method(void *method_userdata, GDExtensionClassInstancePtr p
 						}
 					} else {
 						if (overlap < c_cost) {
-							float inv = 1.0f / std::sqrt(d2);
+							float inv = 1.0f / sqrtf(d2);
 							c_cost = overlap;
 							c_vec = { dx * inv * overlap, 0.0f, dz * inv * overlap };
 						}
@@ -2829,13 +2980,17 @@ static void dispatch_method(void *method_userdata, GDExtensionClassInstancePtr p
 
 static GDExtensionObjectPtr create_turn_native(void * /*p_class_userdata*/, GDExtensionBool /*p_notify_postinitialize*/) {
 	GDExtensionObjectPtr obj = g_api.construct_obj3(&g_api.sn_RefCounted);
-	auto *inst = new TurnNative();
+	void *mem = g_api.mem_alloc2(sizeof(TurnNative), 0);
+	auto *inst = new (mem, TurnPlacementTag{}) TurnNative();
 	g_api.obj_set_inst(obj, &g_api.sn_TurnNative, inst);
 	return obj;
 }
 
 static void free_turn_native(void * /*p_class_userdata*/, GDExtensionClassInstancePtr p_instance) {
-	delete static_cast<TurnNative *>(p_instance);
+	if (!p_instance) return;
+	auto *inst = static_cast<TurnNative *>(p_instance);
+	inst->~TurnNative();
+	g_api.mem_free2(inst, 0);
 }
 
 static void register_vararg_method(const char *name, MethodId id, GDExtensionVariantType ret_type) {
@@ -2923,6 +3078,7 @@ static void initialize_turn_native(void * /*p_userdata*/, GDExtensionInitializat
 	register_vararg_method("solve_move_aabb", M_SOLVE_MOVE_AABB, GDEXTENSION_VARIANT_TYPE_VECTOR3);
 	register_vararg_method("bake_rooftop_sky_pano", M_BAKE_SKY_PANO, GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY);
 	register_vararg_method("weld_mesh_indices", M_WELD_MESH_INDICES, GDEXTENSION_VARIANT_TYPE_PACKED_INT32_ARRAY);
+	register_vararg_method("flow_set_lod_distances", M_FLOW_SET_LOD_DISTS, GDEXTENSION_VARIANT_TYPE_BOOL);
 }
 
 static void deinitialize_turn_native(void * /*p_userdata*/, GDExtensionInitializationLevel p_level) {
@@ -2932,7 +3088,7 @@ static void deinitialize_turn_native(void * /*p_userdata*/, GDExtensionInitializ
 
 } // namespace
 
-extern "C" GDExtensionBool __attribute__((visibility("default"))) turn_native_library_init(
+extern "C" GDExtensionBool TURN_EXPORT turn_native_library_init(
 		GDExtensionInterfaceGetProcAddress p_get_proc_address,
 		GDExtensionClassLibraryPtr p_library,
 		GDExtensionInitialization *r_initialization) {
@@ -2940,6 +3096,9 @@ extern "C" GDExtensionBool __attribute__((visibility("default"))) turn_native_li
 	auto load = [&](const char *n) -> void * {
 		return reinterpret_cast<void *>(p_get_proc_address(n));
 	};
+	g_api.mem_alloc2 = reinterpret_cast<GDExtensionInterfaceMemAlloc2>(load("mem_alloc2"));
+	g_api.mem_realloc2 = reinterpret_cast<GDExtensionInterfaceMemRealloc2>(load("mem_realloc2"));
+	g_api.mem_free2 = reinterpret_cast<GDExtensionInterfaceMemFree2>(load("mem_free2"));
 
 	g_api.sn_new_latin1 = reinterpret_cast<GDExtensionInterfaceStringNameNewWithLatin1Chars>(load("string_name_new_with_latin1_chars"));
 	g_api.variant_get_type = reinterpret_cast<GDExtensionInterfaceVariantGetType>(load("variant_get_type"));

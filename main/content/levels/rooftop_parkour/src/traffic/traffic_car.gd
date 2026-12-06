@@ -11,6 +11,9 @@ const U := 1.0 / 0.547
 const TARGET_POLICE_SCALE := 2.15
 const PlaceholderScript := preload("res://rooftop_parkour/src/traffic/traffic_placeholder.gd")
 const VehicleFactory := preload("res://rooftop_parkour/src/vehicles/vehicle_factory.gd")
+const TurnNativeBridge := preload("res://core/turn_native_bridge.gd")
+var _cur_lod := -1
+var _vis_culled := false
 
 var car_id := ""
 var combat_scale := 1.0
@@ -172,6 +175,8 @@ func configure(kind: String, scene: PackedScene) -> void:
 	set_engine(engine_power)
 	set_lod(0)
 	_batch_vehicle_static_meshes()
+	if TurnNativeBridge.is_llvmpipe():
+		TurnNativeBridge.optimize_subtree_materials_llvmpipe(self)
 	prev_transform = global_transform
 	curr_transform = global_transform
 
@@ -454,13 +459,29 @@ func set_headlight_beam_strength(strength: float) -> void:
 
 
 func set_lod(level: int) -> void:
+	var lv := clampi(level, 0, 1)
+	if _cur_lod == lv:
+		return
+	_cur_lod = lv
 	if vehicle != null and vehicle.has_method("set_lod"):
-		vehicle.call("set_lod", level)
+		vehicle.call("set_lod", lv)
 		# Police/truck set_lod(0) re-enables shadow casting & SpotLight3D searchlights;
 		# keep heavy FX stripped as configured in configure().
 		_strip_heavy_fx(vehicle)
-	if _marker != null:
-		_marker.visible = level <= 0
+	if _marker != null and not _vis_culled:
+		_marker.visible = lv <= 0
+
+
+func set_visual_culled(culled: bool) -> void:
+	if _vis_culled == culled:
+		return
+	_vis_culled = culled
+	if vehicle != null and is_instance_valid(vehicle):
+		vehicle.visible = not culled
+	if _marker != null and is_instance_valid(_marker):
+		_marker.visible = (not culled) and (_cur_lod <= 0)
+	if _beacon != null and is_instance_valid(_beacon):
+		_beacon.visible = (not culled) and boarding
 
 
 func _batch_vehicle_static_meshes() -> void:

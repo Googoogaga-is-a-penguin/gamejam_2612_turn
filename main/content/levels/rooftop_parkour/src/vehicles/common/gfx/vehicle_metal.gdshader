@@ -63,7 +63,13 @@ varying vec3 v_on;
 varying vec3 vcol;
 varying float v_obj_y;
 varying vec3 obj_pos;
+#if CURRENT_RENDERER == RENDERER_COMPATIBILITY
+varying vec3 v_sw_lit;
+varying float v_sw_spec;
+varying float v_sw_fog;
+#endif
 
+// SW_UNSHADED_READY
 void vertex() {
 	lp = VERTEX;
 	ln = NORMAL;
@@ -72,9 +78,31 @@ void vertex() {
 	vcol = COLOR.rgb;
 	v_obj_y = VERTEX.y;
 	obj_pos = VERTEX;
+#if CURRENT_RENDERER == RENDERER_COMPATIBILITY
+	vec3 wp = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+	vec3 wn = normalize((MODEL_MATRIX * vec4(NORMAL, 0.0)).xyz);
+	const vec3 L = vec3(-0.4226, 0.6691, -0.6113);
+	float ndl = max(dot(wn, L), 0.0);
+	v_sw_lit = mix(vec3(0.042, 0.052, 0.095), vec3(0.11, 0.15, 0.29), wn.y * 0.5 + 0.5) + vec3(0.62, 0.74, 0.98) * (ndl * 0.88);
+	vec3 dc = CAMERA_POSITION_WORLD - wp;
+	float d2 = dot(dc, dc);
+	float inv_d = inversesqrt(max(d2, 0.001));
+	vec3 H = normalize(L + dc * inv_d);
+	float ndh = max(dot(wn, H), 0.0);
+	float s2 = ndh * ndh;
+	v_sw_spec = s2 * s2;
+	float du = d2 * inv_d;
+	v_sw_fog = clamp(1.0 - 1.0 / (1.0 + du * 0.00022 + d2 * 0.00000008), 0.0, 0.92);
+#endif
 }
 
 void fragment() {
+#if CURRENT_RENDERER == RENDERER_COMPATIBILITY
+	vec3 c = (style == 1) ? chrome_color : ((style == 2) ? mix(metal_dark, metal_light, 0.55) : ((style == 3) ? mix(leather_dark, leather_light, 0.5) : tint));
+	float met = (style == 3) ? 0.10 : metallic_base;
+	vec3 lit = c * (1.0 - met * 0.50) * v_sw_lit + mix(vec3(0.60, 0.74, 0.98), c * 1.4, met * 0.55) * (v_sw_spec * (1.0 - roughness_base * 0.7) * 0.55);
+	ALBEDO = mix(lit, vec3(0.030, 0.039, 0.082), v_sw_fog);
+#else
 	if (style == 0) {
 		// -------------------------------------------------------- generic metal
 		vec2 uv = UV * scale;
@@ -233,4 +261,5 @@ void fragment() {
 		AO = mix(0.45, 1.0, crown);
 		AO_LIGHT_AFFECT = 0.3;
 	}
+#endif
 }

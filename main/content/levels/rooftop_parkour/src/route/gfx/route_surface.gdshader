@@ -28,77 +28,74 @@ uniform float seed = 0.0;
 
 varying vec3 v_wp;
 varying vec3 v_wn;
+#if CURRENT_RENDERER == RENDERER_COMPATIBILITY
+varying vec3 v_sw_lit;
+varying float v_sw_spec4;
+varying float v_sw_fog;
+#endif
 
+// SW_UNSHADED_READY
 void vertex() {
 	v_wp = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
 	v_wn = normalize((MODEL_MATRIX * vec4(NORMAL, 0.0)).xyz);
-}
-
-
-// SW_UNSHADED_READY
 #if CURRENT_RENDERER == RENDERER_COMPATIBILITY
-vec3 sw_storm_shade(vec3 p_alb, vec3 p_emis, vec3 p_wn, vec3 p_wpos, vec3 p_cam, float p_rough, float p_metal) {
 	const vec3 L = vec3(-0.4226, 0.6691, -0.6113);
 	const vec3 L_col = vec3(0.56, 0.68, 0.92);
 	const vec3 sky_amb = vec3(0.085, 0.118, 0.235);
 	const vec3 gnd_amb = vec3(0.032, 0.038, 0.072);
-	const vec3 fog_c = vec3(0.030, 0.039, 0.082);
-	vec3 vd = normalize(p_cam - p_wpos);
-	float ndl = max(dot(p_wn, L), 0.0);
-	vec3 amb = mix(gnd_amb, sky_amb, p_wn.y * 0.5 + 0.5);
-	vec3 diff = p_alb * (1.0 - p_metal * 0.72) * (amb + L_col * (ndl * 0.85));
-	vec3 H = normalize(L + vd);
-	float ndh = max(dot(p_wn, H), 0.0);
-	float s2 = ndh * ndh; float s4 = s2 * s2; float s8 = s4 * s4;
-	float spec_i = mix(s8 * s8, s4, p_rough) * (1.0 - p_rough * 0.78);
-	vec3 f0 = mix(vec3(0.045), p_alb, p_metal);
-	vec3 col = diff + mix(L_col, f0 * 1.6, p_metal * 0.6) * (spec_i * 0.75) + p_emis;
-	float dist_u = length(p_wpos - p_cam);
-	float fog_f = clamp(1.0 - 1.0 / (1.0 + dist_u * 0.00022 + dist_u * dist_u * 0.00000008), 0.0, 0.92);
-	return mix(col, fog_c, fog_f);
-}
+	float ndl = max(dot(v_wn, L), 0.0);
+	v_sw_lit = mix(gnd_amb, sky_amb, v_wn.y * 0.5 + 0.5) + L_col * (ndl * 0.85);
+	vec3 d_cam = CAMERA_POSITION_WORLD - v_wp;
+	float dist2 = dot(d_cam, d_cam);
+	float inv_d = inversesqrt(max(dist2, 0.001));
+	vec3 H = normalize(L + d_cam * inv_d);
+	float ndh = max(dot(v_wn, H), 0.0);
+	float s2 = ndh * ndh;
+	v_sw_spec4 = s2 * s2;
+	float dist_u = dist2 * inv_d;
+	v_sw_fog = clamp(1.0 - 1.0 / (1.0 + dist_u * 0.00022 + dist2 * 0.00000008), 0.0, 0.92);
 #endif
+}
 
 void fragment() {
 #if CURRENT_RENDERER == RENDERER_COMPATIBILITY
-	vec3 n = normalize(v_wn);
-	vec3 an = abs(n);
+	vec3 an = abs(v_wn);
 	vec3 mp = v_wp * R_WORLD_TO_M;
 	vec2 p = (an.y > max(an.x, an.z)) ? mp.xz : ((an.x > an.z) ? vec2(mp.z, mp.y) : vec2(mp.x, mp.y));
 	float ps = max(panel_size, 0.6);
-	vec2 cell_p = floor(p / ps);
-	vec2 fp = abs(fract(p / ps) - 0.5);
+	vec2 sp = p / ps;
+	vec2 cell_p = floor(sp);
+	vec2 fp = abs(sp - cell_p - 0.5);
 	float rnd = r_hash21(cell_p + seed * 4.3);
+	float broad = r_hash21(floor(p * (noise_scale * 0.35)) + seed);
 	float seam = step(0.482, max(fp.x, fp.y));
-	float broad = r_noise2_raw(p * noise_scale * 0.45 + seed);
-	vec3 col = base_color * COLOR.rgb * (0.86 + 0.24 * broad) * (0.93 + 0.14 * rnd);
+	vec3 col = base_color * COLOR.rgb * (0.88 + 0.20 * broad) * (0.94 + 0.12 * rnd);
 	float rough = roughness_base;
 	float metal = metallic_base;
 	vec3 emis = vec3(0.0);
 	if (style <= 1) {
-		col = mix(col, dirt_color * 1.25, seam * 0.62 + grime * (1.0 - broad) * 0.25);
-		float pud = smoothstep(0.56, 0.72, broad) * step(0.72, an.y) * wetness;
-		col = mix(col, col * 0.40 + vec3(0.012, 0.016, 0.026), pud * 0.80);
-		rough = mix(mix(0.82, 0.42, wetness * 0.45), 0.06, pud);
+		col = mix(col, dirt_color * 1.25, seam * 0.60 + grime * (1.0 - broad) * 0.22);
+		float pud = step(0.64, broad) * step(0.72, an.y) * wetness;
+		col = mix(col, col * 0.42 + vec3(0.012, 0.016, 0.026), pud * 0.78);
+		rough = mix(0.64, 0.08, pud);
 		metal = mix(metal, 0.14, pud);
-		float om = 1.0 - clamp(abs(dot(NORMAL, VIEW)), 0.0, 1.0);
-		emis = vec3(0.035, 0.055, 0.105) * (om * om * pud);
+		emis = vec3(0.022, 0.035, 0.068) * pud;
 	} else if (style == 2 || style == 3) {
 		col = mix(col, dirt_color, seam * 0.55);
-		float rm = clamp((broad - 0.48) * 2.2 * rust, 0.0, 1.0);
-		col = mix(col, rust_color, rm * 0.62);
-		rough = clamp(roughness_base - wetness * 0.10, 0.18, 0.86);
-		float om = 1.0 - clamp(abs(dot(NORMAL, VIEW)), 0.0, 1.0);
-		emis = vec3(0.024, 0.036, 0.068) * (om * om * metal);
+		col = mix(col, rust_color, clamp((broad - 0.48) * 2.0 * rust, 0.0, 0.62));
+		rough = clamp(roughness_base - wetness * 0.10, 0.20, 0.86);
 	} else if (style == 7) {
-		vec2 bp = p / vec2(0.34, 0.105);
+		vec2 bp = p * vec2(2.941, 9.524);
 		float row = floor(bp.y);
 		vec2 bf = abs(fract(vec2(bp.x + mod(row, 2.0) * 0.5, bp.y)) - 0.5);
 		float mort = step(0.43, max(bf.x, bf.y));
 		col = mix(mix(base_color * COLOR.rgb, alt_color, rnd * 0.45), dirt_color * 1.8, mort * 0.80);
 		rough = mix(0.70, 0.92, mort);
 	}
-	ALBEDO = sw_storm_shade(max(col, vec3(0.0)) * (1.0 - seam * 0.22), emis, n, v_wp, CAMERA_POSITION_WORLD, clamp(rough, 0.05, 0.98), clamp(metal, 0.0, 0.95));
+	vec3 alb = max(col, vec3(0.0)) * (1.0 - seam * 0.22);
+	float spec_i = v_sw_spec4 * (1.0 - rough * 0.78) * 0.55;
+	vec3 lit_c = alb * (1.0 - metal * 0.72) * v_sw_lit + mix(vec3(0.56, 0.68, 0.92), alb * 1.5, metal * 0.6) * spec_i + emis;
+	ALBEDO = mix(lit_c, vec3(0.030, 0.039, 0.082), v_sw_fog);
 #else
 	vec3 n = normalize(v_wn);
 	vec3 an = abs(n);

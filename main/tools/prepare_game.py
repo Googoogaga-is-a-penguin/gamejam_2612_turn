@@ -865,6 +865,8 @@ def _inject_arc_sentinel_cooked_hooks(generated: dict[Path, bytes]) -> None:
 
 
 def build():
+    from build_native import ensure_native_binaries
+    ensure_native_binaries()
     generated: dict[Path, bytes] = pack_designs(ENEMIES, MAIN)
     _inject_arc_sentinel_cooked_hooks(generated)
     for clip in sorted(AUDIO.rglob("*")):

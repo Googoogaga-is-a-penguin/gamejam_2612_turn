@@ -210,6 +210,19 @@ def prepare_export_env(
             )
         else:
             missing.append(tpl_name)
+    if "turn_native.gdextension" not in entry_set:
+        missing.append("turn_native.gdextension")
+    expected_companion = {
+        "windows": "turn_native.windows.x86_64.dll",
+        "windows_arm64": "turn_native.windows.arm64.dll",
+        "linux": "libturn_native.linux.x86_64.so",
+    }.get(platform)
+    if expected_companion and not (artifact.parent / expected_companion).is_file():
+        missing.append(f"companion:{expected_companion}")
+    if platform == "macos":
+        with zipfile.ZipFile(artifact, "r") as zf_chk:
+            if not any(n.endswith("libturn_native.macos.dylib") for n in zf_chk.namelist()):
+                missing.append("companion:libturn_native.macos.dylib")
     if missing:
         raise RuntimeError(
             f"Missing export template(s) in {templates_dir}: {', '.join(missing)}"

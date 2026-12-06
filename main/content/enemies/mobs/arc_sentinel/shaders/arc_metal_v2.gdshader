@@ -200,11 +200,8 @@ void fragment() {
 	rough = mix(rough, 0.16, edge * 0.45);
 	vec3 base = albedo_color.rgb * (1.0 + (panel - 0.5) * panel_variation * 3.5);
 	base = mix(base, edge_color.rgb, edge * 0.55);
-	ALBEDO = base;
-	METALLIC = clamp(metallic, 0.0, 1.0);
-	ROUGHNESS = rough;
-	SPECULAR = 0.5;
-	EMISSION = vec3(0.0);
+	vec3 wn_sw = normalize((MODEL_MATRIX * vec4(onrm, 0.0)).xyz);
+	ALBEDO = sw_storm_shade(base, vec3(0.0), wn_sw, wpos, CAMERA_POSITION_WORLD, rough, clamp(metallic, 0.0, 1.0));
 #else
 	// --- triplanar weights from the object-space normal ---------------------
 	vec3 tw = pow(abs(onrm), vec3(4.0));

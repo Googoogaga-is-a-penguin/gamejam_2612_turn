@@ -1008,8 +1008,14 @@ func _build_lights() -> void:
 	var sh := Shader.new()
 	sh.code = LIGHT_SHADER
 	_light_mat.shader = sh
-	var bar := BoxMesh.new()
-	bar.size = Vector3(1.0, 1.0, 1.0) * U
+	var st_bar := SurfaceTool.new()
+	st_bar.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var hs := 0.5 * U
+	st_bar.add_vertex(Vector3(-hs, 0.0, -hs)); st_bar.add_vertex(Vector3(hs, 0.0, -hs)); st_bar.add_vertex(Vector3(hs, 0.0, hs))
+	st_bar.add_vertex(Vector3(-hs, 0.0, -hs)); st_bar.add_vertex(Vector3(hs, 0.0, hs)); st_bar.add_vertex(Vector3(-hs, 0.0, hs))
+	st_bar.add_vertex(Vector3(-hs, -hs, 0.0)); st_bar.add_vertex(Vector3(hs, -hs, 0.0)); st_bar.add_vertex(Vector3(hs, hs, 0.0))
+	st_bar.add_vertex(Vector3(-hs, -hs, 0.0)); st_bar.add_vertex(Vector3(hs, hs, 0.0)); st_bar.add_vertex(Vector3(-hs, hs, 0.0))
+	var bar := st_bar.commit()
 	_light_mm = MultiMesh.new()
 	_light_mm.transform_format = MultiMesh.TRANSFORM_3D
 	_light_mm.use_custom_data = true
@@ -1069,6 +1075,14 @@ func _build_lights() -> void:
 
 
 func film_flow_snapshot() -> PackedFloat32Array:
+	if _native_flow != null:
+		var n_s := _car_rzx.size()
+		if _car_rxx.size() != n_s:
+			_car_rxx.resize(n_s)
+			_car_rxz.resize(n_s)
+		for si in n_s:
+			_car_rxx[si] = -_car_rzz[si]
+			_car_rxz[si] = _car_rzx[si]
 	var frame := _car_px.duplicate()
 	for component in [_car_py, _car_pz, _car_rxx, _car_rxz, _car_rzx, _car_rzz]:
 		frame.append_array(component)
@@ -3230,6 +3244,11 @@ func _init_native_flow() -> void:
 			cs[o + 19 + lci * 3 + 1] = lc.g
 			cs[o + 19 + lci * 3 + 2] = lc.b
 	_native_flow.flow_init_cars(kc, tf_cnt, cs)
+	if _native_flow.has_method("flow_set_lod_distances"):
+		if TurnNativeBridge.is_llvmpipe():
+			_native_flow.flow_set_lod_distances(34.0, 380.0)
+		else:
+			_native_flow.flow_set_lod_distances(88.0, 520.0)
 	_sync_native_flow_state()
 
 

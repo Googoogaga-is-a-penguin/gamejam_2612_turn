@@ -20,21 +20,13 @@ const GLOW_SHADER := preload("res://rooftop_parkour/src/fx/gfx/fx_glow.gdshader"
 const LENS_SHADER := preload("res://rooftop_parkour/src/fx/gfx/wet_lens.gdshader")
 const SKY_DOME_SHADER_CODE := """
 shader_type spatial;
-render_mode unshaded, cull_front, depth_draw_never, fog_disabled, shadows_disabled, ambient_light_disabled;
+render_mode unshaded, cull_front, depth_draw_opaque, fog_disabled, shadows_disabled, ambient_light_disabled;
 uniform sampler2D sky_pano : filter_linear, repeat_enable;
 uniform vec3 lightning_col = vec3(0.62, 0.74, 1.0);
 uniform float flash = 0.0;
-varying vec3 v_dir;
-void vertex() {
-	v_dir = VERTEX;
-}
 void fragment() {
-	vec3 d = normalize(v_dir);
-	float u = atan(d.z, d.x) * 0.15915494309 + 0.5;
-	float v = clamp(0.5 - asin(clamp(d.y, -1.0, 1.0)) * 0.31830988618, 0.002, 0.998);
-	vec3 col = texture(sky_pano, vec2(u, v)).rgb;
-	col += lightning_col * flash * vec3(0.14, 0.17, 0.22);
-	ALBEDO = col * 0.90;
+	vec3 col = texture(sky_pano, vec2(0.75 - UV.x, clamp(UV.y, 0.002, 0.998))).rgb;
+	ALBEDO = col + lightning_col * (flash * 0.16);
 }
 """
 var _using_baked_sky := false
@@ -586,10 +578,10 @@ func _build_weather() -> void:
 		_build_sw_rain_mmi(near_mat)
 		if _using_baked_sky:
 			var dome_mesh := SphereMesh.new()
-			dome_mesh.radius = 16500.0
-			dome_mesh.height = 33000.0
-			dome_mesh.radial_segments = 24
-			dome_mesh.rings = 12
+			dome_mesh.radius = 15500.0
+			dome_mesh.height = 31000.0
+			dome_mesh.radial_segments = 32
+			dome_mesh.rings = 16
 			_sw_sky_dome = MeshInstance3D.new()
 			_sw_sky_dome.name = "SkyDomeSW"
 			_sw_sky_dome.mesh = dome_mesh
@@ -1106,11 +1098,12 @@ func _rebake_sky_pano() -> void:
 		float(_pal_cur["stars"]),
 		0.48 + 0.24 * r,
 		0.30 + 0.55 * r,
-		2.15,
+		1.935,
 	])
 	var bytes: PackedByteArray = tn.bake_rooftop_sky_pano(512, 256, params)
 	if bytes.size() == 512 * 256 * 12:
 		var img := Image.create_from_data(512, 256, false, Image.FORMAT_RGBF, bytes)
+		img.convert(Image.FORMAT_RGB8)
 		var tex := ImageTexture.create_from_image(img)
 		_sky_mat.set_shader_parameter("sky_pano", tex)
 

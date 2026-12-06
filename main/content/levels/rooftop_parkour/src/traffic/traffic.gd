@@ -32,6 +32,7 @@ const AmbientScript := preload("res://rooftop_parkour/src/traffic/traffic_ambien
 const FlowScript := preload("res://rooftop_parkour/src/traffic/traffic_flow.gd")
 const Planner3D := preload("res://rooftop_parkour/src/traffic/traffic_planner_3d.gd")
 const Lots := preload("res://rooftop_parkour/src/city/city_lots.gd")
+const TurnNativeBridge := preload("res://core/turn_native_bridge.gd")
 
 const GAP_M := 8.5          # deck-edge gap inside a convoy
 const ESCORT_LANE_M := 13.5
@@ -859,7 +860,41 @@ func _step(dt: float) -> void:
 	_update_checkpoint(dt)
 	_update_phase_safety(dt)
 	_update_target_arrow()
+	_cull_and_lod_non_flow_cars()
 	_update_sfx(dt)
+
+
+func _cull_and_lod_non_flow_cars() -> void:
+	if (_step_serial & 1) != 0:
+		return
+	var vp := get_viewport() if is_inside_tree() else null
+	var cam := vp.get_camera_3d() if vp != null else null
+	if cam == null or not is_instance_valid(cam):
+		return
+	var cpos := cam.global_position
+	var planes := TurnNativeBridge.get_frustum_planes(cam)
+	var has_pl := planes.size() == 24
+	var near_lod_d2 := ((40.0 * U) * (40.0 * U)) if TurnNativeBridge.is_llvmpipe() else ((72.0 * U) * (72.0 * U))
+	for arr in [_non_flow_cars, _escorts, _target_wave]:
+		for c in arr:
+			if c == null or not is_instance_valid(c) or not c.visible:
+				continue
+			_apply_car_vis_lod(c, cpos, planes, has_pl, near_lod_d2)
+	if _target_car != null and is_instance_valid(_target_car) and _target_car.visible:
+		_apply_car_vis_lod(_target_car, cpos, planes, has_pl, near_lod_d2)
+
+
+func _apply_car_vis_lod(c: Node3D, cpos: Vector3, planes: PackedFloat32Array, has_pl: bool, near_lod_d2: float) -> void:
+	var is_pcar: bool = (c == _player_car)
+	var gp := c.global_position
+	var d2 := gp.distance_squared_to(cpos)
+	var in_view := true
+	if has_pl and not is_pcar and d2 > (14.0 * U) * (14.0 * U):
+		in_view = TurnNativeBridge.sphere_in_frustum(gp, 18.0 * U, planes)
+	if c.has_method("set_visual_culled"):
+		c.set_visual_culled(not in_view)
+	if in_view and c.has_method("set_lod"):
+		c.set_lod(0 if (is_pcar or d2 <= near_lod_d2) else 1)
 
 
 func _sync_external_cars_to_flow() -> void:

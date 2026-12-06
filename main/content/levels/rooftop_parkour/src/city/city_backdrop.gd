@@ -138,7 +138,7 @@ static func update_visibility(upper_bands: Array, lower_bands: Array, z_m: float
 	for band: Dictionary in upper_bands:
 		band["node"].visible = float(band["z0"]) >= z_m + 640.0
 	for band: Dictionary in lower_bands:
-		band["node"].visible = float(band["z1"]) <= z_m - 640.0
+		band["node"].visible = (cam_fwd_z <= 0.65) and (float(band["z1"]) <= z_m - 640.0)
 
 
 static func _with_seed(c: Color, sa: float) -> Color:

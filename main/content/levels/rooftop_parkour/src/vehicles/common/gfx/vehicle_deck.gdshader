@@ -33,12 +33,49 @@ uniform sampler2D tread_normal : hint_normal, filter_linear_mipmap_anisotropic, 
 uniform sampler2D grain_normal : hint_normal, filter_linear_mipmap_anisotropic, repeat_enable;
 
 varying vec3 lp;
+#if CURRENT_RENDERER == RENDERER_COMPATIBILITY
+varying vec3 v_sw_lit;
+varying float v_sw_spec;
+varying float v_sw_fog;
+#endif
 
+// SW_UNSHADED_READY
 void vertex() {
 	lp = VERTEX;
+#if CURRENT_RENDERER == RENDERER_COMPATIBILITY
+	vec3 wp = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+	vec3 wn = normalize((MODEL_MATRIX * vec4(NORMAL, 0.0)).xyz);
+	const vec3 L = vec3(-0.4226, 0.6691, -0.6113);
+	float ndl = max(dot(wn, L), 0.0);
+	v_sw_lit = mix(vec3(0.042, 0.052, 0.095), vec3(0.11, 0.15, 0.29), wn.y * 0.5 + 0.5) + vec3(0.62, 0.74, 0.98) * (ndl * 0.88);
+	vec3 dc = CAMERA_POSITION_WORLD - wp;
+	float d2 = dot(dc, dc);
+	float inv_d = inversesqrt(max(d2, 0.001));
+	vec3 H = normalize(L + dc * inv_d);
+	float ndh = max(dot(wn, H), 0.0);
+	float s2 = ndh * ndh;
+	v_sw_spec = s2 * s2;
+	float du = d2 * inv_d;
+	v_sw_fog = clamp(1.0 - 1.0 / (1.0 + du * 0.00022 + d2 * 0.00000008), 0.0, 0.92);
+#endif
 }
 
 void fragment() {
+#if CURRENT_RENDERER == RENDERER_COMPATIBILITY
+	vec3 c = base_color;
+	if (style == 0) {
+		vec2 panel = abs(fract(lp.xz / 0.72) - 0.5);
+		float joint = step(0.47, max(panel.x, panel.y));
+		c = mix(mix(base_color, plate_color, 0.5), base_color * 0.55, joint);
+	} else {
+		float border = max(abs(lp.x) / deck_hx, abs(lp.z) / deck_hz);
+		float rim = step(0.865, border) * step(-0.02, lp.y);
+		float hazard = step(0.5, fract((lp.x + lp.z) * 1.35));
+		c = mix(plate_col, hazard_col * (0.45 + 0.55 * hazard), rim * 0.85);
+	}
+	vec3 lit = c * 0.82 * v_sw_lit + vec3(0.55, 0.68, 0.92) * (v_sw_spec * 0.28);
+	ALBEDO = mix(lit, vec3(0.030, 0.039, 0.082), v_sw_fog);
+#else
 	if (style == 0) {
 		// ------------------------------------------------------------ sedan
 		vec2 panel = abs(fract(lp.xz / 0.72) - 0.5);
@@ -111,4 +148,5 @@ void fragment() {
 		NORMAL_MAP = normalize(mix(tread, grain, 0.18)) * 0.5 + 0.5;
 		NORMAL_MAP_DEPTH = mix(0.30, 1.05, top_face) * normal_strength;
 	}
+#endif
 }
