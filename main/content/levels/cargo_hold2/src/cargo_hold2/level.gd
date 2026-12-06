@@ -5,6 +5,8 @@ signal radio_line(text: String, duration: float, emergency: bool)
 signal radio_sequence(entries: Array, emergency: bool)
 signal instruction_changed(text: String)
 signal interaction_changed(text: String)
+signal tutorial_act1_requested
+signal tutorial_skipped
 
 const CargoArena = preload("res://src/cargo_hold2/arena.gd")
 const Opening = preload("res://src/cargo_hold2/opening.gd")
@@ -19,7 +21,9 @@ const PLAYER_HEIGHT := 3.8
 const CONTACT_EPS := 0.015
 const STAIR_STEP_HEIGHT := 0.24
 const GATE_OPEN_TIME := 0.9
+const THRESHOLD_OPEN_TIME := 1.15
 const PATROL_DOOR_TIME := 0.93
+const NOVA_OPENING_DELAY := 2.0
 const ROUTE_ARRIVAL := 1.7
 const LIFT_REST_Y := 0.04
 const LIFT_RATE := 2.25
@@ -35,6 +39,12 @@ var _guard_tip := false
 var _route_sent := false
 var _radio_cut := false
 var _radio_opened := false
+var _opening_dialogue_done := false
+var _tutorial_delay := 0.0
+var _tutorial_started := false
+var _tutorial_skipped := false
+var _threshold_opening := false
+var _threshold_open_t := 0.0
 var _alarm_due := 0.0
 var _alarm_voice := -1
 var _inner_hatch_time := 0.0
@@ -89,6 +99,7 @@ func start_level_async(loading: Node = null) -> void:
 		_preloaded_geometry = null
 	else:
 		arena = CargoArena.build()
+	CargoArena.ensure_threshold_door(arena)
 	arena_node = arena["node"]
 	add_child(arena_node)
 	if tree != null:
@@ -119,6 +130,7 @@ func start_level(_idx: int) -> void:
 			_preloaded_geometry = null
 		else:
 			arena = CargoArena.build()
+		CargoArena.ensure_threshold_door(arena)
 		arena_node = arena["node"]
 		add_child(arena_node)
 		_recorded_audio = get_node_or_null("/root/TurnEnemyAudio")
@@ -152,6 +164,12 @@ func _reset_cargo_state_pre_death() -> void:
 	_route_sent = false
 	_radio_cut = false
 	_radio_opened = false
+	_opening_dialogue_done = false
+	_tutorial_delay = 0.0
+	_tutorial_started = false
+	_tutorial_skipped = false
+	_threshold_opening = false
+	_threshold_open_t = 0.0
 	_alarm_due = 0.0
 	_inner_hatch_time = 0.0
 	_stop_alarm()
@@ -171,6 +189,7 @@ func _reset_cargo_state_post_death() -> void:
 	_set_interaction_prompt("")
 	_place_world_prompt(null)
 	_set_lift_status("A 位悬停", false)
+	_move_threshold(0.0)
 	_move_passage(arena["security"], 0.0)
 	_move_passage(arena["gate"], 0.0)
 	_move_passage(arena["gate"]["inner"], 0.0)
@@ -189,30 +208,40 @@ func _reset_cargo_state_post_death() -> void:
 	opening_reset.emit()
 
 
+func is_in_tutorial() -> bool:
+	return state == "intro" and not _tutorial_skipped and not _threshold_opening and bool(arena.get("threshold", {}).get("closed", false))
+
+
 func is_in_cinematic() -> bool:
-	return opening != null and opening.active
+	return (opening != null and opening.active) or is_in_tutorial()
 
 
 func skip_cinematic() -> void:
-	if opening == null or not opening.active:
+	if opening != null and opening.active:
+		opening.skip()
+		P.set_value("cam.mode", "first")
+		if cam != null:
+			cam.set_first_person(true)
+			if cam.camera != null:
+				cam.camera.make_current()
+			cam.snap(arena)
+		player.sync_opening_handoff()
+		player_previous = player.rig.global_position
+		state = "intro"
+		state_t = 0.0
+		_step_opening()
+		var p := get_parent()
+		if p != null:
+			var h = p.get("hud")
+			if h != null:
+				h.show()
 		return
-	opening.skip()
-	P.set_value("cam.mode", "first")
-	if cam != null:
-		cam.set_first_person(true)
-		if cam.camera != null:
-			cam.camera.make_current()
-		cam.snap(arena)
-	player.sync_opening_handoff()
-	player_previous = player.rig.global_position
-	state = "intro"
-	state_t = 0.0
-	_step_opening()
-	var p := get_parent()
-	if p != null:
-		var h = p.get("hud")
-		if h != null:
-			h.show()
+	if is_in_tutorial():
+		_tutorial_skipped = true
+		_tutorial_started = true
+		_opening_dialogue_done = true
+		tutorial_skipped.emit()
+		open_threshold_door(true)
 
 
 func _spawn_encounters() -> void:
@@ -229,6 +258,8 @@ func _spawn_encounters() -> void:
 func step_cinematic(dt: float) -> void:
 	var previous_time: float = opening.time
 	opening.step(dt)
+	if not _radio_opened and opening.time >= NOVA_OPENING_DELAY:
+		_start_opening_radio()
 	if _recorded_audio != null and previous_time <= Opening.BIRTH_DOOR_START and opening.time > Opening.BIRTH_DOOR_START:
 		_recorded_audio.play_level_at(self, "spawn_container_open", CargoArena.BIRTH_DOOR_AT + Vector3.UP * 2.7, Snd, 0.77)
 	if opening.active:
@@ -245,6 +276,11 @@ func step_cinematic(dt: float) -> void:
 
 func step(dt: float, ctx: Dictionary) -> void:
 	state_t += dt
+	if _opening_dialogue_done and not _tutorial_started and state == "intro":
+		_tutorial_delay += dt
+	if _threshold_opening and _threshold_open_t < THRESHOLD_OPEN_TIME:
+		_threshold_open_t = minf(_threshold_open_t + dt, THRESHOLD_OPEN_TIME)
+		_move_threshold(smoothstep(0.0, THRESHOLD_OPEN_TIME, _threshold_open_t))
 	match state:
 		"intro":
 			_step_opening()
@@ -272,19 +308,53 @@ func step(dt: float, ctx: Dictionary) -> void:
 		if service_ladder.active else "")
 
 
+func _start_opening_radio() -> void:
+	if _radio_opened:
+		return
+	_radio_opened = true
+	Snd.play_at("cargo_radio", player.rig.global_position, {"gain": 0.62, "prio": 3})
+	radio_sequence.emit([
+		{"text": "Sivi?", "voice": "01_warehouse/nova_01", "dur": 1.2},
+		{"text": "咦 你已经都不记得了吗, 我是Nova", "voice": "01_warehouse/nova_02", "dur": 2.4},
+		{"text": "记忆没有上传完整呢...如果数据完整的话应该还可以上载?", "voice": "01_warehouse/nova_03", "dur": 3.0},
+		{"text": "你先重新习惯一下自己的义体吧", "voice": "01_warehouse/nova_04", "dur": 2.2},
+	], false)
+
+
+func on_opening_dialogue_finished() -> void:
+	if _radio_opened and state in ["opening_cg", "intro"]:
+		_opening_dialogue_done = true
+		_tutorial_delay = 0.0
+
+
+func open_threshold_door(immediate := false) -> void:
+	if _threshold_opening and not immediate:
+		return
+	_threshold_opening = true
+	_threshold_open_t = THRESHOLD_OPEN_TIME if immediate else 0.0
+	var door: Dictionary = arena.get("threshold", {})
+	var door_center: Vector3 = (door["box"] as AABB).get_center() if door.has("box") else Vector3(0.0, 4.0, CargoArena.THRESHOLD_DOOR_Z)
+	if _recorded_audio != null:
+		_recorded_audio.play_level_at(self, "evac_hatch_drive", door_center, Snd, 0.85)
+	else:
+		Snd.play_at("fabricator_servo", door_center, {"gain": 0.78, "prio": 3})
+	if immediate:
+		_move_threshold(1.0)
+	if state == "intro":
+		instruction_changed.emit("穿过闸门，进入主装卸厅")
+
+
 func _step_opening() -> void:
 	if not _radio_opened:
-		_radio_opened = true
-		Snd.play_at("cargo_radio", player.rig.global_position, {"gain": 0.62, "prio": 3})
-		radio_sequence.emit([
-			{"text": "Sivi?", "voice": "01_warehouse/nova_01", "dur": 1.2},
-			{"text": "咦 你已经都不记得了吗, 我是Nova", "voice": "01_warehouse/nova_02", "dur": 2.4},
-			{"text": "记忆没有上传完整呢...如果数据完整的话应该还可以上载?", "voice": "01_warehouse/nova_03", "dur": 3.0},
-			{"text": "你先重新习惯一下自己的义体吧", "voice": "01_warehouse/nova_04", "dur": 2.2},
-		], false)
+		_start_opening_radio()
+	if not arena["approach_guide"].visible:
 		arena["approach_guide"].show()
+	if _opening_dialogue_done and not _tutorial_started and _tutorial_delay >= 0.32:
+		_tutorial_started = true
+		tutorial_act1_requested.emit()
 	var pos: Vector3 = player.rig.global_position
-	if pos.z < 9.0:
+	var threshold_closed := bool(arena.get("threshold", {}).get("closed", false))
+	if pos.z < 9.0 and not threshold_closed:
 		arena["approach_guide"].hide()
 		state = "alert"
 		state_t = 0.0
@@ -325,8 +395,6 @@ func on_guard_contact() -> void:
 		{"text": "记住转过头去不要看他 那是过去的你研发的麦克斯韦之瞳. 只有你完全看不到他时他才挡不住你的攻击", "voice": "01_warehouse/nova_06", "dur": 5.0},
 	], false)
 	var prompt := "移开视线  ·  侧斩哨兵"
-	if not cam.first_person:
-		prompt = "%s  ·  切换第一人称  /  试着侧斩" % B.event_text("cam_mode")
 	instruction_changed.emit(prompt)
 
 
@@ -417,10 +485,62 @@ func _move_passage(door: Dictionary, height: float) -> void:
 	geometry = LevelGeometry.build(arena)
 
 
+func _move_threshold(fraction: float) -> void:
+	var door: Dictionary = arena.get("threshold", {})
+	if door.is_empty():
+		return
+	var clamped := clampf(fraction, 0.0, 1.0)
+	if door.has("fraction") and is_equal_approx(float(door["fraction"]), clamped):
+		return
+	door["fraction"] = clamped
+	var size: Vector3 = door["size"]
+	var pitch: float = float(door["pitch"])
+	var slats: Array = door["slats"]
+	var bottom := size.y * clamped
+	for i in slats.size():
+		var slat: Node3D = slats[i]
+		var y := bottom + (float(i) + 0.5) * pitch
+		slat.position.y = y
+		slat.visible = y - pitch * 0.5 < size.y - 0.002
+
+	var camera_solids: Array = arena["camera_solids"]
+	var blade_boxes: Array = arena["blade_boxes"]
+	if door.has("moving_box"):
+		camera_solids.erase(door["moving_box"])
+		blade_boxes.erase(door["moving_box"])
+		door.erase("moving_box")
+
+	var remaining := size.y - bottom
+	var col_shape: CollisionShape3D = door["shape"]
+	var collider: StaticBody3D = door["collider"]
+	if remaining > 0.02:
+		var moving_box := AABB(Vector3(-size.x * 0.5, bottom, CargoArena.THRESHOLD_DOOR_Z - size.z * 0.5),
+			Vector3(size.x, remaining, size.z))
+		door["moving_box"] = moving_box
+		camera_solids.append(moving_box)
+		blade_boxes.append(moving_box)
+		collider.position.y = bottom + remaining * 0.5
+		(col_shape.shape as BoxShape3D).size = Vector3(size.x, remaining, size.z)
+		col_shape.disabled = false
+	else:
+		col_shape.disabled = true
+
+	var closed := bottom < PLAYER_HEIGHT
+	if door.get("closed") != closed:
+		door["closed"] = closed
+		_refresh_navigation()
+		var lamp: StandardMaterial3D = door["lamp"]
+		var color := Color("b0834b") if closed else Color("82aca7")
+		lamp.albedo_color = color
+		lamp.emission = color
+		lamp.emission_energy_multiplier = 0.42 if closed else 0.85
+	geometry = LevelGeometry.build(arena)
+
+
 func _refresh_navigation() -> void:
 	var spec := CargoArena.nav_spec()
 	var blocks: Array = []
-	for entry: Dictionary in [arena["security"], arena["gate"], arena["gate"]["inner"]]:
+	for entry: Dictionary in [arena["threshold"], arena["security"], arena["gate"], arena["gate"]["inner"]]:
 		if entry.get("closed", true):
 			blocks.append({"aabb": entry["box"]})
 	for crate: Inspection in arena["inspection_crates"]:
