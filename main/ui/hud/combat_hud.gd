@@ -36,6 +36,7 @@ var _phase := ""
 var _phase_fill := 0.0
 var _phase_active := false
 var _death: Control
+var _death_restart_hint: Label
 var _visor: CommVisor
 var _visor_left := 0.0
 var _objective := ""
@@ -61,6 +62,7 @@ func _ready() -> void:
 	_canvas.draw.connect(_draw_hud)
 	add_child(_canvas)
 	_font = Style.theme().default_font
+	visibility_changed.connect(_update_death_restart_hint)
 
 	var frame := MarginContainer.new()
 	frame.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -294,7 +296,16 @@ func flash_death(cause: String) -> void:
 		cause = "阵亡"
 	var prefix := "在又一条时间线上 Sivi" if cause.begins_with("死于") else "在又一条时间线上 Sivi "
 	column.add_child(Style.label(prefix + cause, 23, Style.MUTED))
-	column.add_child(Style.label("按R重生到新的时间线", 20, Style.TEXT))
+	_death_restart_hint = Style.label("", 20, Style.TEXT)
+	column.add_child(_death_restart_hint)
+	_update_death_restart_hint()
+
+
+func _update_death_restart_hint() -> void:
+	if not is_instance_valid(_death_restart_hint):
+		return
+	var key := TurnSession.binding_label("restart")
+	_death_restart_hint.text = "在设置中绑定「重新开始本关」" if key == "—" else "按 %s 重生到新的时间线" % key
 
 
 func clear_death() -> void:
@@ -302,6 +313,7 @@ func clear_death() -> void:
 		_death.hide()
 		_death.queue_free()
 		_death = null
+		_death_restart_hint = null
 
 
 func update_threats(enemies: Array, shots: Array, camera: Camera3D, player: Node) -> void:

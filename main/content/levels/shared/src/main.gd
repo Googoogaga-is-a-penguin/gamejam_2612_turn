@@ -313,7 +313,9 @@ func _process(delta: float) -> void:
 		if advance_on_finish:
 			next_level()
 		else:
-			hud.show_banner("全部通关", "按 R 重开本关", 6.0)
+			var restart_key: String = B.event_text("restart")
+			var restart_hint := "" if restart_key == "—" else "按 %s 重开本关" % restart_key
+			hud.show_banner("全部通关", restart_hint, 6.0)
 	_last_state = level.state
 
 	# ---------------- 相机 / HUD
