@@ -67,7 +67,7 @@ func _build() -> Dictionary:
 func _controls(at: Vector3) -> Dictionary:
 	a.box("cladding", Vector3(0.75, 1.58, 0.44), at + Vector3(0, -0.46, 0), true)
 	# V4 non-colliding armored industrial relay pedestal trim (solid = false)
-	a.box("graphite", Vector3(0.86, 0.14, 0.54), at + Vector3(0.0, -1.18, 0.0))
+	a.box("graphite", Vector3(0.86, 0.18, 0.54), at + Vector3(0.0, -1.16, 0.0))
 	for sx: float in [-0.38, 0.38]:
 		a.box("graphite", Vector3(0.06, 1.52, 0.48), at + Vector3(sx, -0.44, 0.01))
 	a.box("edge", Vector3(0.80, 0.07, 0.52), at + Vector3(0.0, 0.35, 0.04))

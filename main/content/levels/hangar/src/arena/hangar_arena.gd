@@ -428,7 +428,7 @@ static func _energy_barrier(root: Node3D) -> Dictionary:
 
 	for side: float in [-1.0, 1.0]:
 		_b(rig, Vector3(6.0, ROOF_H, 6.4), Vector3(side * (WALL_X - 3.15), ROOF_H * 0.5, BARRIER_Z), _M["steel"])
-		_b(rig, Vector3(1.1, ROOF_H - 8.0, 1.1), Vector3(side * (WALL_X - 7.0), ROOF_H * 0.5, BARRIER_Z), _M["cyan"])
+		_b(rig, Vector3(1.1, ROOF_H - 8.0, 1.1), Vector3(side * (WALL_X - 7.12), ROOF_H * 0.5, BARRIER_Z), _M["cyan"])
 
 	if _barrier_shader == null:
 		_barrier_shader = load(BARRIER_SHADER_PATH)
