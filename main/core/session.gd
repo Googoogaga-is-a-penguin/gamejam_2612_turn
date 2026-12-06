@@ -573,7 +573,12 @@ func _restart_paused_level() -> void:
 		_cg_skip_prompt.hide_immediate()
 	var current := get_tree().current_scene
 	current.call("restart_level")
-	_resume_level()
+	_close_pause()
+	request_gameplay_control()
+
+
+func request_gameplay_control() -> void:
+	_cg_control_pending = true
 
 
 func _close_pause() -> void:

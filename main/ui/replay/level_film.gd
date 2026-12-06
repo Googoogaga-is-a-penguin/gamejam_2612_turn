@@ -2,6 +2,7 @@ extends CanvasLayer
 ## Presentation replay runs against a paused level and restores its captured live pose on exit.
 
 const History = preload("res://core/film_history.gd")
+const AudioHistory = preload("res://core/film_audio.gd")
 const VideoWriter = preload("res://core/film_avi.gd")
 const Style = preload("res://ui/turn_style.gd")
 const SAMPLE_INTERVAL := 1.0 / History.SAMPLE_RATE
@@ -13,6 +14,7 @@ enum View { ORBIT, FIRST, ORIGINAL }
 
 var active := false
 var _history: History
+var _audio: AudioHistory
 var _scene: Node3D
 var _rig: Node3D
 var _game_camera: Node
@@ -71,6 +73,12 @@ func record_level(scene: Node3D) -> void:
 	if not _history.setup(scene, _rig):
 		_history = null
 		return
+	_audio = AudioHistory.new()
+	if _audio.setup() == OK:
+		_audio.resume(0.0)
+	else:
+		_audio.dispose()
+		_audio = null
 	_record_frame()
 
 
@@ -78,6 +86,9 @@ func clear_recording() -> void:
 	if _history != null:
 		_history.dispose()
 		_history = null
+	if _audio != null:
+		_audio.dispose()
+		_audio = null
 	_scene = null
 	_rig = null
 	_game_camera = null
@@ -100,9 +111,17 @@ func _process(delta: float) -> void:
 			if _cursor >= _out:
 				_set_playing(false)
 		return
-	if _history == null or not is_instance_valid(_scene) or get_tree().paused:
+	if _history == null or not is_instance_valid(_scene):
 		return
+	if get_tree().paused:
+		if _audio != null:
+			_audio.suspend(_time)
+		return
+	if _audio != null:
+		_audio.resume(_time)
 	_time += elapsed
+	if _audio != null:
+		_audio.drain(_time)
 	if _time >= _next_sample:
 		_record_frame()
 
@@ -132,6 +151,8 @@ func open() -> bool:
 	_live_camera = get_viewport().get_camera_3d()
 	if not is_instance_valid(_live_camera):
 		return false
+	if _audio != null:
+		_audio.suspend(_time)
 	if _scene.has_method("_release_mouse"):
 		_scene.call("_release_mouse")
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
@@ -162,7 +183,7 @@ func open() -> bool:
 	_in = 0.0
 	_out = _last_sample
 	_timeline.max_value = maxf(_out, 0.001)
-	_status.text = ""
+	_status.text = "" if _audio != null else "音轨缓存不可用，无法导出"
 	show()
 	_seek(0.0)
 	_set_playing(_out > 0.0)
@@ -202,6 +223,8 @@ func close() -> void:
 	_paused_nodes.clear()
 	active = false
 	hide()
+	if _audio != null and not _was_paused:
+		_audio.resume(_time)
 	get_tree().paused = _was_paused
 	if _opening_mouse and get_window().has_focus() and is_instance_valid(_scene) and _scene.has_method("_capture_mouse"):
 		_scene.call("_capture_mouse")
@@ -388,7 +411,7 @@ func _stamp(seconds: float) -> String:
 func _refresh_labels() -> void:
 	_time_label.text = "录像回放     %s / %s    ·    选段 %s – %s" % [_stamp(_cursor), _stamp(_last_sample), _stamp(_in), _stamp(_out)]
 	_view_button.text = ["第三人称", "第一人称", "原始镜头"][_mode]
-	_export_button.disabled = _out - _in < 1.0 / EXPORT_FPS
+	_export_button.disabled = _audio == null or _out - _in < 1.0 / EXPORT_FPS
 
 
 func _choose_export_path() -> void:
@@ -397,10 +420,10 @@ func _choose_export_path() -> void:
 	_set_playing(false)
 	var dialog := FileDialog.new()
 	_export_dialog = dialog
-	dialog.title = "导出录像选段（无声画面）"
+	dialog.title = "导出录像选段"
 	dialog.file_mode = FileDialog.FILE_MODE_SAVE_FILE
 	dialog.access = FileDialog.ACCESS_FILESYSTEM
-	dialog.add_filter("*.avi", "Motion JPEG AVI")
+	dialog.add_filter("*.avi", "AVI 视频与立体声音轨")
 	dialog.current_dir = OS.get_system_dir(OS.SYSTEM_DIR_MOVIES)
 	dialog.current_file = "TURN-%d.avi" % int(Time.get_unix_time_from_system())
 	dialog.file_selected.connect(func(path: String) -> void:
@@ -414,6 +437,8 @@ func _choose_export_path() -> void:
 func export_clip(path: String) -> Error:
 	if not active or _exporting or _out - _in < 1.0 / EXPORT_FPS:
 		return ERR_INVALID_PARAMETER
+	if _audio == null:
+		return ERR_UNAVAILABLE
 	_set_playing(false)
 	_exporting = true
 	if not path.to_lower().ends_with(".avi"):
@@ -421,11 +446,13 @@ func export_clip(path: String) -> Error:
 	var temporary := "%s.%d.part" % [path, OS.get_process_id()]
 	var saved_cursor := _cursor
 	var count := int(ceil((_out - _in) * EXPORT_FPS))
+	var audio_begin := _audio.frame_at(_in)
+	var audio_end := _audio.frame_at(_out)
 	var writer := VideoWriter.new()
 	var size := Vector2i(get_viewport().get_visible_rect().size)
 	if size.x > 1920:
 		size = Vector2i(1920, roundi(1920.0 * size.y / size.x))
-	var error := writer.start(temporary, size, EXPORT_FPS)
+	var error := writer.start(temporary, size, EXPORT_FPS, _audio.sample_rate)
 	if error == OK:
 		for i in count:
 			_seek(minf(_out, _in + float(i) / EXPORT_FPS), true)
@@ -434,7 +461,10 @@ func export_clip(path: String) -> Error:
 			var frame := get_viewport().get_texture().get_image()
 			if frame.get_size() != size:
 				frame.resize(size.x, size.y, Image.INTERPOLATE_LANCZOS)
-			error = writer.add_frame(frame.save_jpg_to_buffer(0.9))
+			var first_sample := audio_begin + _audio.frame_at(float(i) / EXPORT_FPS)
+			var next_sample := audio_begin + _audio.frame_at(float(i + 1) / EXPORT_FPS)
+			var pcm := _audio.read_pcm(first_sample, next_sample - first_sample, audio_end)
+			error = writer.add_frame(frame.save_jpg_to_buffer(0.9), pcm)
 			if error != OK:
 				break
 			show()
