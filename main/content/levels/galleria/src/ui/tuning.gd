@@ -188,9 +188,14 @@ func handle_input(ev: InputEvent) -> bool:
 			return false
 		return true
 
+	if (ev is InputEventKey or ev is InputEventMouseButton) and ev.is_pressed() and not ev.is_echo():
+		if B.has_method("matches_event") and B.matches_event("tuning", ev):
+			close()
+			return true
+
 	if ev is InputEventKey and ev.pressed and not ev.echo:
 		match ev.keycode:
-			KEY_ESCAPE, KEY_QUOTELEFT:
+			KEY_ESCAPE:
 				close()
 			KEY_UP:
 				_move_sel(-1)

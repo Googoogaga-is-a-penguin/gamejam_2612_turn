@@ -20,23 +20,24 @@ const DEFS := [
 	{"id": "attack_light", "label": "攻击（配合 WASD 出方向斩）", "group": "动作",
 		"ev": [{"t": "mouse", "b": MOUSE_BUTTON_LEFT}]},
 	{"id": "parry", "label": "弹反 / 举刀", "group": "动作", "ev": [{"t": "mouse", "b": MOUSE_BUTTON_RIGHT}]},
-	{"id": "attack_heavy", "label": "重斩", "group": "动作", "ev": [{"t": "key", "k": KEY_Q}]},
 	{"id": "attack_spin", "label": "回旋斩", "group": "动作", "ev": [{"t": "key", "k": KEY_E}]},
 	{"id": "interact", "label": "交互", "group": "动作", "ev": [{"t": "key", "k": KEY_F}]},
-	{"id": "cam_mode", "label": "切换第一/第三人称", "group": "视角", "ev": [{"t": "key", "k": KEY_V}]},
-	{"id": "fp_mask", "label": "第一人称视野黑幕（第三人称）", "group": "视角",
-		"ev": [{"t": "key", "k": KEY_TAB}]},
 	{"id": "cam_left", "label": "镜头左转", "group": "视角", "ev": [{"t": "key", "k": KEY_LEFT}]},
 	{"id": "cam_right", "label": "镜头右转", "group": "视角", "ev": [{"t": "key", "k": KEY_RIGHT}]},
 	{"id": "roll_left", "label": "零重力左滚转", "group": "视角", "ev": [{"t": "key", "k": KEY_Z}]},
 	{"id": "roll_right", "label": "零重力右滚转", "group": "视角", "ev": [{"t": "key", "k": KEY_X}]},
-	{"id": "tuning", "label": "手感参数面板", "group": "系统", "ev": [{"t": "key", "k": KEY_QUOTELEFT}]},
+	{"id": "tuning", "label": "手感参数面板", "group": "调试", "ev": [{"t": "key", "k": KEY_QUOTELEFT}]},
 	{"id": "pause", "label": "暂停 / 按键绑定", "group": "系统", "ev": [{"t": "key", "k": KEY_ESCAPE}]},
 	{"id": "restart", "label": "重开本关", "group": "系统", "ev": [{"t": "key", "k": KEY_R}]},
-	{"id": "hud_toggle", "label": "隐藏 / 显示 HUD", "group": "系统", "ev": [{"t": "key", "k": KEY_F1}]},
-	{"id": "audio_test", "label": "听声辨位测试（8 方位）", "group": "系统",
+	{"id": "hud_toggle", "label": "隐藏 / 显示 HUD", "group": "调试", "ev": [{"t": "key", "k": KEY_F1}]},
+	{"id": "audio_test", "label": "听声辨位测试（8 方位）", "group": "调试",
 		"ev": [{"t": "key", "k": KEY_F2}]},
-	{"id": "replay_toggle", "label": "回放最后 20 秒（第三人称）", "group": "系统",
+	{"id": "debug_hud", "label": "性能调试统计", "group": "调试", "ev": [{"t": "key", "k": KEY_F5}]},
+	{"id": "debug_nav", "label": "导航调试视图", "group": "调试", "ev": [{"t": "key", "k": KEY_F6}]},
+	{"id": "debug_collision", "label": "物理碰撞视图", "group": "调试", "ev": [{"t": "key", "k": KEY_F7}]},
+	{"id": "debug_god_mode", "label": "无敌调试", "group": "调试", "ev": [{"t": "key", "k": KEY_F8}]},
+	{"id": "debug_film", "label": "录制回放与导出", "group": "调试", "ev": [{"t": "key", "k": KEY_F9}]},
+	{"id": "replay_toggle", "label": "回放最后 20 秒", "group": "调试",
 		"ev": [{"t": "key", "k": KEY_DELETE}]},
 ]
 
@@ -89,26 +90,36 @@ func desc_from_event(ev: InputEvent) -> Dictionary:
 	return {}
 
 
-## Returns the id that used to own this event (displaced), or "" if none.
+## Allow binding multiple actions to the same key without clearing other bindings.
 func rebind(id: String, ev: InputEvent) -> String:
 	var desc := desc_from_event(ev)
 	if desc.is_empty() or not _events.has(id):
 		return ""
-	var displaced := ""
-	for other in _events.keys():
-		if other == id:
-			continue
-		var kept: Array = []
-		for d in _events[other]:
-			if not _same_desc(d, desc):
-				kept.append(d)
-			else:
-				displaced = String(other)
-		_events[other] = kept
 	_events[id] = [desc]
 	apply_all()
 	save()
-	return displaced
+	return ""
+
+
+func matches_event(id: String, ev: InputEvent) -> bool:
+	if ev == null or not _events.has(id):
+		return false
+	if ev is InputEventKey:
+		var k_ev := ev as InputEventKey
+		var code := int(k_ev.keycode)
+		var phys := int(k_ev.physical_keycode)
+		for desc in _events[id]:
+			if String(desc.get("t", "")) == "key":
+				var bound := int(desc.get("k", 0))
+				if bound != 0 and (code == bound or phys == bound):
+					return true
+	elif ev is InputEventMouseButton:
+		var m_ev := ev as InputEventMouseButton
+		var btn := int(m_ev.button_index)
+		for desc in _events[id]:
+			if String(desc.get("t", "")) == "mouse" and int(desc.get("b", 0)) == btn:
+				return true
+	return false
 
 
 func _same_desc(a: Dictionary, b: Dictionary) -> bool:

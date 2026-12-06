@@ -21,7 +21,6 @@ var _level_left := 0.0
 var _alive := 0
 var _total := 0
 var _first_person := false
-var _mask := false
 var _toast := ""
 var _toast_color := Style.TEXT
 var _toast_left := 0.0
@@ -109,7 +108,7 @@ func _process(delta: float) -> void:
 		int(_level_left * 30.0), int(_toast_left * 30.0), int(_tutorial_left * 20.0),
 		int(_objective_reveal * 60.0), int(minf(_objective_text_t, 0.3) * 60.0),
 		int(_checkpoint_reveal * 60.0), int(_guard_fill * 64.0), int(_dash_fill * 64.0),
-		_alive, _total, _first_person, _mask, _state, _hint, _boss, int(_boss_hp * 10.0),
+		_alive, _total, _first_person, _state, _hint, _boss, int(_boss_hp * 10.0),
 		int(_phase_fill * 64.0), _threats.size()
 	])
 	if sig != _last_hud_sig or _threats.size() > 0:
@@ -160,8 +159,8 @@ func set_first_person(enabled: bool) -> void:
 	_first_person = enabled
 
 
-func set_fp_mask(enabled: bool) -> void:
-	_mask = enabled
+func set_fp_mask(_enabled: bool) -> void:
+	pass
 
 
 func set_hud_visible(enabled: bool) -> void:
@@ -399,11 +398,6 @@ func _draw_hud() -> void:
 		var arc_center := c + Vector2(0, -26)
 		_meter_arc(arc_center, PI, _guard_fill, Style.FOCUS)
 		_meter_arc(arc_center, 0.0, _dash_fill, Style.ACCENT_ALT)
-	if _mask:
-		var key := TurnSession.binding_label("fp_mask")
-		var caption := "视野遮罩" if key == "—" else "视野遮罩  ·  " + key
-		var width := _font.get_string_size(caption, HORIZONTAL_ALIGNMENT_LEFT, -1, 14).x
-		_text(caption, Vector2(size.x - 32 - width, 45), 14, Color(Style.MUTED, 0.78))
 	for direction in _threats:
 		_draw_edge(size, direction)
 	if _toast_left > 0.0:

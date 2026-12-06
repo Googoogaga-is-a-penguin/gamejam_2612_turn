@@ -1,6 +1,6 @@
 extends Node3D
 class_name GameCam
-## 第三人称 / 第一人称双模式相机（鼠标视角 + 墙体避让 + 抖屏）。
+## 相机控制器（第一人称主视角与过场/回放第三人称镜头，含鼠标视角 + 墙体避让 + 抖屏）。
 ## 尺度：本文件里的硬编码距离 / 速度都是**世界单位**（1 u = 0.547 m，见 src/core/units.gd）；
 ## 玩家可见的数值一律走 P.getm()（真实米）。
 
@@ -77,12 +77,6 @@ func shift_smooth_origin(delta: Vector3) -> void:
 		_landing_feet += delta
 
 
-func toggle_mode() -> void:
-	var next := "first" if P.gets("cam.mode") != "first" else "third"
-	P.set_value("cam.mode", next)
-	set_first_person(next == "first")
-
-
 func look(delta_mouse: Vector2) -> void:
 	if rig == null:
 		return
@@ -96,8 +90,7 @@ func look(delta_mouse: Vector2) -> void:
 	pitch = clampf(pitch - delta_mouse.y * sens, P.getf("cam.pitch_min"), P.getf("cam.pitch_max"))
 
 
-## 第一人称「眼」：位置 + 朝向。第一人称分支和视野黑幕（FpVisionMask）共用这一处，
-## 保证「按 Tab 看到的黑幕」就是「按 V 切过去看到的画面」，不是另算一套近似。
+## 第一人称「眼」：位置 + 朝向。
 func fp_transform() -> Transform3D:
 	if rig == null:
 		return Transform3D.IDENTITY

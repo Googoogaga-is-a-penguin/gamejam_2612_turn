@@ -218,8 +218,7 @@ def campaign_hud(text, episode, binds):
     assert count == 1, episode
     text = re.sub(r'(?m)^\t+hud\.show_banner\((?:"第 %d 关"|"CARGO HOLD 02"|level\.arena\[)[^\n]*\n', '', text)
     text = text.replace('\n\t\telse:\n\t\thud.clear_death()', '\n\t\thud.clear_death()')
-    text = text.replace('hud.show_banner("第一人称视野黑幕", "你已经就在第一人称画面里 —— 按 V 切第三人称再看", 1.8)',
-                        'hud.show_banner("视野遮罩仅用于第三人称", "", 1.4)')
+    text = text.replace('hud.show_banner("第一人称视野黑幕", "你已经就在第一人称画面里 —— 按 V 切第三人称再看", 1.8)', 'pass')
     text = re.sub(r'(?m)^\telif level\.state == "finished" and _last_state != "finished":\n\t\thud\.show_banner\([^\n]*\)\n', '', text)
     clear = '\telif level.state == "clear" and _last_state != "clear":\n'
     assert clear in text, episode
@@ -696,7 +695,7 @@ def inject_cooked_hooks(text, episode, relative):
                 )
                 text = text.replace(needle, needle + inject, 1)
         elif rel == "rooftop_parkour/src/billboards/poster_atlas.gd":
-            needle = "\tvar is_sw := RenderingServer.get_video_adapter_name().to_lower().find(\"llvmpipe\") >= 0\n\tvar vp_scale := 0.25 if is_sw else 1.0\n"
+            needle = "\tvar vp_scale := 1.0\n"
             if needle in text and "load_local_image_texture" not in text:
                 inject_hit = (
                     '\tvar _rc = load("res://core/runtime_cache.gd")\n'

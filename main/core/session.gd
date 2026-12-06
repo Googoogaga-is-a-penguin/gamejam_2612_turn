@@ -1,5 +1,4 @@
 extends Node
-const TurnNativeBridge = preload("res://core/turn_native_bridge.gd")
 
 const MENU := "res://ui/menu/menu.tscn"
 const Catalog = preload("res://core/level_catalog.gd")
@@ -154,7 +153,7 @@ func _build_god_mode_badge() -> void:
 
 func toggle_debug_hud() -> void:
 	_debug_on = not _debug_on
-	_debug_hud.visible = _debug_on and _pause_menu == null
+	_debug_hud.visible = _debug_on and _pause_menu == null and not _film.active
 	RenderingServer.viewport_set_measure_render_time(
 		get_viewport().get_viewport_rid(), _debug_on)
 	if _debug_on:
@@ -403,32 +402,56 @@ func _active_cg_level() -> Node:
 	return null
 
 
+func _refresh_god_mode_badge() -> void:
+	if _god_mode_badge == null:
+		return
+	var key_txt := binding_label("debug_god_mode")
+	if key_txt == "—":
+		key_txt = "F8"
+	_god_mode_badge.text = "%s  无敌调试" % key_txt
+
+
+func _event_matches_bind(action_id: String, event: InputEvent) -> bool:
+	if _services != null:
+		var b: Variant = _services.get("b")
+		if b != null and b.has_method("matches_event"):
+			return bool(b.call("matches_event", action_id, event))
+	return false
+
+
+func _is_session_hotkey(key: Key, event: InputEvent) -> bool:
+	if key in [KEY_ESCAPE, KEY_F1, KEY_F11]:
+		return true
+	return _event_matches_bind("debug_hud", event) \
+		or _event_matches_bind("debug_nav", event) \
+		or _event_matches_bind("debug_collision", event) \
+		or _event_matches_bind("debug_god_mode", event) \
+		or _event_matches_bind("debug_film", event)
+
+
 func _input(event: InputEvent) -> void:
 	if is_instance_valid(_loading):
 		get_viewport().set_input_as_handled()
+		return
+	var active_panel := _pause_menu if _pause_menu != null else _home_settings
+	if active_panel != null and active_panel.has_method("is_capturing") and bool(active_panel.call("is_capturing")):
 		return
 	if not event.is_pressed() or event.is_echo():
 		return
 	var key: Key = KEY_NONE
 	if event is InputEventKey:
 		key = event.keycode if event.keycode != 0 else event.physical_keycode
+	var match_film := _event_matches_bind("debug_film", event)
 	if _film.active:
-		if key == KEY_F9 or key == KEY_ESCAPE:
+		if key == KEY_ESCAPE and _film.dismiss_export_dialog():
+			get_viewport().set_input_as_handled()
+			return
+		if match_film or key == KEY_ESCAPE:
 			get_viewport().set_input_as_handled()
 			_film.close()
 		return
-	if key == KEY_F9 and _active >= 0 and not _changing and _pause_menu == null:
-		var current := get_tree().current_scene
-		if is_instance_valid(current) and current.has_method("_menus_open") and bool(current.call("_menus_open")):
-			return
-		if _film.open():
-			get_viewport().set_input_as_handled()
-			_debug_hud.hide()
-			_god_mode_badge.hide()
-			_cg_skip_prompt.hide_immediate()
-		return
 	var cg_level := _active_cg_level()
-	if cg_level != null and key != KEY_ESCAPE and key != KEY_F1 and key != KEY_F5 and key != KEY_F6 and key != KEY_F7 and key != KEY_F8 and key != KEY_F11:
+	if cg_level != null and not _is_session_hotkey(key, event):
 		var has_mod := (event is InputEventWithModifiers) and (
 			(event as InputEventWithModifiers).alt_pressed
 			or (event as InputEventWithModifiers).ctrl_pressed
@@ -451,35 +474,37 @@ func _input(event: InputEvent) -> void:
 				_cg_skip_prompt.poke()
 		elif event is InputEventMouseButton and not has_mod and _cg_skip_prompt != null:
 			_cg_skip_prompt.poke()
-	if (key == KEY_F8 or (event is InputEventKey and event.physical_keycode == KEY_F8)) \
-		and _active >= 0 and not _changing and _services != null:
-		get_viewport().set_input_as_handled()
+	var current := get_tree().current_scene
+	var menus_open := is_instance_valid(current) and current.has_method("_menus_open") and bool(current.call("_menus_open"))
+	var has_level := is_instance_valid(current) and current.get("level") != null
+	var handled_debug := false
+	if match_film and _active >= 0 and not _changing and _pause_menu == null and not menus_open:
+		if _film.open():
+			_debug_hud.hide()
+			_god_mode_badge.hide()
+			_cg_skip_prompt.hide_immediate()
+			handled_debug = true
+	if _event_matches_bind("debug_god_mode", event) and _active >= 0 and not _changing and _services != null:
 		set_game_param("rules.god_mode", not _god_mode)
-	elif key == KEY_F11:
+		handled_debug = true
+	if _event_matches_bind("debug_hud", event) and _active >= 0 and not menus_open:
+		toggle_debug_hud()
+		handled_debug = true
+	if _event_matches_bind("debug_nav", event) and has_level and not menus_open:
+		toggle_nav_view()
+		handled_debug = true
+	if _event_matches_bind("debug_collision", event) and has_level and not menus_open:
+		toggle_collision_view()
+		handled_debug = true
+	if handled_debug:
+		get_viewport().set_input_as_handled()
+		return
+	if key == KEY_F11:
 		get_viewport().set_input_as_handled()
 		_set_option("display.fullscreen", not _is_fullscreen())
 	elif key == KEY_ESCAPE and _home_settings != null:
 		get_viewport().set_input_as_handled()
 		_home_settings.back()
-	elif key == KEY_F5 and _active >= 0:
-		var current := get_tree().current_scene
-		if current != null and current.has_method("_menus_open") and bool(current.call("_menus_open")):
-			return
-		get_viewport().set_input_as_handled()
-		toggle_debug_hud()
-	elif (key == KEY_F6 or (event is InputEventKey and event.physical_keycode == KEY_F6)) and get_tree().current_scene != null and get_tree().current_scene.get("level") != null:
-		# 调参面板打开时 F6 是它的「重置本组」：导航视图让位。
-		var current := get_tree().current_scene
-		if current != null and current.has_method("_menus_open") and bool(current.call("_menus_open")):
-			return
-		get_viewport().set_input_as_handled()
-		toggle_nav_view()
-	elif (key == KEY_F7 or (event is InputEventKey and event.physical_keycode == KEY_F7)) and get_tree().current_scene != null and get_tree().current_scene.get("level") != null:
-		var current := get_tree().current_scene
-		if current != null and current.has_method("_menus_open") and bool(current.call("_menus_open")):
-			return
-		get_viewport().set_input_as_handled()
-		toggle_collision_view()
 	elif key == KEY_F1 and _active >= 0:
 		get_viewport().set_input_as_handled()
 		if _pause_menu != null:
@@ -490,11 +515,9 @@ func _input(event: InputEvent) -> void:
 		if _pause_menu != null:
 			get_viewport().set_input_as_handled()
 			_pause_menu.back()
-		else:
-			var current := get_tree().current_scene
-			if current != null and not bool(current.call("_menus_open")):
-				get_viewport().set_input_as_handled()
-				_open_pause()
+		elif not menus_open:
+			get_viewport().set_input_as_handled()
+			_open_pause()
 
 
 func _on_film_closed() -> void:
@@ -594,6 +617,7 @@ func _close_pause() -> void:
 		hud.visible = _hud_was_visible
 	get_tree().paused = false
 	_debug_hud.visible = _debug_on
+	_refresh_god_mode_badge()
 
 
 func minimize_window() -> void:
@@ -677,9 +701,6 @@ func _apply_render_options() -> void:
 			if kv.size() > 1:
 				cli[kv[0]] = kv[1]
 	var quality := graphics_quality()
-	var is_sw_early := TurnNativeBridge.is_llvmpipe()
-	if is_sw_early and not _options.has_section_key("game", "display.quality"):
-		quality = "performance"
 	var performance := quality == "performance"
 	var scales: Vector2 = QUALITY_SCALES[quality]
 	var parkour := _active >= 0 and Catalog.level_id(_active) == "rooftop_parkour"
@@ -688,30 +709,12 @@ func _apply_render_options() -> void:
 	if performance:
 		msaa = Viewport.MSAA_DISABLED
 	var vp := get_viewport()
-	var is_sw := TurnNativeBridge.is_llvmpipe()
-	if is_sw and not cli.has("msaa"):
-		msaa = Viewport.MSAA_DISABLED
 	vp.msaa_3d = clampi(int(cli.get("msaa", msaa)), Viewport.MSAA_DISABLED, Viewport.MSAA_8X)
 	var forward_plus := RenderingServer.get_current_rendering_method() == "forward_plus"
-	if is_sw and DisplayServer.get_name() != "headless":
-		# On pure-CPU llvmpipe, scaling_3d_scale < 1.0 allocates an offscreen 3D FBO and
-		# runs a software bilinear upscale pass (+54 ms/frame at 1080p). Sizing the native
-		# backbuffer directly to (1920*scale, 1080*scale) with scaling_3d_scale = 1.0 renders
-		# the exact same 3D pixel resolution directly while keeping 1920x1080 canvas_items UI!
-		var target_sz := Vector2i(maxi(640, int(round(1920.0 * scale))), maxi(360, int(round(1080.0 * scale))))
-		var win := get_window()
-		if win.mode != Window.MODE_WINDOWED:
-			win.mode = Window.MODE_WINDOWED
-		if win.size != target_sz:
-			win.size = target_sz
-		vp.scaling_3d_mode = Viewport.SCALING_3D_MODE_BILINEAR
-		vp.scaling_3d_scale = 1.0
-		vp.use_occlusion_culling = false
-	else:
-		vp.scaling_3d_mode = Viewport.SCALING_3D_MODE_FSR if scale < 1.0 and forward_plus else Viewport.SCALING_3D_MODE_BILINEAR
-		vp.scaling_3d_scale = scale
+	vp.scaling_3d_mode = Viewport.SCALING_3D_MODE_FSR if scale < 1.0 and forward_plus else Viewport.SCALING_3D_MODE_BILINEAR
+	vp.scaling_3d_scale = scale
 
-	var screen_effects := bool(get_option("display.post_fx", true)) and not performance and not is_sw
+	var screen_effects := bool(get_option("display.post_fx", true)) and not performance
 	_apply_screen_effects(cli, screen_effects)
 	var gi: Variant = cli.get("gi")
 	if gi == null and _options.has_section_key("game", "display.gi"):
@@ -753,12 +756,14 @@ func _apply_level_options() -> void:
 			parameters.set_value(key, _options.get_value("game", key))
 	parameters.set_value("rules.god_mode", _god_mode)
 	parameters.changed.connect(_on_level_param_changed)
+	_refresh_god_mode_badge()
 	_god_mode_badge.visible = _god_mode
 
 
 func _on_level_param_changed(key: String, _value: Variant) -> void:
 	if key == "rules.god_mode" or key == "*":
 		_god_mode = _services.get("p").getb("rules.god_mode")
+		_refresh_god_mode_badge()
 		_god_mode_badge.visible = _god_mode and _active >= 0
 
 
@@ -1072,7 +1077,7 @@ func _warmup_shaders_sliced(scene: Node, level_id := "") -> void:
 	holder.global_transform = cam.global_transform * Transform3D(Basis.IDENTITY, Vector3(0.0, 0.0, -2.5))
 	var quad := QuadMesh.new()
 	quad.size = Vector2(0.02, 0.02)
-	var slice_size := 32 if TurnNativeBridge.is_llvmpipe() else (2 if "d3d12" in ShaderPrewarmer._current_driver_lower() else 4)
+	var slice_size := 2 if "d3d12" in ShaderPrewarmer._current_driver_lower() else 4
 	var idx := 0
 	while idx < total:
 		for c in holder.get_children():

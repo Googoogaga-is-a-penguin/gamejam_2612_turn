@@ -16,12 +16,9 @@ const PANEL_WIDTH := 720
 const BIND_LABELS := {
 	"attack_light": "轻击 / 方向斩",
 	"parry": "格挡 / 弹反",
-	"cam_mode": "切换第一 / 第三人称",
-	"fp_mask": "第一人称视野遮罩",
 	"pause": "暂停",
 	"restart": "重新开始本关",
 }
-const ADVANCED_ACTIONS := ["tuning", "hud_toggle", "audio_test", "replay_toggle"]
 
 var level_title := ""
 var level_hint := ""
@@ -34,7 +31,7 @@ var options: Dictionary = {}
 var _page := Page.PAUSE
 var _section := Section.DISPLAY
 var _confirm_exit := false
-var _advanced_controls := false
+var _debug_controls := false
 var _capturing := ""
 var _bind_buttons: Dictionary = {}
 var _root: Control
@@ -86,6 +83,10 @@ func back() -> void:
 		resume_requested.emit()
 	else:
 		_show(Page.PAUSE)
+
+
+func is_capturing() -> bool:
+	return _capturing != ""
 
 
 func request_exit() -> void:
@@ -238,7 +239,7 @@ func _accept_transition() -> void:
 
 func _open_settings() -> void:
 	_section = Section.DISPLAY
-	_advanced_controls = false
+	_debug_controls = false
 	_show(Page.SETTINGS)
 
 
@@ -375,30 +376,48 @@ func _toggle(title: String, enabled: bool, key: String) -> CheckButton:
 
 func _binding_rows() -> void:
 	_body.add_child(_label("按键绑定", 24))
+	var debug_actions: Array[Dictionary] = []
 	for action: Dictionary in binds.actions():
-		var id: String = action["id"]
-		if id in ADVANCED_ACTIONS and not _advanced_controls:
+		if String(action.get("group", "")) == "调试":
+			debug_actions.append(action)
 			continue
-		var row := HBoxContainer.new()
-		_body.add_child(row)
-		var label := _label(BIND_LABELS.get(id, action["label"]), 21)
-		label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-		row.add_child(label)
-		var key := _add_action(row, binds.event_text(id), _start_binding.bind(id))
-		key.custom_minimum_size.x = 160
-		key.alignment = HORIZONTAL_ALIGNMENT_CENTER
-		_bind_buttons[id] = key
-	var extra := _add_action(_body, "收起调试按键" if _advanced_controls else "显示调试按键", _toggle_advanced)
-	extra.name = "AdvancedBindings"
+		_add_binding_row(action)
+	if not debug_actions.is_empty():
+		var gap := Control.new()
+		gap.custom_minimum_size.y = 12
+		_body.add_child(gap)
+		var extra := _add_action(_body, "收起调试按键" if _debug_controls else "显示调试按键", _toggle_debug_controls)
+		extra.name = "AdvancedBindings"
+		if _debug_controls:
+			var debug_title := _label("调试", 24, FOCUS)
+			debug_title.name = "DebugBindingsHeader"
+			_body.add_child(debug_title)
+			for action: Dictionary in debug_actions:
+				_add_binding_row(action)
 	_add_action(_body, "恢复默认按键", _reset_bindings)
 
 
-func _toggle_advanced() -> void:
-	_advanced_controls = not _advanced_controls
+func _toggle_debug_controls() -> void:
+	_debug_controls = not _debug_controls
 	_show_page()
-	var control := _body.get_node("AdvancedBindings") as Control
-	control.grab_focus()
+	var control := _body.get_node_or_null("AdvancedBindings") as Control
+	if control != null:
+		control.grab_focus()
+
+
+func _add_binding_row(action: Dictionary) -> void:
+	var id: String = action["id"]
+	var row := HBoxContainer.new()
+	_body.add_child(row)
+	var label := _label(BIND_LABELS.get(id, action["label"]), 21)
+	label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	row.add_child(label)
+	var key := _add_action(row, binds.event_text(id), _start_binding.bind(id))
+	key.name = "Bind_" + id
+	key.custom_minimum_size.x = 160
+	key.alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_bind_buttons[id] = key
 
 
 func _start_binding(id: String) -> void:
@@ -437,24 +456,13 @@ func _input(event: InputEvent) -> void:
 		if key == KEY_ESCAPE:
 			_cancel_binding()
 			return
-		if key in [KEY_F1, KEY_F11]:
-			_set_status("F1 和 F11 用作系统快捷键")
-			return
 	elif event.button_index in [MOUSE_BUTTON_WHEEL_UP, MOUSE_BUTTON_WHEEL_DOWN,
 			MOUSE_BUTTON_WHEEL_LEFT, MOUSE_BUTTON_WHEEL_RIGHT]:
 		return
-	var previous: String = binds.rebind(_capturing, event)
+	binds.rebind(_capturing, event)
 	_capturing = ""
 	_refresh_bindings()
-	if previous.is_empty():
-		_set_status("按键已更新")
-	else:
-		var moved := previous
-		for action: Dictionary in binds.actions():
-			if action["id"] == previous:
-				moved = BIND_LABELS.get(previous, action["label"])
-				break
-		_set_status("按键已更新，「%s」原按键已解除" % moved)
+	_set_status("按键已更新")
 
 
 func _help() -> void:
@@ -462,7 +470,6 @@ func _help() -> void:
 	_help_row("跳跃 / 冲刺", ["jump", "dash"])
 	_help_row("攻击", ["attack_light"])
 	_help_row("格挡 / 弹反", ["parry"])
-	_help_row("切换视角", ["cam_mode"])
 	if not level_hint.is_empty():
 		var spacer := Control.new()
 		spacer.custom_minimum_size.y = 10

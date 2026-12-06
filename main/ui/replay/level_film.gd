@@ -52,6 +52,7 @@ var _view_button: Button
 var _export_button: Button
 var _export_dialog: FileDialog
 var _controls: PanelContainer
+var _hint_label: Label
 
 
 func _ready() -> void:
@@ -186,6 +187,11 @@ func open() -> bool:
 	_out = _last_sample
 	_timeline.max_value = maxf(_out, 0.001)
 	_status.text = "" if _audio != null else "音轨缓存不可用，无法导出"
+	if _hint_label != null:
+		var film_key := TurnSession.binding_label("debug_film")
+		if film_key == "—":
+			film_key = "F9"
+		_hint_label.text = "右键拖动绕拍    滚轮调整距离    Ctrl＋滚轮调整视野    %s / Esc 返回" % film_key
 	show()
 	_seek(0.0)
 	_set_playing(_out > 0.0)
@@ -399,11 +405,11 @@ func _build_ui() -> void:
 	_button(actions, "标记镜头", _store_shot)
 	_export_button = _button(actions, "导出选段", _choose_export_path)
 	_button(actions, "返回实战", close)
-	var hint := Label.new()
-	hint.text = "右键拖动绕拍    滚轮调整距离    Ctrl＋滚轮调整视野    F9 / Esc 返回"
-	hint.modulate = Style.MUTED
-	hint.add_theme_font_size_override("font_size", 16)
-	content.add_child(hint)
+	_hint_label = Label.new()
+	_hint_label.text = "右键拖动绕拍    滚轮调整距离    Ctrl＋滚轮调整视野    F9 / Esc 返回"
+	_hint_label.modulate = Style.MUTED
+	_hint_label.add_theme_font_size_override("font_size", 16)
+	content.add_child(_hint_label)
 
 
 func _button(parent: Control, label: String, action: Callable) -> Button:
@@ -426,6 +432,25 @@ func _refresh_labels() -> void:
 	_export_button.disabled = _audio == null or _out - _in < 1.0 / EXPORT_FPS
 
 
+func dismiss_export_dialog() -> bool:
+	if is_instance_valid(_export_dialog):
+		_export_dialog.queue_free()
+		_export_dialog = null
+		return true
+	return false
+
+
+func _default_export_dir() -> String:
+	for candidate in [
+		OS.get_system_dir(OS.SYSTEM_DIR_MOVIES),
+		OS.get_system_dir(OS.SYSTEM_DIR_DOCUMENTS),
+		OS.get_user_data_dir(),
+	]:
+		if not candidate.is_empty() and DirAccess.dir_exists_absolute(candidate):
+			return candidate
+	return ProjectSettings.globalize_path("user://")
+
+
 func _choose_export_path() -> void:
 	if is_instance_valid(_export_dialog):
 		return
@@ -436,7 +461,7 @@ func _choose_export_path() -> void:
 	dialog.file_mode = FileDialog.FILE_MODE_SAVE_FILE
 	dialog.access = FileDialog.ACCESS_FILESYSTEM
 	dialog.add_filter("*.avi", "AVI 视频与立体声音轨")
-	dialog.current_dir = OS.get_system_dir(OS.SYSTEM_DIR_MOVIES)
+	dialog.current_dir = _default_export_dir()
 	dialog.current_file = "TURN-%d.avi" % int(Time.get_unix_time_from_system())
 	dialog.file_selected.connect(func(path: String) -> void:
 		dialog.queue_free()

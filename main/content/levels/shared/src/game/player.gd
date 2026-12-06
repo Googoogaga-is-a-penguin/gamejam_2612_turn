@@ -7,7 +7,7 @@ const TurnNativeBridge = preload("res://core/turn_native_bridge.gd")
 ##   鼠标 = 视角         WASD = 相机相对移动        空格 = 跳       Shift = 冲刺
 ##   左键 = 攻击（配合 A/D/S 出 左斩/右斩/回身斩，不按 = 正前斩）
 ##   右键 = 架招：读威胁的轨迹 → 规划一条机械臂路径把刀送到它必经之路上
-##          （剑挡剑：免伤 + 被击退；接箭：原路弹回）   Q = 重斩   E = 回旋斩
+##          （剑挡剑：免伤 + 被击退；接箭：原路弹回）   空中下落 + 左键 = 重斩   E = 回旋斩（消耗格挡条）
 ## 尺度：本文件里的硬编码距离 / 速度都是**世界单位**（1 u = 0.547 m，见 src/core/units.gd）；
 ## 玩家可见的数值一律走 P.getm()（真实米）。
 
@@ -47,6 +47,10 @@ var air_dashes := 0
 var jump_buffer_dt := 0.0
 var coyote_left := 0.0
 var _was_in_window := false
+var _guard_cd_total := 0.72
+var _spin_drain_active := false
+var _spin_drain := 0.0
+var _spin_drain_total := 0.0
 var blade_terrain := PlayerBladeTerrain.new()
 var projectiles = null
 var _platform_grace := 0.0
@@ -237,6 +241,7 @@ func step(dt: float, arena: Dictionary, p_enemies: Array = []) -> void:
 	blade_terrain.begin_player_step(rig)
 	parry_timer = maxf(0.0, parry_timer - dt)
 	parry_cd = maxf(0.0, parry_cd - dt)
+	_step_spin_drain(dt)
 	hurt_flash = maxf(0.0, hurt_flash - dt)
 	invuln = maxf(0.0, invuln - dt)
 	jump_buffer_dt = maxf(0.0, jump_buffer_dt - dt)
@@ -302,16 +307,7 @@ func step(dt: float, arena: Dictionary, p_enemies: Array = []) -> void:
 		_begin_parry()
 	if B.just("attack_light"):
 		_attack_from_input(mv)
-	if B.just("attack_heavy"):
-		if rig.is_attacking:
-			_interrupt_swing(true)
-		else:
-			_attack("heavy")
-	elif B.just("attack_spin"):
-		if rig.is_attacking:
-			_interrupt_swing(false)
-		else:
-			_attack("spin")
+	_handle_spin_input()
 
 	# 先把乘坐车体的玩家搬运到本帧车体参考系，再做弹反拦截规划与跟踪刷新，
 	# 保证 rig.global_position / heading / weapon_xf 与车顶敌人及本帧弹道完全同步。
@@ -398,6 +394,7 @@ func step(dt: float, arena: Dictionary, p_enemies: Array = []) -> void:
 			rig.ground_height = 0.0
 	var prev_pos: Vector3 = rig.position
 	rig.advance(dt)
+	_sync_spin_drain()
 	# Swept / forgiving deck catch if descending clipped just below top on this step.
 	if String(rig.jump_state) == "AIR" and rig.vertical_velocity <= 1.2:
 		var caught: Dictionary = _catch_swept_car(arena, prev_pos, rig.position)
@@ -426,9 +423,10 @@ func step(dt: float, arena: Dictionary, p_enemies: Array = []) -> void:
 		if block_push.length() < 0.05:
 			block_push = Vector3.ZERO
 	step_impact(dt, arena)
-	if _resolve_enemy_bodies(body_start_pos, enemies, false):
+	if _resolve_enemy_bodies(body_start_pos, enemies, false, dt):
 		_resolve_car_sides(arena)
 		_resolve_building_boxes(arena, sweep_start_pos)
+		_prev_step_y = rig.position.y
 	_swing_prev_xf = _last_swing_before
 	_swing_cur_xf = rig.weapon_xf
 
@@ -1690,11 +1688,14 @@ func _resolve_building_boxes(arena: Dictionary, prev_pos: Vector3) -> void:
 
 
 func _begin_parry() -> void:
-	if parry_cd > 0.0 or rig.is_attacking or blade_terrain.recovering:
+	if parry_cd > 0.0 or _spin_drain_active or rig.is_attacking or blade_terrain.recovering:
 		return
 	Snd.play_at("parry_ready", rig.global_position + Vector3(0, 1.2, 0), {"gain": 0.8, "prio": 3})
-	parry_timer = P.getf("parry.window")
-	parry_cd = P.getf("parry.cooldown") + P.getf("parry.window")
+	var w := P.getf("parry.window")
+	var cd := maxf(P.getf("parry.cooldown"), 0.25)
+	parry_timer = w
+	_guard_cd_total = cd
+	parry_cd = cd + w
 	_intercept_on = false
 	_intercept_kind = ""
 	_parry_committed = false
@@ -1705,8 +1706,18 @@ func _begin_parry() -> void:
 	_return_left = 0.0
 
 
-## 「正对/侧/背」由按下瞬间按住的 WASD 决定；前向再按敌人位置细分 4 种。
+func _is_airborne_falling() -> bool:
+	return not zero_g_mode and rig != null \
+		and String(rig.jump_state) == "AIR" \
+		and rig.vertical_velocity < -0.25 \
+		and rig.position.y - rig.ground_height > 0.25
+
+
+## 「正对/侧/背」由按下瞬间按住的 WASD 决定；空中下落时按左键出重斩；前向再按敌人位置细分 4 种。
 func _attack_from_input(mv: Vector2) -> void:
+	if _is_airborne_falling():
+		_attack("heavy", 0.0)
+		return
 	if absf(mv.x) > 0.5 and absf(mv.x) >= absf(mv.y):
 		if mv.x < 0.0:
 			_attack("slash_left")
@@ -1737,7 +1748,7 @@ func _front_attack_id() -> String:
 	return "slash_fwd:" + clip
 
 
-## Q/E 挥剑中强制停下立正；Q 同时破掉最近格挡怪的架刀（无视格挡）。
+## 挥剑中强制停下立正（E 用）。
 func _interrupt_swing(break_guard: bool) -> void:
 	rig.cancel_attack()
 	last_attack = ""
@@ -1754,6 +1765,57 @@ func _interrupt_swing(break_guard: bool) -> void:
 			best = e
 	if best != null and best_d < 4.2 and best.has_method("break_guard"):
 		best.break_guard(rig.global_position)
+
+
+func has_guard_charge() -> bool:
+	return parry_cd <= 0.0 and parry_timer <= 0.0 and not _spin_drain_active
+
+
+func _is_rig_spinning() -> bool:
+	if rig == null or not rig.is_attacking:
+		return false
+	var atk_name: Variant = rig.get("attack_name")
+	return atk_name == null or String(atk_name) == "SPIN"
+
+
+func _step_spin_drain(dt: float) -> void:
+	if not _spin_drain_active:
+		return
+	if _is_rig_spinning():
+		_spin_drain = maxf(0.0, _spin_drain - dt)
+		parry_cd = _guard_cd_total + _spin_drain
+	else:
+		_spin_drain = 0.0
+		_spin_drain_active = false
+		parry_cd = minf(parry_cd, _guard_cd_total)
+
+
+func _sync_spin_drain() -> void:
+	if _spin_drain_active and not _is_rig_spinning():
+		_spin_drain = 0.0
+		_spin_drain_active = false
+		parry_cd = minf(parry_cd, _guard_cd_total)
+
+
+func _handle_spin_input() -> void:
+	if not B.just("attack_spin"):
+		return
+	if not alive or blade_terrain.recovering or not has_guard_charge():
+		return
+	if rig.is_attacking:
+		_interrupt_swing(false)
+		return
+	var prev_serial := swing_serial
+	_attack("spin")
+	if swing_serial != prev_serial:
+		var spin_dur := maxf(P.getf("attack.spin.duration"), 0.05)
+		var spin_cd := maxf(P.getf("parry.cooldown"), 0.72)
+		_spin_drain_active = true
+		_spin_drain_total = spin_dur
+		_spin_drain = spin_dur
+		_guard_cd_total = spin_cd
+		parry_cd = spin_cd + spin_dur
+		parry_timer = 0.0
 
 
 func _attack(move_id: String, lunge_override := -1.0) -> void:
@@ -1803,7 +1865,9 @@ func parry_progress() -> float:
 func guard_fill() -> float:
 	if parry_timer > 0.0:
 		return clampf(parry_timer / maxf(P.getf("parry.window"), 0.001), 0.0, 1.0)
-	var cd := maxf(P.getf("parry.cooldown"), 0.001)
+	if _spin_drain_active:
+		return clampf(_spin_drain / maxf(_spin_drain_total, 0.001), 0.0, 1.0)
+	var cd := maxf(_guard_cd_total, maxf(P.getf("parry.cooldown"), 0.001))
 	var cooling := clampf((parry_cd - parry_timer) / cd, 0.0, 1.0)
 	return 1.0 - cooling
 
@@ -1829,39 +1893,78 @@ func apply_body_collision(position_after_collision: Vector3) -> void:
 	_swing_cur_xf = rig.weapon_xf
 
 
-func _resolve_enemy_bodies(start: Vector3, p_enemies: Array, is_zg := false) -> bool:
+func _resolve_enemy_bodies(start: Vector3, p_enemies: Array, is_zg := false, dt := 0.016) -> bool:
 	if rig == null or p_enemies.is_empty():
 		return false
 	var goal: Vector3 = rig.global_position
 	var resolved := goal
-	var hit_enemy: Variant = null
+	if is_zg:
+		var hit_enemy: Variant = null
+		for _pass in 2:
+			for enemy in p_enemies:
+				if enemy == null or not is_instance_valid(enemy) or not bool(enemy.get("alive")):
+					continue
+				if String(enemy.get("enemy_id")) == "phase_boss":
+					continue
+				if not enemy.has_method("constrain_player_motion"):
+					continue
+				var next: Vector3 = enemy.constrain_player_motion(start, resolved, ActorSep.PLAYER_RADIUS, true)
+				if not next.is_equal_approx(resolved):
+					resolved = next
+					hit_enemy = enemy
+		if resolved.is_equal_approx(goal):
+			return false
+		apply_body_collision(resolved)
+		if hit_enemy != null:
+			var ev: Variant = hit_enemy.get("zero_g_vel")
+			var other_vel: Vector3 = ev as Vector3 if ev is Vector3 else Vector3.ZERO
+			var other_pos: Vector3 = hit_enemy.center() if hit_enemy.has_method("center") else (hit_enemy.rig.global_position if hit_enemy.get("rig") != null else goal)
+			zero_g_velocity = ActorSep.cancel_closing_velocity_3d(zero_g_velocity, other_vel, resolved + Vector3.UP * 1.85, other_pos)
+		return true
+
+	var vel_h: Vector3 = rig.get("_vel_h") as Vector3 if rig.get("_vel_h") is Vector3 else Vector3.ZERO
+	var cur_vel := Vector3(vel_h.x, float(rig.vertical_velocity), vel_h.z)
+	var airborne: bool = String(rig.jump_state) == "AIR" or String(rig.jump_state) == "TAKEOFF"
+	var fallback_fwd: Vector3 = -rig.global_transform.basis.z
+	var any_hit := false
 	for _pass in 2:
 		for enemy in p_enemies:
 			if enemy == null or not is_instance_valid(enemy) or not bool(enemy.get("alive")):
 				continue
 			if String(enemy.get("enemy_id")) == "phase_boss":
 				continue
-			if not enemy.has_method("constrain_player_motion"):
+			if not enemy.has_method("body_radius") or not enemy.has_method("body_height") or not enemy.has_method("ground_position"):
+				if enemy.has_method("constrain_player_motion"):
+					var fallback_next: Vector3 = enemy.constrain_player_motion(start, resolved, ActorSep.PLAYER_RADIUS, false)
+					if not fallback_next.is_equal_approx(resolved):
+						resolved = fallback_next
+						any_hit = true
 				continue
-			var next: Vector3 = enemy.constrain_player_motion(start, resolved, ActorSep.PLAYER_RADIUS, is_zg)
-			if not next.is_equal_approx(resolved):
-				resolved = next
-				hit_enemy = enemy
-	if resolved.is_equal_approx(goal):
+			var er := float(enemy.body_radius())
+			if er <= 0.0:
+				continue
+			var eh := float(enemy.body_height())
+			var egp: Vector3 = enemy.ground_position()
+			var res: Dictionary = ActorSep.resolve_player_enemy_3d(start, resolved, cur_vel,
+				egp, er, eh, ActorSep.PLAYER_RADIUS, airborne, dt, fallback_fwd)
+			if bool(res["hit"]):
+				any_hit = true
+				cur_vel = res["vel"]
+				var nudge: Vector3 = res["nudge"]
+				if nudge.length_squared() > 1e-8 and enemy.has_method("push_aside"):
+					var pushed: Vector3 = enemy.push_aside(nudge)
+					if pushed.length_squared() > 1e-8:
+						egp = enemy.ground_position()
+						res = ActorSep.resolve_player_enemy_3d(start, resolved, cur_vel,
+							egp, er, eh, ActorSep.PLAYER_RADIUS, airborne, dt, fallback_fwd)
+						cur_vel = res["vel"]
+				resolved = res["pos"]
+	if not any_hit:
 		return false
 	apply_body_collision(resolved)
-	if is_zg and hit_enemy != null:
-		var ev: Variant = hit_enemy.get("zero_g_vel")
-		var other_vel: Vector3 = ev as Vector3 if ev is Vector3 else Vector3.ZERO
-		var other_pos: Vector3 = hit_enemy.center() if hit_enemy.has_method("center") else (hit_enemy.rig.global_position if hit_enemy.get("rig") != null else goal)
-		zero_g_velocity = ActorSep.cancel_closing_velocity_3d(zero_g_velocity, other_vel, resolved + Vector3.UP * 1.85, other_pos)
-	elif not is_zg:
-		var push_xz := Vector3(resolved.x - goal.x, 0.0, resolved.z - goal.z)
-		if push_xz.length_squared() > 1e-8:
-			var n := push_xz.normalized()
-			var vh: Variant = rig.get("_vel_h")
-			if vh is Vector3 and (vh as Vector3).dot(n) < 0.0:
-				rig.set("_vel_h", (vh as Vector3).slide(n))
+	rig.set("_vel_h", Vector3(cur_vel.x, 0.0, cur_vel.z))
+	if airborne:
+		rig.vertical_velocity = cur_vel.y
 	return true
 
 
@@ -1907,6 +2010,7 @@ func reset(pos: Transform3D) -> void:
 	air_jumps = 0
 	air_dashes = 0
 	jump_buffer_dt = 0.0
+	_guard_cd_total = maxf(P.getf("parry.cooldown"), 0.72)
 	hurt_serial = -1
 	hurt_serials = {}
 	measured_velocity = Vector3.ZERO
@@ -1928,6 +2032,8 @@ func reset(pos: Transform3D) -> void:
 	_last_strike = {}
 	parry_timer = 0.0
 	parry_cd = 0.0
+	_spin_drain_active = false
+	_spin_drain = 0.0
 	block_push = Vector3.ZERO
 	frame_velocity = Vector3.ZERO
 	riding_car = null
@@ -2013,16 +2119,7 @@ func _step_zero_g(dt: float, _arena: Dictionary) -> void:
 		_begin_parry()
 	if B.just("attack_light"):
 		_attack_from_input(mv)
-	if B.just("attack_heavy"):
-		if rig.is_attacking:
-			_interrupt_swing(true)
-		else:
-			_attack("heavy")
-	elif B.just("attack_spin"):
-		if rig.is_attacking:
-			_interrupt_swing(false)
-		else:
-			_attack("spin")
+	_handle_spin_input()
 
 	# 同步当前帧 6-DOF 机体朝向，确保 _plan_intercept 与 _refresh_shot_intercept 使用本帧基
 	rig.global_transform = Transform3D(b * Basis.from_scale(rig.scale), rig.global_position)
@@ -2081,6 +2178,7 @@ func _step_zero_g(dt: float, _arena: Dictionary) -> void:
 	rig.dash_time = 0.0
 	rig._vel_h = Vector3.ZERO
 	rig.advance(dt)
+	_sync_spin_drain()
 	rig.dash_time = maxf(0.0, saved_dash_t - dt)
 	rig._dash_cooldown = maxf(0.0, saved_dash_cd - dt)
 

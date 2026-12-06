@@ -38,6 +38,7 @@ var duration := 0.0
 var _tracks: Array[Track] = []
 var _ids := {}
 var _active: Array[Track] = []
+var _static_active: Array[Track] = []
 var _scene: Node3D
 var _player: Node3D
 var _pending: Array[Node3D] = []
@@ -122,8 +123,9 @@ func _register_node(node: Node3D) -> Track:
 	_tracks.append(track)
 	_ids[id] = track
 	if track.is_static:
-		_append(track, duration, node.transform, 1, _get_visual_value_fast(node, track.vis_kind))
+		_append(track, duration, node.transform, int(node.visible), _get_visual_value_fast(node, track.vis_kind))
 		track.last_observed = duration
+		_static_active.append(track)
 	else:
 		_active.append(track)
 	if node is Skeleton3D:
@@ -157,6 +159,13 @@ func record(time: float) -> void:
 	var has_fp_hidden := not fp_hidden_ids.is_empty()
 	var neck_cap: Variant = _player.get("_fp_neck_cap") if is_instance_valid(_player) else null
 	var scene_ok := is_instance_valid(_scene) and _scene.is_inside_tree()
+	for i in range(_static_active.size() - 1, -1, -1):
+		var static_track := _static_active[i]
+		var static_node := static_track.live.get_ref() as Node3D
+		if not scene_ok or not is_instance_valid(static_node) or not static_node.is_inside_tree():
+			static_track.ended = time
+			_static_active[i] = _static_active.back()
+			_static_active.pop_back()
 	for i in range(_active.size() - 1, -1, -1):
 		var track := _active[i]
 		var node := track.live.get_ref() as Node3D
