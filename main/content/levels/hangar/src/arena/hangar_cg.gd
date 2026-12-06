@@ -269,6 +269,7 @@ func skip() -> void:
 	if mode == Mode.INTRO:
 		_finish_intro()
 	elif mode == Mode.FINALE:
+		TurnSession.play_music("")
 		running = false
 		mode = Mode.NONE
 		_stop_cg_audio()
@@ -376,6 +377,7 @@ func start_finale(level: Node, player: Node, boss: Node, play_cam: Camera3D, hud
 	_hud = hud
 	_arena = arena
 	mode = Mode.FINALE
+	TurnSession.play_music("")
 	running = true
 	t = 0.0
 	_stop_cg_audio()
@@ -826,6 +828,11 @@ func _step_finale(dt: float) -> void:
 	var prig = _player.rig if _player != null else null
 	var base_ship_pos := Vector3(-26.0, 34.0, -242.0) * U
 	_update_finale_dialogue(dt)
+	var last_line: Dictionary = FINALE_DIALOGUE.back()
+	var line_duration := TurnEnemyAudio.voice_duration(String(last_line["voice"]))
+	var ending_start := float(last_line["t"]) + (line_duration if line_duration > 0.0 else float(last_line["dur"]))
+	if t >= ending_start:
+		TurnSession.play_music("ending")
 	_step_ship_bursts(dt)
 	if _ship_flash_light != null:
 		_ship_flash_light.light_energy = maxf(0.0, _ship_flash_light.light_energy - dt * 24.0)

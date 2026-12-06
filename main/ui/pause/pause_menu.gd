@@ -316,6 +316,7 @@ func _toggle(title: String, enabled: bool, key: String) -> CheckButton:
 	toggle.text = title
 	toggle.button_pressed = enabled
 	toggle.custom_minimum_size.y = 54
+	Style.bind_button_audio(toggle)
 	toggle.toggled.connect(func(value: bool) -> void:
 		options[key] = value
 		setting_changed.emit(key, value)

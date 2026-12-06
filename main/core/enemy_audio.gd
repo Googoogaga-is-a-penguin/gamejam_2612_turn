@@ -23,6 +23,7 @@ var _streams: Dictionary = {}
 var _waves: Dictionary = {}
 var _norm_gain: Dictionary = {}
 var _voice_player: AudioStreamPlayer
+var _ui_players: Dictionary = {}
 
 
 ## 某个录音流应乘的响度补偿（按 RMS 归一化，再受峰值上限约束）。
@@ -264,6 +265,25 @@ func _ensure_voice_player() -> AudioStreamPlayer:
 	return _voice_player
 
 
+func play_ui(cue: String, gain := 0.6) -> void:
+	var master := float(TurnSession.get_option("audio.master", 1.0))
+	var foreground := float(TurnSession.get_option("audio.fg_volume", 0.9))
+	if master * foreground <= 0.001:
+		return
+	var sample := _cached_stream(AUDIO_ROOT + "common/", cue, false)
+	if sample == null:
+		return
+	var player: AudioStreamPlayer = _ui_players.get(cue)
+	if player == null:
+		player = AudioStreamPlayer.new()
+		player.process_mode = Node.PROCESS_MODE_ALWAYS
+		player.stream = sample
+		add_child(player)
+		_ui_players[cue] = player
+	player.volume_db = linear_to_db(gain * master * foreground * loudness_gain(sample))
+	player.play()
+
+
 func voice_stream(cue: String) -> AudioStream:
 	if cue.strip_edges().is_empty():
 		return null
@@ -313,6 +333,10 @@ func play_voice(cue: String, gain := 1.0) -> float:
 		vp.volume_db = linear_to_db(maxf(0.00001, gain * norm * master))
 		vp.play()
 	return sample.get_length()
+
+
+func is_voice_playing() -> bool:
+	return is_instance_valid(_voice_player) and _voice_player.playing
 
 
 func stop_voice() -> void:
