@@ -13,6 +13,7 @@ const ArcShapes = preload("res://team/arc/scripts/kit/shape_kit.gd")
 
 const HALF_WIDTH := 42.0
 const HALF_DEPTH := 46.0
+const BAY_FLOOR_HALF_DEPTH := HALF_DEPTH + 0.5
 const CEILING := 20.0
 const PLAYER_SPAWN := Vector3(-18, 0, 39)
 const PRINT_BED_HEIGHT := 0.14
@@ -152,7 +153,7 @@ static func _materials(kit: CargoMeshKit) -> void:
 
 
 func _shell() -> void:
-	var floor_size := Vector3(85, 0.55, 93)
+	var floor_size := Vector3(85, 0.55, BAY_FLOOR_HALF_DEPTH * 2.0)
 	_kit.box("floor", floor_size, Vector3(0, -0.275, 0))
 	_body(Vector3(0, -0.275, 0), floor_size)
 	_box("metal_dark", Vector3(0, 20.25, 0), Vector3(85, 0.5, 93), true, false)
@@ -1390,7 +1391,11 @@ func _handoff_spine() -> void:
 	var z_end := EXIT_SPINE_BACK
 	var length := z_start - z_end
 	var mid_z := (z_start + z_end) * 0.5
-	_box("corridor_floor", Vector3(EXIT_X, -0.24, mid_z), Vector3(10.60, 0.48, length), true, false)
+	# Butt the rendered decks together at y = 0. The collision still overlaps under the hatch.
+	var floor_front := -BAY_FLOOR_HALF_DEPTH
+	var floor_mid := (floor_front + z_end) * 0.5
+	_kit.box("corridor_floor", Vector3(10.60, 0.48, floor_front - z_end), Vector3(EXIT_X, -0.24, floor_mid))
+	_obstacle(Vector3(EXIT_X, -0.24, mid_z), Vector3(10.60, 0.48, length), false)
 	_box("corridor_ceiling", Vector3(EXIT_X, 7.69, mid_z), Vector3(10.64, 0.45, length), true, false)
 	# Far fog-cap well beyond fade_far so it dissolves invisibly into darkness.
 	_box("metal_dark", Vector3(EXIT_X, 3.85, z_end - 0.30), Vector3(10.70, 7.70, 0.45), true, false)
