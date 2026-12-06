@@ -805,25 +805,28 @@ static func kill(field: Node3D, enemy: Node, rig: Node3D, info: Dictionary) -> D
 		if not is_instance_valid(node) or p["tri_count"] <= 0:
 			continue
 		var center := node.to_global(p["aabb"].get_center())
-		var axis_len := maxf(p["aabb"].size.length() * 0.5, 0.30)
+		var full: Transform3D = node.global_transform
+		var xf: Transform3D = full.orthonormalized()
+		# 刚体会丢掉 scale/shear：每次击杀按运行时变换取出，挂到碎片网格上。
+		var rel: Basis = (xf.affine_inverse() * full).basis
+		var axis_len := maxf((Transform3D(rel, Vector3.ZERO) * (p["aabb"] as AABB)).size.length() * 0.5, 0.30)
 		var d := _seg_dist(center, trace_a, trace_b)
 		var level := 0
 		if d <= axis_len * NEAR_AXIS_SPREAD:
 			level = 2
 		elif d <= axis_len * FAR_AXIS_SPREAD:
 			level = 1
-		var xf: Transform3D = node.global_transform
 		var spend := CELLS + FINE_LEVEL2 if level == 2 \
 			else (CELLS + FINE_LEVEL1 if level == 1 else 0)
 		if level == 0 or chunk_spent + spend > chunk_budget or bool(p["is_weapon"]) or bool(p.get("mod", false)):
-			var body: RigidBody3D = field.take_whole(p, xf)
+			var body: RigidBody3D = field.take_whole(p, xf, rel)
 			if body != null:
 				bodies.append(body)
 				whole_map[i] = body
 			continue
 		var axis := _best_axis(p, node, axis_dir)
 		var bodies_in_part := _spawn_sliced(field, p, xf, axis, level,
-			trace_a, trace_b, node)
+			trace_a, trace_b, node, rel)
 		bodies.append_array(bodies_in_part)
 		chunk_spent += bodies_in_part.size()
 		if not bodies_in_part.is_empty():
@@ -923,7 +926,7 @@ static func _best_axis(p: Dictionary, node: Node3D, travel: Vector3) -> int:
 ## 返回生成的 bodies（全部是 _debris 的孩子）。
 static func _spawn_sliced(field: Node3D, p: Dictionary, xf: Transform3D,
 		axis: int, level: int, trace_a: Vector3, trace_b: Vector3,
-		node: Node3D) -> Array:
+		node: Node3D, rel := Basis.IDENTITY) -> Array:
 	var data: Dictionary = (p["axis_data"] as Array)[axis]
 	var cells: Array = data["cells"]
 	var lo := float(data["lo"])
@@ -958,11 +961,11 @@ static func _spawn_sliced(field: Node3D, p: Dictionary, xf: Transform3D,
 			continue
 		if (fine_mask & (1 << c)) != 0:
 			for h in cell["halves"]:
-				var body: RigidBody3D = field.take_chunk(h["mesh"], h["aabb"], xf)
+				var body: RigidBody3D = field.take_chunk(h["mesh"], h["aabb"], xf, rel)
 				if body != null:
 					out.append(body)
 		else:
-			var body: RigidBody3D = field.take_chunk(cell["mesh"], cell["aabb"], xf)
+			var body: RigidBody3D = field.take_chunk(cell["mesh"], cell["aabb"], xf, rel)
 			if body != null:
 				out.append(body)
 	return out

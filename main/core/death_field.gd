@@ -580,7 +580,7 @@ func _whole_pool_key(p: Dictionary) -> int:
 	return shape.get_instance_id()
 
 
-func take_whole(p: Dictionary, xf: Transform3D) -> RigidBody3D:
+func take_whole(p: Dictionary, xf: Transform3D, rel := Basis.IDENTITY) -> RigidBody3D:
 	var key := _whole_pool_key(p)
 	var pool: Array = _pool_whole.get(key, [])
 	var body: RigidBody3D = null
@@ -593,6 +593,31 @@ func take_whole(p: Dictionary, xf: Transform3D) -> RigidBody3D:
 		body = _make_whole(p)
 	_pool_whole[key] = pool
 	body.transform = xf
+	var cs: CollisionShape3D = body.get_meta(&"shape_node", null)
+	var whole0: Dictionary = p["whole"]
+	var rt := Transform3D(rel, Vector3.ZERO)
+	var waabb: AABB = p["aabb"]
+	if cs != null:
+		if rel.is_equal_approx(Basis.IDENTITY):
+			cs.shape = whole0["shape"]
+			cs.position = whole0.get("shape_pos", Vector3.ZERO)
+			body.mass = float(whole0["mass"])
+		else:
+			var src: Shape3D = whole0["shape"]
+			if src is BoxShape3D:
+				var nb := BoxShape3D.new()
+				var sz: Vector3 = (src as BoxShape3D).size
+				nb.size = (rt * AABB(-sz * 0.5, sz)).size
+				cs.shape = nb
+			else:
+				cs.shape = src
+			cs.position = rel * whole0.get("shape_pos", Vector3.ZERO)
+			body.mass = float(whole0["mass"]) * absf(rel.determinant())
+			waabb = rt * waabb
+	body.set_meta(&"aabb", waabb)
+	var mi_s: MeshInstance3D = body.get_meta(&"mi", null)
+	if mi_s != null:
+		mi_s.transform = rt
 	body.linear_velocity = Vector3.ZERO
 	body.angular_velocity = Vector3.ZERO
 	body.sleeping = false
@@ -617,6 +642,7 @@ func _make_whole(p: Dictionary) -> RigidBody3D:
 	shape.shape = p["whole"]["shape"]
 	shape.position = p["whole"].get("shape_pos", Vector3.ZERO)
 	body.add_child(shape)
+	body.set_meta(&"shape_node", shape)
 	var mi := MeshInstance3D.new()
 	mi.mesh = p["whole"]["mesh"]
 	if p["whole"].get("mat") != null:
@@ -639,7 +665,9 @@ func _make_whole(p: Dictionary) -> RigidBody3D:
 	return body
 
 
-func take_chunk(mesh: Mesh, aabb: AABB, xf: Transform3D) -> RigidBody3D:
+func take_chunk(mesh: Mesh, aabb0: AABB, xf: Transform3D, rel := Basis.IDENTITY) -> RigidBody3D:
+	var rt := Transform3D(rel, Vector3.ZERO)
+	var aabb: AABB = rt * aabb0
 	var body: RigidBody3D = null
 	while not _pool_chunks.is_empty():
 		body = _pool_chunks.pop_back()
@@ -654,6 +682,7 @@ func take_chunk(mesh: Mesh, aabb: AABB, xf: Transform3D) -> RigidBody3D:
 	shape.position = aabb.get_center()
 	var mi: MeshInstance3D = body.get_meta(&"mi")
 	mi.mesh = mesh
+	mi.transform = rt
 	body.transform = xf
 	body.linear_velocity = Vector3.ZERO
 	body.angular_velocity = Vector3.ZERO
