@@ -43,6 +43,7 @@ var _pitch := -0.18
 var _distance := 8.0
 var _lens := 61.0
 var _keyframes: Array[Dictionary] = []
+var _preview_uses_keyframes := true
 var _timeline: HSlider
 var _time_label: Label
 var _status: Label
@@ -107,7 +108,7 @@ func _process(delta: float) -> void:
 	var elapsed := delta / maxf(Engine.time_scale, 0.001)
 	if active:
 		if _playing and not _exporting:
-			_seek(minf(_cursor + elapsed, _out), true)
+			_seek(minf(_cursor + elapsed, _out), _preview_uses_keyframes)
 			if _cursor >= _out:
 				_set_playing(false)
 		return
@@ -175,6 +176,7 @@ func open() -> bool:
 	add_child(_camera)
 	_camera.make_current()
 	_keyframes.clear()
+	_preview_uses_keyframes = true
 	_mode = View.ORIGINAL
 	_yaw = 0.6
 	_pitch = -0.18
@@ -240,12 +242,8 @@ func _seek(time: float, use_keys := false) -> void:
 	var gap := _time_stamps[mini(i + 1, _time_stamps.size() - 1)] - _time_stamps[i]
 	var a := 0.0 if gap <= 0.0 or gap > 0.2 else (_cursor - _time_stamps[i]) / gap
 	var shot := _shot_at(_cursor) if use_keys and not _keyframes.is_empty() else _current_shot()
-	var mode: int = shot["mode"]
-	_mode = mode
-	_yaw = shot["yaw"]
-	_pitch = shot["pitch"]
-	_distance = shot["distance"]
-	_lens = shot["lens"]
+	_apply_camera_settings(shot)
+	var mode := _mode
 	_history.apply(_cursor, mode == View.FIRST or (mode == View.ORIGINAL and f[3]))
 	_camera.near = f[4]
 	_camera.far = f[5]
@@ -278,8 +276,17 @@ func _current_shot() -> Dictionary:
 	return {"time": _cursor, "mode": _mode, "yaw": _yaw, "pitch": _pitch, "distance": _distance, "lens": _lens}
 
 
+func _apply_camera_settings(shot: Dictionary) -> void:
+	_mode = shot["mode"]
+	_yaw = shot["yaw"]
+	_pitch = shot["pitch"]
+	_distance = shot["distance"]
+	_lens = shot["lens"]
+
+
 func _store_shot() -> void:
 	_set_playing(false)
+	_preview_uses_keyframes = true
 	var shot := _current_shot()
 	for i in _keyframes.size():
 		if absf(_keyframes[i]["time"] - _cursor) < 0.02:
@@ -324,8 +331,7 @@ func _unhandled_input(event: InputEvent) -> void:
 			_distance = clampf(_distance * pow(1.13, direction), 1.2, 85.0)
 	else:
 		return
-	_set_playing(false)
-	_seek(_cursor)
+	_update_manual_preview()
 	get_viewport().set_input_as_handled()
 
 
@@ -335,9 +341,14 @@ func _set_playing(value: bool) -> void:
 
 
 func _cycle_view() -> void:
-	_set_playing(false)
 	_mode = (_mode + 1) % 3
-	_seek(_cursor)
+	_update_manual_preview()
+
+
+func _update_manual_preview() -> void:
+	_preview_uses_keyframes = false
+	if not _playing:
+		_seek(_cursor)
 
 
 func _build_ui() -> void:
@@ -370,12 +381,13 @@ func _build_ui() -> void:
 	content.add_child(_timeline)
 	_timeline.value_changed.connect(func(t: float) -> void:
 		_set_playing(false)
+		_preview_uses_keyframes = true
 		_seek(t, true))
 	var actions := HBoxContainer.new()
 	content.add_child(actions)
 	_play_button = _button(actions, "播放", func() -> void:
 		if _cursor >= _out:
-			_seek(_in, true)
+			_seek(_in, _preview_uses_keyframes)
 		_set_playing(not _playing))
 	_view_button = _button(actions, "第三人称", _cycle_view)
 	_button(actions, "设起点", func() -> void:
@@ -445,6 +457,7 @@ func export_clip(path: String) -> Error:
 		path += ".avi"
 	var temporary := "%s.%d.part" % [path, OS.get_process_id()]
 	var saved_cursor := _cursor
+	var saved_shot := _current_shot()
 	var count := int(ceil((_out - _in) * EXPORT_FPS))
 	var audio_begin := _audio.frame_at(_in)
 	var audio_end := _audio.frame_at(_out)
@@ -481,6 +494,7 @@ func export_clip(path: String) -> Error:
 		DirAccess.remove_absolute(temporary)
 	_exporting = false
 	show()
-	_seek(saved_cursor, true)
+	_apply_camera_settings(saved_shot)
+	_seek(saved_cursor, _preview_uses_keyframes)
 	_status.text = "已导出 " + path.get_file() if error == OK else "导出失败 · " + error_string(error)
 	return error
