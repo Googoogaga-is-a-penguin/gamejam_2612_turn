@@ -14,6 +14,7 @@ const PursuitSweep = preload("res://src/enemies/duelist/duelist_pursuit_sweep.gd
 const Knockdown = preload("res://src/enemies/duelist/duelist_knockdown.gd")
 const Wreckage = preload("res://src/enemies/duelist/duelist_wreckage.gd")
 const MODEL_SCALE := 1.36
+const BODY_RADIUS_SCALE := 0.78
 const PACE_CENTER := Vector3(0.0, 0.0, 5.60)
 const WAKE_RANGE := 20.0 / Units.M_PER_UNIT
 const NORMAL_ATTACK_RATE := 2.0
@@ -212,13 +213,13 @@ func blocks_when_seen() -> bool:
 
 
 func body_radius() -> float:
-	return 1.1 * scale_factor
+	return BODY_RADIUS_SCALE * scale_factor
 
 
 func body_height() -> float:
 	if rig != null and rig.head != null:
 		return maxf(3.0, (rig.head.global_position.y - rig.global_position.y) + 0.45 * scale_factor)
-	return 4.3
+	return 4.4 * scale_factor
 
 
 func constrain_player_motion(start: Vector3, goal: Vector3, radius: float, is_zero_g := false) -> Vector3:
@@ -226,11 +227,35 @@ func constrain_player_motion(start: Vector3, goal: Vector3, radius: float, is_ze
 	if is_zero_g:
 		var up_off := Vector3.UP * 1.85
 		return ActorSep.slide_around_3d(start + up_off, goal + up_off, center(), min_dist) - up_off
-	if minf(start.y, goal.y) > rig.head.global_position.y + 0.45 * scale_factor:
-		return goal
-	if maxf(start.y, goal.y) + ActorSep.PLAYER_HEIGHT < rig.global_position.y + 0.05:
-		return goal
-	return ActorSep.slide_around_xz(start, goal, rig.global_position, min_dist)
+	var res := ActorSep.resolve_player_enemy_3d(start, goal, Vector3.ZERO,
+		rig.global_position, body_radius(), body_height(), radius, false, 0.016)
+	return res["pos"]
+
+
+func push_aside(delta_xz: Vector3) -> Vector3:
+	if not alive or zero_g_mode or rig == null or _airborne or _blink_state != "idle":
+		return Vector3.ZERO
+	var flat := Vector3(delta_xz.x, 0.0, delta_xz.z)
+	if flat.length_squared() < 1e-8:
+		return Vector3.ZERO
+	var from: Vector3 = rig.global_position
+	var desired := from + flat * 0.35
+	var goal := desired
+	if rig.attack_ground_move.is_valid():
+		goal = rig.attack_ground_move.call(from, desired)
+	elif sequence != null and sequence.patrol != null and sequence.patrol.ground_move.is_valid():
+		goal = sequence.patrol.ground_move.call(from, desired)
+	else:
+		goal = HitMath.resolve_circles(desired, body_radius(), _cover, desired.y)
+		if _bounds.size.length_squared() > 0.1:
+			goal.x = clampf(goal.x, _bounds.position.x + 3.0, _bounds.end.x - 3.0)
+			goal.z = clampf(goal.z, _bounds.position.z + 3.0, _bounds.end.z - 3.0)
+	if has_meta(&"deck"):
+		goal.y = rig.floor_height(goal, goal.y + 4.0)
+	rig.global_position = goal
+	if rig.get("_skeleton") != null:
+		rig._skeleton.sync()
+	return (goal - from).slide(Vector3.UP)
 
 
 func _avoid_player_ground(from: Vector3, to: Vector3) -> Vector3:

@@ -55,7 +55,7 @@ static func begin_path(origin: Vector3, yaw: float, scale: float, target: Vector
 	var distance := direction.length()
 	direction = direction / distance if distance > 0.001 else -Basis(Vector3.UP, yaw).z
 	var aim := atan2(-direction.x, -direction.z)
-	var body_radius := 1.1 * scale
+	var body_radius := 0.78 * scale
 	clearance = maxf(clearance, ActorSep.PLAYER_RADIUS + body_radius)
 	var reach := clampf(distance - clearance, 0.0, MAX_TRAVEL)
 	var travel := _clear_distance(origin, direction, reach, cover, body_radius)

@@ -154,11 +154,25 @@ func is_in_view(camera: Camera3D) -> bool:
 
 
 func body_radius() -> float:
-	return 1.25
+	return 1.10
 
 
 func body_height() -> float:
-	return 3.6
+	return 3.66
+
+
+func push_aside(delta_xz: Vector3) -> Vector3:
+	if not alive or zero_g_mode or rig == null or phase == Phase.CHARGE or phase == Phase.FIRING:
+		return Vector3.ZERO
+	var flat := Vector3(delta_xz.x, 0.0, delta_xz.z)
+	if flat.length_squared() < 1e-8:
+		return Vector3.ZERO
+	var from: Vector3 = rig.global_position - Vector3.UP * _ground_lift
+	var travel := flat * 0.55
+	var goal: Vector3 = _ground_roll.call(from, from + travel) if _ground_roll.is_valid() \
+		else from + travel * _clear_roll(travel)
+	_fit_ground_pose(goal, float(rig.wheel_frame.rotation.y))
+	return (goal - from).slide(Vector3.UP)
 
 
 func fire_origin() -> Vector3:

@@ -60,11 +60,13 @@ func constrain_player_motion(start: Vector3, goal: Vector3, player_radius: float
 		var offset_up := Vector3.UP * 1.85
 		var safe := _BaseActorSep.slide_around_3d(start + offset_up, goal + offset_up, center(), min_dist)
 		return safe - offset_up
-	var gp := ground_position()
-	if not _BaseActorSep.vertical_overlaps(goal, _BaseActorSep.PLAYER_HEIGHT, gp, body_height()) \
-			and not _BaseActorSep.vertical_overlaps(start, _BaseActorSep.PLAYER_HEIGHT, gp, body_height()):
-		return goal
-	return _BaseActorSep.slide_around_xz(start, goal, gp, min_dist)
+	var res := _BaseActorSep.resolve_player_enemy_3d(start, goal, Vector3.ZERO,
+		ground_position(), r, body_height(), player_radius, false, 0.016)
+	return res["pos"]
+
+
+func push_aside(_delta_xz: Vector3) -> Vector3:
+	return Vector3.ZERO
 
 
 ## 「死于 X 的Y」死亡行；没有武器名时只报型号。

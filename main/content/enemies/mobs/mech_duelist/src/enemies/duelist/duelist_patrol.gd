@@ -243,7 +243,7 @@ func _start_step(model, focus: Vector3, cover: Array, bounds: AABB) -> void:
 	if motion == Step.BRAKE and absf(turn) > deg_to_rad(38.0):
 		stride = Vector2.ZERO
 	var move := forward * stride.x + across * (_orbit * stride.y)
-	var radius := 1.1 * scale
+	var radius := 0.78 * scale
 	if following_route:
 		# The waypoint owns travel, while the turn is still driven by the planted feet.
 		var reach := maxf(0.0, goal_dist - route_clearance)
@@ -267,11 +267,10 @@ func _start_step(model, focus: Vector3, cover: Array, bounds: AABB) -> void:
 			else _clear_travel(_root_from + move * scale, cover, bounds, radius)
 	var min_sep := ActorSep.PLAYER_RADIUS + radius
 	var player_pos := Vector3(focus.x, focus.y - 3.55, focus.z)
-	if ActorSep.vertical_overlaps(_root_to, 4.3, player_pos, ActorSep.PLAYER_HEIGHT):
-		var avoided := ActorSep.slide_around_xz(_root_from, _root_to, player_pos, min_sep)
-		if not avoided.is_equal_approx(_root_to):
-			_root_to = ground_move.call(_root_from, avoided) if ground_move.is_valid() \
-				else _clear_travel(avoided, cover, bounds, radius)
+	var avoided := ActorSep.constrain_enemy_from_player_xz(_root_from, _root_to, 4.4 * scale, player_pos, min_sep)
+	if not avoided.is_equal_approx(_root_to):
+		_root_to = ground_move.call(_root_from, avoided) if ground_move.is_valid() \
+			else _clear_travel(avoided, cover, bounds, radius)
 
 	_step_duration = float(STEP_DURATIONS[motion])
 	if motion == Step.PRESS:
@@ -424,10 +423,10 @@ func _pose(model, focus: Vector3) -> void:
 	var next_pos: Vector3 = _root_from.lerp(_root_to, _root_progress(stride, duration))
 	var scale: float = model.global_basis.get_scale().x
 	var player_pos := Vector3(focus.x, focus.y - 3.55, focus.z)
-	if ActorSep.vertical_overlaps(next_pos, 4.3, player_pos, ActorSep.PLAYER_HEIGHT):
-		var avoided := ActorSep.slide_around_xz(prev_pos, next_pos, player_pos, ActorSep.PLAYER_RADIUS + 1.1 * scale)
-		if not avoided.is_equal_approx(next_pos):
-			next_pos = ground_move.call(prev_pos, avoided) if ground_move.is_valid() else avoided
+	var avoided := ActorSep.constrain_enemy_from_player_xz(prev_pos, next_pos, 4.4 * scale,
+		player_pos, ActorSep.PLAYER_RADIUS + 0.78 * scale)
+	if not avoided.is_equal_approx(next_pos):
+		next_pos = ground_move.call(prev_pos, avoided) if ground_move.is_valid() else avoided
 	model.global_position = next_pos
 	if ground_move.is_valid():
 		model.global_position.y = model.floor_height(model.global_position, model.global_position.y + 4.0)

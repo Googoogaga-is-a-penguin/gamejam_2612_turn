@@ -5,6 +5,7 @@ const DeathFracture = preload("res://core/death_fracture.gd")
 const ActorSep = preload("res://core/actor_separation.gd")
 const SCALE := 1.5 / 0.547
 const U := 1.0 / 0.547
+const BODY_RADIUS := 0.72
 
 var anchor_index := 0
 var _destination := -1
@@ -103,11 +104,33 @@ func is_in_view(camera: Camera3D) -> bool:
 
 
 func body_radius() -> float:
-	return 1.05 if (not _has_target and rig != null and rig.is_assembled()) else 0.0
+	return BODY_RADIUS if (not _has_target and rig != null and rig.is_assembled()) else 0.0
 
 
 func body_height() -> float:
-	return 4.6
+	return 5.05
+
+
+func push_aside(delta_xz: Vector3) -> Vector3:
+	if not alive or zero_g_mode or _has_target or rig == null or not rig.is_assembled():
+		return Vector3.ZERO
+	var flat := Vector3(delta_xz.x, 0.0, delta_xz.z)
+	if flat.length_squared() < 1e-8:
+		return Vector3.ZERO
+	var from: Vector3 = rig.global_position
+	var goal := from + flat * 0.55
+	var nav = level.get("nav") if level != null else null
+	if nav != null and nav.has_method("can_stand") and nav.has_method("support_at"):
+		var sy: float = nav.support_at(Vector3(goal.x, from.y + 4.0, goal.z), from.y + 4.0)
+		if sy < -INF * 0.5:
+			return Vector3.ZERO
+		goal.y = sy
+		if not nav.can_stand(goal, 1.1):
+			return Vector3.ZERO
+	elif level != null and level.has_method("clamp_enemy_position"):
+		goal = level.clamp_enemy_position(goal, scale_factor)
+	rig.global_position = goal
+	return (goal - from).slide(Vector3.UP)
 
 
 func hit_parts() -> Array:
@@ -197,7 +220,7 @@ func _avoid_player_before_reform() -> void:
 	if rig == null or player == null or not player.alive or player.rig == null:
 		return
 	var ppos: Vector3 = player.rig.global_position
-	var min_sep := ActorSep.PLAYER_RADIUS + 1.05
+	var min_sep := ActorSep.PLAYER_RADIUS + BODY_RADIUS
 	var adjusted := false
 	if zero_g_mode:
 		var offset := _target_pos - ppos

@@ -178,11 +178,29 @@ func is_in_view(camera: Camera3D) -> bool:
 
 
 func body_radius() -> float:
-	return 1.15
+	return 0.96
 
 
 func body_height() -> float:
-	return 3.4
+	return 3.21
+
+
+func push_aside(delta_xz: Vector3) -> Vector3:
+	if not alive or zero_g_mode or rig == null or _fall_speed > 0.0:
+		return Vector3.ZERO
+	var flat := Vector3(delta_xz.x, 0.0, delta_xz.z)
+	if flat.length_squared() < 1e-8:
+		return Vector3.ZERO
+	_restore_ground_base()
+	var from: Vector3 = rig.global_position
+	var goal := from + flat * 0.65
+	if _ground_move.is_valid():
+		goal = _ground_move.call(from, goal)
+	elif level != null and level.has_method("clamp_enemy_position"):
+		goal = level.clamp_enemy_position(goal, scale_factor)
+	rig.global_position = goal
+	_fit_ground_pose()
+	return (goal - from).slide(Vector3.UP)
 
 
 func blocks_when_seen() -> bool:
