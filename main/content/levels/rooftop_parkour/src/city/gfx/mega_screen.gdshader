@@ -1,6 +1,9 @@
 shader_type spatial;
 render_mode cull_back, depth_draw_opaque;
 
+
+#include "res://rooftop_parkour/src/city/gfx/backdrop_stream_mask.gdshaderinc"
+
 uniform sampler2D screen_tex : source_color, filter_linear_mipmap, repeat_disable;
 uniform vec3 tint_color : source_color = vec3(1.0, 1.0, 1.0);
 uniform float emission_energy : hint_range(0.0, 8.0) = 2.65;
@@ -16,7 +19,16 @@ float hash12(vec2 p) {
 	return fract((p3.x + p3.y) * p3.z);
 }
 
+varying vec3 v_world;
+
+void vertex() {
+	v_world = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+}
+
 void fragment() {
+	if (streamed_city_covers(v_world)) {
+		discard;
+	}
 	vec2 uv = fract(UV * tile_scale);
 	vec3 tex = texture(screen_tex, uv).rgb * tint_color;
 

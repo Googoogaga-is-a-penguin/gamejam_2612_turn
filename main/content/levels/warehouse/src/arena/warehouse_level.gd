@@ -89,11 +89,33 @@ func is_in_cinematic() -> bool:
 
 func skip_cinematic() -> void:
 	if state == "intro":
+		if _opening != null:
+			_opening.time = Opening.COMBAT_READY
+		for i in enemies.size():
+			var enemy = enemies[i]
+			enemy.global_position = enemy.spawn_xf.origin
+			enemy.rig.transform = enemy.spawn_rig_xf
+			if i < 2:
+				enemy.rig.rotation.y = 0.0
+				enemy.rig.play_anim("idle")
+				enemy.rig.set_track_speed(0.0, 0.0)
+				enemy.rig._process(0.0)
+			enemy.show()
+		if enemies.size() > 2:
+			enemies[2].anchor_index = 0
 		_move_gate(0.0)
 		for lamp: MeshInstance3D in arena["gate_lamps"]:
 			lamp.hide()
 		_begin_combat()
 	elif state == "egress_reveal":
+		player.rig.facing_override = false
+		player.rig.move_command = Vector3.ZERO
+		_move_rig(player.rig, _exit_end)
+		var p := get_parent()
+		if p != null:
+			var h = p.get("hud")
+			if h != null:
+				h.show()
 		state = "finished"
 		state_t = 0.0
 

@@ -66,7 +66,7 @@ static func _finish_route_arena(arena: Dictionary, origin: Vector3) -> Dictionar
 	if not out.has("kind"):
 		out["kind"] = "rooftop_parkour"
 	if not out.has("name_cn"):
-		out["name_cn"] = "楼顶跑酷"
+		out["name_cn"] = "悬流踏破云飞"
 	if not out.has("hint"):
 		out["hint"] = "从 A 楼顶跳到 B 停车坪，穿过连廊到 C 楼顶，再跳上河上的车流。"
 	if not out.has("floor_y"):

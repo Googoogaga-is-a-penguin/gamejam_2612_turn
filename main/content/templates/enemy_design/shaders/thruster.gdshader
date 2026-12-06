@@ -11,8 +11,16 @@ uniform float intensity = 3.2;
 uniform float flicker_speed = 17.0;
 uniform float length_power = 1.7;
 uniform float seed = 0.0;
+#if CURRENT_RENDERER == RENDERER_COMPATIBILITY
+uniform float fx_seed = 0.0;
+#else
 instance uniform float fx_seed = 0.0;
+#endif
+#if CURRENT_RENDERER == RENDERER_COMPATIBILITY
+uniform vec4 fx_tint : source_color = vec4(1.0, 0.34, 0.06, 1.0);
+#else
 instance uniform vec4 fx_tint : source_color = vec4(1.0, 0.34, 0.06, 1.0);
+#endif
 
 void fragment() {
 	float across = 1.0 - abs(UV.x - 0.5) * 2.0;

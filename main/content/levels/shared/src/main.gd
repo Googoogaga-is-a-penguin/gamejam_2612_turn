@@ -4,7 +4,6 @@ extends Node3D
 ## 手感参数全部来自 P（~ 面板实时改）；按键全部来自 B（Esc 面板重绑）。
 
 const GameHudScene = preload("res://src/game/hud.gd")
-const FpMaskScene = preload("res://src/game/fp_mask.gd")
 const ReplayScene = preload("res://src/game/replay.gd")
 const Tuning = preload("res://src/ui/tuning.gd")
 const BindsPanel = preload("res://src/ui/binds_panel.gd")
@@ -25,8 +24,6 @@ var tuning
 var binds
 
 var hitstop := 0.0
-var fp_mask
-var _fp_mask_on := false
 var replay
 var _cam_mode_before := ""
 var _block_banner_cd := 0.0
@@ -34,6 +31,7 @@ var _parry_snd_cd := 0.0
 var _open_frame := -1
 var _last_state := ""
 var _was_in_cinematic := false
+var _snd_sync_tick := 0
 var _owns_mouse_capture := false
 var _mouse_capture_enabled := DisplayServer.get_name() != "headless" and "--no-mouse-capture" not in OS.get_cmdline_user_args()
 
@@ -108,12 +106,7 @@ func _init_phase_systems() -> void:
 		hud.set_level(i, name_cn, hint)
 		hud.show_banner("第 %d 关" % (i + 1), name_cn, P.getf("rules.banner_time"))
 		hud.clear_death()
-	hud.set_hint("左键攻击 · 配合 A/D/S 出方向斩 · 右键弹反 · V 视角 · Tab 第一人称视野 · ~ 参数 · Esc 暂停")
-
-	# 第三人称「第一人称视野黑幕」（Tab）：挂在相机下，和第一人称手持模型同一位置
-	fp_mask = FpMaskScene.new()
-	fp_mask.name = "FpVisionMask"
-	cam.camera.add_child(fp_mask)
+	hud.set_hint("左键攻击 · 配合 A/D/S 出方向斩 · 右键弹反 · ~ 参数 · Esc 暂停")
 
 	replay = ReplayScene.new()
 	replay.name = "Replay"
@@ -153,7 +146,7 @@ func _unhandled_input(event: InputEvent) -> void:
 		if _mouse_capture_enabled and not _owns_mouse_capture and not _menus_open() and get_window().has_focus():
 			Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
 			_owns_mouse_capture = true
-			hud.set_hint("左键攻击 · 配合 A/D/S 出方向斩 · 右键弹反 · V 视角 · Tab 第一人称视野 · ~ 参数 · Esc 暂停")
+			hud.set_hint("左键攻击 · 配合 A/D/S 出方向斩 · 右键弹反 · ~ 参数 · Esc 暂停")
 			return
 	if _menus_open():
 		if event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_ESCAPE:
@@ -197,12 +190,6 @@ func _process(delta: float) -> void:
 		if B.just("pause"):
 			_open_pause()
 		if not in_cinematic:
-			if B.just("cam_mode"):
-				cam.toggle_mode()
-			if B.just("fp_mask") and not TurnSession.was_cg_just_skipped():
-				_fp_mask_on = not _fp_mask_on
-				if cam.first_person and _fp_mask_on:
-					hud.show_banner("第一人称视野黑幕", "你已经就在第一人称画面里 —— 按 V 切第三人称再看", 1.8)
 			if B.just("restart"):
 				if level != null and level.state == "dead":
 					restart_level()
@@ -238,7 +225,9 @@ func _process(delta: float) -> void:
 	if _mouse_capture_enabled and not _owns_mouse_capture:
 		return
 
-	Snd.sync_params()
+	_snd_sync_tick = (_snd_sync_tick + 1) & 15
+	if _snd_sync_tick == 1:
+		Snd.sync_params()
 	if B.just("audio_test"):
 		Snd.test_surround()
 	if B.just("replay_toggle"):
@@ -265,7 +254,6 @@ func _process(delta: float) -> void:
 	if replay.active:
 		replay.step(dt)
 		cam.step(dt, level.arena)
-		_update_fp_mask()
 		var evs := ""
 		for ev in replay.cur_events:
 			evs += "  [%s]" % String(ev["k"])
@@ -282,6 +270,7 @@ func _process(delta: float) -> void:
 		level.constrain_player(previous)
 		player.blade_terrain.advance_player(player.rig, dt, player.swing_serial, Snd, Fx, level.get("geometry"))
 	level.step(dt, ctx)
+	cam.step(dt, level.arena)
 	var p_events := Combat.player_swing(player, level.enemies, cam, level.arena.get("walls", []), replay, dt)
 	for ev in p_events:
 		_on_combat_event(ev)
@@ -312,19 +301,19 @@ func _process(delta: float) -> void:
 		if advance_on_finish:
 			next_level()
 		else:
-			hud.show_banner("全部通关", "按 R 重开本关", 6.0)
+			var restart_key: String = B.event_text("restart")
+			var restart_hint := "" if restart_key == "—" else "按 %s 重开本关" % restart_key
+			hud.show_banner("全部通关", restart_hint, 6.0)
 	_last_state = level.state
 
 	# ---------------- 相机 / HUD
-	cam.step(dt, level.arena)
-	_update_fp_mask()
 	hud.set_enemy_count(level.alive_count(), level.total_enemies)
 	hud.set_first_person(cam.first_person)
 	hud.set_markers(level.build_markers())
 	var blocking := 0
 	for e in level.enemies:
 		if is_instance_valid(e) and e.alive and e.blocks_when_seen() \
-				and Vision.is_visible(cam.camera, e.center(), e.mark_radius()):
+				and (e.is_in_view(cam.camera) if e.has_method("is_in_view") else Vision.is_visible(cam.camera, e.center(), e.mark_radius())):
 			blocking += 1
 	if player.is_parrying():
 		var tag := player.parry_plan_label()
@@ -333,21 +322,11 @@ func _process(delta: float) -> void:
 	elif player.is_guard_up():
 		hud.set_state("刀还架着（收势中）· 架刀：%s" % player.parry_plan_label())
 	elif blocking > 0:
-		hud.set_state("⚠ 画面里 %d 个敌人在格挡 —— 转开视线 / 按 V" % blocking)
+		hud.set_state("⚠ 画面里 %d 个敌人在格挡 —— 转开视线" % blocking)
 	elif player.rig.is_attacking:
 		hud.set_state("出刀中 · %s" % player.rig.attack_name)
 	else:
 		hud.set_state("")
-
-
-## 第三人称「第一人称视野黑幕」：Tab 开关，第一人称下自动关掉
-## （那里的画面本身就是答案，黑幕没有意义）。Replay 里也生效：回放查视野正好用得上。
-func _update_fp_mask() -> void:
-	var on: bool = _fp_mask_on and not cam.first_person
-	fp_mask.set_active(on)
-	if on:
-		fp_mask.step(cam.fp_proj_view(), P.getf("cam.mask_soft"))
-	hud.set_fp_mask(on)
 
 
 func _on_combat_event(ev: Dictionary) -> void:
@@ -426,6 +405,7 @@ func _on_projectile_event(ev: Dictionary) -> void:
 func restart_level() -> void:
 	level.start_level()
 	hitstop = 0.0
+	TurnSession.request_gameplay_control()
 
 
 func next_level() -> void:

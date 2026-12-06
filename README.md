@@ -27,16 +27,16 @@
 
 | 顺序 | 关卡 | 维护位置 |
 | --- | --- | --- |
-| 1 | 货舱 02 | [levels/cargo_hold2](main/content/levels/cargo_hold2/) |
-| 2 | 坠击中庭 | [levels/galleria](main/content/levels/galleria/) |
-| 3 | 回廊实验舱 | [levels/panopticon](main/content/levels/panopticon/) |
-| 4 | 黑市 | [levels/warehouse](main/content/levels/warehouse/) |
-| 5 | 城市街道 | [levels/city_street](main/content/levels/city_street/) |
-| 6 | 楼顶 | [levels/roof_entry](main/content/levels/roof_entry/) |
-| 7 | 楼顶跑酷 | [levels/rooftop_parkour](main/content/levels/rooftop_parkour/) |
-| 8 | 天线广场 | [levels/shadow_chamber](main/content/levels/shadow_chamber/) |
-| 9 | 自由号 · 外壳 | [levels/space_hull](main/content/levels/space_hull/) |
-| 10 | 三号船坞 | [levels/hangar](main/content/levels/hangar/) |
+| 1 | 暗柜残躯初醒（货舱 02） | [levels/cargo_hold2](main/content/levels/cargo_hold2/) |
+| 2 | 危廊坠刃惊扉（坠击中庭） | [levels/galleria](main/content/levels/galleria/) |
+| 3 | 寒瞳深锁旧玄机（回廊实验舱） | [levels/panopticon](main/content/levels/panopticon/) |
+| 4 | 地宫寻剑出（黑市） | [levels/warehouse](main/content/levels/warehouse/) |
+| 5 | 雨陌突重围（城市街道） | [levels/city_street](main/content/levels/city_street/) |
+| 6 | 高顶侧迎霜锷（楼顶） | [levels/roof_entry](main/content/levels/roof_entry/) |
+| 7 | 悬流踏破云飞（楼顶跑酷） | [levels/rooftop_parkour](main/content/levels/rooftop_parkour/) |
+| 8 | 塔巅相见语皆非（天线广场） | [levels/shadow_chamber](main/content/levels/shadow_chamber/) |
+| 9 | 裂阳驰舰外（自由号 · 外壳） | [levels/space_hull](main/content/levels/space_hull/) |
+| 10 | 白焰与君归（三号船坞） | [levels/hangar](main/content/levels/hangar/) |
 
 打通天线广场后，闪回结束。主角回到回廊实验舱完成自毁及失压演出，随后进入自由号 · 外壳。共享的玩家控制、界面与材质工具放在 [levels/shared](main/content/levels/shared/)。旧测试地图的源码仍可供团队预览和复用。
 
@@ -116,12 +116,23 @@
 
 ## 导出 Windows 试玩版
 
-导出需要与 Godot 版本匹配的 Windows 导出模板。在仓库根目录运行以下命令。
+导出需要与 Godot 4.7.2 版本匹配的导出模板（`4.7.2.stable`）。Windows 构建默认启用 **Direct3D 12**（`rendering_device/driver.windows="d3d12"`），兼容常规 Intel / AMD / NVIDIA 显卡及搭载骁龙 X / Adreno X1-85 的 Surface Pro 11 等 Windows on ARM 设备。
 
-```powershell
-python main/tools/run_turn.py --import-only
-New-Item -ItemType Directory -Force main/build
-godot --headless --path main --export-release Windows "build/How Much of the World Can You Turn Your Back On.exe"
+在 Linux / macOS / Git Bash 下可直接运行一键打包脚本：
+
+```bash
+# 同时导出通用 x86_64 版 (main/build/windows/) 与原生 ARM64 版 (main/build/windows_arm64/)
+./package.sh win
+
+# 或仅导出指定架构
+./package.sh win-x64
+./package.sh win-arm64
 ```
 
-`main/runtime/`、`main/build/` 和 Godot 缓存都是本地生成目录。分享 Windows 试玩版时发送 `How Much of the World Can You Turn Your Back On.exe` 即可。
+在 Windows PowerShell 下也可直接调用打包器：
+
+```powershell
+py -3 -X utf8 main/tools/package_game.py win
+```
+
+`main/runtime/`、`main/build/` 和 Godot 缓存都是本地生成目录。普通 Intel / AMD 电脑分发 `main/build/windows/How Much of the World Can You Turn Your Back On.exe`（在 Surface 上也可通过 Prism 运行）；Surface Pro 11 等 Windows on ARM 设备推荐优先运行原生的 `main/build/windows_arm64/How Much of the World Can You Turn Your Back On.exe`。

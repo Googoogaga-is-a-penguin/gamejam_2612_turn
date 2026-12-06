@@ -11,6 +11,9 @@ const U := 1.0 / 0.547
 const TARGET_POLICE_SCALE := 2.15
 const PlaceholderScript := preload("res://rooftop_parkour/src/traffic/traffic_placeholder.gd")
 const VehicleFactory := preload("res://rooftop_parkour/src/vehicles/vehicle_factory.gd")
+const TurnNativeBridge := preload("res://core/turn_native_bridge.gd")
+var _cur_lod := -1
+var _vis_culled := false
 
 var car_id := ""
 var combat_scale := 1.0
@@ -171,6 +174,7 @@ func configure(kind: String, scene: PackedScene) -> void:
 	_build_target_arrow()
 	set_engine(engine_power)
 	set_lod(0)
+	_batch_vehicle_static_meshes()
 	prev_transform = global_transform
 	curr_transform = global_transform
 
@@ -247,29 +251,37 @@ func _build_marker() -> void:
 	add_child(_marker)
 
 
+static var _body_lights_mat: StandardMaterial3D = null
+
+
 func _build_body_lights() -> void:
 	var front_col := Color(0.85, 0.94, 1.0) if (vehicle_kind == "police" or vehicle_kind == "police_car") else Color(1.0, 0.90, 0.70)
 	var rear_col := Color(1.0, 0.12, 0.08)
 	var side_col := Color(0.20, 0.55, 1.0) if is_target else (Color(0.35, 0.78, 1.0) if (vehicle_kind == "police" or vehicle_kind == "police_car") else Color(1.0, 0.62, 0.18))
 	var specs := [
-		{"name": "HeadlightBar", "size": Vector3(deck_size_m.x * 0.72, 0.26, 0.30) * U, "pos": Vector3(0.0, -0.38, -deck_half_m.y + 0.10) * U, "col": front_col, "e": 3.4},
-		{"name": "TaillightBar", "size": Vector3(deck_size_m.x * 0.76, 0.24, 0.26) * U, "pos": Vector3(0.0, -0.38, deck_half_m.y - 0.10) * U, "col": rear_col, "e": 3.2},
-		{"name": "SideLightL", "size": Vector3(0.18, 0.22, deck_size_m.y * 0.66) * U, "pos": Vector3(-deck_half_m.x - 0.06, -0.48, 0.0) * U, "col": side_col, "e": 2.6},
-		{"name": "SideLightR", "size": Vector3(0.18, 0.22, deck_size_m.y * 0.66) * U, "pos": Vector3(deck_half_m.x + 0.06, -0.48, 0.0) * U, "col": side_col, "e": 2.6},
+		{"size": Vector3(deck_size_m.x * 0.72, 0.26, 0.30) * U, "pos": Vector3(0.0, -0.38, -deck_half_m.y + 0.10) * U, "col": front_col * 3.4},
+		{"size": Vector3(deck_size_m.x * 0.76, 0.24, 0.26) * U, "pos": Vector3(0.0, -0.38, deck_half_m.y - 0.10) * U, "col": rear_col * 3.2},
+		{"size": Vector3(0.18, 0.22, deck_size_m.y * 0.66) * U, "pos": Vector3(-deck_half_m.x - 0.06, -0.48, 0.0) * U, "col": side_col * 2.6},
+		{"size": Vector3(0.18, 0.22, deck_size_m.y * 0.66) * U, "pos": Vector3(deck_half_m.x + 0.06, -0.48, 0.0) * U, "col": side_col * 2.6},
 	]
+	if _body_lights_mat == null:
+		_body_lights_mat = StandardMaterial3D.new()
+		_body_lights_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		_body_lights_mat.vertex_color_use_as_albedo = true
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
 	for sp in specs:
-		var mi := MeshInstance3D.new()
-		mi.name = sp["name"]
-		var bm := BoxMesh.new()
-		bm.size = sp["size"]
-		mi.mesh = bm
-		mi.position = sp["pos"]
-		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		var mat := StandardMaterial3D.new()
-		mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-		mat.albedo_color = (sp["col"] as Color) * float(sp["e"])
-		mi.material_override = mat
-		add_child(mi)
+		var c: Color = sp["col"]
+		c.a = 1.0
+		st.set_color(c)
+		_arrow_box(st, sp["pos"] as Vector3, sp["size"] as Vector3)
+	var mi := MeshInstance3D.new()
+	mi.name = "BodyLights"
+	mi.mesh = st.commit()
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	mi.gi_mode = GeometryInstance3D.GI_MODE_DISABLED
+	mi.material_override = _body_lights_mat
+	add_child(mi)
 
 
 func _build_beacon() -> void:
@@ -371,6 +383,10 @@ func update_target_arrow(t: float) -> void:
 
 
 func set_motion(curr: Transform3D, prev: Transform3D, dt := 0.0) -> void:
+	# Keep every rideable vehicle deck strictly pitch/roll-level (pitch = 0) so standing players never glitch.
+	var fwd_h := Vector3(-curr.basis.z.x, 0.0, -curr.basis.z.z)
+	if fwd_h.length_squared() > 1e-6:
+		curr = Transform3D(Basis.looking_at(fwd_h.normalized(), Vector3.UP), curr.origin)
 	prev_transform = prev
 	curr_transform = curr
 	global_transform = curr
@@ -441,10 +457,131 @@ func set_headlight_beam_strength(strength: float) -> void:
 
 
 func set_lod(level: int) -> void:
+	var lv := clampi(level, 0, 1)
+	if _cur_lod == lv:
+		return
+	_cur_lod = lv
 	if vehicle != null and vehicle.has_method("set_lod"):
-		vehicle.call("set_lod", level)
-	if _marker != null:
-		_marker.visible = level <= 0
+		vehicle.call("set_lod", lv)
+		# Police/truck set_lod(0) re-enables shadow casting & SpotLight3D searchlights;
+		# keep heavy FX stripped as configured in configure().
+		_strip_heavy_fx(vehicle)
+	if _marker != null and not _vis_culled:
+		_marker.visible = lv <= 0
+
+
+func set_visual_culled(culled: bool) -> void:
+	if _vis_culled == culled:
+		return
+	_vis_culled = culled
+	if vehicle != null and is_instance_valid(vehicle):
+		vehicle.visible = not culled
+	if _marker != null and is_instance_valid(_marker):
+		_marker.visible = (not culled) and (_cur_lod <= 0)
+	if _beacon != null and is_instance_valid(_beacon):
+		_beacon.visible = (not culled) and boarding
+
+
+func _batch_vehicle_static_meshes() -> void:
+	if vehicle == null or not is_instance_valid(vehicle):
+		return
+	if vehicle_kind == "police_car":
+		# Batch VehicleFactory static hull MeshInstance3Ds by exact Material (preserving HeadlightBeam_* & siren mats).
+		var list: Array[MeshInstance3D] = []
+		for ch in vehicle.get_children():
+			if ch is MeshInstance3D:
+				var mi := ch as MeshInstance3D
+				if not mi.visible or mi.get_child_count() > 0 or mi.get_script() != null:
+					continue
+				if String(mi.name).begins_with("HeadlightBeam_"):
+					continue
+				if mi.mesh != null and mi.mesh.get_surface_count() == 1:
+					list.append(mi)
+		_merge_vehicle_mesh_list(vehicle, list, "VehBatch")
+	elif vehicle_kind == "truck":
+		# Batch truck._main_meshes and truck._detail_meshes separately so set_lod() keeps working identically.
+		var main_arr: Variant = vehicle.get("_main_meshes")
+		if main_arr is Array and (main_arr as Array).size() >= 2:
+			var new_main := _merge_vehicle_mesh_list(vehicle, main_arr as Array, "TruckMainBatch")
+			if not new_main.is_empty():
+				vehicle.set("_main_meshes", new_main)
+		var det_arr: Variant = vehicle.get("_detail_meshes")
+		if det_arr is Array and (det_arr as Array).size() >= 2:
+			var new_det := _merge_vehicle_mesh_list(vehicle, det_arr as Array, "TruckDetBatch")
+			if not new_det.is_empty():
+				vehicle.set("_detail_meshes", new_det)
+
+
+func _rel_xf_to(node: Node3D, root: Node3D) -> Transform3D:
+	var xf := Transform3D.IDENTITY
+	var cur: Node = node
+	while cur != null and cur != root:
+		if cur is Node3D:
+			xf = (cur as Node3D).transform * xf
+		cur = cur.get_parent()
+	return xf
+
+
+func _merge_vehicle_mesh_list(root: Node3D, items: Array, prefix: String) -> Array:
+	var groups := {}
+	var kept: Array = []
+	for item in items:
+		if not (item is MeshInstance3D) or not is_instance_valid(item):
+			continue
+		var mi := item as MeshInstance3D
+		if not root.is_ancestor_of(mi) or mi.get_child_count() > 0 or mi.get_script() != null \
+				or mi.mesh == null or mi.mesh.get_surface_count() != 1 or mi.material_overlay != null:
+			kept.append(mi)
+			continue
+		var mesh := mi.mesh
+		var fmt := 0
+		if mesh is ArrayMesh:
+			if (mesh as ArrayMesh).surface_get_primitive_type(0) != Mesh.PRIMITIVE_TRIANGLES:
+				kept.append(mi)
+				continue
+			fmt = (mesh as ArrayMesh).surface_get_format(0)
+		elif not (mesh is PrimitiveMesh):
+			kept.append(mi)
+			continue
+		var mat: Material = mi.material_override
+		if mat == null:
+			mat = mi.get_active_material(0)
+		var key := "%d|%d|%d|%d" % [mat.get_instance_id() if mat != null else 0, mi.layers, mi.gi_mode, fmt]
+		if not groups.has(key):
+			groups[key] = {"mat": mat, "ref": mi, "list": []}
+		(groups[key]["list"] as Array).append(mi)
+	for key in groups:
+		var g: Dictionary = groups[key]
+		var list: Array = g["list"]
+		if list.size() < 2:
+			kept.append(list[0])
+			continue
+		var ref: MeshInstance3D = g["ref"]
+		var st := SurfaceTool.new()
+		st.begin(Mesh.PRIMITIVE_TRIANGLES)
+		for it in list:
+			var smi := it as MeshInstance3D
+			st.append_from(smi.mesh, 0, _rel_xf_to(smi, root))
+		var am: ArrayMesh = st.commit()
+		if am == null or am.get_surface_count() == 0:
+			kept.append_array(list)
+			continue
+		var out := MeshInstance3D.new()
+		out.name = prefix
+		out.mesh = am
+		out.material_override = g["mat"]
+		out.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		out.gi_mode = GeometryInstance3D.GI_MODE_DISABLED
+		out.layers = ref.layers
+		out.visible = ref.visible
+		root.add_child(out)
+		kept.append(out)
+		for it in list:
+			var smi := it as MeshInstance3D
+			if is_instance_valid(smi):
+				smi.visible = false
+				smi.queue_free()
+	return kept
 
 
 func _strip_heavy_fx(node: Node) -> void:
@@ -505,7 +642,14 @@ func set_target(on: bool) -> void:
 		_target_arrow.visible = on
 
 
+static var _shader_cache: Dictionary = {}
+
+
 func _shader(key: String, code: String) -> Shader:
+	var cached: Variant = _shader_cache.get(key)
+	if cached is Shader:
+		return cached as Shader
 	var sh := Shader.new()
 	sh.code = code
+	_shader_cache[key] = sh
 	return sh

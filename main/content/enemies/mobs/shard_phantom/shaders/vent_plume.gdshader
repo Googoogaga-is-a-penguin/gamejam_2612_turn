@@ -10,8 +10,16 @@ uniform vec4 flame_color : source_color = vec4(1.0, 0.20, 0.03, 1.0);
 uniform float intensity = 3.4;
 uniform float flicker_speed = 26.0;
 uniform float length_power = 1.7;
+#if CURRENT_RENDERER == RENDERER_COMPATIBILITY
+uniform float fx_seed = 0.0;
+#else
 instance uniform float fx_seed = 0.0;
+#endif
+#if CURRENT_RENDERER == RENDERER_COMPATIBILITY
+uniform float fx_boost = 0.0;
+#else
 instance uniform float fx_boost = 0.0;
+#endif
 
 void fragment() {
 	float across = 1.0 - abs(UV.x - 0.5) * 2.0;

@@ -17,9 +17,30 @@ var defer_counters := true
 
 ## 同时存在的飞行物硬上限：任何连锁异常都不许把节点/材质 RID 吃光
 const MAX_ITEMS := 192
-## 刀身扫掠粗筛的外扩裕度（世界单位≈1.9m）：覆盖刀尖弧线、数值边界和旧
-## segment_vs_proxy_swept 的混合空间插值，宁可多算几次 blade_blocks 也不漏挡。
-const BLADE_BROAD_MARGIN := 3.5
+## 刀身扫掠粗筛的外扩裕度（世界单位≈0.88m）：覆盖刀尖弧线、数值边界与高角速度插值，
+## 同时避免远处 2–3m 弹丸误入 blade_blocks。
+const BLADE_BROAD_MARGIN := 1.6
+
+
+func _ready() -> void:
+	# 预热弹回材质缓存，避免首次弹反触发 ShaderMaterial.duplicate() 冷开销
+	var cache: Dictionary = get_meta(&"_proj_materials", {})
+	if not cache.has("refl_beam") and Fx != null and Fx.has_method("laser_mesh"):
+		var lm: Mesh = Fx.laser_mesh()
+		if lm != null and lm.get_surface_count() > 0:
+			var base: Material = lm.surface_get_material(0)
+			if base is ShaderMaterial:
+				var rm := (base as ShaderMaterial).duplicate() as ShaderMaterial
+				rm.set_shader_parameter("color", Color(1.0, 0.67, 0.24))
+				cache["refl_beam"] = rm
+	if not cache.has("refl_arrow"):
+		var am := StandardMaterial3D.new()
+		am.albedo_color = Color(1.0, 0.6, 0.15, 1.0)
+		am.emission_enabled = true
+		am.emission = Color(1.0, 0.75, 0.2)
+		am.emission_energy_multiplier = 2.6
+		cache["refl_arrow"] = am
+	set_meta(&"_proj_materials", cache)
 
 
 func clear_all() -> void:
@@ -99,15 +120,19 @@ func spawn_arrow(pos: Vector3, dir: Vector3, speed: float, damage: float,
 ## 它只有一个使命：在空中撞掉弹回来的那把剑，两边一起报废。
 ## 所以一出生就是 `spent` —— 伤不到人、不能被弹反、也不会触发下一次补射；
 ## 之后每帧朝目标当前位置修正航向，保证必然撞上；目标没了就当场消失。
-func spawn_interceptor(from: Vector3, target_it: Dictionary, speed: float) -> Dictionary:
+func spawn_interceptor(from: Vector3, target_it: Dictionary, speed: float,
+		host_vel := Vector3.ZERO) -> Dictionary:
 	var tpos: Vector3 = target_it["pos"]
 	var tvel: Vector3 = target_it["vel"]
-	var d := tpos - from
-	var tof := d.length() / maxf(speed, 1.0)
-	var aim := tpos + tvel * tof * 0.85
-	var dir: Vector3 = (aim - from).normalized()
-	var it := spawn_arrow(from, dir, speed, 0.0, "enemy", Color(0.55, 0.85, 1.0),
+	var rel_tvel := tvel - host_vel
+	var rel_dir := _predict_intercept_dir(from, maxf(speed, 1.0), tpos, rel_tvel)
+	var it := spawn_arrow(from, rel_dir, speed, 0.0, "enemy", Color(0.55, 0.85, 1.0),
 		bool(target_it.get("beam_bolt", false)))
+	if host_vel.length_squared() > 1e-4:
+		it["vel"] = host_vel + rel_dir * speed
+		it["speed0"] = (it["vel"] as Vector3).length()
+	it["host_vel"] = host_vel
+	it["rel_speed"] = maxf(speed, 1.0)
 	it["interceptor"] = true
 	it["spent"] = true
 	it["target"] = target_it
@@ -135,6 +160,19 @@ func step(dt: float, ctx: Dictionary) -> Array:
 	var guard_up: bool = player != null and player.alive and player.is_guard_up()
 	if guard_up and player.rig != null:
 		blade_broad = _build_blade_broadphase(player.rig)
+	var p_blade_xf := Transform3D.IDENTITY
+	var has_p_blade_xf := false
+	var p_body_xf := Transform3D.IDENTITY
+	var has_p_body_xf := false
+	if player != null and player.alive:
+		var bxf: Variant = player.get("step_blade_frame_xf")
+		if bxf is Transform3D and not (bxf as Transform3D).is_equal_approx(Transform3D.IDENTITY):
+			p_blade_xf = bxf as Transform3D
+			has_p_blade_xf = true
+		var pxf: Variant = player.get("step_body_frame_xf")
+		if pxf is Transform3D and not (pxf as Transform3D).is_equal_approx(Transform3D.IDENTITY):
+			p_body_xf = pxf as Transform3D
+			has_p_body_xf = true
 	# 3) 敌人粗筛 AABB：懒加载，只有存在己方/弹回子弹时才构建一次
 	var enemy_broad: Array = []
 	var enemy_broad_ready := false
@@ -145,6 +183,18 @@ func step(dt: float, ctx: Dictionary) -> Array:
 
 	for it in items:
 		if not bool(it["alive"]):
+			continue
+		# 本帧刚由车顶/移动单位射出的弹丸先在炮口定位，下一帧与车体/玩家同步推进，
+		# 避免出生帧立刻多走一帧 car_vel*dt 造成匀速直线横移必偏。
+		if bool(it.get("defer_step", false)):
+			it["defer_step"] = false
+			var n0: Node3D = it["node"]
+			if is_instance_valid(n0):
+				var p0_cur: Vector3 = it["pos"]
+				n0.global_position = p0_cur
+				var v0_cur: Vector3 = it["vel"]
+				if v0_cur.length() > 0.05 and String(it["kind"]) != "qi":
+					n0.look_at(p0_cur + v0_cur, Vector3.UP)
 			continue
 		# ---------------- 拦截箭：只干一件事 —— 撞掉弹反回来的那把剑
 		if bool(it.get("interceptor", false)):
@@ -159,7 +209,41 @@ func step(dt: float, ctx: Dictionary) -> Array:
 				events.append({"kind": "clash", "pos": it["pos"]})
 				continue
 			if gap > 0.0001:
-				it["vel"] = to_t / gap * maxf(float(it["speed0"]), 1.0)
+				var hvel: Vector3 = it.get("host_vel", Vector3.ZERO)
+				var rsp: float = maxf(float(it.get("rel_speed", float(it["speed0"]))), 1.0)
+				it["vel"] = hvel + (to_t / gap) * rsp
+		# ---------------- 弹回移动载具/零重力目标的光束：每帧跟踪目标瞬时载具参考系，
+		# 消除车流过弯、爬坡、停靠制动、加减速造成的弹道漂移，保证弹反必中。
+		elif String(it["owner"]) == "player" and not bool(it.get("spent", false)) and it.has("refl_target"):
+			var rt = it.get("refl_target")
+			if rt != null and is_instance_valid(rt) and bool(rt.get("alive")):
+				var rpos: Vector3 = rt.center() if rt.has_method("center") else (rt as Node3D).global_position
+				var cur_p: Vector3 = it["pos"]
+				var p_carried: Vector3 = cur_p
+				var carried_by_xf := false
+				if rt.has_meta(&"deck"):
+					var rcar = rt.get_meta(&"deck")
+					if rcar != null and is_instance_valid(rcar) and "curr_transform" in rcar and "prev_transform" in rcar:
+						var cxf: Transform3D = rcar.curr_transform
+						var pxf: Transform3D = rcar.prev_transform
+						if not pxf.is_equal_approx(cxf):
+							p_carried = (cxf * pxf.affine_inverse()) * cur_p
+						carried_by_xf = true
+				var rvel: Vector3 = rt.current_velocity() if rt.has_method("current_velocity") else Vector3.ZERO
+				if not carried_by_xf:
+					p_carried = cur_p + rvel * dt
+				var to_r := rpos - p_carried
+				var rdist := to_r.length()
+				var rsp_r: float = maxf(float(it.get("refl_rel_speed", float(it.get("rel_speed0", 60.0)))), 30.0)
+				if carried_by_xf and dt > 1e-5:
+					var step_p: Vector3 = p_carried + ((to_r / rdist) * rsp_r * dt if rdist > 0.01 else Vector3.ZERO)
+					it["vel"] = (step_p - cur_p) / dt
+				elif rdist > 0.01:
+					it["vel"] = rvel + (to_r / rdist) * rsp_r
+				else:
+					it["vel"] = rvel
+			else:
+				it.erase("refl_target")
 		var node: Node3D = it["node"]
 		it["prev"] = it["pos"]
 		var prev: Vector3 = it["pos"]
@@ -191,23 +275,26 @@ func step(dt: float, ctx: Dictionary) -> Array:
 		# 飞行物的必经之路上），所以这里只认真实刀身几何：刀真的在，才弹得回去。
 		# 先做刀身扫掠粗筛：远离刀身的子弹不再进入毫秒级的 blade_blocks。
 		if String(it["owner"]) == "enemy" and not bool(it["spent"]) and player != null and player.alive:
-			if guard_up and player.is_guard_up() and not blade_broad.is_empty() and _segment_hits_blade(prev, pos, bolt_r, blade_broad) \
-					and Combat.blade_blocks(player.rig, prev, pos, bolt_r):  # 格挡姿态下刀才弹反
-				_reflect(it, player, events, pending_counters)
-				guard_up = player.is_guard_up()
-				continue
+			if guard_up and player.is_guard_up() and not blade_broad.is_empty():
+				var prev_b: Vector3 = p_blade_xf * prev if has_p_blade_xf else prev
+				if _segment_hits_blade(prev_b, pos, bolt_r, blade_broad) \
+						and Combat.blade_blocks(player.rig, prev_b, pos, bolt_r):  # 格挡姿态下刀才弹反
+					_reflect(it, player, events, pending_counters)
+					guard_up = player.is_guard_up()
+					continue
 
 		# ---------------- 命中玩家
 		if String(it["owner"]) == "enemy" and not bool(it["spent"]) and player != null and player.alive:
+			var prev_p: Vector3 = p_body_xf * prev if has_p_body_xf else prev
 			if not player_box_ready:
 				player_box = _broad_aabb(player.rig)
 				player_box_ready = true
-			if _segment_aabb_overlaps(prev, pos, bolt_r, player_box):
+			if _segment_aabb_overlaps(prev_p, pos, bolt_r, player_box):
 				if not player_parts_ready:
 					player_parts = player.rig.hit_parts() \
 						if player.rig != null and player.rig.has_method("hit_parts") else []
 					player_parts_ready = true
-				var res: Dictionary = Hit.sweep_sphere_parts(prev, pos, bolt_r, player_parts)
+				var res: Dictionary = Hit.sweep_sphere_parts(prev_p, pos, bolt_r, player_parts)
 				if bool(res.get("hit", false)):
 					player.hurt(float(it["damage"]), res.get("normal", Vector3.UP),
 						String(it.get("cause", "死于敌方单位")))
@@ -218,21 +305,22 @@ func step(dt: float, ctx: Dictionary) -> Array:
 		# ---------------- 弹回后命中敌人
 		if String(it["owner"]) == "player" and not bool(it["spent"]):
 			if not enemy_broad_ready:
-				enemy_broad = _build_enemy_broad(enemies)
+				enemy_broad = _build_enemy_broad(enemies, dt)
 				enemy_broad_ready = true
 			var hit_any := false
 			for rec in enemy_broad:
 				var e = rec[0]
 				if e == null or not e.alive:
 					continue
-				if not _segment_aabb_overlaps(prev, pos, bolt_r, rec[1]):
+				var prev_e: Vector3 = (rec[4] as Transform3D) * prev if bool(rec[3]) else prev
+				if not _segment_aabb_overlaps(prev_e, pos, bolt_r, rec[1]):
 					continue
 				var eid := int(rec[2])
 				var parts = enemy_parts.get(eid)
 				if parts == null:
 					parts = e.hit_parts()
 					enemy_parts[eid] = parts
-				var r2: Dictionary = Hit.sweep_sphere_parts(prev, pos, bolt_r, parts)
+				var r2: Dictionary = Hit.sweep_sphere_parts(prev_e, pos, bolt_r, parts)
 				if bool(r2.get("hit", false)):
 					e.hurt(float(it["damage"]), r2.get("normal", Vector3.UP))
 					events.append({"kind": "enemy_hit", "pos": pos, "it": it, "enemy": e})
@@ -258,7 +346,8 @@ func step(dt: float, ctx: Dictionary) -> Array:
 		if not bool(tgt_it.get("alive", false)):
 			continue
 		var muzzle: Vector3 = req["muzzle"]
-		var arrow := spawn_interceptor(muzzle, tgt_it, P.getf("archer.counter_speed"))
+		var hvel: Vector3 = archer.current_velocity() if archer.has_method("current_velocity") else Vector3.ZERO
+		var arrow := spawn_interceptor(muzzle, tgt_it, P.getf("archer.counter_speed"), hvel)
 		events.append({"kind": "counter", "pos": muzzle, "it": arrow})
 
 	# ---------------- 飞行物互撞（弹回的箭 vs 拦截箭）
@@ -293,8 +382,8 @@ func _broad_aabb(rig) -> AABB:
 	return AABB(c - rr, rr * 2.0)
 
 
-## 敌人粗筛 AABB 列表：[enemy, AABB, instance_id]。每帧只构建一次。
-func _build_enemy_broad(enemies: Array) -> Array:
+## 敌人粗筛 AABB 列表：[enemy, AABB, instance_id, has_frame_xf, frame_xf]。每帧只构建一次。
+func _build_enemy_broad(enemies: Array, dt: float = 0.0) -> Array:
 	var out: Array = []
 	for e in enemies:
 		if e == null or not e.alive:
@@ -302,7 +391,28 @@ func _build_enemy_broad(enemies: Array) -> Array:
 		var bb: AABB = _broad_aabb(e.rig if e.get("rig") != null else null)
 		if bb.size.length_squared() <= 0.0:
 			continue
-		out.append([e, bb, e.get_instance_id()])
+		var has_xf := false
+		var frame_xf := Transform3D.IDENTITY
+		if e.has_meta(&"deck"):
+			var car = e.get_meta(&"deck")
+			if car != null and is_instance_valid(car):
+				if "curr_transform" in car and "prev_transform" in car:
+					var cxf: Transform3D = car.curr_transform
+					var pxf: Transform3D = car.prev_transform
+					if not pxf.is_equal_approx(cxf):
+						frame_xf = cxf * pxf.affine_inverse()
+						has_xf = true
+				elif "step_delta" in car:
+					var sd: Vector3 = car.step_delta
+					if sd.length_squared() > 1e-8:
+						frame_xf = Transform3D(Basis.IDENTITY, sd)
+						has_xf = true
+		elif bool(e.get("zero_g_mode")) and e.get("zero_g_vel") is Vector3 and dt > 0.0:
+			var zv: Vector3 = (e.get("zero_g_vel") as Vector3) * dt
+			if zv.length_squared() > 1e-8:
+				frame_xf = Transform3D(Basis.IDENTITY, zv)
+				has_xf = true
+		out.append([e, bb, e.get_instance_id(), has_xf, frame_xf])
 	return out
 
 
@@ -411,6 +521,8 @@ static func _segment_aabb_overlaps(a: Vector3, b: Vector3, r: float, box: AABB) 
 
 func _pairwise(events: Array) -> void:
 	var n := items.size()
+	if n < 2:
+		return
 	# 预计算每颗活跃弹的包围盒（含 r*1.8 碰撞裕度），内层先做纯标量 AABB 快筛，
 	# 不重叠直接 continue —— 不再为 110 颗弹构造 5995 个中间 Dictionary。
 	var bounds := PackedFloat32Array()
@@ -446,6 +558,14 @@ func _pairwise(events: Array) -> void:
 				continue
 			if bool(a["spent"]) and bool(b["spent"]):
 				continue
+			var a_int := bool(a.get("interceptor", false))
+			var b_int := bool(b.get("interceptor", false))
+			# 同阵营普通飞行物不互撞；弹回敌人的光束只会被真正的拦截弹拦截，不会被同车另一台哨卫的普通齐射弹意外撞掉。
+			if not a_int and not b_int:
+				if String(a["owner"]) == String(b["owner"]):
+					continue
+				if a.has("refl_target") or b.has("refl_target"):
+					continue
 			var kb := j * 6
 			if a_maxx < bounds[kb] or bounds[kb + 1] < a_minx \
 					or a_maxy < bounds[kb + 2] or bounds[kb + 3] < a_miny \
@@ -502,15 +622,28 @@ func _predict_intercept_dir(origin: Vector3, speed: float, target_pos: Vector3, 
 func _reflect(it: Dictionary, player: PlayerUnit, events: Array, pending_counters: Array = []) -> void:
 	var v: Vector3 = it["vel"]
 	var mult := P.getf("parry.reflect_speed")
-	var refl_speed := v.length() * mult
-	var refl_dir := -v.normalized()
-	# 按对手当前匀速运动假设解二次方程预瞄弹道，使反弹子弹精准命中移动中的对手
+	var pvel: Vector3 = player.current_velocity() if (player != null and player.has_method("current_velocity")) else Vector3.ZERO
+	var v_rel_in := v - pvel
+	var rel_base := maxf(v_rel_in.length(), float(it.get("rel_speed0", 0.0)))
+	if rel_base < 0.1:
+		rel_base = maxf(v.length(), 20.0)
+	var rel_refl_speed := rel_base * mult
+	# 在对手伽利略参考系中以相对弹回速率直指对手中心，保证高速车流中弹回光束必追上移动中的哨卫
 	var target_enemy = it.get("source") if it.get("source") != null else it.get("shooter")
 	if target_enemy != null and is_instance_valid(target_enemy) and bool(target_enemy.get("alive")):
 		var tpos: Vector3 = target_enemy.center() if target_enemy.has_method("center") else target_enemy.global_position
 		var tvel: Vector3 = target_enemy.current_velocity() if target_enemy.has_method("current_velocity") else Vector3.ZERO
-		refl_dir = _predict_intercept_dir(it["pos"], refl_speed, tpos, tvel)
-	it["vel"] = refl_dir * refl_speed
+		var to_t := tpos - (it["pos"] as Vector3)
+		var refl_dir := to_t.normalized() if to_t.length_squared() > 1e-5 else (-v_rel_in.normalized() if v_rel_in.length_squared() > 1e-5 else -v.normalized())
+		it["vel"] = tvel + refl_dir * rel_refl_speed
+		if target_enemy.has_meta(&"deck") or bool(target_enemy.get("zero_g_mode")) or tvel.length_squared() > 1.0:
+			it["refl_target"] = target_enemy
+			it["refl_rel_speed"] = rel_refl_speed
+	else:
+		var fallback_dir := -v_rel_in.normalized() if v_rel_in.length_squared() > 1e-5 else -v.normalized()
+		it["vel"] = pvel + fallback_dir * rel_refl_speed
+	it["speed0"] = (it["vel"] as Vector3).length()
+	it["rel_speed0"] = rel_refl_speed
 	it["owner"] = "player"
 	it["life"] = maxf(float(it["life"]), 4.0)
 	var node: Node3D = it["node"]
@@ -567,13 +700,25 @@ func _reflect(it: Dictionary, player: PlayerUnit, events: Array, pending_counter
 	# 只登记请求，由 step() 在遍历结束后统一生成，绝不在遍历中改 items。
 	var ctx_archers: Array = _ctx.get("archers", [])
 	var cam: GameCam = _ctx.get("cam")
+	var src = it.get("source")
+	if src != null and is_instance_valid(src):
+		if bool(src.get("alive")) and src.has_method("can_counter") and src.can_counter() \
+				and cam != null and src.counter_in_view(cam.camera):
+			if get("defer_counters") == true:
+				pending_counters.append({"archer": src, "target": it, "muzzle": src.counter_origin()})
+			else:
+				var src_vel: Vector3 = src.current_velocity() if src.has_method("current_velocity") else Vector3.ZERO
+				var arrow := spawn_interceptor(src.counter_origin(), it, P.getf("archer.counter_speed"), src_vel)
+				events.append({"kind": "counter", "pos": src.counter_origin(), "it": arrow})
+		return
 	for a in ctx_archers:
 		if a != null and a.alive and a.can_counter() and cam != null \
 				and a.counter_in_view(cam.camera):
 			if get("defer_counters") == true:
 				pending_counters.append({"archer": a, "target": it, "muzzle": a.counter_origin()})
 			else:
-				var arrow := spawn_interceptor(a.counter_origin(), it, P.getf("archer.counter_speed"))
+				var a_vel: Vector3 = a.current_velocity() if a.has_method("current_velocity") else Vector3.ZERO
+				var arrow := spawn_interceptor(a.counter_origin(), it, P.getf("archer.counter_speed"), a_vel)
 				events.append({"kind": "counter", "pos": a.counter_origin(), "it": arrow})
 			break
 

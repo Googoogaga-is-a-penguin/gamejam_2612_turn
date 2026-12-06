@@ -99,6 +99,30 @@ vec3 neon_palette(float h) {
 // Works with or without the planar reflection: it is the guaranteed readable
 // "upper-city lights on the water" layer.
 vec3 fake_city_streaks(vec2 p, float t) {
+#if CURRENT_RENDERER == RENDERER_COMPATIBILITY
+	const float far_z = 3000.0;
+	float reach = clamp((far_z - p.y) / 1080.0, 0.0, 1.0);
+	if (reach <= 0.002 || reach >= 0.998) return vec3(0.0);
+	float zone = clamp(reach * 40.0, 0.0, 1.0) * (1.0 - reach);
+	vec3 acc = vec3(0.0);
+	for (int layer = 0; layer < 2; layer++) {
+		float spacing = (layer == 0) ? 56.0 : 128.0;
+		float cell = floor((p.x + 320.0) / spacing);
+		float h = h12(vec2(cell, float(layer) * 7.1));
+		if (h < 0.16) continue;
+		float h2 = h12(vec2(cell * 1.7 + 3.0, float(layer) + 2.0));
+		float cx = (cell + 0.5) * spacing - 320.0 + (h2 - 0.5) * spacing * 0.44;
+		float tri = abs(fract(p.y * 0.012 + t * 0.12 + cell * 0.37) * 2.0 - 1.0) * 2.0 - 1.0;
+		float dx = p.x - cx - tri * (1.2 + 2.5 * reach);
+		float w = (1.3 + 2.5 * reach) * ((layer == 0) ? 1.0 : 1.6);
+		float q = (dx * dx) / (w * w);
+		float core = 1.0 / ((1.0 + q) * (1.0 + q));
+		acc += neon_palette(h) * (core * (0.45 + 0.55 * h2) * ((layer == 0) ? 1.15 : 0.65));
+	}
+	float bg = max(0.0, 1.0 - max(far_z - p.y, 0.0) / 80.0);
+	acc += vec3(0.20, 0.58, 1.0) * (bg * bg * 0.24);
+	return acc * (zone * 2.0);
+#else
 	const float far_z = 3000.0;
 	float reach = clamp((far_z - p.y) / 1080.0, 0.0, 1.0);
 	float zone = smoothstep(0.0, 0.025, reach) * pow(1.0 - reach, 0.88);
@@ -119,16 +143,23 @@ vec3 fake_city_streaks(vec2 p, float t) {
 		float width = (1.15 + 2.45 * reach) * (layer == 0 ? 1.0 : (layer == 1 ? 1.45 : 2.1));
 		float core = exp(-dx * dx / (width * width));
 		core += 0.36 * exp(-dx * dx / (width * width * 0.24));
+#if CURRENT_RENDERER == RENDERER_COMPATIBILITY
+		float shatter = 0.52 + 0.34 * sin(p.y * 0.22 - t * 1.4 + cell * 1.3);
+#else
 		float shatter = vnoise(vec2(p.x * 0.48, p.y * 0.14 + t * 0.70))
 			+ 0.28 * sin(p.y * 0.38 - t * 1.8 + cell);
+#endif
 		shatter = smoothstep(0.28, 0.72, shatter);
 		float streak = core * (0.35 + 0.65 * h2) * shatter * (1.0 - reach * 0.52);
 		acc += neon_palette(h) * streak * (layer == 0 ? 1.15 : (layer == 1 ? 0.75 : 0.45));
 	}
 	float bank_glow = exp(-max(far_z - p.y, 0.0) / 52.0);
 	acc += vec3(0.20, 0.58, 1.0) * bank_glow * 0.24;
+#if CURRENT_RENDERER != RENDERER_COMPATIBILITY
 	acc *= 0.80 + 0.30 * vnoise(p * vec2(0.85, 0.45) + vec2(t * 0.65, 0.0));
+#endif
 	return acc * zone * 2.10;
+#endif
 }
 
 void fragment() {
@@ -137,16 +168,28 @@ void fragment() {
 	float shore = texture(shore_tex, (p + vec2(2000.0, -2000.0)) / vec2(4000.0, 1000.0)).r * 64.0;
 	float shore_fade = smoothstep(0.0, 14.0, shore);
 
+	float dist0 = length(wpos - INV_VIEW_MATRIX[3].xyz) * metres_per_unit;
+#if CURRENT_RENDERER == RENDERER_COMPATIBILITY
+	float sf_w = (0.35 + 0.65 * shore_fade) * wave_scale;
+	float ph0 = dot(p, vec2(0.1008, 0.0588)) + t * 0.72;
+	float ph1 = dot(p, vec2(-0.1404, 0.2418)) + t * 1.05;
+	float ph2 = dot(p, vec2(0.9610, 0.4340)) + t * 1.25;
+	float h = (0.068 * sin(ph0) + 0.048 * sin(ph1) + 0.036 * sin(ph2)) * sf_w;
+	vec2 grad = (0.068 * cos(ph0) * vec2(0.1008, 0.0588)
+		+ 0.048 * cos(ph1) * vec2(-0.1404, 0.2418)
+		+ 0.036 * cos(ph2) * vec2(0.9610, 0.4340)) * (sf_w * (0.35 + 0.65 * shore_fade));
+	grad *= mix(1.0, 0.58, smoothstep(50.0, 900.0, dist0));
+#else
 	float h = wave_height(p, t) * (0.35 + 0.65 * shore_fade);
 	vec2 grad = vec2(0.0);
 	float e = 0.22;
 	float hx = wave_height(p + vec2(e, 0.0), t) * (0.35 + 0.65 * shore_fade);
 	float hz = wave_height(p + vec2(0.0, e), t) * (0.35 + 0.65 * shore_fade);
 	grad = vec2(hx - h, hz - h) / e;
-	rain_rings(p + vec2(t * 0.15, 0.0), t, h, grad);
+	if (dist0 < 220.0) {
+		rain_rings(p + vec2(t * 0.15, 0.0), t, h, grad);
+	}
 	grad *= (0.35 + 0.65 * shore_fade);
-
-	float dist0 = length(wpos - INV_VIEW_MATRIX[3].xyz) * metres_per_unit;
 
 	// micro chop, two frequencies, faded with distance so the far field is not salt-and-pepper
 	vec2 chop = vec2(
@@ -154,6 +197,7 @@ void fragment() {
 		vnoise(p * 2.7 + vec2(0.0, t * 0.55)) - 0.5);
 	grad += chop * 0.16 * mix(1.0, 0.15, smoothstep(40.0, 500.0, dist0));
 	grad *= mix(1.0, 0.58, smoothstep(50.0, 900.0, dist0));
+#endif
 
 	float gscale = 0.68;
 	vec3 n_world = normalize(vec3(-grad.x * gscale, 1.0, -grad.y * gscale));
@@ -200,12 +244,14 @@ void fragment() {
 
 	// shoreline foam / wet edge
 	float foam_band = 1.0 - smoothstep(0.5, 5.5, shore);
-	float fn = fbm2(p * 3.4 + vec2(t * 0.7, -t * 0.4));
-	float foam = foam_band * smoothstep(0.35, 0.72, fn + foam_band * 0.25) * foam_strength;
-	foam *= 0.55 + 0.45 * sin(t * 1.7 + p.x * 0.8 + p.y * 0.6);
-	ALBEDO = mix(ALBEDO, vec3(0.30, 0.36, 0.37), clamp(foam, 0.0, 0.85));
-	ROUGHNESS = mix(ROUGHNESS, 0.55, clamp(foam, 0.0, 0.9));
-	EMISSION += vec3(0.055, 0.075, 0.08) * foam * 0.55;
+	if (foam_band > 0.001) {
+		float fn = fbm2(p * 3.4 + vec2(t * 0.7, -t * 0.4));
+		float foam = foam_band * smoothstep(0.35, 0.72, fn + foam_band * 0.25) * foam_strength;
+		foam *= 0.55 + 0.45 * sin(t * 1.7 + p.x * 0.8 + p.y * 0.6);
+		ALBEDO = mix(ALBEDO, vec3(0.30, 0.36, 0.37), clamp(foam, 0.0, 0.85));
+		ROUGHNESS = mix(ROUGHNESS, 0.55, clamp(foam, 0.0, 0.9));
+		EMISSION += vec3(0.055, 0.075, 0.08) * foam * 0.55;
+	}
 
 	// a touch of surface sheen from the city above (not the sky colour)
 	EMISSION += vec3(0.003, 0.006, 0.011) * (1.0 - shore_fade * 0.5);

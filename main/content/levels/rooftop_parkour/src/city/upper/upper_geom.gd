@@ -42,10 +42,12 @@ class Bucket:
 
 
 var buckets: Dictionary = {}
+var micro_buckets: Dictionary = {}
 var key := M_FACADE_A
 var tint := Color(0.22, 0.24, 0.27)
 var glow := 1.0
 var tris := 0
+var _layer := 0
 var seed_value := 1
 var rng := RandomNumberGenerator.new()
 
@@ -76,15 +78,25 @@ func _init(s: int = 1) -> void:
 
 # ------------------------------------------------------------------ state
 
+func set_layer(l: int) -> void:
+	_layer = l
+	_current = null
+
+
+func get_layer() -> int:
+	return _layer
+
+
 func use(k: String, col: Color, glow_amt := 1.0) -> RefCounted:
 	key = k
 	tint = col
 	glow = glow_amt
 	_jit = 1.0 + rng.randf_range(-0.022, 0.022)
 	_base_col = Color(col.r * _jit, col.g * _jit, col.b * _jit, glow)
-	if not buckets.has(k):
-		buckets[k] = Bucket.new()
-	_current = buckets[k]
+	var bdict := micro_buckets if _layer == 1 else buckets
+	if not bdict.has(k):
+		bdict[k] = Bucket.new()
+	_current = bdict[k]
 	return self
 
 
@@ -110,21 +122,23 @@ func count() -> int:
 
 
 func count_of(k: String) -> int:
-	if not buckets.has(k):
-		return 0
-	return (buckets[k] as Bucket).idx.size() / 3
+	var n := 0
+	if buckets.has(k):
+		n += (buckets[k] as Bucket).idx.size() / 3
+	if micro_buckets.has(k):
+		n += (micro_buckets[k] as Bucket).idx.size() / 3
+	return n
 
 
 static func _ensure_unit() -> void:
 	if _unit_ready:
 		return
-	_unit_ready = true
-	var m: ArrayMesh = Kit.box(Vector3.ONE)
-	var a := m.surface_get_arrays(0)
+	var a: Array = Kit.box_arrays(Vector3.ONE)
 	_unit_verts = a[Mesh.ARRAY_VERTEX]
 	_unit_norms = a[Mesh.ARRAY_NORMAL]
 	_unit_uvs = a[Mesh.ARRAY_TEX_UV]
 	_unit_idx = a[Mesh.ARRAY_INDEX]
+	_unit_ready = true
 
 
 # ------------------------------------------------------------------ verts
@@ -135,9 +149,10 @@ static func _ensure_unit() -> void:
 func _bucket() -> Bucket:
 	if _current != null:
 		return _current
-	if not buckets.has(key):
-		buckets[key] = Bucket.new()
-	_current = buckets[key]
+	var bdict := micro_buckets if _layer == 1 else buckets
+	if not bdict.has(key):
+		bdict[key] = Bucket.new()
+	_current = bdict[key]
 	return _current
 
 
@@ -553,12 +568,12 @@ func slab(top_poly: PackedVector2Array, bottom_poly: PackedVector2Array,
 
 # ----------------------------------------------------------------- commit
 
-func commit(origin_m: Vector3) -> Array:
-	var parts: Array = []
-	var keys := buckets.keys()
+static func _append_bucket_parts(bdict: Dictionary, layer_id: int, origin_m: Vector3,
+		arrays_only: bool, parts: Array) -> void:
+	var keys := bdict.keys()
 	keys.sort()
 	for k in keys:
-		var b: Bucket = buckets[k]
+		var b: Bucket = bdict[k]
 		if b.idx.is_empty():
 			continue
 		var arr := []
@@ -568,11 +583,21 @@ func commit(origin_m: Vector3) -> Array:
 		arr[Mesh.ARRAY_TEX_UV] = b.uv
 		arr[Mesh.ARRAY_COLOR] = b.c
 		arr[Mesh.ARRAY_INDEX] = b.idx
-		var mesh := ArrayMesh.new()
-		mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arr)
+		var mesh: ArrayMesh = null
+		if not arrays_only:
+			mesh = ArrayMesh.new()
+			mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arr)
 		parts.append({
 			"mesh": mesh,
+			"arrays": arr,
 			"xf": Transform3D(Basis(), origin_m),
 			"mat": k,
+			"layer": layer_id,
 		})
+
+
+func commit(origin_m: Vector3, arrays_only := false) -> Array:
+	var parts: Array = []
+	_append_bucket_parts(buckets, 0, origin_m, arrays_only, parts)
+	_append_bucket_parts(micro_buckets, 1, origin_m, arrays_only, parts)
 	return parts

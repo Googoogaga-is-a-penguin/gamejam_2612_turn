@@ -23,8 +23,6 @@ const CONTROLS := [
 	["鼠标右键", "弹反 / 举刀"],
 	["空格", "跳跃"],
 	["Shift", "冲刺"],
-	["V", "切换视角"],
-	["Tab", "第一人称视野"],
 	["~", "手感参数"],
 	["Esc", "暂停"],
 ]
@@ -46,7 +44,6 @@ var _parry_t := 0.0
 var _death := ""
 var _death_anim := 0.0
 var _first_person := false
-var _fp_mask := false
 var _visible_hud := true
 var _markers: Array = []
 
@@ -138,12 +135,8 @@ func set_hud_visible(v: bool) -> void:
 	_canvas.queue_redraw()
 
 
-## 第三人称「第一人称视野黑幕」是否开着（Tab）
-func set_fp_mask(v: bool) -> void:
-	if _fp_mask == v:
-		return
-	_fp_mask = v
-	_canvas.queue_redraw()
+func set_fp_mask(_v: bool) -> void:
+	pass
 
 
 func set_hint(text: String) -> void:
@@ -175,7 +168,6 @@ func _draw_hud() -> void:
 		_draw_banner(vp)
 		_draw_controls(vp)
 		_draw_hint(vp)
-	_draw_fp_mask(vp)
 	_draw_death(vp)
 
 
@@ -217,19 +209,6 @@ func _draw_stats(vp: Vector2) -> void:
 	if _state != "":
 		_canvas.draw_string(_font, Vector2(p.x + 16, p.y + 103), _state,
 			HORIZONTAL_ALIGNMENT_LEFT, w - 30.0, 13, C_CYAN)
-
-
-## 黑幕模式提示：右上角一块小牌子（黑幕是纯视觉的，不能让人忘了自己在哪个模式里）
-func _draw_fp_mask(vp: Vector2) -> void:
-	if not _fp_mask:
-		return
-	var w := 246.0
-	var box := Rect2(vp.x - w - 22.0, 20.0, w, 30.0)
-	_canvas.draw_rect(box, Color(0.01, 0.02, 0.03, 0.72))
-	_canvas.draw_rect(box, Color(C_CYAN.r, C_CYAN.g, C_CYAN.b, 0.5), false, 1.0)
-	_canvas.draw_rect(Rect2(box.position.x, box.position.y, 3.0, box.size.y), C_CYAN)
-	_canvas.draw_string(_font, Vector2(box.position.x, box.position.y + 20.0), "第一人称视野 · Tab 关闭",
-		HORIZONTAL_ALIGNMENT_CENTER, w, 14, Color(C_CYAN.r, C_CYAN.g, C_CYAN.b, 0.95))
 
 
 func _draw_crosshair(vp: Vector2) -> void:

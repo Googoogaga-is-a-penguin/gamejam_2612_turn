@@ -35,7 +35,11 @@ uniform float phase = 0.0;
 
 varying vec3 opos;
 varying vec3 print_wpos;
+#if CURRENT_RENDERER == RENDERER_COMPATIBILITY
+uniform vec4 cargo_print_clip = vec4(1e5, 0.0, 0.08, 0.24);
+#else
 instance uniform vec4 cargo_print_clip = vec4(1e5, 0.0, 0.08, 0.24);
+#endif
 
 void vertex() {
 	opos = VERTEX;

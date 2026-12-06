@@ -44,6 +44,7 @@ static var _cooked_geo_loaded := false
 static var _geo_mutex := Mutex.new()
 static var _cap_mat: StandardMaterial3D
 static var _phys: PhysicsMaterial
+static var _rng: RandomNumberGenerator
 
 
 static func preload_cooked_geo() -> void:
@@ -81,7 +82,7 @@ static func prepare(enemy: Node, rig: Node3D) -> Dictionary:
 	var sig := _rig_signature(rig)
 	if enemy != null and is_instance_valid(enemy) and enemy.has_meta(&"death_template"):
 		var ct: Variant = enemy.get_meta(&"death_template")
-		if ct is Dictionary and String((ct as Dictionary).get("sig", "")) == sig and _nodes_valid(ct as Dictionary, rig):
+		if ct is Dictionary and (String((ct as Dictionary).get("sig", "")) == sig or bool(enemy.get_meta(&"enemy_mesh_batched", false))) and _nodes_valid(ct as Dictionary, rig):
 			_stat_binds += 1
 			return ct as Dictionary
 	var key := "%s|%s" % [String(enemy.get("enemy_id")), sig]
@@ -283,7 +284,13 @@ static func _build_template(rig: Node3D, sig := "") -> Dictionary:
 						and not _is_fx(c, rig):
 					own.append(c)
 			if not own.is_empty():
-				owners[attach] = own
+				# 不能覆盖：通用遍历已把嵌套在 attachment 下的网格（护甲、刀刃等）收进 owners[attach]。
+				if owners.has(attach):
+					for m in own:
+						if not (owners[attach] as Array).has(m):
+							(owners[attach] as Array).append(m)
+				else:
+					owners[attach] = own
 		for i in skel.get_bone_count():
 			var attach: Node3D = by_bone.get(String(skel.get_bone_name(i)))
 			if attach == null:
@@ -359,9 +366,17 @@ static func _build_template(rig: Node3D, sig := "") -> Dictionary:
 	for i in parts.size():
 		if not geo_ok:
 			break
-		if _geo_key(parts[i]) != _geo_key(geo_parts[i]):
-			geo_ok = false
-		elif geo_parts[i].get("node") != parts[i]["node"]:
+		var live_k := _geo_key(parts[i])
+		var cook_k := _geo_key(geo_parts[i])
+		if live_k != cook_k:
+			# Empty rig root node may have a runtime name (e.g. "Duelist") while cooked bundle used auto "@Node3D@..." -> "class:Node3D".
+			var is_empty_root: bool = (parts[i].get("path", NodePath("")) == NodePath(".")) \
+				and (parts[i].get("meshes", []) as Array).is_empty() \
+				and int(geo_parts[i].get("tri_count", 0)) == 0 \
+				and cook_k.begins_with("#")
+			if not is_empty_root:
+				geo_ok = false
+		if geo_ok and geo_parts[i].get("node") != parts[i]["node"]:
 			rebind = true   # 同型另一只实例：换轻字段、复用重数据
 	var out_parts: Array = []
 	if geo_ok:
@@ -775,8 +790,10 @@ static func kill(field: Node3D, enemy: Node, rig: Node3D, info: Dictionary) -> D
 	var trace_a := contact - axis_dir * 2.4
 	var trace_b := contact + axis_dir * 2.4
 
-	var rng := RandomNumberGenerator.new()
-	rng.randomize()
+	if _rng == null:
+		_rng = RandomNumberGenerator.new()
+		_rng.randomize()
+	var rng := _rng
 	var bodies := []
 	var whole_map := {}                 # part_idx -> 整块/最大碎片 body
 	var is_boss := String(enemy.get("enemy_id")) == "phase_boss" \
@@ -794,25 +811,28 @@ static func kill(field: Node3D, enemy: Node, rig: Node3D, info: Dictionary) -> D
 		if not is_instance_valid(node) or p["tri_count"] <= 0:
 			continue
 		var center := node.to_global(p["aabb"].get_center())
-		var axis_len := maxf(p["aabb"].size.length() * 0.5, 0.30)
+		var full: Transform3D = node.global_transform
+		var xf: Transform3D = full.orthonormalized()
+		# 刚体会丢掉 scale/shear：每次击杀按运行时变换取出，挂到碎片网格上。
+		var rel: Basis = (xf.affine_inverse() * full).basis
+		var axis_len := maxf((Transform3D(rel, Vector3.ZERO) * (p["aabb"] as AABB)).size.length() * 0.5, 0.30)
 		var d := _seg_dist(center, trace_a, trace_b)
 		var level := 0
 		if d <= axis_len * NEAR_AXIS_SPREAD:
 			level = 2
 		elif d <= axis_len * FAR_AXIS_SPREAD:
 			level = 1
-		var xf: Transform3D = node.global_transform
 		var spend := CELLS + FINE_LEVEL2 if level == 2 \
 			else (CELLS + FINE_LEVEL1 if level == 1 else 0)
 		if level == 0 or chunk_spent + spend > chunk_budget or bool(p["is_weapon"]) or bool(p.get("mod", false)):
-			var body: RigidBody3D = field.take_whole(p, xf)
+			var body: RigidBody3D = field.take_whole(p, xf, rel)
 			if body != null:
 				bodies.append(body)
 				whole_map[i] = body
 			continue
 		var axis := _best_axis(p, node, axis_dir)
 		var bodies_in_part := _spawn_sliced(field, p, xf, axis, level,
-			trace_a, trace_b, node)
+			trace_a, trace_b, node, rel)
 		bodies.append_array(bodies_in_part)
 		chunk_spent += bodies_in_part.size()
 		if not bodies_in_part.is_empty():
@@ -826,11 +846,14 @@ static func kill(field: Node3D, enemy: Node, rig: Node3D, info: Dictionary) -> D
 			whole_map[i] = big
 
 	# ragdoll 关节：整块（或主碎片）部位沿骨架链连 PinJoint3D。
+	# 极小末端件（如机械决斗者 30 节指骨 < 0.35u）跳过约束关节，避免病态质量比拖垮物理求解器。
 	var joints := 0
 	var joint_list := []
 	for i in parts.size():
 		var p: Dictionary = parts[i]
 		if bool(p.get("mod", false)):
+			continue
+		if (p["aabb"] as AABB).size.length() < 0.35:
 			continue
 		var pi: int = p["parent"]
 		if pi < 0 or not whole_map.has(i) or not whole_map.has(pi):
@@ -892,15 +915,16 @@ static func _seg_dist(p: Vector3, a: Vector3, b: Vector3) -> float:
 
 static func _best_axis(p: Dictionary, node: Node3D, travel: Vector3) -> int:
 	var built: Array = p.get("axis_built", p["axis_order"])
+	var nb := node.global_basis.orthonormalized()
 	var best := int(built[0])
 	var best_dot := -1.0
 	for axis in built:
-		var dir := Vector3(axis == 0, axis == 1, axis == 2)
-		var w := (node.global_basis.orthonormalized() * dir).normalized()
+		var ai := int(axis)
+		var w := nb.x if ai == 0 else (nb.y if ai == 1 else nb.z)
 		var d := absf(w.dot(travel))
 		if d > best_dot:
 			best_dot = d
-			best = int(axis)
+			best = ai
 	return best
 
 
@@ -908,7 +932,7 @@ static func _best_axis(p: Dictionary, node: Node3D, travel: Vector3) -> int:
 ## 返回生成的 bodies（全部是 _debris 的孩子）。
 static func _spawn_sliced(field: Node3D, p: Dictionary, xf: Transform3D,
 		axis: int, level: int, trace_a: Vector3, trace_b: Vector3,
-		node: Node3D) -> Array:
+		node: Node3D, rel := Basis.IDENTITY) -> Array:
 	var data: Dictionary = (p["axis_data"] as Array)[axis]
 	var cells: Array = data["cells"]
 	var lo := float(data["lo"])
@@ -923,26 +947,31 @@ static func _spawn_sliced(field: Node3D, p: Dictionary, xf: Transform3D,
 		var pt := center
 		pt[axis] = lo + span * (float(c) + 0.5) / CELLS
 		cell_d[c] = _seg_dist(node.to_global(pt), trace_a, trace_b)
-	var order := []
-	for i in CELLS:
-		order.append(i)
-	order.sort_custom(func(a: int, b: int) -> bool: return cell_d[a] < cell_d[b])
-	var fine := {}
+	var order := PackedInt32Array([0, 1, 2, 3, 4, 5])
+	for oi in range(1, CELLS):
+		var key_i := order[oi]
+		var key_d := cell_d[key_i]
+		var oj := oi - 1
+		while oj >= 0 and cell_d[order[oj]] > key_d:
+			order[oj + 1] = order[oj]
+			oj -= 1
+		order[oj + 1] = key_i
+	var fine_mask := 0
 	var fine_n := FINE_LEVEL2 if level == 2 else FINE_LEVEL1
 	for i in mini(fine_n, CELLS):
-		fine[order[i]] = true
+		fine_mask |= (1 << order[i])
 	var out: Array = []
 	for c in CELLS:
 		var cell: Dictionary = cells[c]
 		if cell["mesh"] == null:
 			continue
-		if fine.has(c):
+		if (fine_mask & (1 << c)) != 0:
 			for h in cell["halves"]:
-				var body: RigidBody3D = field.take_chunk(h["mesh"], h["aabb"], xf)
+				var body: RigidBody3D = field.take_chunk(h["mesh"], h["aabb"], xf, rel)
 				if body != null:
 					out.append(body)
 		else:
-			var body: RigidBody3D = field.take_chunk(cell["mesh"], cell["aabb"], xf)
+			var body: RigidBody3D = field.take_chunk(cell["mesh"], cell["aabb"], xf, rel)
 			if body != null:
 				out.append(body)
 	return out

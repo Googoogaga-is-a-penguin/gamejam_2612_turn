@@ -44,7 +44,7 @@ func build_campaign() -> Dictionary:
 		{"kind": "mob", "pos": LANDING + Vector3(2.35, 0, 0.55)},
 		{"kind": "archer", "pos": Vector3(20.9, 0, -11.9)},
 	]
-	var result := finish("坠击中庭", "由货舱气闸进入中庭，穿过中庭前往实验舱。",
+	var result := finish("危廊坠刃惊扉", "穿过气闸，恒温中庭高悬着历任掌权者的巨幅肖像，唯独第四道画框留白待绘。俯瞰重兵把守的研究部大门，破局的通路不在阶梯，而在脚下深渊。",
 		Vector2(CAMPAIGN_HALF_WIDTH, HALF_DEPTH), Vector3(0, DECK_HEIGHT, 29.0), encounters, [], false)
 	result["vertical"] = true
 	result["height_test"] = false
@@ -971,11 +971,10 @@ func _lighting() -> void:
 	env.tonemap_exposure = 1.25
 	env.glow_enabled = true
 	env.glow_intensity = 0.19
-	var post := bool(TurnSession.get_option("display.post_fx", true))
-	env.ssao_enabled = post
+	env.ssao_enabled = true
 	env.ssao_radius = 0.88
 	env.ssao_intensity = 1.06
-	env.ssr_enabled = post
+	env.ssr_enabled = true
 	env.ssr_max_steps = 22
 	env.ssr_fade_out = 1.8
 	env.ssr_depth_tolerance = 0.27

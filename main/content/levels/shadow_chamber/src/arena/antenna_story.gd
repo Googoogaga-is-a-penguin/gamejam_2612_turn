@@ -32,6 +32,7 @@ var _shot: Camera3D
 var _greeting_cam: Camera3D
 var _greeting_t := 0.0
 var _greeting_cam_from := Transform3D.IDENTITY
+var _greeting_cam_fov_from := 70.0
 var _timing := 0.0
 var _speech := 0.0
 var _greeting_count := 0
@@ -148,13 +149,159 @@ func advance_greeting() -> void:
 		return
 	if _greeting_count >= GREETING.size():
 		_greeting_done = true
-		_host.state = "intro"
-		_host.state_t = 0.0
-		_host.enemies[0].controller.release_intro()
+		if _host != null and _host.state not in ["antenna_greeting", "antenna_dock_departure"]:
+			_finish_greeting(false)
 		return
 	var line: Dictionary = GREETING[_greeting_count]
 	_say(String(line["speaker"]), String(line["text"]), float(line["dur"]), String(line["voice"]))
 	_greeting_count += 1
+
+
+func begin_greeting(vehicle: Node3D = null) -> void:
+	if _host == null:
+		return
+	var parent = _host.get_parent()
+	var hud = parent.get("hud") if parent != null else null
+	_dock_hud_visible = hud.visible if hud != null else true
+	if hud != null:
+		if hud.has_method("clear_message"):
+			hud.clear_message()
+		hud.hide()
+	if is_instance_valid(_dock_vehicle):
+		_dock_vehicle.queue_free()
+	_dock_vehicle = vehicle
+	if _dock_vehicle != null and is_instance_valid(_dock_vehicle):
+		_dock_start = _dock_vehicle.global_transform
+		_dock_time = 0.0
+	else:
+		_dock_time = 0.0
+	_greeting_t = 0.0
+	_greeting_done = false
+	_greeting_count = 0
+	_speech = 0.0
+	if is_instance_valid(_greeting_cam):
+		_greeting_cam.queue_free()
+		_greeting_cam = null
+	if _host.cam != null and _host.cam.camera != null:
+		_greeting_cam_from = _host.cam.camera.global_transform
+		_greeting_cam_fov_from = _host.cam.camera.fov
+	else:
+		_greeting_cam_from = Transform3D.IDENTITY
+		_greeting_cam_fov_from = 70.0
+	P.set_value("cam.mode", "third")
+	if _host.cam != null:
+		_host.cam.set_first_person(false)
+	_greeting_cam = Camera3D.new()
+	_greeting_cam.near = 0.08
+	_greeting_cam.far = _host.cam.camera.far if (_host.cam != null and _host.cam.camera != null) else 20000.0
+	if _host.cam != null and _host.cam.camera != null:
+		_greeting_cam.cull_mask = _host.cam.camera.cull_mask
+	_greeting_cam.global_transform = _greeting_cam_from
+	_greeting_cam.fov = _greeting_cam_fov_from
+	add_child(_greeting_cam)
+	_greeting_cam.make_current()
+	if _host.player != null and _host.player.rig != null:
+		var rig = _host.player.rig
+		rig.set_first_person_view(false)
+		if rig.has_method("set_body_hidden"):
+			rig.set_body_hidden(false)
+		rig.move_command = Vector3.ZERO
+	_host.state = "antenna_greeting"
+	_host.state_t = 0.0
+	advance_greeting()
+
+
+func _step_greeting(dt: float) -> void:
+	_greeting_t += dt
+	_tick_dialogue(dt)
+	advance_greeting()
+	if is_instance_valid(_dock_vehicle):
+		_advance_dock_vehicle(dt)
+	if not _host.enemies.is_empty() and is_instance_valid(_host.enemies[0]):
+		_host.enemies[0].controller.advance_intro(dt)
+	if _host.player != null and _host.player.rig != null:
+		var rig = _host.player.rig
+		rig.move_command = Vector3.ZERO
+		rig.advance(dt)
+	if is_instance_valid(_greeting_cam) and _host.player != null and _host.player.rig != null and not _host.enemies.is_empty() and is_instance_valid(_host.enemies[0]):
+		var p_pos: Vector3 = _host.player.rig.global_position
+		var b_pos: Vector3 = _host.enemies[0].rig.global_position
+		var dir: Vector3 = (b_pos - p_pos).slide(Vector3.UP)
+		dir = dir.normalized() if dir.length_squared() > 0.01 else Vector3.FORWARD
+		var right := Vector3(-dir.z, 0.0, dir.x).normalized()
+		if _dock_time > 0.0 and _greeting_t < 3.2:
+			var two_pos := p_pos - dir * (4.2 * U) + right * (2.6 * U) + Vector3.UP * (2.4 * U)
+			var two_look := p_pos.lerp(b_pos, 0.45) + Vector3.UP * (1.8 * U)
+			var two_basis := Basis.looking_at((two_look - two_pos).normalized(), Vector3.UP)
+			var two_xf := Transform3D(two_basis, two_pos)
+			var u_sw := smoothstep(0.0, 2.8, _greeting_t)
+			_greeting_cam.global_transform = _greeting_cam_from.interpolate_with(two_xf, u_sw)
+			_greeting_cam.fov = lerpf(_greeting_cam_fov_from, 56.0, u_sw)
+		else:
+			var line_idx := clampi(_greeting_count - 1, 0, GREETING.size() - 1)
+			var speaker := String(GREETING[line_idx]["speaker"])
+			var desired_pos: Vector3
+			var desired_look: Vector3
+			var desired_fov: float
+			if speaker == "NOVA-04":
+				desired_pos = p_pos - dir * (2.8 * U) + right * (1.85 * U) + Vector3.UP * (2.15 * U)
+				desired_look = b_pos + Vector3.UP * (2.6 * U)
+				desired_fov = 48.0
+			else:
+				desired_pos = p_pos + dir * (3.2 * U) - right * (1.9 * U) + Vector3.UP * (1.95 * U)
+				desired_look = p_pos + Vector3.UP * (1.55 * U) + dir * (0.8 * U)
+				desired_fov = 46.0
+			var target_dir := desired_look - desired_pos
+			if target_dir.length_squared() > 0.01:
+				var look_xf := Transform3D(Basis.looking_at(target_dir.normalized(), Vector3.UP), desired_pos)
+				var blend := 1.0 - exp(-2.8 * dt)
+				_greeting_cam.global_transform = _greeting_cam.global_transform.interpolate_with(look_xf, blend)
+				_greeting_cam.fov = lerpf(_greeting_cam.fov, desired_fov, blend)
+	if _greeting_done:
+		_finish_greeting(false)
+
+
+func skip_greeting() -> void:
+	_finish_greeting(true)
+
+
+func _finish_greeting(skipped: bool) -> void:
+	TurnEnemyAudio.stop_voice()
+	_speech = 0.0
+	_greeting_done = true
+	_greeting_count = GREETING.size()
+	if _visor != null and is_instance_valid(_visor):
+		_visor.hide_immediate()
+	if is_instance_valid(_greeting_cam):
+		_greeting_cam.queue_free()
+		_greeting_cam = null
+	if skipped and is_instance_valid(_dock_vehicle):
+		_dock_vehicle.queue_free()
+		_dock_vehicle = null
+	var parent = _host.get_parent() if _host != null else null
+	var hud = parent.get("hud") if parent != null else null
+	if hud != null:
+		if hud.has_method("clear_message"):
+			hud.clear_message()
+		hud.visible = _dock_hud_visible
+	if _host == null:
+		return
+	if _host.player != null and _host.player.rig != null:
+		_host.player.rig.facing_override = false
+		_host.player.rig.move_command = Vector3.ZERO
+	P.set_value("cam.mode", "first")
+	if _host.cam != null:
+		_host.cam.set_first_person(true)
+		if _host.cam.camera != null:
+			_host.cam.camera.make_current()
+		_host.cam.snap(_host.arena)
+	if not _host.enemies.is_empty() and is_instance_valid(_host.enemies[0]):
+		_host.enemies[0].controller.release_intro()
+		if skipped:
+			_host.enemies[0].controller.advance_intro(10.0)
+			_host.enemies[0].controller.finish_intro()
+	_host.state = "fight" if skipped else "intro"
+	_host.state_t = 0.0
 
 
 func _say(speaker: String, caption: String, seconds: float, voice_cue := "") -> void:
@@ -205,24 +352,11 @@ func _inspect_panels() -> void:
 
 
 func begin_dock_departure(vehicle: Node3D) -> void:
-	_dock_vehicle = vehicle
-	_dock_start = vehicle.global_transform
-	_dock_hud_visible = _host.get_parent().hud.visible
-	_host.get_parent().hud.hide()
-	_host.state = "antenna_dock_departure"
-	_dock_time = 0.0
+	begin_greeting(vehicle)
 
 
 func _step_dock_departure(dt: float) -> void:
-	_tick_dialogue(dt)
-	advance_greeting()
-	_advance_dock_vehicle(dt)
-	_host.enemies[0].controller.advance_intro(dt)
-	_host.cam.step(dt, _host.arena)
-	if _dock_time >= TAKEOFF_END:
-		_host.get_parent().hud.visible = _dock_hud_visible
-		_host.state = "antenna_arrival"
-		_host.state_t = 0.0
+	_step_greeting(dt)
 
 
 func _advance_dock_vehicle(dt: float) -> void:
@@ -244,8 +378,8 @@ func _advance_dock_vehicle(dt: float) -> void:
 
 
 func cinematic(dt: float) -> bool:
-	if _host.state == "antenna_dock_departure":
-		_step_dock_departure(dt)
+	if _host.state in ["antenna_greeting", "antenna_dock_departure"]:
+		_step_greeting(dt)
 		return true
 	if _host.state != "antenna_upload":
 		return false
@@ -300,6 +434,10 @@ func _finish_upload() -> void:
 	if is_instance_valid(_shot):
 		_shot.queue_free()
 		_shot = null
+	var parent = _host.get_parent() if _host != null else null
+	var hud = parent.get("hud") if parent != null else null
+	if hud != null:
+		hud.show()
 	_host.state = "finished"
 
 

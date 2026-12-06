@@ -5,7 +5,15 @@ import re
 
 ROOTS = {
     "fold": ("bosses/phase_boss", ["src/enemies/phase_boss/phase_boss_combat.gd"]),
-    "leviathan": ("bosses/leviathan", ["scripts/boss/boss.gd", "shaders/boss_lens.gdshader"]),
+    "leviathan": (
+        "bosses/leviathan",
+        [
+            "scripts/boss/boss.gd",
+            "shaders/boss_lens.gdshader",
+            "materials/maxwell_eye.tres",
+            "scripts/kit/mesh_kit.gd",
+        ],
+    ),
     "arc": ("mobs/arc_sentinel", ["scripts/ch/arc_sentinel.gd"]),
     "duelist": ("mobs/mech_duelist", [
         "src/enemies/duelist/duelist_combat_rig.gd",
@@ -57,22 +65,38 @@ def dependencies(directory, roots, main=None):
         yield item, text if text is not None else file.read_bytes()
 
 
+def _resolve_campaign_asset(path: str) -> tuple[str, str]:
+    sub = path.removeprefix(CAMPAIGN_ASSET_ROOT)
+    for target_design, (directory, _) in ROOTS.items():
+        prefix = directory + "/"
+        if sub.startswith(prefix):
+            return target_design, sub.removeprefix(prefix)
+    raise ValueError(f"Unknown campaign enemy asset reference: res://{path}")
+
+
 def design_path(design, relative):
     return Path("enemies") / ROOTS[design][0] / "design" / relative
 
 
 def design_reference(design, path):
     if path.startswith(CAMPAIGN_ASSET_ROOT):
-        return "res://" + path
+        target_design, relative = _resolve_campaign_asset(path)
+        return "res://runtime/" + design_path(target_design, relative).as_posix()
     return "res://runtime/" + design_path(design, path).as_posix()
 
 
 def pack_designs(enemies, main=None):
     generated = {}
+    extra_roots: dict[str, list[str]] = {}
     for design, (directory, roots) in ROOTS.items():
         for path, value in dependencies(enemies / directory, roots, main):
             dest = design_path(design, path)
             if isinstance(value, str):
+                for m in PATHS.finditer(value):
+                    ref = m[1]
+                    if ref.startswith(CAMPAIGN_ASSET_ROOT):
+                        target_design, rel = _resolve_campaign_asset(ref)
+                        extra_roots.setdefault(target_design, []).append(rel)
                 value = PATHS.sub(lambda m: design_reference(design, m[1]), value)
                 if design == "duelist" and dest.suffix == ".gd":
                     value = re.sub(r"(?m)^class_name \w+\n", "", value)
@@ -85,6 +109,28 @@ def pack_designs(enemies, main=None):
             for clip in sorted((folder / "assets" / "audio").glob("*")):
                 if clip.is_file() and clip.suffix.lower() in AUDIO_EXTENSIONS:
                     generated[design_path(design, clip.relative_to(folder))] = clip.read_bytes()
+    while extra_roots:
+        pending_extra = extra_roots
+        extra_roots = {}
+        for design, roots in pending_extra.items():
+            directory = ROOTS[design][0]
+            for path, value in dependencies(enemies / directory, roots, main):
+                dest = design_path(design, path)
+                if dest in generated:
+                    continue
+                if isinstance(value, str):
+                    for m in PATHS.finditer(value):
+                        ref = m[1]
+                        if ref.startswith(CAMPAIGN_ASSET_ROOT):
+                            target_design, rel = _resolve_campaign_asset(ref)
+                            extra_roots.setdefault(target_design, []).append(rel)
+                    value = PATHS.sub(lambda m: design_reference(design, m[1]), value)
+                    if design == "duelist" and dest.suffix == ".gd":
+                        value = re.sub(r"(?m)^class_name \w+\n", "", value)
+                    if dest.suffix in {".tscn", ".tres"}:
+                        value = re.sub(r'\s+uid="uid://[^"]+"', "", value)
+                    value = value.encode("utf-8")
+                generated[dest] = value
     return generated
 
 

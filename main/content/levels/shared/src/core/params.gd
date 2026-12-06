@@ -122,7 +122,7 @@ func _build_defs() -> void:
 	G = "弹反"
 	_f("parry.window", G, "弹反判定区间", 0.24, 0.02, 1.0, 0.01, "s",
 		"按下后这段时间内可以起手架招（刀还在架着就一直挡得住）")
-	_f("parry.cooldown", G, "弹反冷却", 0.72, 0.0, 2.0, 0.01, "s")
+	_f("parry.cooldown", G, "弹反冷却", 0.72, 0.25, 2.0, 0.01, "s")
 	_f("parry.reflect_speed", G, "弹回速度倍率", 1.5, 0.2, 5.0, 0.05)
 	_b("parry.melee_block", G, "近战也能格挡（剑挡剑）", true,
 		"两把刀的真几何交在一起就架住：免伤 + 被击退")
@@ -219,8 +219,6 @@ func _build_defs() -> void:
 	_f("cam.follow_rate", G, "跟随平滑", 12.0, 1.0, 40.0, 0.5)
 	_b("cam.collision", G, "相机避让墙面", true)
 	_f("cam.shake_scale", G, "抖屏强度", 1.0, 0.0, 4.0, 0.05)
-	_f("cam.mask_soft", G, "FP 视野黑幕边界柔化", 0.008, 0.0, 0.08, 0.001, "",
-		"第三人称按 Tab：第一人称视锥外全部涂黑。0 = 像素级硬边（和零余量视野判定完全一致），数值越大边界越软")
 
 	# ---------------------------------------------------------------- 音频
 	G = "音频"
@@ -396,6 +394,8 @@ func load_from_disk() -> void:
 		return
 	for k in parsed.keys():
 		if NO_SAVE.has(String(k)):
+			continue
+		if String(k) == "parry.cooldown" and float(parsed[k]) <= 0.05:
 			continue
 		set_value(String(k), parsed[k])
 	bulk_changed.emit()

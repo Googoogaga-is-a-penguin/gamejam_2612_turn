@@ -67,7 +67,7 @@ func add_corner_wrap(tex_key: String, corner_u: Vector3, wing_a_dir: Vector3, wi
 	add_screen(tex_key, cb, rb, up, energy, false, Vector2(1.0, 1.0), Vector2(0.5, 0.0))
 
 
-func commit(parent: Node3D, batch_name := "MegaScreens") -> Node3D:
+func commit(parent: Node3D, batch_name := "MegaScreens", stream_mask: Texture2D = null) -> Node3D:
 	var root := Node3D.new()
 	root.name = batch_name
 	for key in _quads:
@@ -94,7 +94,12 @@ func commit(parent: Node3D, batch_name := "MegaScreens") -> Node3D:
 		var mi := MeshInstance3D.new()
 		mi.name = "Screen_" + String(key)
 		mi.mesh = mesh
-		mi.material_override = _material_for(String(key), float(_energies.get(key, 2.65)))
+		var material := _material_for(String(key), float(_energies.get(key, 2.65)))
+		if stream_mask != null:
+			material = material.duplicate() as ShaderMaterial
+			material.set_shader_parameter("use_stream_mask", true)
+			material.set_shader_parameter("stream_mask", stream_mask)
+		mi.material_override = material
 		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		mi.gi_mode = GeometryInstance3D.GI_MODE_DISABLED
 		root.add_child(mi)

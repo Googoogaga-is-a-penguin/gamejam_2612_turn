@@ -1,6 +1,7 @@
 extends "res://src/game/encounter_unit.gd"
 
 const Model = preload("res://team/arc/scripts/ch/arc_sentinel.gd")
+const ActorSep = preload("res://core/actor_separation.gd")
 const SCALE := 1.0 / 0.547
 const EDGE_RADIUS := 0.24
 const HIT_FROM := 0.30
@@ -29,10 +30,13 @@ var _wp_from := Vector3.ZERO
 var _wp_goal := Vector3.ZERO
 var _wp_age := 0.0
 var _wp_valid := false
-## 同帧规划预算：一帧最多 2 只哨兵重算路径，其余延后一帧（见 step）。
-const WP_PLAN_PER_FRAME := 2
+## 同帧规划预算：一帧最多 1 只哨兵重算路径，其余延后一帧（见 step）。
+const WP_PLAN_PER_FRAME := 1
 static var _wp_plan_frame := -1
 static var _wp_plan_used := 0
+var _gp_cache_pos := Vector3.INF
+var _gp_cache_yaw := INF
+var _gp_cache_pose := Vector2.ZERO
 
 
 static func _wp_budget_take() -> bool:
@@ -53,10 +57,11 @@ func _on_respawn() -> void:
 	_cooldown = 0.0
 	_attack = 0
 	_consumed = true
+	_guard_broken = 0.0
 	_wp_valid = false
 	_wp_age = 0.0
 	if rig != null:
-		rig.play_anim("idle")
+		rig.play_anim("idle", true)
 		rig.rotation = Vector3(0.0, rig.rotation.y, 0.0)
 		_blade_now = _blade()
 		_blade_prev = _blade_now
@@ -128,9 +133,14 @@ func _restore_ground_base() -> void:
 func _fit_ground_pose() -> void:
 	if not _ground_pose.is_valid():
 		return
-	var pose: Vector2 = _ground_pose.call(rig.global_position, rig.rotation.y)
-	rig.rotation.x = pose.x
-	_ground_lift = pose.y
+	var cur_p: Vector3 = rig.global_position
+	var cur_y: float = rig.rotation.y
+	if _gp_cache_pos.distance_squared_to(cur_p) > 1e-4 or absf(cur_y - _gp_cache_yaw) > 0.01:
+		_gp_cache_pose = _ground_pose.call(cur_p, cur_y)
+		_gp_cache_pos = cur_p
+		_gp_cache_yaw = cur_y
+	rig.rotation.x = _gp_cache_pose.x
+	_ground_lift = _gp_cache_pose.y
 	rig.global_position += Vector3.UP * _ground_lift
 
 
@@ -147,16 +157,71 @@ func hurt(amount: float, normal := Vector3.UP, knock := 0.0) -> void:
 	super.hurt(amount, normal, knock)
 
 
+func center() -> Vector3:
+	if rig != null and rig.rig != null:
+		var bs: Dictionary = rig.rig.body_bounding_sphere()
+		if bool(bs.get("valid", false)):
+			return bs["center"]
+	return super.center()
+
+
+func mark_radius() -> float:
+	if rig != null and rig.rig != null:
+		var bs: Dictionary = rig.rig.body_bounding_sphere()
+		if bool(bs.get("valid", false)):
+			return float(bs["radius"])
+	return super.mark_radius()
+
+
+func is_in_view(camera: Camera3D) -> bool:
+	return rig != null and rig.rig != null and rig.rig.body_in_view(camera)
+
+
+func body_radius() -> float:
+	return 0.96
+
+
+func body_height() -> float:
+	return 3.21
+
+
+func push_aside(delta_xz: Vector3) -> Vector3:
+	if not alive or zero_g_mode or rig == null or _fall_speed > 0.0:
+		return Vector3.ZERO
+	var flat := Vector3(delta_xz.x, 0.0, delta_xz.z)
+	if flat.length_squared() < 1e-8:
+		return Vector3.ZERO
+	_restore_ground_base()
+	var from: Vector3 = rig.global_position
+	var goal := from + flat * 0.65
+	if _ground_move.is_valid():
+		goal = _ground_move.call(from, goal)
+	elif level != null and level.has_method("clamp_enemy_position"):
+		goal = level.clamp_enemy_position(goal, scale_factor)
+	rig.global_position = goal
+	_fit_ground_pose()
+	return (goal - from).slide(Vector3.UP)
+
+
 func blocks_when_seen() -> bool:
-	if _guard_broken > 0.0:
-		return false
-	return rig.current_anim not in ATTACK_CLIPS
+	return _guard_broken <= 0.0
 
 
 func on_seen_block(source: Vector3) -> void:
-	var local: Vector3 = rig.to_local(source)
-	rig.set_block_threat(rad_to_deg(atan2(local.x, local.z)))
-	if rig.current_anim != "block":
+	var interrupting_attack: bool = rig.current_anim in ATTACK_CLIPS
+	# Face the incoming attack and reuse the pre-baked block clip so blocking
+	# never triggers a 15-40ms runtime IK/audit replan spike mid-combat.
+	var to_src: Vector3 = (source - rig.global_position).slide(Vector3.UP)
+	if to_src.length_squared() > 0.001:
+		var local_f: Vector3 = (global_transform.basis.orthonormalized().inverse() * to_src).slide(Vector3.UP)
+		if local_f.length_squared() > 0.0001:
+			rig.rotation.y = atan2(local_f.x, local_f.z)
+	if interrupting_attack:
+		_consumed = true
+		rig.play_anim("block", true)
+		_blade_now = _blade()
+		_blade_prev = _blade_now
+	elif rig.current_anim != "block":
 		rig.play_anim("block")
 
 
@@ -173,6 +238,26 @@ func hit_parts() -> Array:
 	# Cápsulas por articulación (chasis/torreta/brazo/orugas) ajustadas por
 	# BodyColliders — la unión contiene todos los vértices del cuerpo.
 	return rig.rig.body_colliders() if rig != null and rig.rig != null else []
+
+
+var _melee_clear_t := 0.0
+var _melee_clear_cached := true
+var _melee_clear_from := Vector3.INF
+var _melee_clear_to := Vector3.INF
+
+
+func _check_melee_clear(from_p: Vector3, to_p: Vector3, dt: float) -> bool:
+	if not level.has_method("melee_clear"):
+		return true
+	_melee_clear_t -= dt
+	if _melee_clear_t > 0.0 and from_p.distance_squared_to(_melee_clear_from) < 0.16 \
+			and to_p.distance_squared_to(_melee_clear_to) < 0.16:
+		return _melee_clear_cached
+	_melee_clear_cached = level.melee_clear(from_p, to_p)
+	_melee_clear_from = from_p
+	_melee_clear_to = to_p
+	_melee_clear_t = 0.08
+	return _melee_clear_cached
 
 
 func step(dt: float, ctx: Dictionary) -> void:
@@ -195,11 +280,16 @@ func step(dt: float, ctx: Dictionary) -> void:
 		var target: Vector3 = player.rig.global_position
 		var offset := (target - center_at).slide(Vector3.UP)
 		var distance := offset.length()
+		var my_car: Variant = get_meta(&"deck") if has_meta(&"deck") else (get_meta(&"host_car") if has_meta(&"host_car") else null)
+		var on_deck: bool = my_car != null and is_instance_valid(my_car)
+		var p_car: Variant = player.get("riding_car") if "riding_car" in player else null
+		var same_car: bool = on_deck and p_car != null and is_instance_valid(p_car) and p_car == my_car
 		var same_level := not _ground_move.is_valid() or absf(target.y - center_at.y) <= STRIKE_HEIGHT
-		var clear: bool = same_level and (not level.has_method("melee_clear") \
-			or level.melee_clear(center(), target + Vector3.UP * 1.4))
+		var clear: bool = same_level and _check_melee_clear(center(), target + Vector3.UP * 1.4, dt)
 		var chase := target
-		if _waypoint.is_valid() and (not clear or distance > 3.25):
+		if on_deck:
+			_wp_valid = false
+		elif _waypoint.is_valid() and (not clear or distance > 3.25):
 			# 路径规划按 0.12s / 位移 0.6m 复用，行为与逐帧重算一致。
 			_wp_age -= dt
 			if not _wp_valid or _wp_age <= 0.0 \
@@ -213,7 +303,7 @@ func step(dt: float, ctx: Dictionary) -> void:
 					_wp_next = _waypoint.call(center_at, target)
 					_wp_from = center_at
 					_wp_goal = target
-					_wp_age = 0.12
+					_wp_age = 0.22
 					_wp_valid = true
 				else:
 					_wp_age = 0.0
@@ -221,44 +311,61 @@ func step(dt: float, ctx: Dictionary) -> void:
 				chase = _wp_next
 		else:
 			_wp_valid = false
-		var heading := (chase - center_at).slide(Vector3.UP)
-		# 多怪防堆叠/互卡：软排斥周围活体非虚化敌人
-		var sep := Vector3.ZERO
-		if level != null and level.get("enemies") is Array:
-			for other in level.get("enemies"):
-				if other == self or other == null or not is_instance_valid(other) or not bool(other.get("alive")):
-					continue
-				if String(other.get("kind")) == "phase":
-					continue
-				var op: Vector3 = other.ground_position()
-				if absf(op.y - center_at.y) > 2.4:
-					continue
-				var away := (center_at - op).slide(Vector3.UP)
-				var d2 := away.length_squared()
-				if d2 < 2.8 * 2.8:
-					if d2 < 0.001:
-						away = Vector3.RIGHT if get_instance_id() > other.get_instance_id() else Vector3.LEFT
-						d2 = 1.0
-					var d := sqrt(d2)
-					sep += (away / d) * ((2.8 - d) / 2.8)
-		if sep.length_squared() > 0.001 and heading.length_squared() > 0.01:
-			heading = (heading.normalized() + sep * 0.85).normalized() * heading.length()
-		var desired: float = atan2(heading.x, heading.z) if heading.length_squared() > 0.0001 else rig.rotation.y
-		rig.rotation.y = rotate_toward(rig.rotation.y, desired, dt * 6.0)
-		if distance <= 3.25 and clear and _cooldown <= 0.0:
-			_attack += 1
-			swung_serial += 1
-			rig.play_anim(_choose_attack(player))
-			_cooldown = rig.anim_duration() + 0.43
-			_consumed = false
-			Snd.play_at("swing_light", center(), {"gain": 0.44})
-		elif (distance > 2.65 or not same_level) and dt > 0.0:
-			pace = _move_toward(center_at, target, heading, dt)
-			var movement_clip := "run" if pace > 0.04 else "idle"
-			if clip != movement_clip:
-				rig.play_anim(movement_clip)
-		elif clip != "idle":
-			rig.play_anim("idle")
+		if on_deck and not same_car and distance > 4.5:
+			var home_local: Vector3 = get_meta(&"spawn_local") if has_meta(&"spawn_local") else Vector3.ZERO
+			var home_w: Vector3 = (my_car as Node3D).to_global(home_local)
+			var to_home := (home_w - center_at).slide(Vector3.UP)
+			var face_dir := to_home if to_home.length_squared() > 0.42 else offset
+			var local_face := (global_transform.basis.orthonormalized().inverse() * face_dir).slide(Vector3.UP)
+			var desired_idle: float = atan2(local_face.x, local_face.z) if local_face.length_squared() > 0.0001 else rig.rotation.y
+			rig.rotation.y = rotate_toward(rig.rotation.y, desired_idle, dt * 6.0)
+			if to_home.length() > 0.65 and dt > 0.0:
+				pace = _move_toward(center_at, home_w, to_home, dt)
+				var home_clip := "run" if pace > 0.04 else "idle"
+				if clip != home_clip:
+					rig.play_anim(home_clip)
+			elif clip != "idle":
+				rig.play_anim("idle")
+		else:
+			var heading := (chase - center_at).slide(Vector3.UP)
+			# 多怪防堆叠/互卡：软排斥周围活体非虚化敌人
+			var sep := Vector3.ZERO
+			if level != null and level.get("enemies") is Array:
+				for other in level.get("enemies"):
+					if other == self or other == null or not is_instance_valid(other) or not bool(other.get("alive")):
+						continue
+					if String(other.get("kind")) == "phase":
+						continue
+					var op: Vector3 = other.ground_position()
+					if absf(op.y - center_at.y) > 2.4:
+						continue
+					var away := (center_at - op).slide(Vector3.UP)
+					var d2 := away.length_squared()
+					if d2 < 2.8 * 2.8:
+						if d2 < 0.001:
+							away = Vector3.RIGHT if get_instance_id() > other.get_instance_id() else Vector3.LEFT
+							d2 = 1.0
+						var d := sqrt(d2)
+						sep += (away / d) * ((2.8 - d) / 2.8)
+			if sep.length_squared() > 0.001 and heading.length_squared() > 0.01:
+				heading = (heading.normalized() + sep * 0.85).normalized() * heading.length()
+			var local_h := (global_transform.basis.orthonormalized().inverse() * heading).slide(Vector3.UP)
+			var desired: float = atan2(local_h.x, local_h.z) if local_h.length_squared() > 0.0001 else rig.rotation.y
+			rig.rotation.y = rotate_toward(rig.rotation.y, desired, dt * 6.0)
+			if distance <= 3.25 and clear and _cooldown <= 0.0:
+				_attack += 1
+				swung_serial += 1
+				rig.play_anim(_choose_attack(player))
+				_cooldown = rig.anim_duration() + 0.43
+				_consumed = false
+				Snd.play_at("swing_light", center(), {"gain": 0.44})
+			elif (distance > 2.65 or not same_level) and dt > 0.0:
+				pace = _move_toward(center_at, target, heading, dt)
+				var movement_clip := "run" if pace > 0.04 else "idle"
+				if clip != movement_clip:
+					rig.play_anim(movement_clip)
+			elif clip != "idle":
+				rig.play_anim("idle")
 	rig.set_track_speed(pace / SCALE, pace / SCALE)
 	_blade_prev = _blade_now
 	if has_meta(&"deck") or has_meta(&"host_car"):
@@ -269,6 +376,12 @@ func step(dt: float, ctx: Dictionary) -> void:
 			if not pxf.is_equal_approx(cxf):
 				_blade_prev = (cxf * pxf.affine_inverse()) * _blade_prev
 	if grounded:
+		if player != null and player.alive and player.rig != null:
+			var cur_gp: Vector3 = rig.global_position
+			var sep_gp := ActorSep.constrain_enemy_from_player_xz(cur_gp, cur_gp, body_height(),
+				player.rig.global_position, ActorSep.PLAYER_RADIUS + body_radius(), _ground_move)
+			if not sep_gp.is_equal_approx(cur_gp):
+				rig.global_position = sep_gp
 		_fit_ground_pose()
 	rig._process(dt)
 	_blade_now = _blade()
@@ -279,6 +392,11 @@ func _settle_on_ground(dt: float) -> bool:
 		return true
 	var at: Vector3 = rig.global_position
 	var floor_y: float = _support_floor.call(at)
+	if has_meta(&"deck") or has_meta(&"host_car"):
+		at.y = floor_y
+		rig.global_position = at
+		_fall_speed = 0.0
+		return true
 	if at.y <= floor_y + 0.04:
 		if at.y < floor_y:
 			at.y = floor_y
@@ -301,15 +419,20 @@ func _settle_on_ground(dt: float) -> bool:
 func _move_toward(from: Vector3, target: Vector3, heading: Vector3, dt: float) -> float:
 	var pace := minf(P.getf("mob.speed"), 8.0)
 	var forward: Vector3 = rig.global_basis.z.normalized()
+	var min_sep := ActorSep.PLAYER_RADIUS + body_radius()
 	if _ground_move.is_valid():
-		if heading.normalized().dot(forward) < 0.25:
+		var min_dot := 0.05 if (has_meta(&"deck") or has_meta(&"host_car")) else 0.25
+		if heading.normalized().dot(forward) < min_dot:
 			return 0.0
-		var at: Vector3 = _ground_move.call(from, from + heading.limit_length(pace * dt))
+		var desired := from + heading.limit_length(pace * dt)
+		var at: Vector3 = _ground_move.call(from, desired)
+		at = ActorSep.constrain_enemy_from_player_xz(from, at, body_height(), target, min_sep, _ground_move)
 		rig.global_position = at
 		return (at - from).slide(Vector3.UP).length() / dt
 	# 没接 use_ground_routes 的哨兵保持直行（旧 AStarGrid2D 回退已删除）。
-	rig.global_position += forward * pace * dt
-	return pace
+	var free_goal := from + forward * pace * dt
+	rig.global_position = ActorSep.constrain_enemy_from_player_xz(from, free_goal, body_height(), target, min_sep)
+	return (rig.global_position - from).slide(Vector3.UP).length() / maxf(dt, 1e-4)
 
 
 const BLADE_CACHE_SAMPLES := 32
@@ -569,7 +692,7 @@ func _step_zero_g(dt: float) -> void:
 			var pvel_s: Vector3 = player.zero_g_velocity if player.get("zero_g_velocity") != null else Vector3.ZERO
 			var rem_windup := attack_hit_from - attack_elapsed
 			var want_vel := pvel_s
-			if rem_windup > 0.02:
+			if clip in ATTACK_CLIPS and rem_windup > 0.02:
 				var strike_spot := target + pvel_s * rem_windup - dir3 * 2.25
 				var rel_want := ((strike_spot - center_at) / rem_windup - pvel_s).limit_length(36.0)
 				want_vel = pvel_s + rel_want
@@ -583,7 +706,15 @@ func _step_zero_g(dt: float) -> void:
 				var close_v := rel_v.dot(dir3)
 				if close_v > 0.0:
 					zero_g_vel -= dir3 * close_v
+		var prev_c := center()
 		rig.global_position += zero_g_vel * dt
+		var cur_c := center()
+		var p_c := target + Vector3.UP * 1.85
+		var p_vel_now: Vector3 = player.zero_g_velocity if player.get("zero_g_velocity") != null else Vector3.ZERO
+		var safe_c := ActorSep.slide_around_3d(prev_c, cur_c, p_c, ActorSep.PLAYER_RADIUS + body_radius() + 0.1)
+		if not safe_c.is_equal_approx(cur_c):
+			rig.global_position += safe_c - cur_c
+			zero_g_vel = ActorSep.cancel_closing_velocity_3d(zero_g_vel, p_vel_now, safe_c, p_c)
 	if space_thruster != null and is_instance_valid(space_thruster):
 		space_thruster.update_thrust(accel, dt)
 	rig.set_track_speed(0.0, 0.0)

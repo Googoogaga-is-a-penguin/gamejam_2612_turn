@@ -5,7 +5,7 @@ extends CanvasLayer
 ##
 ## 上半「按键绑定」列出 B.actions() 的全部动作（按组分区），点击或回车进入
 ## 「按下新键」捕获态，下一个键盘 / 鼠标输入完成绑定，Esc 取消。下半「系统」
-## 放继续 / 重开 / 恢复默认 / 退出。冲突时明示「已与「XX」冲突，对方被解绑」。
+## 放继续 / 重开 / 恢复默认 / 退出。支持多动作共用同一按键（无按键冲突限制）。
 
 const HEADER_H := 96.0
 const ROW_H := 27.0
@@ -297,13 +297,9 @@ func _activate() -> void:
 
 
 func _do_rebind(ev: InputEvent) -> void:
-	var displaced := B.rebind(_capture, ev)
+	B.rebind(_capture, ev)
 	var key_txt := _pretty(B.event_text(_capture))
-	if displaced != "":
-		var lb := String(_id_label.get(displaced, displaced))
-		_set_msg("已绑定「%s」→ %s　·　已与「%s」冲突，对方被解绑" % [_id_label.get(_capture, _capture), key_txt, lb], C_CAP)
-	else:
-		_set_msg("已绑定「%s」→ %s" % [_id_label.get(_capture, _capture), key_txt], C_GREEN)
+	_set_msg("已绑定「%s」→ %s" % [_id_label.get(_capture, _capture), key_txt], C_GREEN)
 	_capture = ""
 	_list.queue_redraw()
 

@@ -58,6 +58,7 @@ func _ready() -> void:
 
 	_flash_layer = CanvasLayer.new()
 	_flash_layer.layer = 60
+	_flash_layer.visible = false
 	add_child(_flash_layer)
 	_flash = ColorRect.new()
 	var fm := ShaderMaterial.new()
@@ -65,6 +66,7 @@ func _ready() -> void:
 	_flash.material = fm
 	_flash.color = Color(1, 1, 1, 1)
 	_flash.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_flash.visible = false
 	_flash_layer.add_child(_flash)
 	_flash.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 
@@ -86,7 +88,12 @@ func advance(delta: float) -> void:
 	_tick_lights(dt)
 	shake_amount = maxf(0.0, shake_amount - delta * 2.4)
 	_flash_a = maxf(0.0, _flash_a - delta * 2.0)
-	if _flash != null:
+	var show_fl := _flash_a > 0.002
+	if _flash_layer != null and _flash_layer.visible != show_fl:
+		_flash_layer.visible = show_fl
+	if _flash != null and _flash.visible != show_fl:
+		_flash.visible = show_fl
+	if _flash != null and show_fl:
 		(_flash.material as ShaderMaterial).set_shader_parameter("strength", _flash_a)
 		(_flash.material as ShaderMaterial).set_shader_parameter("color", _flash_col)
 	_tick_layers(dt)

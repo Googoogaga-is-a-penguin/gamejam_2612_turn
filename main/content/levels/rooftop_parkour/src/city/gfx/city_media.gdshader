@@ -94,11 +94,16 @@ void fragment() {
 		vec3 col = tint;
 		float emis_gain = 1.0;
 
-		// Anti-aliased scanlines + rain-sheen streaks
+		// Anti-aliased scanlines + rain-sheen streaks (skip sub-pixel work on far billboards)
 		float fw_y = max(fwidth(uv.y) * 220.0, 0.001);
-		float scan_aa = 1.0 - smoothstep(0.35, 1.15, fw_y);
-		float scan = 1.0 - 0.14 * (0.5 - 0.5 * cos(uv.y * 220.0 * 6.28318 - t * 6.0)) * scan_aa;
-		float rain = smoothstep(0.58, 0.96, vnoise(vec2(uv.x * 12.0 + seed * 9.0, uv.y * 0.9 - t * 0.35)));
+		float scan = 1.0;
+		if ((mode == 0 || mode == 3) && fw_y < 1.15) {
+			float scan_aa = 1.0 - smoothstep(0.35, 1.15, fw_y);
+			scan = 1.0 - 0.14 * (0.5 - 0.5 * cos(uv.y * 220.0 * 6.28318 - t * 6.0)) * scan_aa;
+		}
+		float rain = (fw_y < 1.15)
+			? smoothstep(0.58, 0.96, vnoise(vec2(uv.x * 12.0 + seed * 9.0, uv.y * 0.9 - t * 0.35)))
+			: 0.0;
 
 		if (mode == 0) {
 			// Giant High-Res Cyber Ad / 4x4 Poster Atlas + Flowing Neon Border + Bottom Ticker

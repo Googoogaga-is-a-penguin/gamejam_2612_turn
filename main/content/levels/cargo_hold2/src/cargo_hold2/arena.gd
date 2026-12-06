@@ -13,12 +13,16 @@ const ArcShapes = preload("res://team/arc/scripts/kit/shape_kit.gd")
 
 const HALF_WIDTH := 42.0
 const HALF_DEPTH := 46.0
+const BAY_FLOOR_HALF_DEPTH := HALF_DEPTH + 0.5
 const CEILING := 20.0
 const PLAYER_SPAWN := Vector3(-18, 0, 39)
 const PRINT_BED_HEIGHT := 0.14
 const PRINT_BED_FRONT := 35.9
 const BIRTH_DOOR_AT := Vector3(-18, 0, 29.19)
 const BIRTH_DOOR_SIZE := Vector3(8.04, 5.73, 0.20)
+const THRESHOLD_DOOR_Z := 8.75
+const THRESHOLD_DOOR_SIZE := Vector3(11.86, 8.54, 0.36)
+const THRESHOLD_SLATS := 12
 const SECURITY_X := -7.50
 const SECURITY_DOOR_Z := -24.80
 const BASIC_SPAWN := Vector3(SECURITY_X, 0, -30.8)
@@ -72,7 +76,8 @@ func _build() -> Dictionary:
 	_shell()
 	var printer := _birth_container()
 	_work_bay()
-	_threshold()
+	_east_bulkhead()
+	var threshold := _threshold()
 	var crane := _loading_deck()
 	_service_wall()
 	var security := _security_berth()
@@ -87,15 +92,15 @@ func _build() -> Dictionary:
 	_kit.commit(_root, "CargoStructure")
 	_lighting()
 	return {
-		"node": _root, "kind": "cargo_hold2", "name_cn": "货舱 02",
-		"hint": "适应义体，突破巡检哨兵，沿指引撤离。",
+		"node": _root, "kind": "cargo_hold2", "name_cn": "暗柜残躯初醒",
+		"hint": "编号 C-02 的货箱在轨道巨舰底舱悄然开启，她在残缺的记忆中苏醒。耳畔响起自称故人的电子音，而门外逼近的巡检哨兵只有一条破绽——别看它。",
 		"floor_y": 0.0, "bounds": AABB(Vector3(-HALF_WIDTH, 0, EXIT_SPINE_BACK),
 			Vector3(HALF_WIDTH * 2, CEILING, HALF_DEPTH - EXIT_SPINE_BACK)),
 		"walls": _walls, "cover": [], "solids": _solids, "camera_solids": _camera_solids,
 		"blade_boxes": _blade_boxes, "service_treads": _service_treads,
 		"inspection_crates": _inspection_crates, "interact_hint": _world_interact_hint(),
 		"player_spawn": Transform3D(Basis.IDENTITY, PLAYER_SPAWN),
-		"printer": printer, "security": security, "gate": gate, "crane": crane,
+		"printer": printer, "threshold": threshold, "security": security, "gate": gate, "crane": crane,
 		"approach_guide": approach_guide, "guide": guide, "beacons": _beacons, "beacon_material": _beacon_material,
 	}
 
@@ -152,7 +157,7 @@ static func _materials(kit: CargoMeshKit) -> void:
 
 
 func _shell() -> void:
-	var floor_size := Vector3(85, 0.55, 93)
+	var floor_size := Vector3(85, 0.55, BAY_FLOOR_HALF_DEPTH * 2.0)
 	_kit.box("floor", floor_size, Vector3(0, -0.275, 0))
 	_body(Vector3(0, -0.275, 0), floor_size)
 	_box("metal_dark", Vector3(0, 20.25, 0), Vector3(85, 0.5, 93), true, false)
@@ -417,18 +422,20 @@ func _work_bay() -> void:
 
 func _work_bay_structure() -> void:
 	var wall_z := WORK_BULKHEAD_Z
+	var back_z := wall_z - 1.20
 	var ceiling := WORK_CEILING_Y
+	var bay_xs := [-37.62, -30.80, -23.98, -17.16, -10.34]
 	# The split bulkhead panels sit on the structural wall. Pillars meet the deck plate and header.
 	_box("metal_dark", Vector3(-24.0, 4.2, wall_z - 0.60), Vector3(34.5, 8.4, 1.2), true)
-	for x in [-37.62, -30.80, -23.98, -17.16, -10.34]:
-		_kit.box_bevel("orion_frame", Vector3(6.77, 3.95, 0.15),
-			Vector3(x, 4.99, wall_z), 0.056)
-		_kit.box_bevel("wall", Vector3(6.77, 2.60, 0.15), Vector3(x, 1.59, wall_z), 0.049)
-	_kit.box_bevel("track", Vector3(34.38, 0.24, 0.19), Vector3(-24.0, 2.93, wall_z + 0.04), 0.036)
-	_kit.box_bevel("metal_dark", Vector3(34.44, 0.34, 0.22), Vector3(-24.0, 0.18, wall_z + 0.03), 0.046)
-	for x in [-37.0, -29.0, -18.0, -9.0]:
+	_box("orion_frame", Vector3(-41.60, 4.19, wall_z - 0.60), Vector3(0.82, 8.36, 1.14), true)
+	_box("metal_dark", Vector3(-24.35, 14.33, wall_z - 0.60), Vector3(35.28, 11.30, 1.14), true, false)
+	_bulkhead_panel_face(bay_xs, -24.0, 34.38, wall_z, 1.0, [], true, true)
+	_bulkhead_panel_face(bay_xs, -24.0, 34.38, back_z, -1.0, [-30.8, -13.8], true, true)
+	for x: float in [-37.0, -29.0, -18.0, -9.0]:
 		_box("orion_frame", Vector3(x, 4.1, WORK_PILLAR_FACE_Z - 0.33),
 			Vector3(0.62, 8.2, 0.66), true)
+		_box("orion_frame", Vector3(x, 4.1, back_z - 0.05),
+			Vector3(0.62, 8.2, 0.42), true, false)
 		for y in [0.28, 7.87]:
 			var bracket := Vector3(x, y, WORK_PILLAR_FACE_Z - 0.12)
 			_kit.box_bevel("metal_dark", Vector3(0.88, 0.45, 0.56), bracket, 0.064)
@@ -437,6 +444,8 @@ func _work_bay_structure() -> void:
 				_kit.tube("bare_steel", [bolt, bolt + Vector3.BACK * 0.035], 0.043, 6)
 	_box("orion_frame", Vector3(-24.0, 7.93, wall_z + 0.02),
 		Vector3(34.48, 0.59, 1.12), true, false)
+	_box("orion_frame", Vector3(-24.0, 7.93, back_z - 0.02),
+		Vector3(34.48, 0.59, 0.28), true, false)
 
 	# The inner ceiling is flanged to the bulkhead and the longitudinal edge frame.
 	_box("work_ceiling", Vector3(-23.05, ceiling + 0.23, 19.0), Vector3(38.70, 0.46, 17.0), true, false)
@@ -748,19 +757,144 @@ func _supply_case(base: Vector3, size: Vector3, marking: String) -> void:
 		_panel(marking, front + Vector3(-0.16, 0.02, 0.06), 0.026)
 
 
-func _threshold() -> void:
-	var z := 8.75
+func _bulkhead_panel_face(xs: Array, mid_x: float, trim_w: float, face_z: float,
+		face_dir: float, cyan_xs: Array, include_lower: bool, include_upper: bool) -> void:
+	for x: float in xs:
+		if include_lower:
+			_kit.box_bevel("orion_frame", Vector3(6.77, 3.95, 0.15), Vector3(x, 4.99, face_z), 0.056)
+			_kit.box_bevel("wall", Vector3(6.77, 2.60, 0.15), Vector3(x, 1.59, face_z), 0.049)
+		if include_upper:
+			_kit.box_bevel("orion_frame", Vector3(6.62, 4.80, 0.14), Vector3(x, 11.50, face_z), 0.056)
+			_kit.box_bevel("wall", Vector3(6.62, 4.60, 0.14), Vector3(x, 16.90, face_z), 0.056)
+	if include_lower:
+		_kit.box_bevel("track", Vector3(trim_w, 0.24, 0.19),
+			Vector3(mid_x, 2.93, face_z + face_dir * 0.04), 0.036)
+		_kit.box_bevel("metal_dark", Vector3(trim_w + 0.06, 0.34, 0.22),
+			Vector3(mid_x, 0.18, face_z + face_dir * 0.03), 0.046)
+		for cx: float in cyan_xs:
+			_kit.box("cyan", Vector3(2.8, 0.06, 0.04), Vector3(cx, 4.15, face_z + face_dir * 0.10))
+
+
+func _east_bulkhead() -> void:
+	var wall_z := WORK_BULKHEAD_Z - 0.60
+	var bay_xs := [10.34, 17.16, 23.98, 30.80, 37.62]
+	# Mirror the work-bay bulkhead across the east side of the threshold so the starting bay is sealed.
+	_box("metal_dark", Vector3(24.37, 4.195, wall_z), Vector3(35.24, 8.39, 1.2), true)
+	_box("metal_dark", Vector3(24.37, 14.20, wall_z), Vector3(35.22, 11.56, 1.14), true, false)
+	for face_dir: float in [-1.0, 1.0]:
+		var face_z: float = wall_z + face_dir * 0.60
+		_bulkhead_panel_face(bay_xs, 24.37, 35.0, face_z, face_dir, [13.8, 30.8], true, true)
+	for x: float in [9.0, 18.0, 27.0, 37.0]:
+		_box("orion_frame", Vector3(x, 4.1, WORK_PILLAR_FACE_Z - 0.33), Vector3(0.62, 8.2, 0.66), true)
+		_box("orion_frame", Vector3(x, 4.1, wall_z - 0.65), Vector3(0.62, 8.2, 0.42), true, false)
+		for y in [0.28, 7.87]:
+			var bracket := Vector3(x, y, WORK_PILLAR_FACE_Z - 0.12)
+			_kit.box_bevel("metal_dark", Vector3(0.88, 0.45, 0.56), bracket, 0.064)
+			for side in [-1.0, 1.0]:
+				var bolt := bracket + Vector3(side * 0.30, 0.0, 0.27)
+				_kit.tube("bare_steel", [bolt, bolt + Vector3.BACK * 0.035], 0.043, 6)
+	_box("orion_frame", Vector3(24.37, 7.93, wall_z + 0.02), Vector3(35.20, 0.59, 1.32), true, false)
+
+
+func _threshold() -> Dictionary:
+	var z := THRESHOLD_DOOR_Z
 	for side in [-1.0, 1.0]:
 		var x: float = side * 6.45
 		_box("orion_frame", Vector3(x, 4.7, z), Vector3(1.02, 9.4, 1.20), true)
+		_box("orion_frame", Vector3(side * 6.58, 9.99, 9.90), Vector3(0.88, 19.96, 1.30), true)
 		_kit.box_bevel("metal_dark", Vector3(0.75, 7.0, 0.29), Vector3(x, 3.75, z + 0.68), 0.08)
 		_kit.tube("cyan", [Vector3(x, 1.35, z + 0.86), Vector3(x, 6.65, z + 0.86),
 			Vector3(x - side * 0.34, 7.20, z + 0.86)], 0.057, 10)
 		_kit.box("paint", Vector3(1.32, 0.27, 0.20), Vector3(x, 0.45, z + 0.71))
 	_box("orion_frame", Vector3(0, 9.1, z), Vector3(14.1, 1.1, 1.4), true, false)
+	_box("metal_dark", Vector3(0.0, 14.825, z), Vector3(13.8, 10.31, 1.14), true, false)
+	for face_dir: float in [-1.0, 1.0]:
+		var face_z: float = z + face_dir * 0.57
+		for x: float in [-3.10, 3.10]:
+			_kit.box_bevel("orion_frame", Vector3(6.10, 4.40, 0.14), Vector3(x, 11.95, face_z), 0.056)
+			_kit.box_bevel("wall", Vector3(6.10, 5.20, 0.14), Vector3(x, 16.95, face_z), 0.056)
+		_kit.box_bevel("track", Vector3(12.20, 0.18, 0.18),
+			Vector3(0.0, 14.25, face_z + face_dir * 0.03), 0.036)
 	_kit.box_bevel("metal_dark", Vector3(9.3, 0.77, 0.19), Vector3(0, 9.07, z + 0.75), 0.09)
 	_kit.box("violet", Vector3(8.75, 0.067, 0.1), Vector3(0, 8.71, z + 0.88))
 	_panel("CARGO HOLD  /  02", Vector3(0, 9.12, z + 0.88), 0.095)
+	return _build_threshold_door(_root, _kit)
+
+
+static func ensure_threshold_door(arena: Dictionary) -> void:
+	if arena.has("threshold"):
+		return
+	var root := arena.get("node") as Node3D
+	if root == null:
+		return
+	var kit := Kit.new()
+	_materials(kit)
+	arena["threshold"] = _build_threshold_door(root, kit)
+
+
+static func _build_threshold_door(root: Node3D, source: CargoMeshKit) -> Dictionary:
+	var door_pos := Vector3(0.0, 0.0, THRESHOLD_DOOR_Z)
+	var size := THRESHOLD_DOOR_SIZE
+	var pitch := size.y / float(THRESHOLD_SLATS)
+
+	var shutter := Node3D.new()
+	shutter.name = "ThresholdShutter"
+	shutter.position = door_pos
+	root.add_child(shutter)
+
+	var slats: Array[Node3D] = []
+	for i in THRESHOLD_SLATS:
+		var slat_kit := Kit.new()
+		for key in ["metal_dark", "orion_frame", "bare_steel", "safety_yellow"]:
+			slat_kit.material(key, source.mats[key])
+		slat_kit.box_bevel("metal_dark", Vector3(size.x, pitch - 0.01, size.z), Vector3.ZERO, 0.03)
+		for side_z in [-1.0, 1.0]:
+			slat_kit.box("orion_frame", Vector3(size.x - 0.18, 0.045, 0.04),
+				Vector3(0.0, -pitch * 0.30, side_z * (size.z * 0.5 + 0.018)))
+			slat_kit.box("bare_steel", Vector3(size.x - 0.34, 0.018, 0.022),
+				Vector3(0.0, pitch * 0.24, side_z * (size.z * 0.5 + 0.012)))
+		if i == 0:
+			slat_kit.box("safety_yellow", Vector3(size.x - 0.24, 0.12, size.z + 0.045),
+				Vector3(0.0, -pitch * 0.32, 0.0))
+		var section := slat_kit.commit(shutter, "ThresholdSlat%02d" % i)
+		section.position.y = (float(i) + 0.5) * pitch
+		slats.append(section)
+
+	var lamp_kit := Kit.new()
+	lamp_kit.material("metal_dark", source.mats["metal_dark"])
+	var mount := Vector3(5.35, 8.92, THRESHOLD_DOOR_Z + 0.70)
+	lamp_kit.box_bevel("metal_dark", Vector3(1.08, 0.25, 0.16), mount + Vector3.BACK * 0.063, 0.035)
+	lamp_kit.commit(root, "ThresholdLampHousing")
+	var light_mesh := MeshInstance3D.new()
+	var mesh := BoxMesh.new()
+	mesh.size = Vector3(0.67, 0.099, 0.046)
+	light_mesh.mesh = mesh
+	light_mesh.position = mount + Vector3.BACK * 0.152
+	var lamp := _glow(Color("b0834b"), 0.42)
+	light_mesh.material_override = lamp
+	root.add_child(light_mesh)
+
+	var center := door_pos + Vector3.UP * (size.y * 0.5)
+	var collider := StaticBody3D.new()
+	collider.name = "ThresholdDoorCollider"
+	collider.position = center
+	var col_shape := CollisionShape3D.new()
+	var box_shape := BoxShape3D.new()
+	box_shape.size = size
+	col_shape.shape = box_shape
+	collider.add_child(col_shape)
+	root.add_child(collider)
+
+	return {
+		"panel": shutter,
+		"slats": slats,
+		"collider": collider,
+		"shape": col_shape,
+		"box": AABB(center - size * 0.5, size),
+		"size": size,
+		"pitch": pitch,
+		"lamp": lamp,
+	}
 
 
 func _loading_deck() -> Dictionary:
@@ -1390,7 +1524,11 @@ func _handoff_spine() -> void:
 	var z_end := EXIT_SPINE_BACK
 	var length := z_start - z_end
 	var mid_z := (z_start + z_end) * 0.5
-	_box("corridor_floor", Vector3(EXIT_X, -0.24, mid_z), Vector3(10.60, 0.48, length), true, false)
+	# Butt the rendered decks together at y = 0. The collision still overlaps under the hatch.
+	var floor_front := -BAY_FLOOR_HALF_DEPTH
+	var floor_mid := (floor_front + z_end) * 0.5
+	_kit.box("corridor_floor", Vector3(10.60, 0.48, floor_front - z_end), Vector3(EXIT_X, -0.24, floor_mid))
+	_obstacle(Vector3(EXIT_X, -0.24, mid_z), Vector3(10.60, 0.48, length), false)
 	_box("corridor_ceiling", Vector3(EXIT_X, 7.69, mid_z), Vector3(10.64, 0.45, length), true, false)
 	# Far fog-cap well beyond fade_far so it dissolves invisibly into darkness.
 	_box("metal_dark", Vector3(EXIT_X, 3.85, z_end - 0.30), Vector3(10.70, 7.70, 0.45), true, false)
@@ -1562,6 +1700,8 @@ func _lighting() -> void:
 		for x in [-27.0, 0.0, 23.0, 36.0]:
 			var color := Color("e1e5ed") if x != -27.0 else Color("d8d7e4")
 			_light(Vector3(x, 9.5 if x != 0.0 else 11.0, z), color, 3.8, 26.0)
+	_light(Vector3(-22.0, 5.8, 6.2), Color("e1e5ed"), 2.0, 16.0)
+	_light(Vector3(0.0, 13.5, 4.2), Color("e1e5ed"), 2.2, 18.0)
 	_light(Vector3(27, 6.6, -38), Color("d4e2e8"), 2.8, 16.0)
 	_light(Vector3(-18, 4.85, 34.7), Color("faead6"), 1.48, 9.1)
 	_work_light(Vector3(-0.25, 11.8, -15.5), Vector3(-5.3, 0.15, -24.2), Color("f1e7de"), 2.26, 18.0)

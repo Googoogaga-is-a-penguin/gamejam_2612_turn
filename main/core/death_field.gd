@@ -19,7 +19,7 @@ const Fracture = preload("res://core/death_fracture.gd")
 const DEBRIS_LAYER := 1 << 8
 const PUSHER_LAYER := 1 << 9
 const WORLD_LAYER := 1
-const DEBRIS_CAP := 180           # 同时参与物理模拟的碎屑上限
+const DEBRIS_CAP := 120           # 同时参与物理模拟的碎屑上限
 const FROZEN_CAP := 900           # 冻结静态残骸上限（几乎到不了才会真正回收）
 const WALL_THICK := 0.45
 const FLOOR_THICK := 0.6
@@ -40,7 +40,14 @@ var _report: Dictionary = {}
 var _warm_queue: Array = []           # 待预处理的敌人（spawn 后逐帧摊销）
 var _pool_chunks: Array = []          # 可复用的盒体碎块刚体（击杀零 new）
 var _pool_whole := {}                 # part_key -> [整块刚体]（形状随模板绑定）
-const POOL_CHUNK_TARGET := 64         # 池化碎块体数量（覆盖一次击杀的预算）
+const POOL_CHUNK_TARGET := 96         # 池化碎块体数量（覆盖连续多次击杀的预算）
+var _pusher_sync_tick := 0
+var _pusher_last_enemy_count := -1
+var _session_node: Node = null
+var _shader_warm_root: Node3D = null
+var _shader_warm_frames := 0
+var _shader_warm_mats := {}
+static var _finale_shader: Shader = null
 
 
 ## ================================================================ 安装
@@ -103,7 +110,7 @@ func reset() -> void:
 				e.hit_parts()
 			if e.get("rig") != null:
 				var t := Fracture.prepare(e, e.get("rig"))
-				_prime_whole_pool(t)
+				prime_template(t, 1)
 	for i in POOL_CHUNK_TARGET - _pool_chunks.size():
 		_pool_chunks.append(_make_chunk())
 
@@ -125,7 +132,7 @@ func reset_async(loading: Node = null) -> void:
 				e.hit_parts()
 			if e.get("rig") != null:
 				var t := Fracture.prepare(e, e.get("rig"))
-				_prime_whole_pool(t)
+				prime_template(t, 1)
 		if tree != null and (Time.get_ticks_usec() - slice_t0) > 8000:
 			if is_instance_valid(loading):
 				loading.call("set_stage", "正在预热破坏物理", 0.77)
@@ -316,9 +323,10 @@ func enemy_died(enemy: Node, info := {}) -> Dictionary:
 	_freeze(enemy, rig)
 	var res := Fracture.kill(self, enemy, rig, info)
 	res["freeze_ms"] = 0.0
+	var now_s := _sim_t
 	for b: RigidBody3D in res.get("list", []):
+		b.set_meta(&"born_t", now_s)
 		_live.append(b)
-	var now_s := Time.get_ticks_msec() / 1000.0
 	for j in res.get("joint_list", []):
 		var ja := _path_body(j.node_a)
 		var jb := _path_body(j.node_b)
@@ -328,6 +336,7 @@ func enemy_died(enemy: Node, info := {}) -> Dictionary:
 	if pb != null:
 		pb.queue_free()
 		_pusher_map.erase(enemy)
+	_pusher_last_enemy_count = -1
 	_enforce_cap()
 	res["ms"] = (Time.get_ticks_usec() - t0) / 1000.0
 	res["enemy"] = String(enemy.get("enemy_id"))
@@ -389,27 +398,91 @@ func _unfreeze(enemy: Node) -> void:
 			pair[0].visible = pair[1]
 
 
+func _player_world_pos() -> Vector3:
+	if _level != null and is_instance_valid(_level):
+		var pl: Variant = _level.get("player")
+		if pl != null and is_instance_valid(pl) and pl.get("rig") != null and is_instance_valid(pl.get("rig")):
+			return (pl.get("rig") as Node3D).global_position
+	return Vector3(INF, INF, INF)
+
+
+func _recycle_fallen_debris(now_s: float) -> void:
+	if _live.is_empty():
+		return
+	var floor_y := 0.0
+	if _level != null and is_instance_valid(_level):
+		var ar = _level.get("arena")
+		if ar is Dictionary:
+			floor_y = float((ar as Dictionary).get("floor_y", 0.0))
+	var ppos := _player_world_pos()
+	var has_p := ppos.y < 1e9
+	var abyss_y := floor_y - 25.0
+	var recycled := {}
+	for li in range(_live.size() - 1, -1, -1):
+		var b: RigidBody3D = _live[li]
+		if not is_instance_valid(b):
+			_live.remove_at(li)
+			continue
+		var bp := b.global_position
+		var age := now_s - float(b.get_meta(&"born_t", now_s))
+		var sunk_void: bool = bp.y < abyss_y
+		var fallen_far: bool = (age > 1.6 and b.linear_velocity.y < -8.0 and has_p and (ppos.y - bp.y) > 25.0)
+		var lost_far: bool = (age > 2.0 and has_p and bp.distance_squared_to(ppos) > 32400.0 and b.linear_velocity.y < -2.0)
+		if sunk_void or fallen_far or lost_far:
+			_live.remove_at(li)
+			recycled[b.get_instance_id()] = true
+			_checkin(b)
+	if not recycled.is_empty() and not _joints.is_empty():
+		for ji in range(_joints.size() - 1, -1, -1):
+			var j: Dictionary = _joints[ji]
+			var ja = j["a"]
+			var jb = j["b"]
+			var dead_a: bool = (not is_instance_valid(ja)) or recycled.has((ja as Object).get_instance_id())
+			var dead_b: bool = (not is_instance_valid(jb)) or recycled.has((jb as Object).get_instance_id())
+			if dead_a or dead_b:
+				if is_instance_valid(j["joint"]):
+					j["joint"].queue_free()
+				_joints.remove_at(ji)
+
+
 func _enforce_cap() -> void:
 	# 只把"已经沉降"的最老碎屑冻结成静态体：还在飞/滚的继续模拟，
-	# 宁可临时超上限也不允许半空定格（需求：散落到地上、永不消失）。
+	# 宁可临时超上限也不允许半空定格（需求：散落到地上、永不消失）；
+	# 但如果已在虚空中自由落体或已被飞车远远甩在身后，直接回池复用。
+	var now_s := _sim_t
+	var ppos := _player_world_pos()
+	var has_p := ppos.y < 1e9
 	var scanned := 0
 	var removed := 0
-	while _live.size() > DEBRIS_CAP and scanned < _live.size() and scanned < 64:
+	while _live.size() > DEBRIS_CAP and scanned < _live.size() and scanned < 96:
 		var old: RigidBody3D = _live[0]
 		scanned += 1
 		if not is_instance_valid(old):
 			_live.pop_front()
 			continue
 		if not _settled(old):
+			var age := now_s - float(old.get_meta(&"born_t", now_s))
+			var far_or_falling: bool = (age > 1.0 and old.linear_velocity.y < -5.0) or (age > 1.2 and has_p and old.global_position.distance_squared_to(ppos) > 14400.0)
+			if far_or_falling:
+				_live.pop_front()
+				for ji in range(_joints.size() - 1, -1, -1):
+					var j: Dictionary = _joints[ji]
+					if j["a"] == old or j["b"] == old:
+						if is_instance_valid(j["joint"]):
+							j["joint"].queue_free()
+						_joints.remove_at(ji)
+				_checkin(old)
+				continue
 			_live.append(_live.pop_front())   # 未沉降：排到队尾等下次
 			continue
 		_live.pop_front()
 		removed += 1
-		for j in _joints.duplicate():
+		for ji in range(_joints.size() - 1, -1, -1):
+			var j: Dictionary = _joints[ji]
 			if j["a"] == old or j["b"] == old:
 				if is_instance_valid(j["joint"]):
 					j["joint"].queue_free()
-				_joints.erase(j)
+				_joints.remove_at(ji)
 		_freeze_body(old)
 
 
@@ -507,7 +580,7 @@ func _whole_pool_key(p: Dictionary) -> int:
 	return shape.get_instance_id()
 
 
-func take_whole(p: Dictionary, xf: Transform3D) -> RigidBody3D:
+func take_whole(p: Dictionary, xf: Transform3D, rel := Basis.IDENTITY) -> RigidBody3D:
 	var key := _whole_pool_key(p)
 	var pool: Array = _pool_whole.get(key, [])
 	var body: RigidBody3D = null
@@ -519,12 +592,37 @@ func take_whole(p: Dictionary, xf: Transform3D) -> RigidBody3D:
 	if body == null:
 		body = _make_whole(p)
 	_pool_whole[key] = pool
-	_debris.add_child(body)
-	body.global_transform = xf
+	body.transform = xf
+	var cs: CollisionShape3D = body.get_meta(&"shape_node", null)
+	var whole0: Dictionary = p["whole"]
+	var rt := Transform3D(rel, Vector3.ZERO)
+	var waabb: AABB = p["aabb"]
+	if cs != null:
+		if rel.is_equal_approx(Basis.IDENTITY):
+			cs.shape = whole0["shape"]
+			cs.position = whole0.get("shape_pos", Vector3.ZERO)
+			body.mass = float(whole0["mass"])
+		else:
+			var src: Shape3D = whole0["shape"]
+			if src is BoxShape3D:
+				var nb := BoxShape3D.new()
+				var sz: Vector3 = (src as BoxShape3D).size
+				nb.size = (rt * AABB(-sz * 0.5, sz)).size
+				cs.shape = nb
+			else:
+				cs.shape = src
+			cs.position = rel * whole0.get("shape_pos", Vector3.ZERO)
+			body.mass = float(whole0["mass"]) * absf(rel.determinant())
+			waabb = rt * waabb
+	body.set_meta(&"aabb", waabb)
+	var mi_s: MeshInstance3D = body.get_meta(&"mi", null)
+	if mi_s != null:
+		mi_s.transform = rt
 	body.linear_velocity = Vector3.ZERO
 	body.angular_velocity = Vector3.ZERO
 	body.sleeping = false
 	body.freeze = false
+	_debris.add_child(body)
 	body.set_meta(&"weapon", bool(p["is_weapon"]))
 	body.set_meta(&"mod", bool(p.get("mod", false)))
 	var mi_w: MeshInstance3D = body.get_meta(&"mi", null)
@@ -544,6 +642,7 @@ func _make_whole(p: Dictionary) -> RigidBody3D:
 	shape.shape = p["whole"]["shape"]
 	shape.position = p["whole"].get("shape_pos", Vector3.ZERO)
 	body.add_child(shape)
+	body.set_meta(&"shape_node", shape)
 	var mi := MeshInstance3D.new()
 	mi.mesh = p["whole"]["mesh"]
 	if p["whole"].get("mat") != null:
@@ -554,6 +653,7 @@ func _make_whole(p: Dictionary) -> RigidBody3D:
 			mi.set_instance_shader_parameter(pname, sp[pname])
 	if (p["aabb"] as AABB).size.length() < 0.7:
 		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		body.collision_mask = WORLD_LAYER
 	body.add_child(mi)
 	body.mass = float(p["whole"]["mass"])
 	body.set_meta(&"mi", mi)
@@ -565,7 +665,9 @@ func _make_whole(p: Dictionary) -> RigidBody3D:
 	return body
 
 
-func take_chunk(mesh: Mesh, aabb: AABB, xf: Transform3D) -> RigidBody3D:
+func take_chunk(mesh: Mesh, aabb0: AABB, xf: Transform3D, rel := Basis.IDENTITY) -> RigidBody3D:
+	var rt := Transform3D(rel, Vector3.ZERO)
+	var aabb: AABB = rt * aabb0
 	var body: RigidBody3D = null
 	while not _pool_chunks.is_empty():
 		body = _pool_chunks.pop_back()
@@ -580,19 +682,21 @@ func take_chunk(mesh: Mesh, aabb: AABB, xf: Transform3D) -> RigidBody3D:
 	shape.position = aabb.get_center()
 	var mi: MeshInstance3D = body.get_meta(&"mi")
 	mi.mesh = mesh
-	_debris.add_child(body)
-	body.global_transform = xf
+	mi.transform = rt
+	body.transform = xf
 	body.linear_velocity = Vector3.ZERO
 	body.angular_velocity = Vector3.ZERO
 	body.sleeping = false
 	body.freeze = false
 	body.mass = maxf(aabb.size.x * aabb.size.y * aabb.size.z * 0.14, 0.04)
 	body.set_meta(&"aabb", aabb)
+	_debris.add_child(body)
 	return body
 
 
 func _make_chunk() -> RigidBody3D:
 	var body := _new_pool_body("C")
+	body.collision_mask = WORLD_LAYER
 	var shape := CollisionShape3D.new()
 	var box := BoxShape3D.new()
 	shape.shape = box
@@ -635,7 +739,8 @@ func _checkin(body: RigidBody3D) -> void:
 	body.freeze = false
 	body.sleeping = true
 	body.collision_layer = DEBRIS_LAYER
-	body.collision_mask = WORLD_LAYER | PUSHER_LAYER
+	var is_small: bool = bool(body.get_meta(&"chunk", false)) or ((body.get_meta(&"aabb", AABB()) as AABB).size.length() < 0.7)
+	body.collision_mask = WORLD_LAYER if is_small else (WORLD_LAYER | PUSHER_LAYER)
 	body.linear_velocity = Vector3.ZERO
 	body.angular_velocity = Vector3.ZERO
 	match String(body.get_meta(&"pool_kind", "")):
@@ -696,9 +801,12 @@ func _update_pusher(owner: Node, body: AnimatableBody3D) -> void:
 	var cap_shape: CapsuleShape3D = body.get_meta(&"cap")
 	var a: Vector3 = cap["a"]
 	var b: Vector3 = cap["b"]
-	cap_shape.radius = maxf(float(cap["r"]), 0.12)
-	cap_shape.height = maxf((b - a).length() + cap_shape.radius * 2.0,
-		cap_shape.radius * 2.0)
+	var new_r := maxf(float(cap["r"]), 0.12)
+	var new_h := maxf((b - a).length() + new_r * 2.0, new_r * 2.0)
+	if absf(cap_shape.radius - new_r) > 0.025:
+		cap_shape.radius = new_r
+	if absf(cap_shape.height - new_h) > 0.04:
+		cap_shape.height = new_h
 	body.global_transform = _capsule_xf(a, b)
 
 
@@ -747,6 +855,7 @@ static func _capsule_xf(a: Vector3, b: Vector3) -> Transform3D:
 
 ## ================================================================ 帧循环
 var _cap_tick := 0.0
+var _sim_t := 0.0
 var _pusher_stagger := false
 
 ## --death-prof：物理帧打点（与 nav_field 同款惰性 cmdline 查询）。
@@ -788,11 +897,17 @@ func prof_dump() -> String:
 
 func _physics_process(dt: float) -> void:
 	var _t0 := Time.get_ticks_usec()
-	_sync_pushers()
+	_sim_t += dt
+	_pusher_sync_tick += 1
+	var e_arr = _level.get("enemies") if _level != null else null
+	var e_cnt := (e_arr as Array).size() if e_arr is Array else 0
+	if e_cnt != _pusher_last_enemy_count or (_pusher_sync_tick & 7) == 0:
+		_pusher_last_enemy_count = e_cnt
+		_sync_pushers()
 	# 推挤胶囊：玩家每帧（移动快、单个体）；敌人 30Hz 交错，
 	# 碎屑推挤精度不变（体位近似、对碎屑是持续接触而非瞬时判定）。
 	_pusher_stagger = not _pusher_stagger
-	var player: Node = _level.get("player")
+	var player: Node = _level.get("player") if _level != null else null
 	var keys := _pusher_map.keys()
 	var n := keys.size()
 	for i in n:
@@ -802,12 +917,15 @@ func _physics_process(dt: float) -> void:
 	# 击杀时未沉降的碎屑留在 live 里；每 0.4s 复查一次，
 	# 等它们落地后再冻结（防止一直超额模拟、也不允许半空定格）。
 	_cap_tick += dt
-	if _cap_tick >= 0.4:
+	if _cap_tick >= 0.25:
 		_cap_tick = 0.0
+		var now_s := _sim_t
+		# 回收已坠出场地/江面虚空深处的碎块回池（例如空中飞车上击杀后坠落的碎块），避免物理体无限泄漏。
+		_recycle_fallen_debris(now_s)
 		# 关节沉降解散：超过 1.8s 且两端刚体已慢下/休眠时拆掉 PinJoint3D，让刚体彻底休眠（~0 CPU）
 		if not _joints.is_empty():
-			var now_s := Time.get_ticks_msec() / 1000.0
-			for j in _joints.duplicate():
+			for ji in range(_joints.size() - 1, -1, -1):
+				var j: Dictionary = _joints[ji]
 				if now_s - float(j.get("born_t", 0.0)) < 1.8:
 					continue
 				var ja = j["a"]
@@ -817,7 +935,7 @@ func _physics_process(dt: float) -> void:
 				if a_slow and b_slow:
 					if is_instance_valid(j["joint"]):
 						j["joint"].queue_free()
-					_joints.erase(j)
+					_joints.remove_at(ji)
 		if _live.size() > DEBRIS_CAP:
 			_enforce_cap()
 	# --death-prof：打点（平时两次字典查找 ≈ 0 开销）
@@ -834,18 +952,28 @@ func _process(_dt: float) -> void:
 		elif item != null and is_instance_valid(item) and item.get("rig") != null:
 			var t := Fracture.prepare(item, item.get("rig"))
 			_prime_whole_pool(t)
+	if _shader_warm_root != null and is_instance_valid(_shader_warm_root):
+		var cam := get_viewport().get_camera_3d() if get_viewport() != null else null
+		if cam != null:
+			_shader_warm_root.global_position = cam.global_position - cam.global_basis.z * 2.5
+		_shader_warm_frames -= 1
+		if _shader_warm_frames <= 0:
+			_shader_warm_root.queue_free()
+			_shader_warm_root = null
 	# 敌人复活 → 还原被隐藏的网格。
-	for e in _frozen.keys().duplicate():
-		if not is_instance_valid(e):
-			_frozen.erase(e)
-		elif bool(e.get("alive")):
-			_unfreeze(e)
-			_frozen.erase(e)
+	if not _frozen.is_empty():
+		for e in _frozen.keys().duplicate():
+			if not is_instance_valid(e):
+				_frozen.erase(e)
+			elif bool(e.get("alive")):
+				_unfreeze(e)
+				_frozen.erase(e)
 	# F7：视图被重建时重新登记 provider。
-	var sess := get_node_or_null("/root/TurnSession")
+	if _session_node == null or not is_instance_valid(_session_node):
+		_session_node = get_node_or_null("/root/TurnSession")
 	var view: Node3D = null
-	if sess != null and sess.has_method("body_debug_view"):
-		view = sess.body_debug_view()
+	if _session_node != null and _session_node.has_method("body_debug_view"):
+		view = _session_node.body_debug_view()
 	if view != _bound_view:
 		_bound_view = view
 		if view != null and view.has_method("add_body_provider"):
@@ -856,17 +984,65 @@ func _process(_dt: float) -> void:
 		_poll_finale()
 
 
-## 把模板里的"整块"部位预制一个刚体进池（一个部位一整关最多一个 body
-## 在场，prefill 1 个即可；不够时 take_whole 现场补）。
-func _prime_whole_pool(t: Dictionary) -> void:
+## 外部预热接口：供多波次关卡（如 rooftop_waves）在加载/预建池化怪时
+## 顺手把整块刚体池与切割端盖着色器 PSO 预热好，避免首次击杀单帧卡顿。
+func prime_template(t: Dictionary, copies := 1) -> void:
+	_prime_whole_pool(t, copies)
+	_warm_fracture_shaders(t)
+
+
+func _warm_fracture_shaders(t: Dictionary) -> void:
+	if DisplayServer.get_name() == "headless":
+		return
+	var sess: Node = get_node_or_null("/root/TurnSession")
+	var prewarmer: Variant = sess.get("shader_prewarmer") if sess != null else null
+	var mats_to_warm: Array = []
+	var cap_m := Fracture._cap_material()
+	if cap_m != null and not _shader_warm_mats.has(cap_m.get_instance_id()):
+		_shader_warm_mats[cap_m.get_instance_id()] = true
+		if prewarmer == null or not prewarmer.is_material_warm(cap_m):
+			mats_to_warm.append(cap_m)
+	for p: Dictionary in t.get("parts", []):
+		var whole: Variant = p.get("whole")
+		if whole is Dictionary:
+			var wm: Variant = (whole as Dictionary).get("mesh")
+			if wm is Mesh:
+				for si in (wm as Mesh).get_surface_count():
+					var sm: Material = (wm as Mesh).surface_get_material(si)
+					if sm != null and not _shader_warm_mats.has(sm.get_instance_id()):
+						_shader_warm_mats[sm.get_instance_id()] = true
+						if prewarmer == null or not prewarmer.is_material_warm(sm):
+							mats_to_warm.append(sm)
+	if mats_to_warm.is_empty():
+		return
+	if _shader_warm_root == null or not is_instance_valid(_shader_warm_root):
+		_shader_warm_root = Node3D.new()
+		_shader_warm_root.name = "DeathShaderWarm"
+		_shader_warm_root.top_level = true
+		add_child(_shader_warm_root)
+	var box_m := BoxMesh.new()
+	box_m.size = Vector3(0.002, 0.002, 0.002)
+	for m: Material in mats_to_warm:
+		var mi := MeshInstance3D.new()
+		mi.mesh = box_m
+		mi.material_override = m
+		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		mi.extra_cull_margin = 100.0
+		_shader_warm_root.add_child(mi)
+	_shader_warm_frames = maxi(_shader_warm_frames, 3)
+
+
+## 把模板里的"整块"部位预制刚体进池，避免首次击杀现场大量实例化节点。
+func _prime_whole_pool(t: Dictionary, copies := 1) -> void:
+	var want := maxi(1, copies)
 	for p: Dictionary in t.get("parts", []):
 		if p.get("tri_count", 0) <= 0 or not p.has("whole"):
 			continue
 		var key := _whole_pool_key(p)
 		var pool: Array = _pool_whole.get(key, [])
-		if pool.is_empty():
+		while pool.size() < want:
 			pool.append(_make_whole(p))
-			_pool_whole[key] = pool
+		_pool_whole[key] = pool
 
 
 ## F7 body provider：关卡静态物理体（绿）+ 推挤胶囊（青）+ 活动碎块（橙）+ 冻结残骸（黄绿）。
@@ -1070,8 +1246,9 @@ func _begin_finale(at: Vector3) -> void:
 	_finale_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_finale_layer.add_child(_finale_rect)
 	_finale_rect.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	var sh := Shader.new()
-	sh.code = """shader_type canvas_item;
+	if _finale_shader == null:
+		_finale_shader = Shader.new()
+		_finale_shader.code = """shader_type canvas_item;
 uniform sampler2D screen_tex : hint_screen_texture, filter_linear_mipmap;
 uniform float k = 1.0;
 uniform float flash = 0.0;
@@ -1102,7 +1279,7 @@ void fragment() {
 	COLOR = vec4(col, 1.0);
 }"""
 	var mat := ShaderMaterial.new()
-	mat.shader = sh
+	mat.shader = _finale_shader
 	var vp := get_viewport().get_visible_rect().size
 	var center := Vector2(0.5, 0.5)
 	if _finale_prev_cam != null and not _finale_prev_cam.is_position_behind(corpse):

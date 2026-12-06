@@ -8,9 +8,11 @@ const CgSkipPrompt = preload("res://ui/cg_skip_prompt.gd")
 const PauseMenu = preload("res://ui/pause/pause_menu.gd")
 const NavDebugView = preload("res://core/nav_debug_view.gd")
 const ShaderPrewarmer = preload("res://core/shader_prewarmer.gd")
+const RuntimeCache = preload("res://core/runtime_cache.gd")
 const CookedAssets = preload("res://core/cooked_assets.gd")
 const DeathFractureRef = preload("res://core/death_fracture.gd")
 const Style = preload("res://ui/turn_style.gd")
+const LevelFilm = preload("res://ui/replay/level_film.gd")
 const OPTIONS_PATH := "user://turn_options.cfg"
 const LEVEL_MUSIC := {
 	"cargo_hold_02": "cargo_opening",
@@ -23,6 +25,14 @@ const LEVEL_MUSIC := {
 	"antenna_plaza": "fold_boss",
 	"space_hull": "calm_combat",
 	"hangar": "leviathan_boss",
+}
+
+const AUTHORED_SCREEN_EFFECTS := &"turn_authored_screen_effects"
+# x is the general scale; y preserves the parkour level's lower baseline.
+const QUALITY_SCALES := {
+	"standard": Vector2(1.0, 0.67),
+	"balanced": Vector2(0.77, 0.59),
+	"performance": Vector2(0.60, 0.50),
 }
 
 enum MenuPage { HOME, LEVELS }
@@ -49,7 +59,10 @@ var _home_focus: Control
 var _loading: LevelLoading
 var _cg_skip_prompt: CgSkipPrompt
 var _cg_skip_frame := -10
+var _cg_skip_unlock_msec := 0
+var _cg_control_pending := false
 var _shared_cooked_warmed := false
+var _film: LevelFilm
 var shader_prewarmer: TurnShaderPrewarmer
 var _debug_hud: CanvasLayer
 var _debug_panel: PanelContainer
@@ -87,6 +100,10 @@ func _ready() -> void:
 	_apply_render_options()
 	_build_debug_hud()
 	_build_god_mode_badge()
+	_film = LevelFilm.new()
+	_film.name = "LevelFilm"
+	add_child(_film)
+	_film.closed.connect(_on_film_closed)
 	_cg_skip_prompt = CgSkipPrompt.new()
 	_cg_skip_prompt.name = "CgSkipPrompt"
 	add_child(_cg_skip_prompt)
@@ -102,6 +119,10 @@ func _ready() -> void:
 func _exit_tree() -> void:
 	_music.stop()
 	_music.stream = null
+	RuntimeCache.flush()
+	CookedAssets.clear_cache()
+	DeathFractureRef._geo.clear()
+	DeathFractureRef._templates.clear()
 
 
 func _build_debug_hud() -> void:
@@ -155,7 +176,7 @@ func _build_god_mode_badge() -> void:
 
 func toggle_debug_hud() -> void:
 	_debug_on = not _debug_on
-	_debug_hud.visible = _debug_on and _pause_menu == null
+	_debug_hud.visible = _debug_on and _pause_menu == null and not _film.active
 	RenderingServer.viewport_set_measure_render_time(
 		get_viewport().get_viewport_rid(), _debug_on)
 	if _debug_on:
@@ -404,59 +425,109 @@ func _active_cg_level() -> Node:
 	return null
 
 
+func _refresh_god_mode_badge() -> void:
+	if _god_mode_badge == null:
+		return
+	var key_txt := binding_label("debug_god_mode")
+	if key_txt == "—":
+		key_txt = "F8"
+	_god_mode_badge.text = "%s  无敌调试" % key_txt
+
+
+func _event_matches_bind(action_id: String, event: InputEvent) -> bool:
+	if _services != null:
+		var b: Variant = _services.get("b")
+		if b != null and b.has_method("matches_event"):
+			return bool(b.call("matches_event", action_id, event))
+	return false
+
+
+func _is_session_hotkey(key: Key, event: InputEvent) -> bool:
+	if key in [KEY_ESCAPE, KEY_F1, KEY_F11]:
+		return true
+	return _event_matches_bind("debug_hud", event) \
+		or _event_matches_bind("debug_nav", event) \
+		or _event_matches_bind("debug_collision", event) \
+		or _event_matches_bind("debug_god_mode", event) \
+		or _event_matches_bind("debug_film", event)
+
+
 func _input(event: InputEvent) -> void:
 	if is_instance_valid(_loading):
 		get_viewport().set_input_as_handled()
+		return
+	var active_panel := _pause_menu if _pause_menu != null else _home_settings
+	if active_panel != null and active_panel.has_method("is_capturing") and bool(active_panel.call("is_capturing")):
 		return
 	if not event.is_pressed() or event.is_echo():
 		return
 	var key: Key = KEY_NONE
 	if event is InputEventKey:
 		key = event.keycode if event.keycode != 0 else event.physical_keycode
+	var match_film := _event_matches_bind("debug_film", event)
+	if _film.active:
+		if key == KEY_ESCAPE and _film.dismiss_export_dialog():
+			get_viewport().set_input_as_handled()
+			return
+		if match_film or key == KEY_ESCAPE:
+			get_viewport().set_input_as_handled()
+			_film.close()
+		return
 	var cg_level := _active_cg_level()
-	if cg_level != null and key != KEY_ESCAPE and key != KEY_F1 and key != KEY_F5 and key != KEY_F6 and key != KEY_F7 and key != KEY_F8 and key != KEY_F11:
+	if cg_level != null and not _is_session_hotkey(key, event):
+		var has_mod := (event is InputEventWithModifiers) and (
+			(event as InputEventWithModifiers).alt_pressed
+			or (event as InputEventWithModifiers).ctrl_pressed
+			or (event as InputEventWithModifiers).meta_pressed
+			or (event as InputEventWithModifiers).shift_pressed
+		)
 		if event is InputEventKey:
-			if key == KEY_TAB:
+			if key == KEY_TAB and not has_mod:
+				if Time.get_ticks_msec() < _cg_skip_unlock_msec:
+					return
 				get_viewport().set_input_as_handled()
 				_cg_skip_frame = Engine.get_process_frames()
 				if _cg_skip_prompt != null:
 					_cg_skip_prompt.hide_immediate()
 				if cg_level.has_method("skip_cinematic"):
+					_cg_control_pending = true
 					cg_level.call("skip_cinematic")
 				return
-			elif _cg_skip_prompt != null:
+			elif not has_mod and _cg_skip_prompt != null:
 				_cg_skip_prompt.poke()
-		elif event is InputEventMouseButton and _cg_skip_prompt != null:
+		elif event is InputEventMouseButton and not has_mod and _cg_skip_prompt != null:
 			_cg_skip_prompt.poke()
-	if (key == KEY_F8 or (event is InputEventKey and event.physical_keycode == KEY_F8)) \
-		and _active >= 0 and not _changing and _services != null:
-		get_viewport().set_input_as_handled()
+	var current := get_tree().current_scene
+	var menus_open := is_instance_valid(current) and current.has_method("_menus_open") and bool(current.call("_menus_open"))
+	var has_level := is_instance_valid(current) and current.get("level") != null
+	var handled_debug := false
+	if match_film and _active >= 0 and not _changing and _pause_menu == null and not menus_open:
+		if _film.open():
+			_debug_hud.hide()
+			_god_mode_badge.hide()
+			_cg_skip_prompt.hide_immediate()
+			handled_debug = true
+	if _event_matches_bind("debug_god_mode", event) and _active >= 0 and not _changing and _services != null:
 		set_game_param("rules.god_mode", not _god_mode)
-	elif key == KEY_F11:
+		handled_debug = true
+	if _event_matches_bind("debug_hud", event) and _active >= 0 and not menus_open:
+		toggle_debug_hud()
+		handled_debug = true
+	if _event_matches_bind("debug_nav", event) and has_level and not menus_open:
+		toggle_nav_view()
+		handled_debug = true
+	if _event_matches_bind("debug_collision", event) and has_level and not menus_open:
+		toggle_collision_view()
+		handled_debug = true
+	if handled_debug:
+		get_viewport().set_input_as_handled()
+		return
+	if key == KEY_F11:
 		get_viewport().set_input_as_handled()
 		_set_option("display.fullscreen", not _is_fullscreen())
 	elif key == KEY_ESCAPE and _home_settings != null:
 		get_viewport().set_input_as_handled()
 		_home_settings.back()
-	elif key == KEY_F5 and _active >= 0:
-		var current := get_tree().current_scene
-		if current != null and current.has_method("_menus_open") and bool(current.call("_menus_open")):
-			return
-		get_viewport().set_input_as_handled()
-		toggle_debug_hud()
-	elif (key == KEY_F6 or (event is InputEventKey and event.physical_keycode == KEY_F6)) and get_tree().current_scene != null and get_tree().current_scene.get("level") != null:
-		# 调参面板打开时 F6 是它的「重置本组」：导航视图让位。
-		var current := get_tree().current_scene
-		if current != null and current.has_method("_menus_open") and bool(current.call("_menus_open")):
-			return
-		get_viewport().set_input_as_handled()
-		toggle_nav_view()
-	elif (key == KEY_F7 or (event is InputEventKey and event.physical_keycode == KEY_F7)) and get_tree().current_scene != null and get_tree().current_scene.get("level") != null:
-		var current := get_tree().current_scene
-		if current != null and current.has_method("_menus_open") and bool(current.call("_menus_open")):
-			return
-		get_viewport().set_input_as_handled()
-		toggle_collision_view()
 	elif key == KEY_F1 and _active >= 0:
 		get_viewport().set_input_as_handled()
 		if _pause_menu != null:
@@ -467,14 +538,19 @@ func _input(event: InputEvent) -> void:
 		if _pause_menu != null:
 			get_viewport().set_input_as_handled()
 			_pause_menu.back()
-		else:
-			var current := get_tree().current_scene
-			if current != null and not bool(current.call("_menus_open")):
-				get_viewport().set_input_as_handled()
-				_open_pause()
+		elif not menus_open:
+			get_viewport().set_input_as_handled()
+			_open_pause()
+
+
+func _on_film_closed() -> void:
+	_debug_hud.visible = _debug_on
+	_god_mode_badge.visible = _god_mode
 
 
 func _pause_on_focus_loss() -> void:
+	if _film != null and _film.active:
+		return
 	# 自动基准需要无人值守连续跑，焦点丢失不打断模拟。
 	var args := OS.get_cmdline_user_args()
 	var unattended := "--play-bench" in args or "--rooftop-capture" in args \
@@ -544,7 +620,12 @@ func _restart_paused_level() -> void:
 		_cg_skip_prompt.hide_immediate()
 	var current := get_tree().current_scene
 	current.call("restart_level")
-	_resume_level()
+	_close_pause()
+	request_gameplay_control()
+
+
+func request_gameplay_control() -> void:
+	_cg_control_pending = true
 
 
 func _close_pause() -> void:
@@ -559,6 +640,7 @@ func _close_pause() -> void:
 		hud.visible = _hud_was_visible
 	get_tree().paused = false
 	_debug_hud.visible = _debug_on
+	_refresh_god_mode_badge()
 
 
 func minimize_window() -> void:
@@ -600,6 +682,7 @@ func set_game_param(key: String, value: Variant) -> void:
 
 
 func _set_option(key: String, value: Variant) -> void:
+	_options.set_value("game", key, value)
 	if key == "display.fullscreen":
 		_set_fullscreen(bool(value))
 	elif key == "display.vsync":
@@ -613,7 +696,6 @@ func _set_option(key: String, value: Variant) -> void:
 			var snd: Variant = _services.get("snd")
 			if snd is Node and (snd as Node).has_method("sync_params"):
 				(snd as Node).call("sync_params")
-	_options.set_value("game", key, value)
 	var error := _options.save(OPTIONS_PATH)
 	var panel := _pause_menu if _pause_menu != null else _home_settings
 	if error != OK and panel != null:
@@ -628,66 +710,65 @@ func _set_vsync(enabled: bool) -> void:
 	DisplayServer.window_set_vsync_mode(DisplayServer.VSYNC_ENABLED if enabled else DisplayServer.VSYNC_DISABLED)
 
 
-## 渲染性能选项（options 文件 / --perf-* 命令行都可控）：
-##   display.msaa    0/1/2/3 → off/2x/4x/8x（默认沿工程 2x）
-##   display.ssr     bool   → 屏幕空间反射开关（默认开）
-##   display.ssao    bool   → SSAO 开关（默认开）
-##   display.gi      bool   → VoxelGI 开关（默认开）
+func graphics_quality() -> String:
+	var quality := String(get_option("display.quality", "standard"))
+	return quality if QUALITY_SCALES.has(quality) else "standard"
+
+
+## --perf-* command line overrides stay available for rendering benchmarks.
 func _apply_render_options() -> void:
-	# --perf-* 命令行覆盖（基准实验用，不进存档）：--perf-msaa=0
-	# --perf-ssr=0 --perf-ssao=0 --perf-gi=0 --perf-scale=0.85
 	var cli := {}
 	for a in OS.get_cmdline_user_args():
 		if a.begins_with("--perf-"):
 			var kv := a.trim_prefix("--perf-").split("=", false, 1)
 			if kv.size() > 1:
 				cli[kv[0]] = kv[1]
+	var quality := graphics_quality()
+	var performance := quality == "performance"
+	var scales: Vector2 = QUALITY_SCALES[quality]
+	var parkour := _active >= 0 and Catalog.level_id(_active) == "rooftop_parkour"
+	var scale := clampf(float(cli.get("scale", scales.y if parkour else scales.x)), 0.5, 1.0)
+	var msaa := int(get_option("display.msaa", Viewport.MSAA_2X))
+	if performance:
+		msaa = Viewport.MSAA_DISABLED
 	var vp := get_viewport()
-	var msaa: Variant = cli.get("msaa", null)
-	if msaa == null and _options.has_section_key("game", "display.msaa"):
-		msaa = get_option("display.msaa", 1)
-	if msaa != null:
-		vp.msaa_3d = int(msaa)
-	else:
-		vp.msaa_3d = Viewport.MSAA_2X
-	var scale3d: Variant = cli.get("scale", null)
-	if scale3d != null:
-		vp.scaling_3d_scale = float(scale3d)
-		if not is_equal_approx(vp.scaling_3d_scale, 1.0):
-			vp.scaling_3d_mode = Viewport.SCALING_3D_MODE_FSR
-	else:
-		vp.scaling_3d_scale = 1.0
-	var ssr: Variant = cli.get("ssr", null)
-	var ssao: Variant = cli.get("ssao", null)
-	if ssr == null and _options.has_section_key("game", "display.ssr"):
-		ssr = get_option("display.ssr", true)
-	if ssao == null and _options.has_section_key("game", "display.ssao"):
-		ssao = get_option("display.ssao", true)
-	if ssr != null or ssao != null:
-		var env := _find_env()
-		if env != null:
-			if ssr != null:
-				env.ssr_enabled = bool(int(str(ssr))) if str(ssr) in ["0","1"] else bool(ssr)
-			if ssao != null:
-				env.ssao_enabled = bool(int(str(ssao))) if str(ssao) in ["0","1"] else bool(ssao)
-	var gi: Variant = cli.get("gi", null)
+	vp.msaa_3d = clampi(int(cli.get("msaa", msaa)), Viewport.MSAA_DISABLED, Viewport.MSAA_8X)
+	var forward_plus := RenderingServer.get_current_rendering_method() == "forward_plus"
+	vp.scaling_3d_mode = Viewport.SCALING_3D_MODE_FSR if scale < 1.0 and forward_plus else Viewport.SCALING_3D_MODE_BILINEAR
+	vp.scaling_3d_scale = scale
+
+	var screen_effects := bool(get_option("display.post_fx", true)) and not performance
+	_apply_screen_effects(cli, screen_effects)
+	var gi: Variant = cli.get("gi")
 	if gi == null and _options.has_section_key("game", "display.gi"):
 		gi = get_option("display.gi", true)
-	if gi != null:
-		var want: bool = bool(int(str(gi))) if str(gi) in ["0","1"] else bool(gi)
-		var current := get_tree().current_scene
-		if current != null:
-			for n in current.find_children("*", "VoxelGI", true, false):
-				(n as VoxelGI).visible = want
-
-
-func _find_env() -> Environment:
 	var current := get_tree().current_scene
-	if current == null:
-		return null
-	for n in current.find_children("*", "WorldEnvironment", true, false):
-		return (n as WorldEnvironment).environment
-	return null
+	if gi != null and current != null:
+		for n in current.find_children("*", "VoxelGI", true, false):
+			(n as VoxelGI).visible = _render_flag(gi)
+
+
+func _apply_screen_effects(cli: Dictionary, enabled: bool) -> void:
+	var world := get_viewport().find_world_3d()
+	var camera := get_viewport().get_camera_3d()
+	var env := world.environment if world != null else null
+	if camera != null and camera.environment != null:
+		env = camera.environment
+	if env == null:
+		return
+	# Cached arena instances can reuse this Environment resource on the next visit.
+	if not env.has_meta(AUTHORED_SCREEN_EFFECTS):
+		env.set_meta(AUTHORED_SCREEN_EFFECTS, Vector3i(int(env.ssr_enabled), int(env.ssao_enabled), int(env.ssil_enabled)))
+	var authored: Vector3i = env.get_meta(AUTHORED_SCREEN_EFFECTS)
+	var ssr := enabled and _render_flag(get_option("display.ssr", authored.x))
+	var ssao := enabled and _render_flag(get_option("display.ssao", authored.y))
+	env.ssr_enabled = _render_flag(cli.get("ssr", ssr))
+	env.ssao_enabled = _render_flag(cli.get("ssao", ssao))
+	env.ssil_enabled = enabled and bool(authored.z)
+
+
+func _render_flag(value: Variant) -> bool:
+	return str(value).strip_edges().to_lower() in ["1", "true"] if value is String else bool(value)
 
 
 func _apply_level_options() -> void:
@@ -698,12 +779,14 @@ func _apply_level_options() -> void:
 			parameters.set_value(key, _options.get_value("game", key))
 	parameters.set_value("rules.god_mode", _god_mode)
 	parameters.changed.connect(_on_level_param_changed)
+	_refresh_god_mode_badge()
 	_god_mode_badge.visible = _god_mode
 
 
 func _on_level_param_changed(key: String, _value: Variant) -> void:
 	if key == "rules.god_mode" or key == "*":
 		_god_mode = _services.get("p").getb("rules.god_mode")
+		_refresh_god_mode_badge()
 		_god_mode_badge.visible = _god_mode and _active >= 0
 
 
@@ -747,15 +830,24 @@ func _update_music(delta: float) -> void:
 func _process(delta: float) -> void:
 	_update_music(delta)
 	_update_debug_hud(delta)
+	var cg_level := _active_cg_level()
 	if _cg_skip_prompt != null:
-		_cg_skip_prompt.set_cg_active(_active_cg_level() != null)
+		_cg_skip_prompt.set_cg_active(cg_level != null)
+	if cg_level != null:
+		_cg_control_pending = true
 	if _changing or _active < 0 or get_tree().paused:
 		return
 	var current := get_tree().current_scene
-	if is_instance_valid(current):
-		var level: Node = current.get("level")
-		if level != null and level.get("state") == "finished":
-			advance_level()
+	if not is_instance_valid(current):
+		return
+	var level: Node = current.get("level")
+	if level != null and level.get("state") == "finished":
+		advance_level()
+		return
+	if _cg_control_pending and cg_level == null and _pause_menu == null \
+			and not current.call("_menus_open") and get_window().has_focus():
+		_cg_control_pending = false
+		current.call("_capture_mouse")
 
 
 func _compact(value: int) -> String:
@@ -791,6 +883,7 @@ func _antenna_landing_snapshot(scene: Node, level: Node) -> Dictionary:
 		"camera": camera_pose, "yaw": view.yaw, "pitch": view.pitch, "first": view.first_person,
 		"fov": view.camera.fov, "near": view.camera.near, "look_settings": look_settings,
 		"car": car_pose, "car_kind": car.vehicle_kind, "car_scale": car.combat_scale,
+		"car_departed": String(traffic.get("_target_state")) == "departing",
 		"weather": weather.landing_weather() if is_instance_valid(weather) else {},
 	}
 
@@ -867,6 +960,7 @@ func _switch(index: int, extra_arguments := PackedStringArray()) -> void:
 		return
 
 	_close_pause()
+	_film.clear_recording()
 	TurnEnemyAudio.stop_voice()
 	if _cg_skip_prompt != null:
 		_cg_skip_prompt.hide_immediate()
@@ -922,6 +1016,10 @@ func _switch(index: int, extra_arguments := PackedStringArray()) -> void:
 		current.process_mode = Node.PROCESS_MODE_DISABLED
 	if not antenna_landing.is_empty():
 		current.set_meta(&"antenna_landing", antenna_landing)
+	var hide_during_init := use_async_init and not airlock_cut and current is Node3D
+	var prev_current_visible := (current as Node3D).visible if hide_during_init else true
+	if hide_during_init:
+		(current as Node3D).visible = false
 	tree.root.add_child(current)
 	tree.current_scene = current
 	if use_async_init:
@@ -942,6 +1040,7 @@ func _switch(index: int, extra_arguments := PackedStringArray()) -> void:
 	var _tp4 := Time.get_ticks_usec()
 	_apply_render_options()
 	if index < 0:
+		_cg_control_pending = false
 		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 		if shader_prewarmer != null:
 			shader_prewarmer.resume_startup()
@@ -959,9 +1058,11 @@ func _switch(index: int, extra_arguments := PackedStringArray()) -> void:
 		# For the matched ejection shot, draw the actual scene under the veil.
 		# A separate material showcase would hold the middle of the shot in black.
 		if not airlock_cut:
-			await _warmup_shaders_sliced(current)
+			await _warmup_shaders_sliced(current, to_id)
 		_loading.set_stage("准备就绪", 1.0)
 		await RenderingServer.frame_post_draw
+		if hide_during_init and is_instance_valid(current):
+			(current as Node3D).visible = prev_current_visible
 		_end_loading()
 		current.process_mode = current_mode
 	if index >= 0:
@@ -970,21 +1071,26 @@ func _switch(index: int, extra_arguments := PackedStringArray()) -> void:
 		play_music("menu_space")
 	if not antenna_landing.is_empty():
 		current.get("level").apply_landing_weather(antenna_landing.weather)
-	if index >= 0 and "--load-bench" in OS.get_cmdline_user_args():
+	if index >= 0 and ("--load-bench" in OS.get_cmdline_user_args() or "--load-prof" in OS.get_cmdline_user_args()):
 		var _tp5 := Time.get_ticks_usec()
 		print("[load_prof] #%02d load_scn=%.0fms svc=%.0fms inst=%.0fms add_child=%.0fms warmup=%.0fms" % [
 			index, (_tp1-_tp0)/1000.0, (_tp2-_tp1)/1000.0, (_tp3-_tp2)/1000.0, (_tp4-_tp3)/1000.0, (_tp5-_tp4)/1000.0])
-	if earth_seam and recapture and current.has_method("_capture_mouse"):
-		current.call("_capture_mouse")
+	if index >= 0 and recapture:
+		_cg_control_pending = true
+	_cg_skip_unlock_msec = Time.get_ticks_msec() + 500
 	_changing = false
+	if index >= 0 and current is Node3D and DisplayServer.get_name() != "headless":
+		_film.record_level(current)
 
 
-## 仅对启动阶段尚未预编译的材质做分帧预热（每帧 2 个），避免加载界面卡死。
-func _warmup_shaders_sliced(scene: Node) -> void:
+## 仅对 Tier 2 运行期缓存中尚未预编译的材质做分帧预热，完成后写回本地缓存。
+func _warmup_shaders_sliced(scene: Node, level_id := "") -> void:
 	if scene != null and scene.has_meta(&"skip_shader_warmup"):
 		print("[load] shader warmup skipped by level meta")
 		return
-	if DisplayServer.get_name() == "headless" or scene == null:
+	if DisplayServer.get_name() == "headless" or scene == null or "--no-shader-prewarm" in OS.get_cmdline_user_args():
+		return
+	if ShaderPrewarmer.is_adreno_vulkan_crash_prone():
 		return
 	var cam := get_viewport().get_camera_3d()
 	if cam == null:
@@ -1006,9 +1112,14 @@ func _warmup_shaders_sliced(scene: Node) -> void:
 			add_if_cold.call(m3.material_override)
 			if m3.mesh != null:
 				for si in m3.mesh.get_surface_count():
+					add_if_cold.call(m3.get_surface_override_material(si))
 					add_if_cold.call(m3.mesh.surface_get_material(si))
 		for mmi in root.find_children("*", "MultiMeshInstance3D", true, false):
-			add_if_cold.call((mmi as MultiMeshInstance3D).material_override)
+			var m3i := mmi as MultiMeshInstance3D
+			add_if_cold.call(m3i.material_override)
+			if m3i.multimesh != null and m3i.multimesh.mesh != null:
+				for si2 in m3i.multimesh.mesh.get_surface_count():
+					add_if_cold.call(m3i.multimesh.mesh.surface_get_material(si2))
 	collect.call(scene)
 	var fx_node: Node = _services.get("fx") if _services != null else null
 	collect.call(fx_node)
@@ -1019,27 +1130,30 @@ func _warmup_shaders_sliced(scene: Node) -> void:
 	if bs_script != null:
 		add_if_cold.call(bs_script.call("ensure_material"))
 	if mats.is_empty():
+		print("[load] shader warmup HIT for %s (0 cold materials)" % level_id)
 		return
 
+	var t_w0 := Time.get_ticks_usec()
 	var cold_list: Array = mats.values()
 	var total := cold_list.size()
 	var holder := Node3D.new()
 	holder.name = "ShaderWarmup"
-	holder.position = Vector3(0.0, 0.0, -2.5)
-	cam.add_child(holder)
+	get_tree().root.add_child(holder)
+	holder.global_transform = cam.global_transform * Transform3D(Basis.IDENTITY, Vector3(0.0, 0.0, -2.5))
 	var quad := QuadMesh.new()
 	quad.size = Vector2(0.02, 0.02)
-	const SLICE := 1
+	var slice_size := 2 if "d3d12" in ShaderPrewarmer._current_driver_lower() else 4
 	var idx := 0
 	while idx < total:
 		for c in holder.get_children():
 			c.queue_free()
-		var end := mini(idx + SLICE, total)
+		var end := mini(idx + slice_size, total)
 		for j in range(idx, end):
 			var m: Material = cold_list[j]
 			var mi := MeshInstance3D.new()
 			mi.mesh = quad
 			mi.material_override = m
+			mi.position = Vector3(float(j - idx) * 0.03, 0.0, 0.0)
 			mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 			holder.add_child(mi)
 			if shader_prewarmer != null:
@@ -1049,12 +1163,14 @@ func _warmup_shaders_sliced(scene: Node) -> void:
 			_loading.set_stage("正在编译着色器 %d/%d" % [idx, total], 0.80 + 0.18 * (float(idx) / float(total)))
 		var ft0 := Time.get_ticks_usec()
 		await RenderingServer.frame_post_draw
-		# 若单帧着色器编译耗时较长，额外让出一帧给加载动画顺滑刷新
-		if (Time.get_ticks_usec() - ft0) > 28000 and is_instance_valid(_loading):
+		if (Time.get_ticks_usec() - ft0) > 40000 and is_instance_valid(_loading):
 			await get_tree().process_frame
 	if is_instance_valid(holder):
 		holder.queue_free()
 	await RenderingServer.frame_post_draw
+	RuntimeCache.mark_level_warmed(level_id, total)
+	print("[load] shader warmup compiled %d cold materials for %s in %.0f ms (saved to Tier 2 cache)" % [
+		total, level_id, (Time.get_ticks_usec() - t_w0) / 1000.0])
 
 
 func _load_scene(path: String) -> PackedScene:
@@ -1101,6 +1217,7 @@ func _prewarm_shared_cooked_async() -> void:
 	var paths: Array[String] = [
 		CookedAssets.character_scene_path("vesper"),
 		CookedAssets.character_meta_path("vesper"),
+		CookedAssets.bundle_path("enemies/rig_caches.res"),
 	]
 	for ename in ["arc_sentinel", "mech_duelist", "wheel_sentry", "phase_boss"]:
 		paths.append(CookedAssets.enemy_scene_path(ename))

@@ -9,8 +9,16 @@ uniform float intensity = 2.2;
 uniform float falloff = 2.6;
 uniform float core_size = 0.18;
 uniform float seed = 0.0;
+#if CURRENT_RENDERER == RENDERER_COMPATIBILITY
+uniform vec4 fx_tint : source_color = vec4(1.0, 0.45, 0.10, 1.0);
+#else
 instance uniform vec4 fx_tint : source_color = vec4(1.0, 0.45, 0.10, 1.0);
+#endif
+#if CURRENT_RENDERER == RENDERER_COMPATIBILITY
+uniform float fx_seed = 0.0;
+#else
 instance uniform float fx_seed = 0.0;
+#endif
 
 void fragment() {
 	vec2 p = UV * 2.0 - 1.0;

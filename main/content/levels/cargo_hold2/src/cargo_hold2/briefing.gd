@@ -1,5 +1,7 @@
 extends CanvasLayer
 
+signal dialogue_finished
+
 const Style = preload("res://ui/turn_style.gd")
 const CommVisor = preload("res://ui/comm_visor.gd")
 
@@ -122,13 +124,33 @@ func _hud():
 	return parent.get("hud") if parent != null else null
 
 
+func is_speaking() -> bool:
+	return not _active_text.is_empty() or not _queued_lines.is_empty()
+
+
+func skip_dialogue() -> void:
+	TurnEnemyAudio.stop_voice()
+	_queued_lines.clear()
+	_queued_times.clear()
+	_queued_voices.clear()
+	_line_left = 0.0
+	_active_text = ""
+	_visor.hide_immediate()
+	var hud = _hud()
+	if hud != null and hud.has_method("clear_message"):
+		hud.clear_message()
+
+
 func _show_next_line() -> void:
 	if _queued_lines.is_empty():
+		var had_text := not _active_text.is_empty()
 		_active_text = ""
 		_visor.hide_animated()
 		var hud = _hud()
 		if hud != null and hud.has_method("clear_message"):
 			hud.clear_message()
+		if had_text:
+			dialogue_finished.emit()
 		return
 	var next_text: String = _queued_lines.pop_front()
 	var base_dur: float = _queued_times.pop_front()

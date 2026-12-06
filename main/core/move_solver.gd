@@ -1,4 +1,5 @@
 extends RefCounted
+const TurnNativeBridge = preload("res://core/turn_native_bridge.gd")
 ## MoveSolver —— 玩家移动的统一解析解算器。
 ##
 ## 模型就一颗圆柱胶囊（半径 radius × 高度 height，脚底在 pos.y），对
@@ -28,6 +29,10 @@ static func solve(from: Vector3, target: Vector3, spec: Dictionary) -> Vector3:
 	var radius := float(spec.get("radius", 1.1))
 	var height := float(spec.get("height", 3.8))
 	var step_up := float(spec.get("step_up", 0.45))
+	if yaw.is_empty() and circles.is_empty() and not spec.has("clamp_xz") and not spec.has("clamp_y"):
+		var tn := TurnNativeBridge.inst()
+		if tn != null:
+			return tn.solve_move_aabb(from, target, TurnNativeBridge.get_solids_f32(solids), radius, height, step_up)
 	var pos := from
 
 	# ---- 1. 垂直移动（一次到位：AABB 线性垂直滑轨无中间态）----

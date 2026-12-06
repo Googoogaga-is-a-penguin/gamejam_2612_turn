@@ -73,10 +73,13 @@ def cook(godot_path=None, skip_import=False) -> int:
 
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     failed = []
-    for section in ("audio", "characters", "enemies", "scenes"):
+    for section in ("audio", "characters", "enemies", "scenes", "rooftop"):
         for name, info in manifest.get(section, {}).items():
             if not info.get("ok", False):
                 failed.append(f"{section}/{name}")
+    for key in ("death_fracture", "rig_caches", "shaders"):
+        if key in manifest and not manifest[key].get("ok", False):
+            failed.append(key)
     if failed:
         print(f"[cook_all] Some assets failed to cook: {', '.join(failed)}", file=sys.stderr)
         return 1
@@ -87,7 +90,8 @@ def cook(godot_path=None, skip_import=False) -> int:
         f"{len(manifest.get('audio', {}))} audio banks, "
         f"{len(manifest.get('characters', {}))} character(s), "
         f"{len(manifest.get('enemies', {}))} enemies, "
-        f"{len(manifest.get('scenes', {}))} level scenes."
+        f"{len(manifest.get('scenes', {}))} level scenes, "
+        f"{len(manifest.get('rooftop', {}))} rooftop packs."
     )
     return 0
 

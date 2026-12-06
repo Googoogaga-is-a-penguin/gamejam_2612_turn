@@ -6,7 +6,11 @@ uniform float metallic = 0.72;
 uniform float roughness = 0.24;
 uniform float emission_boost = 0.42;
 
+#if CURRENT_RENDERER == RENDERER_COMPATIBILITY
+uniform vec4 cargo_print_clip = vec4(1e5, 0.0, 0.08, 0.24);
+#else
 instance uniform vec4 cargo_print_clip = vec4(1e5, 0.0, 0.08, 0.24);
+#endif
 varying vec3 print_wpos;
 
 void vertex() {

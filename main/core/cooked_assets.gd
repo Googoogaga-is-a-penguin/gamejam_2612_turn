@@ -63,6 +63,28 @@ static func enemy_meta_path(name: String) -> String:
 	return "%s/enemies/%s_meta.res" % [COOKED_ROOT, name]
 
 
+static func bundle_path(rel_path: String) -> String:
+	return "%s/%s" % [COOKED_ROOT, rel_path]
+
+
+static func load_bundle_data(rel_path: String) -> Dictionary:
+	if not enabled():
+		return {}
+	var bundle := load_cached(bundle_path(rel_path)) as Bundle
+	if bundle == null or not (bundle.data is Dictionary):
+		return {}
+	return bundle.data
+
+
+static func instantiate_cooked_scene(rel_path: String) -> Node:
+	if not enabled():
+		return null
+	var packed := load_cached(bundle_path(rel_path)) as PackedScene
+	if packed == null:
+		return null
+	return packed.instantiate()
+
+
 static func load_cached(path: String) -> Resource:
 	_cache_mutex.lock()
 	if _res_cache.has(path):
@@ -97,10 +119,14 @@ static func load_audio_bank(episode: String) -> Dictionary:
 # ===================================================================== Scenes
 
 static func load_arena(level_id: String) -> Dictionary:
+	return load_cooked_dict("scenes/%s.scn" % level_id, "scenes/%s_meta.res" % level_id)
+
+
+static func load_cooked_dict(scn_rel: String, meta_rel: String) -> Dictionary:
 	if not enabled():
 		return {}
-	var packed := load_cached(scene_path(level_id)) as PackedScene
-	var bundle := load_cached(scene_meta_path(level_id)) as Bundle
+	var packed := load_cached(bundle_path(scn_rel)) as PackedScene
+	var bundle := load_cached(bundle_path(meta_rel)) as Bundle
 	if packed == null or bundle == null or not bundle.data.has("meta"):
 		return {}
 	var root := packed.instantiate()
@@ -109,6 +135,8 @@ static func load_arena(level_id: String) -> Dictionary:
 	var mat_dup_cache := {}
 	restore_script_nodes(root, bundle.data.get("script_nodes", {}), mat_dup_cache)
 	var arena: Dictionary = decode_value(bundle.data["meta"], root, mat_dup_cache)
+	if not mat_dup_cache.is_empty():
+		_apply_material_replacements(root, mat_dup_cache)
 	arena["node"] = root
 	arena["__cooked__"] = true
 	return arena
@@ -132,6 +160,8 @@ static func instantiate_cooked_subtree(scn_path: String, meta_path: String, targ
 	restore_script_nodes(holder, bundle.data.get("script_nodes", {}), mat_dup_cache)
 	var fields: Dictionary = decode_value(bundle.data.get("fields", {}), holder, mat_dup_cache)
 	var extra: Dictionary = decode_value(bundle.data.get("extra", {}), holder, mat_dup_cache)
+	if not mat_dup_cache.is_empty():
+		_apply_material_replacements(holder, mat_dup_cache)
 	var kids := holder.get_children()
 	for child in kids:
 		_clear_removed_owner(child, holder)
@@ -158,6 +188,17 @@ static func load_bundle_extra(meta_path: String) -> Dictionary:
 	if bundle == null or not bundle.data.has("extra"):
 		return {}
 	return decode_value(bundle.data["extra"], null, {})
+
+
+## Fast O(1) read of plain-data caches stored under `static_extra` (no Node/Material decoding).
+static func load_static_extra(meta_path: String) -> Dictionary:
+	if not enabled():
+		return {}
+	var bundle := load_cached(meta_path) as Bundle
+	if bundle == null or not (bundle.data is Dictionary):
+		return {}
+	var se: Variant = bundle.data.get("static_extra", {})
+	return se as Dictionary if se is Dictionary else {}
 
 
 static func _assign_prop(obj: Object, fname: String, val) -> void:
@@ -235,6 +276,11 @@ static func _index_mats_walk(node: Node, root: Node, table: Dictionary) -> void:
 				table[mid] = {"p": p, "ov": true, "s": -1}
 		if mi.mesh != null:
 			for s in mi.mesh.get_surface_count():
+				var sov := mi.get_surface_override_material(s)
+				if sov != null:
+					var mid_ov := sov.get_instance_id()
+					if not table.has(mid_ov):
+						table[mid_ov] = {"p": p, "ov": false, "sov": true, "s": s}
 				var sm := mi.mesh.surface_get_material(s)
 				if sm != null:
 					var mid := sm.get_instance_id()
@@ -407,6 +453,8 @@ static func _resolve_scene_material(info: Dictionary, root: Node, mat_dup_cache:
 	var orig: Material = null
 	if ov:
 		orig = mi.material_override
+	elif bool(info.get("sov", false)) and mi.mesh != null and s >= 0 and s < mi.mesh.get_surface_count():
+		orig = mi.get_surface_override_material(s)
 	elif mi.mesh != null and s >= 0 and s < mi.mesh.get_surface_count():
 		orig = mi.mesh.surface_get_material(s)
 	if orig == null:
@@ -415,18 +463,28 @@ static func _resolve_scene_material(info: Dictionary, root: Node, mat_dup_cache:
 	if not mat_dup_cache.has(oid):
 		var dup := orig.duplicate() as Material
 		mat_dup_cache[oid] = dup
-		_replace_material_in_tree(root, orig, dup)
 	return mat_dup_cache[oid]
 
 
-static func _replace_material_in_tree(node: Node, old_mat: Material, new_mat: Material) -> void:
+static func _apply_material_replacements(node: Node, mat_dup_cache: Dictionary) -> void:
 	if node is MeshInstance3D:
 		var mi := node as MeshInstance3D
-		if mi.material_override == old_mat:
-			mi.material_override = new_mat
+		if mi.material_override != null:
+			var oid := mi.material_override.get_instance_id()
+			if mat_dup_cache.has(oid):
+				mi.material_override = mat_dup_cache[oid]
 		elif mi.mesh != null:
 			for s in mi.mesh.get_surface_count():
-				if mi.mesh.surface_get_material(s) == old_mat:
-					mi.set_surface_override_material(s, new_mat)
+				var sov := mi.get_surface_override_material(s)
+				if sov != null:
+					var sid_ov := sov.get_instance_id()
+					if mat_dup_cache.has(sid_ov):
+						mi.set_surface_override_material(s, mat_dup_cache[sid_ov])
+						continue
+				var sm := mi.mesh.surface_get_material(s)
+				if sm != null:
+					var sid := sm.get_instance_id()
+					if mat_dup_cache.has(sid):
+						mi.set_surface_override_material(s, mat_dup_cache[sid])
 	for child in node.get_children():
-		_replace_material_in_tree(child, old_mat, new_mat)
+		_apply_material_replacements(child, mat_dup_cache)

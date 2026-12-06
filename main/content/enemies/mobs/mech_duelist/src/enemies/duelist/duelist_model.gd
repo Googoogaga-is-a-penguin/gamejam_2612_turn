@@ -49,6 +49,7 @@ var kerb := Vector2(INF, 0.0)
 var ground_sampler: Callable
 var ground_support_normal: Callable
 var attack_ground_move: Callable
+var player_avoid_move: Callable
 var stair_lane: Callable
 var blade_effect_endpoint: Callable
 var sampling_attack := false
@@ -704,7 +705,11 @@ func has_attack_lane(point: Vector3) -> bool:
 
 
 func attack_step(from: Vector3, to: Vector3) -> Vector3:
-	if not attack_ground_move.is_valid() or sampling_attack:
+	if sampling_attack:
+		return to
+	if player_avoid_move.is_valid():
+		to = player_avoid_move.call(from, to)
+	if not attack_ground_move.is_valid():
 		return to
 	return attack_ground_move.call(from, to)
 

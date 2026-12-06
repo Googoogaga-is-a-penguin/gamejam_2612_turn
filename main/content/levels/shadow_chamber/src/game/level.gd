@@ -121,7 +121,7 @@ func start_level_async(loading: Node = null) -> void:
 		geometry = LevelGeometry.build(arena)
 	arena_node = arena["node"]
 	add_child(arena_node)
-	if antenna_variant:
+	if antenna_variant and not bool(landing.get("car_departed", false)):
 		docked_car = ArenaKit.Antenna.mount_docked_car(arena, landing)
 	if tree != null:
 		await tree.process_frame
@@ -169,7 +169,7 @@ func start_level(idx: int) -> void:
 			geometry = LevelGeometry.build(arena)
 		arena_node = arena["node"]
 		add_child(arena_node)
-		if antenna_variant:
+		if antenna_variant and not bool(landing.get("car_departed", false)):
 			docked_car = ArenaKit.Antenna.mount_docked_car(arena, landing)
 		if not arena_node.has_meta(&"turn_already_batched"):
 			var protected := {}
@@ -237,9 +237,7 @@ func _finalize_level_state(reuse: bool, landing: Dictionary = {}, docked_car: No
 			_rooftop_weather.name = "RooftopWeather"
 			arena_node.add_child(_rooftop_weather)
 			_rooftop_weather.setup({"player": player, "cam": cam})
-		if docked_car != null:
-			_antenna_story.begin_dock_departure(docked_car)
-		_antenna_story.advance_greeting()
+		_antenna_story.begin_greeting(docked_car)
 	elif phase_demo:
 		enemies[0].controller.begin_intro()
 	Snd.set_arena(arena)
@@ -444,7 +442,7 @@ func on_player_died() -> void:
 
 
 func player_can_act() -> bool:
-	return state in ["fight", "intro", "antenna_arrival"]
+	return state in ["fight", "intro"]
 
 
 func can_advance() -> bool:
@@ -452,13 +450,13 @@ func can_advance() -> bool:
 
 
 func is_in_cinematic() -> bool:
-	return antenna_variant and state in ["antenna_greeting", "antenna_upload"]
+	return antenna_variant and state in ["antenna_greeting", "antenna_dock_departure", "antenna_upload"]
 
 
 func skip_cinematic() -> void:
 	if _antenna_story == null:
 		return
-	if state == "antenna_greeting" and _antenna_story.has_method("skip_greeting"):
+	if state in ["antenna_greeting", "antenna_dock_departure"] and _antenna_story.has_method("skip_greeting"):
 		_antenna_story.call("skip_greeting")
 	elif state == "antenna_upload" and _antenna_story.has_method("skip_upload"):
 		_antenna_story.call("skip_upload")
@@ -488,7 +486,7 @@ func build_markers() -> Array:
 		var d: float = cam.camera.global_position.distance_to(c)
 		if d > P.getf("rules.marker_range"):
 			continue
-		var off: bool = not e.is_fold_visible(cam.camera) if e.has_method("is_fold_visible") else Vision.fully_offscreen(cam.camera, c, e.mark_radius())
+		var off: bool = not e.is_fold_visible(cam.camera) if e.has_method("is_fold_visible") else (not e.is_in_view(cam.camera) if e.has_method("is_in_view") else Vision.fully_offscreen(cam.camera, c, e.mark_radius()))
 		var screen: Vector2 = cam.camera.unproject_position(c)
 		# 屏幕外、或者投影点跑到画外很远时，把标记推到边缘。
 		# 相机几乎贴在敌人身上（在 mark_radius 内，只差几毫米就在视线上）时，

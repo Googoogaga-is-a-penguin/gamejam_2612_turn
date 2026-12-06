@@ -145,6 +145,13 @@ func step_cinematic(real_dt: float) -> bool:
 		if _boss != null and is_instance_valid(_boss) and _boss.boss != null:
 			# 结局 CG 中仅在前 2.8s 播放 Boss 爆炸粒子，之后彻底冻结避免已死 Boss 发射激光
 			if _cg.mode == HangarCG.Mode.INTRO or (_cg.mode == HangarCG.Mode.FINALE and _cg.t < 2.85):
+				if _cg.mode == HangarCG.Mode.INTRO:
+					_boss.boss.auto_roles = false
+					if player != null and player.rig != null:
+						var p_world: Vector3 = player.rig.global_position
+						var local_ground: Vector3 = _boss.boss.to_local(p_world)
+						var local_chest: Vector3 = _boss.boss.to_local(p_world + Vector3.UP * (1.15 * U))
+						_boss.boss.set_target(local_chest, local_ground)
 				_boss.boss.sim_step(minf(real_dt, 0.04))
 		return _cg.step(real_dt)
 	return false
@@ -159,9 +166,9 @@ func on_intro_cg_finished() -> void:
 		cam.snap(arena)
 	state = "fight"
 	state_t = 0.0
-	_broadcast_idx = 0
+	_broadcast_idx = -1
 	_broadcast_t = 0.0
-	_play_broadcast_line(0)
+	_hide_sub()
 
 
 func _play_broadcast_line(idx: int) -> void:

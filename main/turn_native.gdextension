@@ -1,0 +1,15 @@
+[configuration]
+entry_symbol = "turn_native_library_init"
+compatibility_minimum = "4.7"
+
+[libraries]
+windows.debug.x86_64 = "res://native/bin/turn_native.windows.x86_64.dll"
+windows.release.x86_64 = "res://native/bin/turn_native.windows.x86_64.dll"
+windows.debug.arm64 = "res://native/bin/turn_native.windows.arm64.dll"
+windows.release.arm64 = "res://native/bin/turn_native.windows.arm64.dll"
+macos.debug = "res://native/bin/libturn_native.macos.dylib"
+macos.release = "res://native/bin/libturn_native.macos.dylib"
+linux.debug.x86_64 = "res://native/bin/libturn_native.linux.x86_64.so"
+linux.release.x86_64 = "res://native/bin/libturn_native.linux.x86_64.so"
+linux.debug.arm64 = "res://native/bin/libturn_native.linux.arm64.so"
+linux.release.arm64 = "res://native/bin/libturn_native.linux.arm64.so"

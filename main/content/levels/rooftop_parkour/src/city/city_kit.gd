@@ -22,7 +22,7 @@ const U := 1.0 / 0.547
 const IDENTITY := Transform3D.IDENTITY
 
 
-static func box(size: Vector3, xf: Transform3D = Transform3D.IDENTITY, uv_scale := 1.0) -> ArrayMesh:
+static func box_arrays(size: Vector3, xf: Transform3D = Transform3D.IDENTITY, uv_scale := 1.0) -> Array:
 	var h := size * 0.5
 	var p := [
 		Vector3(-h.x, -h.y, -h.z), Vector3(h.x, -h.y, -h.z),
@@ -47,14 +47,18 @@ static func box(size: Vector3, xf: Transform3D = Transform3D.IDENTITY, uv_scale 
 		Vector2(0, 0), Vector2(size.x, 0), Vector2(size.x, size.y), Vector2(0, size.y), uv_scale)
 	_add_quad(verts, norms, uvs, idx, p[0], p[3], p[2], p[1], Vector3.FORWARD,
 		Vector2(0, 0), Vector2(0, size.y), Vector2(size.x, size.y), Vector2(size.x, 0), uv_scale)
-	return _finish(verts, norms, uvs, idx, xf)
+	return _finish_arrays(verts, norms, uvs, idx, xf)
+
+
+static func box(size: Vector3, xf: Transform3D = Transform3D.IDENTITY, uv_scale := 1.0) -> ArrayMesh:
+	return _finish_from_arrays(box_arrays(size, xf, uv_scale))
 
 
 static func make_uv_box(size: Vector3, xf: Transform3D = Transform3D.IDENTITY, uv_scale := 1.0) -> ArrayMesh:
 	return box(size, xf, uv_scale)
 
 
-static func quad(a: Vector3, b: Vector3, c: Vector3, d: Vector3) -> ArrayMesh:
+static func quad_arrays(a: Vector3, b: Vector3, c: Vector3, d: Vector3) -> Array:
 	var verts := PackedVector3Array()
 	var norms := PackedVector3Array()
 	var uvs := PackedVector2Array()
@@ -63,7 +67,7 @@ static func quad(a: Vector3, b: Vector3, c: Vector3, d: Vector3) -> ArrayMesh:
 	if n.length_squared() < 1e-12:
 		n = (c - a).cross(d - b)
 	if n.length_squared() < 1e-12:
-		return null
+		return []
 	n = n.normalized()
 	# Planar metric UVs chosen from the dominant normal axis.  This keeps
 	# textures at 1 metre per UV unit on arbitrarily oriented quads.
@@ -86,7 +90,14 @@ static func quad(a: Vector3, b: Vector3, c: Vector3, d: Vector3) -> ArrayMesh:
 		uvs.append(Vector2(pts[i].dot(Vector3(ua.x, 0, ua.y)), pts[i].dot(Vector3(va.x, 0, va.y))))
 	idx.append(0); idx.append(2); idx.append(1)
 	idx.append(0); idx.append(3); idx.append(2)
-	return _finish(verts, norms, uvs, idx, Transform3D.IDENTITY)
+	return _finish_arrays(verts, norms, uvs, idx, Transform3D.IDENTITY)
+
+
+static func quad(a: Vector3, b: Vector3, c: Vector3, d: Vector3) -> ArrayMesh:
+	var arr := quad_arrays(a, b, c, d)
+	if arr.is_empty():
+		return null
+	return _finish_from_arrays(arr)
 
 
 static func cylinder(radius: float, height: float, segments := 10,
@@ -276,8 +287,8 @@ static func _add_quad(verts: PackedVector3Array, norms: PackedVector3Array,
 	idx.append(base); idx.append(base + 3); idx.append(base + 2)
 
 
-static func _finish(verts: PackedVector3Array, norms: PackedVector3Array,
-		uvs: PackedVector2Array, idx: PackedInt32Array, xf: Transform3D) -> ArrayMesh:
+static func _finish_arrays(verts: PackedVector3Array, norms: PackedVector3Array,
+		uvs: PackedVector2Array, idx: PackedInt32Array, xf: Transform3D) -> Array:
 	var identity := xf == Transform3D.IDENTITY
 	var arr := []
 	arr.resize(Mesh.ARRAY_MAX)
@@ -296,6 +307,234 @@ static func _finish(verts: PackedVector3Array, norms: PackedVector3Array,
 		arr[Mesh.ARRAY_NORMAL] = n2
 	arr[Mesh.ARRAY_TEX_UV] = uvs
 	arr[Mesh.ARRAY_INDEX] = idx
+	return arr
+
+
+static func _finish_from_arrays(arr: Array) -> ArrayMesh:
 	var mesh := ArrayMesh.new()
 	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arr)
 	return mesh
+
+
+static func _finish(verts: PackedVector3Array, norms: PackedVector3Array,
+		uvs: PackedVector2Array, idx: PackedInt32Array, xf: Transform3D) -> ArrayMesh:
+	return _finish_from_arrays(_finish_arrays(verts, norms, uvs, idx, xf))
+
+
+const PROFILE_SLICES := 16
+
+
+static func new_lot_profile(center: Vector3, height: float) -> Dictionary:
+	var h := maxf(height, 1.0)
+	var slice_h := h / float(PROFILE_SLICES)
+	var slices: Array = []
+	slices.resize(PROFILE_SLICES)
+	for i in PROFILE_SLICES:
+		slices[i] = {"valid": false, "min_x": 1e20, "max_x": -1e20, "min_z": 1e20, "max_z": -1e20}
+	return {
+		"valid": false,
+		"height": h,
+		"slice_h": slice_h,
+		"slices": slices,
+		"outer_min": Vector3(1e20, 1e20, 1e20),
+		"outer_max": Vector3(-1e20, -1e20, -1e20),
+		"outer_aabb": AABB(center - Vector3(8.0, 0.0, 8.0), Vector3(16.0, h, 16.0)),
+		"has_above_h": false,
+		"above_min": Vector3(1e20, 1e20, 1e20),
+		"above_max": Vector3(-1e20, -1e20, -1e20),
+		"above_h_aabb": AABB(),
+	}
+
+
+static func _profile_add_tri(prof: Dictionary, tx0: float, tx1: float, ty0: float, ty1: float, tz0: float, tz1: float) -> void:
+	var h: float = prof["height"]
+	var slice_h: float = prof["slice_h"]
+	var omin: Vector3 = prof["outer_min"]
+	var omax: Vector3 = prof["outer_max"]
+	prof["outer_min"] = Vector3(minf(omin.x, tx0), minf(omin.y, ty0), minf(omin.z, tz0))
+	prof["outer_max"] = Vector3(maxf(omax.x, tx1), maxf(omax.y, ty1), maxf(omax.z, tz1))
+	prof["valid"] = true
+	if ty1 > h + 0.5:
+		var amin: Vector3 = prof["above_min"]
+		var amax: Vector3 = prof["above_max"]
+		prof["above_min"] = Vector3(minf(amin.x, tx0), minf(amin.y, maxf(ty0, h + 0.5)), minf(amin.z, tz0))
+		prof["above_max"] = Vector3(maxf(amax.x, tx1), maxf(amax.y, ty1), maxf(amax.z, tz1))
+		prof["has_above_h"] = true
+	if ty1 > 0.0 and ty0 < h:
+		var s0 := clampi(int(floor(maxf(ty0, 0.0) / slice_h)), 0, PROFILE_SLICES - 1)
+		var s1 := clampi(int(floor(minf(ty1, h - 0.001) / slice_h)), 0, PROFILE_SLICES - 1)
+		var slices: Array = prof["slices"]
+		for s in range(s0, s1 + 1):
+			var sl: Dictionary = slices[s]
+			sl["valid"] = true
+			sl["min_x"] = minf(float(sl["min_x"]), tx0)
+			sl["max_x"] = maxf(float(sl["max_x"]), tx1)
+			sl["min_z"] = minf(float(sl["min_z"]), tz0)
+			sl["max_z"] = maxf(float(sl["max_z"]), tz1)
+
+
+static func _profile_finalize(prof: Dictionary) -> Dictionary:
+	if bool(prof["valid"]):
+		var omin: Vector3 = prof["outer_min"]
+		var omax: Vector3 = prof["outer_max"]
+		prof["outer_aabb"] = AABB(omin, omax - omin)
+	if bool(prof["has_above_h"]):
+		var amin: Vector3 = prof["above_min"]
+		var amax: Vector3 = prof["above_max"]
+		prof["above_h_aabb"] = AABB(amin, amax - amin)
+	return prof
+
+
+static func _part_arrays(p: Dictionary) -> Array:
+	var arr = p.get("arrays", [])
+	if arr is Array and not (arr as Array).is_empty():
+		return arr
+	var mm = p.get("mesh", null)
+	if mm is ArrayMesh and (mm as ArrayMesh).get_surface_count() > 0:
+		return (mm as ArrayMesh).surface_get_arrays(0)
+	return []
+
+
+static func merge_parts_into_profile(prof: Dictionary, parts: Array, filter_rect := Rect2()) -> Dictionary:
+	var has_filter := filter_rect.size.x > 0.0 and filter_rect.size.y > 0.0
+	var fx0 := filter_rect.position.x
+	var fz0 := filter_rect.position.y
+	var fx1 := fx0 + filter_rect.size.x
+	var fz1 := fz0 + filter_rect.size.y
+	for p in parts:
+		if typeof(p) != TYPE_DICTIONARY:
+			continue
+		var arr := _part_arrays(p)
+		if arr.size() <= Mesh.ARRAY_VERTEX or not (arr[Mesh.ARRAY_VERTEX] is PackedVector3Array):
+			continue
+		var verts: PackedVector3Array = arr[Mesh.ARRAY_VERTEX]
+		var vc := verts.size()
+		if vc < 3:
+			continue
+		var idx_var = arr[Mesh.ARRAY_INDEX] if arr.size() > Mesh.ARRAY_INDEX else null
+		var has_idx := idx_var is PackedInt32Array and (idx_var as PackedInt32Array).size() >= 3
+		var xf: Transform3D = p.get("xf", Transform3D.IDENTITY)
+		var is_ident := xf.basis == Basis.IDENTITY
+		var off := xf.origin
+		if has_idx:
+			var idx: PackedInt32Array = idx_var
+			var ic := idx.size()
+			var k := 0
+			while k + 2 < ic:
+				var a := verts[idx[k]] + off if is_ident else xf * verts[idx[k]]
+				var b := verts[idx[k + 1]] + off if is_ident else xf * verts[idx[k + 1]]
+				var c := verts[idx[k + 2]] + off if is_ident else xf * verts[idx[k + 2]]
+				k += 3
+				var tx0 := minf(a.x, minf(b.x, c.x))
+				var tx1 := maxf(a.x, maxf(b.x, c.x))
+				var tz0 := minf(a.z, minf(b.z, c.z))
+				var tz1 := maxf(a.z, maxf(b.z, c.z))
+				if has_filter:
+					var mx := 0.5 * (tx0 + tx1)
+					var mz := 0.5 * (tz0 + tz1)
+					if mx < fx0 or mx > fx1 or mz < fz0 or mz > fz1:
+						continue
+				var ty0 := minf(a.y, minf(b.y, c.y))
+				var ty1 := maxf(a.y, maxf(b.y, c.y))
+				_profile_add_tri(prof, tx0, tx1, ty0, ty1, tz0, tz1)
+		else:
+			var k := 0
+			while k + 2 < vc:
+				var a := verts[k] + off if is_ident else xf * verts[k]
+				var b := verts[k + 1] + off if is_ident else xf * verts[k + 1]
+				var c := verts[k + 2] + off if is_ident else xf * verts[k + 2]
+				k += 3
+				var tx0 := minf(a.x, minf(b.x, c.x))
+				var tx1 := maxf(a.x, maxf(b.x, c.x))
+				var tz0 := minf(a.z, minf(b.z, c.z))
+				var tz1 := maxf(a.z, maxf(b.z, c.z))
+				if has_filter:
+					var mx := 0.5 * (tx0 + tx1)
+					var mz := 0.5 * (tz0 + tz1)
+					if mx < fx0 or mx > fx1 or mz < fz0 or mz > fz1:
+						continue
+				var ty0 := minf(a.y, minf(b.y, c.y))
+				var ty1 := maxf(a.y, maxf(b.y, c.y))
+				_profile_add_tri(prof, tx0, tx1, ty0, ty1, tz0, tz1)
+	return _profile_finalize(prof)
+
+
+static func compute_lot_profile(lot_parts: Array, center: Vector3, height: float, filter_rect := Rect2()) -> Dictionary:
+	return merge_parts_into_profile(new_lot_profile(center, height), lot_parts, filter_rect)
+
+
+static func merge_parts_into_profiles(lots: Array, parts: Array) -> void:
+	if lots.is_empty() or parts.is_empty():
+		return
+	var rects: Array = []
+	rects.resize(lots.size())
+	var profs: Array = []
+	profs.resize(lots.size())
+	for li in lots.size():
+		var lot: Dictionary = lots[li]
+		var c: Vector3 = lot["center"]
+		var fp: Vector2 = lot["footprint"]
+		var hx := fp.x * 0.5 + 6.0
+		var hz := fp.y * 0.5 + 6.0
+		rects[li] = [c.x - hx, c.x + hx, c.z - hz, c.z + hz]
+		if not lot.has("_profile"):
+			lot["_profile"] = new_lot_profile(c, float(lot["height"]))
+		profs[li] = lot["_profile"]
+	var n_lots := lots.size()
+	for p in parts:
+		if typeof(p) != TYPE_DICTIONARY:
+			continue
+		var arr := _part_arrays(p)
+		if arr.size() <= Mesh.ARRAY_VERTEX or not (arr[Mesh.ARRAY_VERTEX] is PackedVector3Array):
+			continue
+		var verts: PackedVector3Array = arr[Mesh.ARRAY_VERTEX]
+		var vc := verts.size()
+		if vc < 3:
+			continue
+		var idx_var = arr[Mesh.ARRAY_INDEX] if arr.size() > Mesh.ARRAY_INDEX else null
+		var has_idx := idx_var is PackedInt32Array and (idx_var as PackedInt32Array).size() >= 3
+		var xf: Transform3D = p.get("xf", Transform3D.IDENTITY)
+		var is_ident := xf.basis == Basis.IDENTITY
+		var off := xf.origin
+		if has_idx:
+			var idx: PackedInt32Array = idx_var
+			var ic := idx.size()
+			var k := 0
+			while k + 2 < ic:
+				var a := verts[idx[k]] + off if is_ident else xf * verts[idx[k]]
+				var b := verts[idx[k + 1]] + off if is_ident else xf * verts[idx[k + 1]]
+				var c2 := verts[idx[k + 2]] + off if is_ident else xf * verts[idx[k + 2]]
+				k += 3
+				var tx0 := minf(a.x, minf(b.x, c2.x))
+				var tx1 := maxf(a.x, maxf(b.x, c2.x))
+				var tz0 := minf(a.z, minf(b.z, c2.z))
+				var tz1 := maxf(a.z, maxf(b.z, c2.z))
+				var ty0 := minf(a.y, minf(b.y, c2.y))
+				var ty1 := maxf(a.y, maxf(b.y, c2.y))
+				var mx := 0.5 * (tx0 + tx1)
+				var mz := 0.5 * (tz0 + tz1)
+				for li in n_lots:
+					var r: Array = rects[li]
+					if mx >= float(r[0]) and mx <= float(r[1]) and mz >= float(r[2]) and mz <= float(r[3]):
+						_profile_add_tri(profs[li], tx0, tx1, ty0, ty1, tz0, tz1)
+		else:
+			var k := 0
+			while k + 2 < vc:
+				var a := verts[k] + off if is_ident else xf * verts[k]
+				var b := verts[k + 1] + off if is_ident else xf * verts[k + 1]
+				var c2 := verts[k + 2] + off if is_ident else xf * verts[k + 2]
+				k += 3
+				var tx0 := minf(a.x, minf(b.x, c2.x))
+				var tx1 := maxf(a.x, maxf(b.x, c2.x))
+				var tz0 := minf(a.z, minf(b.z, c2.z))
+				var tz1 := maxf(a.z, maxf(b.z, c2.z))
+				var ty0 := minf(a.y, minf(b.y, c2.y))
+				var ty1 := maxf(a.y, maxf(b.y, c2.y))
+				var mx := 0.5 * (tx0 + tx1)
+				var mz := 0.5 * (tz0 + tz1)
+				for li in n_lots:
+					var r: Array = rects[li]
+					if mx >= float(r[0]) and mx <= float(r[1]) and mz >= float(r[2]) and mz <= float(r[3]):
+						_profile_add_tri(profs[li], tx0, tx1, ty0, ty1, tz0, tz1)
+	for li in n_lots:
+		_profile_finalize(profs[li])

@@ -17,6 +17,14 @@ var _cum := PackedFloat32Array()
 var _step := 2.0
 var _idx_lut := PackedInt32Array()
 var _inv_lut_step := 0.0
+const _BLOCK_STRIDE := 16
+var _blk_pos := PackedVector3Array()
+var _blk_rad := PackedFloat32Array()
+var _blk_start := PackedInt32Array()
+var _blk_end := PackedInt32Array()
+var samp_pos := Vector3.ZERO
+var samp_tan := Vector3(0, 0, 1)
+var samp_curv := 0.0
 
 
 func setup(pts: Array, is_closed: bool, step_m := 2.0) -> void:
@@ -183,6 +191,25 @@ func _sample() -> void:
 		while cur_i + 1 < m and _cum[cur_i + 1] <= d_target:
 			cur_i += 1
 		_idx_lut[k] = cur_i
+	var nb := (m + _BLOCK_STRIDE - 1) / _BLOCK_STRIDE
+	_blk_pos.resize(nb)
+	_blk_rad.resize(nb)
+	_blk_start.resize(nb)
+	_blk_end.resize(nb)
+	for bi in nb:
+		var s0 := bi * _BLOCK_STRIDE
+		var s1 := mini(m, s0 + _BLOCK_STRIDE)
+		var mid := (s0 + s1 - 1) >> 1
+		var mp := _pos[mid]
+		var max_r2 := 0.0
+		for si in range(s0, s1):
+			var d2 := mp.distance_squared_to(_pos[si])
+			if d2 > max_r2:
+				max_r2 = d2
+		_blk_pos[bi] = mp
+		_blk_rad[bi] = sqrt(max_r2) + 1e-4
+		_blk_start[bi] = s0
+		_blk_end[bi] = s1
 
 
 func _index_at(d: float) -> int:
@@ -266,8 +293,48 @@ func sample_at(s: float) -> Dictionary:
 	return {"pos": pos, "tangent": tan.normalized(), "curvature": curv}
 
 
+func sample_fast(s: float) -> void:
+	if not is_ready():
+		samp_pos = Vector3.ZERO
+		samp_tan = Vector3(0, 0, 1)
+		samp_curv = 0.0
+		return
+	var m := _cum.size()
+	var d := fposmod(s, total_length) if closed else clampf(s, 0.0, total_length)
+	var i := _index_at(d)
+	var j := mini(i + 1, m - 1)
+	var seg := maxf(1e-6, _cum[j] - _cum[i])
+	var t := clampf((d - _cum[i]) / seg, 0.0, 1.0)
+	var pb := _pos[i]
+	var pc := _pos[j]
+	var pa: Vector3
+	var pd: Vector3
+	if closed and m > 2:
+		pa = _pos[posmod(i - 1, m - 1)]
+		pd = _pos[posmod(j + 1, m - 1)]
+	else:
+		pa = _pos[i - 1] if i > 0 else (pb - (pc - pb))
+		pd = _pos[j + 1] if j + 1 < m else (pc + (pc - pb))
+	samp_pos = _bs(pa, pb, pc, pd, t)
+	var t2 := t * t
+	var omt := 1.0 - t
+	var tan := 0.5 * (
+		-(omt * omt) * pa
+		+ (3.0 * t2 - 4.0 * t) * pb
+		+ (-3.0 * t2 + 2.0 * t + 1.0) * pc
+		+ t2 * pd
+	)
+	if tan.length_squared() < 1e-8:
+		tan = _tan[i].lerp(_tan[j], t)
+	if tan.length_squared() < 1e-8:
+		tan = Vector3(0, 0, 1)
+	samp_tan = tan.normalized()
+	samp_curv = lerpf(_curv[i], _curv[j], t)
+
+
 func point_at(s: float) -> Vector3:
-	return sample_at(s)["pos"]
+	sample_fast(s)
+	return samp_pos
 
 
 func closest_s(p: Vector3) -> float:
@@ -276,11 +343,33 @@ func closest_s(p: Vector3) -> float:
 	var best := INF
 	var best_i := 0
 	var m := _pos.size()
-	for i in m:
-		var d := _pos[i].distance_squared_to(p)
-		if d < best:
-			best = d
-			best_i = i
+	var nb := _blk_pos.size()
+	if nb > 0:
+		# Exact 2-pass triangle-inequality block pruning (100% identical best_i to full scan).
+		for bi in nb:
+			var d_mid := _blk_pos[bi].distance_squared_to(p)
+			if d_mid < best:
+				best = d_mid
+				best_i = (_blk_start[bi] + _blk_end[bi] - 1) >> 1
+		var best_r := sqrt(best)
+		for bi in nb:
+			var lim := best_r + _blk_rad[bi]
+			if _blk_pos[bi].distance_squared_to(p) > lim * lim:
+				continue
+			var s0 := _blk_start[bi]
+			var s1 := _blk_end[bi]
+			for i in range(s0, s1):
+				var d := _pos[i].distance_squared_to(p)
+				if d < best:
+					best = d
+					best_i = i
+					best_r = sqrt(best)
+	else:
+		for i in m:
+			var d := _pos[i].distance_squared_to(p)
+			if d < best:
+				best = d
+				best_i = i
 	# Refine against the two neighbouring segments.
 	var best_s := _cum[best_i]
 	var local_best := INF

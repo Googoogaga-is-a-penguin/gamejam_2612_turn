@@ -2,8 +2,16 @@
 shader_type spatial;
 render_mode blend_add, depth_draw_never, cull_disabled, unshaded, shadows_disabled, fog_disabled;
 
+#if CURRENT_RENDERER == RENDERER_COMPATIBILITY
+uniform vec4 glow_color : source_color = vec4(1.0, 0.5, 0.2, 1.0);
+#else
 instance uniform vec4 glow_color : source_color = vec4(1.0, 0.5, 0.2, 1.0);
+#endif
+#if CURRENT_RENDERER == RENDERER_COMPATIBILITY
+uniform float glow_energy = 1.0;
+#else
 instance uniform float glow_energy = 1.0;
+#endif
 
 uniform float core_size = 0.16;
 

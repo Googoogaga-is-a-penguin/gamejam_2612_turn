@@ -16,6 +16,7 @@ const MeshFixer = preload("res://core/mesh_fixer.gd")
 const StaticBatch = preload("res://core/static_batch.gd")
 const DeathFracture = preload("res://core/death_fracture.gd")
 const ShaderPrewarmer = preload("res://core/shader_prewarmer.gd")
+const ArenaCookInputs = preload("res://tools/arena_cook_inputs.gd")
 
 const AUDIO_EPISODES := {
 	"act": ["step", "swing_light", "swing_heavy", "arrow_whistle", "arrow_hit",
@@ -47,9 +48,12 @@ const ARENA_SPECS := [
 	{"id": "city_street", "script": "res://runtime/levels/city_street/arena/street_arena.gd", "args": [], "batch": true},
 	{"id": "roof_entry", "script": "res://runtime/levels/roof_entry/arena/roof_arena.gd", "args": [], "batch": true},
 	{"id": "antenna_plaza", "script": "res://runtime/levels/shadow_chamber/arena/antenna_arena.gd", "args": [], "batch": true},
+	{"id": "space_hull", "script": "res://runtime/levels/space_hull/arena/space_hull_arena.gd", "args": [Vector3.ZERO], "batch": true},
+	{"id": "rooftop_route", "script": "res://runtime/levels/rooftop_parkour/route/route_builder.gd", "args": [], "batch": true},
 ]
 
 const VARIANTS := 4
+var _arena_inputs := ArenaCookInputs.new()
 
 
 func _initialize() -> void:
@@ -58,10 +62,15 @@ func _initialize() -> void:
 
 func _run() -> void:
 	await process_frame
-	var t_total := Time.get_ticks_usec()
 	_ensure_dirs()
+	var args := OS.get_cmdline_user_args()
+	if "--refresh-arenas" in args:
+		quit(_refresh_arenas())
+		return
+
+	var t_total := Time.get_ticks_usec()
 	var only := ""
-	for arg in OS.get_cmdline_user_args():
+	for arg in args:
 		if arg.begins_with("--only="):
 			only = arg.get_slice("=", 1)
 	var manifest_path := Cooked.COOKED_ROOT + "/manifest.json"
@@ -82,15 +91,15 @@ func _run() -> void:
 		summary["scenes"] = {}
 
 	if only.is_empty():
-		print("[cook] === 1/4 Cooking audio banks ===")
+		print("[cook] === 1/8 Cooking audio banks ===")
 		summary["audio"] = {}
 		for ep in AUDIO_EPISODES.keys():
 			summary["audio"][ep] = _cook_audio(ep, AUDIO_EPISODES[ep])
 
-		print("[cook] === 2/4 Cooking player character (Vesper) ===")
+		print("[cook] === 2/8 Cooking player character (Vesper) ===")
 		summary["characters"] = {"vesper": _cook_vesper()}
 
-		print("[cook] === 3/4 Cooking enemy rigs ===")
+		print("[cook] === 3/8 Cooking enemy rigs ===")
 		summary["enemies"] = {
 			"arc_sentinel": _cook_arc_sentinel(),
 			"wheel_sentry": _cook_wheel_sentry(),
@@ -98,17 +107,41 @@ func _run() -> void:
 			"mech_duelist": _cook_mech_duelist(),
 		}
 
-	print("[cook] === 4/6 Cooking level scenes%s ===" % ("" if only.is_empty() else " (only: %s)" % only))
+	print("[cook] === 4/8 Cooking level scenes%s ===" % ("" if only.is_empty() else " (only: %s)" % only))
 	for spec in ARENA_SPECS:
 		if only.is_empty() or spec["id"] == only:
 			summary["scenes"][spec["id"]] = _cook_arena(spec)
 
 	if only.is_empty():
-		print("[cook] === 5/6 Cooking enemy death-fracture geometry cache ===")
+		print("[cook] === 5/8 Cooking enemy death-fracture geometry cache ===")
 		summary["death_fracture"] = _cook_death_fracture()
 
-		print("[cook] === 6/6 Collecting unique materials for startup shader precompilation ===")
+		print("[cook] === 6/8 Cooking rig BodyColliders & BodyVision template caches ===")
+		summary["rig_caches"] = _cook_rig_caches()
+
+		print("[cook] === 7/8 Cooking rooftop_parkour procedural assets ===")
+		summary["rooftop"] = _cook_rooftop_assets()
+
+		print("[cook] === 8/8 Collecting unique materials & shader source fingerprint ===")
 		summary["shaders"] = _cook_shader_materials()
+	elif only == "rooftop":
+		print("[cook] === Cooking rooftop_parkour procedural assets (only) ===")
+		summary["rooftop"] = _cook_rooftop_assets()
+		summary["shaders"] = _cook_shader_materials()
+	elif only == "rigs":
+		print("[cook] === Cooking rig caches (only) ===")
+		summary["rig_caches"] = _cook_rig_caches()
+	elif only == "vesper":
+		if not summary.has("characters") or typeof(summary["characters"]) != TYPE_DICTIONARY:
+			summary["characters"] = {}
+		summary["characters"]["vesper"] = _cook_vesper()
+	elif only == "shaders":
+		summary["shaders"] = _cook_shader_materials()
+	elif only == "arc_sentinel":
+		print("[cook] === Cooking arc_sentinel (only) ===")
+		if not summary.has("enemies") or typeof(summary["enemies"]) != TYPE_DICTIONARY:
+			summary["enemies"] = {}
+		summary["enemies"]["arc_sentinel"] = _cook_arc_sentinel()
 
 	var total_ms := (Time.get_ticks_usec() - t_total) / 1000.0
 	summary["total_cook_ms"] = snappedf(total_ms, 0.1)
@@ -122,7 +155,7 @@ func _run() -> void:
 
 
 func _ensure_dirs() -> void:
-	for sub in ["audio", "characters", "enemies", "scenes", "shaders"]:
+	for sub in ["audio", "characters", "enemies", "scenes", "shaders", "rooftop"]:
 		DirAccess.make_dir_recursive_absolute(
 			ProjectSettings.globalize_path("%s/%s" % [Cooked.COOKED_ROOT, sub]))
 
@@ -265,9 +298,35 @@ func _cook_arc_sentinel() -> Dictionary:
 	for fn in field_names:
 		fields[fn] = Cooked.encode_value(rig.get(fn), holder, mat_index)
 
+	var static_extra := {}
+	var sentinel = SentinelScript.new()
+	root.add_child(sentinel)
+	if sentinel.get("anim") != null:
+		var a = sentinel.anim
+		static_extra["radius_cache"] = float(sentinel.get("_radius_cache"))
+		static_extra["anim_cache"] = {
+			"idle_key": a.idle_key.duplicate(true),
+			"idle_body": a.idle_body.duplicate(true),
+			"idle_swivel": float(a.idle_swivel),
+			"trajs": a.trajs.duplicate(true),
+			"clip_dur": a.clip_dur.duplicate(true),
+			"clip_swivel": a.clip_swivel.duplicate(true),
+			"attack1_keys": a.attack1_keys.duplicate(true),
+			"attack2_keys": a.attack2_keys.duplicate(true),
+			"block_keys": a.block_keys.duplicate(true),
+			"block_stats": a.block_stats.duplicate(true),
+			"key_stats": a.key_stats.duplicate(true),
+			"_block_cache": a._block_cache.duplicate(true),
+			"last_worst": float(a.last_worst),
+			"last_worst_pair": a.last_worst_pair.duplicate(true),
+		}
+	sentinel.free()
+
 	var err_s := _save_packed(holder, Cooked.enemy_scene_path("arc_sentinel"))
 	var script_nodes := Cooked.capture_script_nodes(holder, mat_index)
-	var err_m := _save_bundle("arc_sentinel", {"fields": fields, "extra": {}, "script_nodes": script_nodes}, Cooked.enemy_meta_path("arc_sentinel"))
+	var err_m := _save_bundle("arc_sentinel", {
+		"fields": fields, "extra": {}, "static_extra": static_extra, "script_nodes": script_nodes
+	}, Cooked.enemy_meta_path("arc_sentinel"))
 
 	holder.free()
 	rig.free()
@@ -406,14 +465,34 @@ func _cook_mech_duelist() -> Dictionary:
 
 # ================================================================ 4. Arenas
 
-func _cook_arena(spec: Dictionary) -> Dictionary:
+func _refresh_arenas() -> int:
+	# Keep the full-cook manifest timestamp for packaging.
+	var failed := false
+	for spec: Dictionary in ARENA_SPECS:
+		var id: String = spec["id"]
+		var fingerprint := _arena_inputs.fingerprint(spec)
+		var bundle := Cooked.load_cached(Cooked.scene_meta_path(id)) as Bundle
+		if bundle != null and bundle.data is Dictionary and bundle.data.get("input_hash") == fingerprint \
+				and ResourceLoader.exists(Cooked.scene_path(id), "PackedScene"):
+			print("[cook][scene] %s up to date" % id)
+			continue
+		print("[cook] Refreshing %s" % id)
+		if not _cook_arena(spec, fingerprint)["ok"]:
+			failed = true
+	return int(failed)
+
+
+func _cook_arena(spec: Dictionary, fingerprint := "") -> Dictionary:
 	var t0 := Time.get_ticks_usec()
 	var lid: String = String(spec["id"])
 	var sc = load(String(spec["script"]))
-	if sc == null:
-		printerr("[cook] Missing arena script: %s" % spec["script"])
+	if sc == null or not sc.has_method("build"):
+		printerr("[cook] Could not load arena builder: %s" % spec["script"])
 		return {"ok": false}
-	var arena: Dictionary = sc.callv("build", spec["args"])
+	var arena: Variant = sc.callv("build", spec["args"])
+	if not (arena is Dictionary and arena.get("node") is Node3D):
+		printerr("[cook] Arena builder returned no scene: %s" % lid)
+		return {"ok": false}
 	var arena_node: Node3D = arena["node"]
 	# Add temporarily to tree so StaticBatch global_transform math is valid.
 	root.add_child(arena_node)
@@ -431,8 +510,13 @@ func _cook_arena(spec: Dictionary) -> Dictionary:
 
 	root.remove_child(arena_node)
 	var err_s := _save_packed(arena_node, Cooked.scene_path(lid))
-	var script_nodes := Cooked.capture_script_nodes(arena_node, mat_index)
-	var err_m := _save_bundle("arena", {"id": lid, "meta": encoded_meta, "script_nodes": script_nodes}, Cooked.scene_meta_path(lid))
+	var err_m := err_s
+	if err_s == OK:
+		var script_nodes := Cooked.capture_script_nodes(arena_node, mat_index)
+		err_m = _save_bundle("arena", {
+			"id": lid, "meta": encoded_meta, "script_nodes": script_nodes,
+			"input_hash": _arena_inputs.fingerprint(spec) if fingerprint.is_empty() else fingerprint,
+		}, Cooked.scene_meta_path(lid))
 
 	arena_node.free()
 	var ms := (Time.get_ticks_usec() - t0) / 1000.0
@@ -462,6 +546,7 @@ func _cook_death_fracture() -> Dictionary:
 		["phase_boss", "res://runtime/enemies/bosses/phase_boss/design/scenes/phase_boss/phase_boss_model.tscn", true],
 		["mech_duelist", "res://runtime/enemies/mobs/mech_duelist/design/src/enemies/duelist/duelist_combat_rig.gd", false],
 		["shard_phantom", "res://runtime/enemies/mobs/shard_phantom/design/scripts/character.gd", false],
+		["leviathan", "res://runtime/enemies/bosses/leviathan/design/scripts/boss/boss.gd", false],
 	]
 	var cooked_geo := {}
 	for entry in rigs:
@@ -474,6 +559,10 @@ func _cook_death_fracture() -> Dictionary:
 		var holder := Node3D.new()
 		root.add_child(holder)
 		var rig: Node3D = res.instantiate() if is_scn else res.new()
+		if name == "leviathan":
+			rig.set("manual", true)
+			rig.set("auto_laser", false)
+			rig.set("auto_roles", false)
 		holder.add_child(rig)
 		var sig := DeathFracture._rig_signature(rig)
 		var tpl := DeathFracture._build_template(rig, sig)
@@ -498,11 +587,411 @@ func _cook_death_fracture() -> Dictionary:
 	return {"ok": err == OK, "signatures": cooked_geo.size(), "ms": snappedf(ms, 0.1)}
 
 
-# ===================================================== 6. Shader Materials
+# ===================================================== 6. Rig Template Caches
+
+func _cook_rig_caches() -> Dictionary:
+	var t0 := Time.get_ticks_usec()
+	var bc_paths := [
+		"res://core/body_colliders.gd",
+		"res://runtime/characters/vesper/design/core/body_colliders.gd",
+		"res://runtime/enemies/mobs/arc_sentinel/design/core/body_colliders.gd",
+		"res://runtime/enemies/mobs/wheel_sentry/design/core/body_colliders.gd",
+		"res://runtime/enemies/mobs/mech_duelist/design/core/body_colliders.gd",
+		"res://runtime/enemies/mobs/shard_phantom/design/core/body_colliders.gd",
+		"res://runtime/enemies/bosses/phase_boss/design/core/body_colliders.gd",
+		"res://runtime/enemies/bosses/leviathan/design/core/body_colliders.gd",
+	]
+	var bv_paths := [
+		"res://core/body_vision.gd",
+		"res://runtime/characters/vesper/design/core/body_vision.gd",
+		"res://runtime/enemies/mobs/arc_sentinel/design/core/body_vision.gd",
+		"res://runtime/enemies/mobs/wheel_sentry/design/core/body_vision.gd",
+		"res://runtime/enemies/mobs/mech_duelist/design/core/body_vision.gd",
+		"res://runtime/enemies/mobs/shard_phantom/design/core/body_vision.gd",
+		"res://runtime/enemies/bosses/phase_boss/design/core/body_vision.gd",
+		"res://runtime/enemies/bosses/leviathan/design/core/body_vision.gd",
+	]
+
+	var rigs := [
+		["vesper", "res://runtime/characters/vesper/design/integration/campaign_rig.gd", false],
+		["arc_sentinel", "res://runtime/enemies/mobs/arc_sentinel/design/scripts/ch/arc_sentinel.gd", false],
+		["wheel_sentry", "res://runtime/enemies/mobs/wheel_sentry/design/scenes/ranged/wheel_sentry_model.tscn", true],
+		["mech_duelist", "res://runtime/enemies/mobs/mech_duelist/design/src/enemies/duelist/duelist_combat_rig.gd", false],
+		["shard_phantom", "res://runtime/enemies/mobs/shard_phantom/design/scripts/character.gd", false],
+		["phase_boss", "res://runtime/enemies/bosses/phase_boss/design/src/enemies/phase_boss/phase_boss_combat.gd", false],
+	]
+	for entry in rigs:
+		var rname: String = String(entry[0])
+		var path: String = String(entry[1])
+		var is_scn: bool = bool(entry[2])
+		if not ResourceLoader.exists(path):
+			continue
+		var res = load(path)
+		if res == null:
+			continue
+		var holder := Node3D.new()
+		root.add_child(holder)
+		var rig: Node3D = res.instantiate() if is_scn else res.new()
+		if rname == "vesper":
+			rig.set("auto_step", false)
+		holder.add_child(rig)
+		if rig.has_method("hit_parts"):
+			rig.call("hit_parts")
+		if rig.has_method("body_colliders"):
+			rig.call("body_colliders")
+		if rig.has_method("body_bounding_sphere"):
+			rig.call("body_bounding_sphere")
+		if rig.has_method("_ensure_body_vision"):
+			rig.call("_ensure_body_vision")
+		if rname == "arc_sentinel":
+			var sub_rig = rig.get("rig")
+			if sub_rig != null:
+				if sub_rig.has_method("body_colliders"):
+					sub_rig.call("body_colliders")
+				if sub_rig.has_method("body_bounding_sphere"):
+					sub_rig.call("body_bounding_sphere")
+		holder.free()
+
+	var bc_all := {}
+	for p in bc_paths:
+		if not ResourceLoader.exists(p):
+			continue
+		var sc = load(p)
+		if sc == null:
+			continue
+		var tc: Variant = sc.get("_template_cache")
+		if tc is Dictionary:
+			for k in (tc as Dictionary).keys():
+				if not bc_all.has(k):
+					bc_all[k] = tc[k]
+
+	var bv_all := {}
+	for p in bv_paths:
+		if not ResourceLoader.exists(p):
+			continue
+		var sc = load(p)
+		if sc == null:
+			continue
+		var tc: Variant = sc.get("_template_cache")
+		if tc is Dictionary:
+			for k in (tc as Dictionary).keys():
+				if not bv_all.has(k):
+					bv_all[k] = tc[k]
+
+	var out_path := Cooked.bundle_path("enemies/rig_caches.res")
+	var err := _save_bundle("rig_caches", {"body_colliders": bc_all, "body_vision": bv_all}, out_path)
+	var ms := (Time.get_ticks_usec() - t0) / 1000.0
+	print("[cook][rigs]  cached %d BodyColliders + %d BodyVision templates in %.1f ms -> %s" % [
+		bc_all.size(), bv_all.size(), ms, "OK" if err == OK else error_string(err)])
+	return {"ok": err == OK, "body_colliders": bc_all.size(), "body_vision": bv_all.size(), "ms": snappedf(ms, 0.1)}
+
+
+# ===================================================== 7. Rooftop Parkour Assets
+
+func _cook_rooftop_assets() -> Dictionary:
+	var results := {}
+	results["vehicle_textures"] = _cook_rooftop_vehicle_textures()
+	results["vehicle_truck"] = _cook_rooftop_vehicle(
+		"vehicle_truck",
+		"res://runtime/levels/rooftop_parkour/vehicles/truck/truck.tscn",
+		["_deck", "_flames", "_detail_meshes", "_main_meshes", "_flame_roots",
+			"_flame_mats", "_pod_lights", "_headlights", "_tri_count"]
+	)
+	results["vehicle_police"] = _cook_rooftop_vehicle(
+		"vehicle_police",
+		"res://runtime/levels/rooftop_parkour/vehicles/police/police.tscn",
+		["_mats", "_alert_mats", "_under_mats", "_flame_mats", "_alert_lights",
+			"_under_lights", "_spots", "_body", "_detail", "_flames", "_lights",
+			"_tail_light", "_tail_glow_mat", "_tri_total"]
+	)
+	results["vehicle_sedan"] = _cook_rooftop_vehicle(
+		"vehicle_sedan",
+		"res://runtime/levels/rooftop_parkour/vehicles/sedan/sedan.tscn",
+		["_body", "_detail", "_flames", "_flame_lights", "_hover_light",
+			"_glow_mats", "_flame_mats", "_tri_count"]
+	)
+	results["vehicle_luxury"] = _cook_rooftop_vehicle(
+		"vehicle_luxury",
+		"res://runtime/levels/rooftop_parkour/vehicles/luxury/luxury.tscn",
+		["_mats", "_body", "_details", "_interior", "_flames", "_flame_meshes", "_tri_count"]
+	)
+	results["city_textures"] = _cook_rooftop_city_textures()
+	results["city_screen_atlas"] = _cook_rooftop_city_screen_atlas()
+	results["lower_archetypes"] = _cook_rooftop_lower_archetypes()
+	results["city_backdrop"] = _cook_rooftop_city_backdrop()
+	results["city_far_skyline"] = _cook_rooftop_far_skyline()
+	results["city_landmarks"] = _cook_rooftop_city_landmarks()
+	results["central_textures"] = _cook_rooftop_central_textures()
+	results["central_deck"] = _cook_rooftop_central_deck()
+	return results
+
+
+func _cook_rooftop_vehicle_textures() -> Dictionary:
+	var t0 := Time.get_ticks_usec()
+	var sc = load("res://runtime/levels/rooftop_parkour/vehicles/vehicle_textures.gd")
+	if sc == null:
+		return {"ok": false}
+	var kinds := [
+		"metal_armor", "carbon_fiber", "brushed_metal", "antislip_deck",
+		"warning_stripe", "corrugated_cargo", "police_armor",
+	]
+	var sets := {}
+	for k in kinds:
+		var ts: Dictionary = sc.call("get_texture_set", k)
+		var entry := {}
+		for slot in ["albedo", "normal", "roughness"]:
+			var tex: Variant = ts.get(slot)
+			if tex is Texture2D:
+				entry[slot] = (tex as Texture2D).get_image()
+		sets[k] = entry
+	var out_path := Cooked.bundle_path("rooftop/vehicle_textures.res")
+	var err := _save_bundle("rooftop_vehicle_textures", {"sets": sets}, out_path)
+	var ms := (Time.get_ticks_usec() - t0) / 1000.0
+	print("[cook][roof]  vehicle_textures (%d sets) in %.1f ms -> %s" % [
+		sets.size(), ms, "OK" if err == OK else error_string(err)])
+	return {"ok": err == OK, "sets": sets.size(), "ms": snappedf(ms, 0.1)}
+
+
+func _cook_rooftop_vehicle(id: String, scn_path: String, field_names: Array) -> Dictionary:
+	var t0 := Time.get_ticks_usec()
+	var ps = load(scn_path)
+	if ps == null:
+		printerr("[cook][roof] Missing vehicle scene: %s" % scn_path)
+		return {"ok": false}
+	var v: Node3D = ps.instantiate()
+	root.add_child(v)
+
+	var holder := Node3D.new()
+	holder.name = id + "_cooked"
+	for c in v.get_children():
+		v.remove_child(c)
+		holder.add_child(c)
+
+	var fix_stats := MeshFixer.fix_subtree(holder)
+	var mat_index := Cooked.index_scene_materials(holder)
+	var fields := {}
+	for fn in field_names:
+		fields[fn] = Cooked.encode_value(v.get(fn), holder, mat_index)
+	var extra := {}
+	if id == "vehicle_sedan":
+		var hl: Variant = v.get("_hover_light")
+		if hl is Node and (hl as Node).has_meta("spot"):
+			extra["hover_spot"] = Cooked.encode_value((hl as Node).get_meta("spot"), holder, mat_index)
+
+	var err_s := _save_packed(holder, Cooked.bundle_path("rooftop/%s.scn" % id))
+	var script_nodes := Cooked.capture_script_nodes(holder, mat_index)
+	var err_m := _save_bundle(id, {"fields": fields, "extra": extra, "script_nodes": script_nodes},
+		Cooked.bundle_path("rooftop/%s_meta.res" % id))
+
+	holder.free()
+	v.free()
+	var ms := (Time.get_ticks_usec() - t0) / 1000.0
+	print("[cook][roof]  %-18s cooked in %6.1f ms | meshes=%d fixed=%d tris=%d" % [
+		id, ms, fix_stats["meshes_checked"], fix_stats["surfaces_fixed"], fix_stats["total_tris"]])
+	return {"ok": err_s == OK and err_m == OK, "ms": snappedf(ms, 0.1), "mesh_stats": fix_stats}
+
+
+func _cook_rooftop_city_textures() -> Dictionary:
+	var t0 := Time.get_ticks_usec()
+	var sc = load("res://runtime/levels/rooftop_parkour/city/city_materials.gd")
+	if sc == null:
+		return {"ok": false}
+	sc.call("build")
+	var raw_tex: Variant = sc.get("_textures")
+	var imgs := {}
+	if raw_tex is Dictionary:
+		for k in (raw_tex as Dictionary).keys():
+			var t: Variant = raw_tex[k]
+			if t is Texture2D:
+				imgs[String(k)] = (t as Texture2D).get_image()
+	var out_path := Cooked.bundle_path("rooftop/city_textures.res")
+	var err := _save_bundle("rooftop_city_textures", {"images": imgs}, out_path)
+	var ms := (Time.get_ticks_usec() - t0) / 1000.0
+	print("[cook][roof]  city_textures (%d images) in %.1f ms -> %s" % [
+		imgs.size(), ms, "OK" if err == OK else error_string(err)])
+	return {"ok": err == OK, "images": imgs.size(), "ms": snappedf(ms, 0.1)}
+
+
+func _cook_rooftop_city_screen_atlas() -> Dictionary:
+	var t0 := Time.get_ticks_usec()
+	var sc = load("res://runtime/levels/rooftop_parkour/city/city_media.gd")
+	if sc == null:
+		return {"ok": false}
+	var tex: Variant = sc.call("_build_screen_atlas")
+	var img: Image = (tex as Texture2D).get_image() if tex is Texture2D else null
+	if img == null or img.is_empty():
+		return {"ok": false}
+	var out_path := Cooked.bundle_path("rooftop/city_screen_atlas.res")
+	var err := _save_bundle("rooftop_city_screen_atlas", {"image": img}, out_path)
+	var ms := (Time.get_ticks_usec() - t0) / 1000.0
+	print("[cook][roof]  city_screen_atlas (%dx%d) in %.1f ms -> %s" % [
+		img.get_width(), img.get_height(), ms, "OK" if err == OK else error_string(err)])
+	return {"ok": err == OK, "ms": snappedf(ms, 0.1)}
+
+
+func _cook_rooftop_lower_archetypes() -> Dictionary:
+	var t0 := Time.get_ticks_usec()
+	var sc = load("res://runtime/levels/rooftop_parkour/city/lower/lower_archetypes.gd")
+	if sc == null:
+		return {"ok": false}
+	var templates: Variant = sc.get("_templates")
+	if not (templates is Dictionary) or (templates as Dictionary).is_empty():
+		templates = sc.call("_make_templates")
+	var out_path := Cooked.bundle_path("rooftop/lower_archetypes.res")
+	var err := _save_bundle("rooftop_lower_archetypes", {"templates": templates}, out_path)
+	var ms := (Time.get_ticks_usec() - t0) / 1000.0
+	print("[cook][roof]  lower_archetypes (%d variants) in %.1f ms -> %s" % [
+		(templates as Dictionary).size(), ms, "OK" if err == OK else error_string(err)])
+	return {"ok": err == OK, "variants": (templates as Dictionary).size(), "ms": snappedf(ms, 0.1)}
+
+
+func _cook_rooftop_city_backdrop() -> Dictionary:
+	var t0 := Time.get_ticks_usec()
+	var sc = load("res://runtime/levels/rooftop_parkour/city/city_backdrop.gd")
+	if sc == null:
+		return {"ok": false}
+	var upper_m: Material = sc.call("make_material", true)
+	var lower_m: Material = sc.call("make_material", false)
+	var res: Dictionary = sc.call("build", upper_m, lower_m, false, null)
+	var holder := Node3D.new()
+	holder.name = "CityBackdropNoCentral"
+	holder.add_child(res["upper_root"])
+	holder.add_child(res["lower_root"])
+	var err := _save_packed(holder, Cooked.bundle_path("rooftop/city_backdrop_no_central.scn"))
+	var lower_root: Node3D = res["lower_root"]
+	holder.remove_child(lower_root)
+	lower_root.owner = null
+	var err_l := _save_packed(lower_root, Cooked.bundle_path("rooftop/city_backdrop_lower.scn"))
+	lower_root.free()
+	holder.free()
+	var ms := (Time.get_ticks_usec() - t0) / 1000.0
+	var ok := err == OK and err_l == OK
+	print("[cook][roof]  city_backdrop_no_central (+lower) in %.1f ms -> %s" % [
+		ms, "OK" if ok else error_string(err if err != OK else err_l)])
+	return {"ok": ok, "ms": snappedf(ms, 0.1)}
+
+
+func _cook_rooftop_far_skyline() -> Dictionary:
+	var t0 := Time.get_ticks_usec()
+	var sc = load("res://runtime/levels/rooftop_parkour/city/far_skyline.gd")
+	if sc == null:
+		return {"ok": false}
+	var mi: Node = sc.call("build")
+	var err := _save_packed(mi, Cooked.bundle_path("rooftop/city_far_skyline.scn"))
+	mi.free()
+	var ms := (Time.get_ticks_usec() - t0) / 1000.0
+	print("[cook][roof]  city_far_skyline in %.1f ms -> %s" % [
+		ms, "OK" if err == OK else error_string(err)])
+	return {"ok": err == OK, "ms": snappedf(ms, 0.1)}
+
+
+func _cook_rooftop_city_landmarks() -> Dictionary:
+	var t0 := Time.get_ticks_usec()
+	var bd = load("res://runtime/levels/rooftop_parkour/city/city_backdrop.gd")
+	var sc = load("res://runtime/levels/rooftop_parkour/city/city_landmarks.gd")
+	if bd == null or sc == null:
+		return {"ok": false}
+	var node: Node = sc.call("build", bd.call("make_material", true))
+	var err := _save_packed(node, Cooked.bundle_path("rooftop/city_landmarks.scn"))
+	node.free()
+	var ms := (Time.get_ticks_usec() - t0) / 1000.0
+	print("[cook][roof]  city_landmarks in %.1f ms -> %s" % [
+		ms, "OK" if err == OK else error_string(err)])
+	return {"ok": err == OK, "ms": snappedf(ms, 0.1)}
+
+
+func _cook_rooftop_central_textures() -> Dictionary:
+	var t0 := Time.get_ticks_usec()
+	var sc = load("res://runtime/levels/rooftop_parkour/central/central.gd")
+	if sc == null:
+		return {"ok": false}
+	var inst = sc.new()
+	var n_fine: ImageTexture = inst.call("_make_normal_texture", 96, 10, 4, 3.0, 1.0, 17)
+	var n_coarse: ImageTexture = inst.call("_make_normal_texture", 96, 5, 4, 1.0, 1.0, 91)
+	inst.free()
+
+	var fn_shape := FastNoiseLite.new()
+	fn_shape.seed = 20261204
+	fn_shape.noise_type = FastNoiseLite.TYPE_CELLULAR
+	fn_shape.cellular_distance_function = FastNoiseLite.DISTANCE_EUCLIDEAN
+	fn_shape.cellular_return_type = FastNoiseLite.RETURN_DISTANCE
+	fn_shape.fractal_type = FastNoiseLite.FRACTAL_FBM
+	fn_shape.fractal_octaves = 3
+	fn_shape.fractal_lacunarity = 2.05
+	fn_shape.fractal_gain = 0.52
+	fn_shape.frequency = 0.125
+	var shape_slices: Array = fn_shape.get_seamless_image_3d(48, 24, 48, true)
+
+	var fn_det := FastNoiseLite.new()
+	fn_det.seed = 909173
+	fn_det.noise_type = FastNoiseLite.TYPE_CELLULAR
+	fn_det.cellular_distance_function = FastNoiseLite.DISTANCE_EUCLIDEAN
+	fn_det.cellular_return_type = FastNoiseLite.RETURN_DISTANCE
+	fn_det.fractal_type = FastNoiseLite.FRACTAL_FBM
+	fn_det.fractal_octaves = 3
+	fn_det.frequency = 0.21
+	var det_slices: Array = fn_det.get_seamless_image_3d(32, 24, 32, true)
+
+	var fn_w := FastNoiseLite.new()
+	fn_w.seed = 55119
+	fn_w.noise_type = FastNoiseLite.TYPE_SIMPLEX_SMOOTH
+	fn_w.fractal_type = FastNoiseLite.FRACTAL_FBM
+	fn_w.fractal_octaves = 4
+	fn_w.frequency = 0.032
+	var weather_img: Image = fn_w.get_seamless_image(128, 128, false, false, 0.45)
+
+	var payload := {
+		"normal_fine": n_fine.get_image() if n_fine != null else null,
+		"normal_coarse": n_coarse.get_image() if n_coarse != null else null,
+		"vol_shape_slices": shape_slices,
+		"vol_detail_slices": det_slices,
+		"vol_weather_img": weather_img,
+	}
+	var out_path := Cooked.bundle_path("rooftop/central_textures.res")
+	var err := _save_bundle("rooftop_central_textures", payload, out_path)
+	var ms := (Time.get_ticks_usec() - t0) / 1000.0
+	print("[cook][roof]  central_textures in %.1f ms -> %s" % [
+		ms, "OK" if err == OK else error_string(err)])
+	return {"ok": err == OK, "ms": snappedf(ms, 0.1)}
+
+
+func _cook_rooftop_central_deck() -> Dictionary:
+	var t0 := Time.get_ticks_usec()
+	var sc = load("res://runtime/levels/rooftop_parkour/central/antenna_deck.gd")
+	if sc == null:
+		return {"ok": false}
+	var deck: Dictionary = sc.call("build")
+	var deck_node: Node3D = deck["node"]
+	root.add_child(deck_node)
+	var protected := {}
+	Cooked.collect_referenced_nodes(deck, deck_node, protected)
+	var fix_stats := MeshFixer.fix_subtree(deck_node, protected)
+	var mat_index := Cooked.index_scene_materials(deck_node)
+	var encoded_meta: Dictionary = Cooked.encode_value(deck, deck_node, mat_index)
+	root.remove_child(deck_node)
+	var err_s := _save_packed(deck_node, Cooked.bundle_path("rooftop/central_deck.scn"))
+	var script_nodes := Cooked.capture_script_nodes(deck_node, mat_index)
+	var err_m := _save_bundle("rooftop_central_deck", {
+		"meta": encoded_meta, "script_nodes": script_nodes
+	}, Cooked.bundle_path("rooftop/central_deck_meta.res"))
+	deck_node.free()
+	var ms := (Time.get_ticks_usec() - t0) / 1000.0
+	print("[cook][roof]  central_deck cooked in %.1f ms | meshes=%d fixed=%d" % [
+		ms, fix_stats["meshes_checked"], fix_stats["surfaces_fixed"]])
+	return {"ok": err_s == OK and err_m == OK, "ms": snappedf(ms, 0.1), "mesh_stats": fix_stats}
+
+
+# ===================================================== 8. Shader Materials
 
 func _cook_shader_materials() -> Dictionary:
 	var t0 := Time.get_ticks_usec()
 	var by_key := {}
+	var add_mat := func(m: Material) -> void:
+		if m == null:
+			return
+		var k := ShaderPrewarmer.material_key(m)
+		if not k.is_empty() and not by_key.has(k):
+			by_key[k] = m
 	var scan_scn := func(scn_path: String) -> void:
 		if not ResourceLoader.exists(scn_path):
 			return
@@ -520,25 +1009,131 @@ func _cook_shader_materials() -> Dictionary:
 		scan_scn.call(Cooked.enemy_scene_path(e))
 	for spec in ARENA_SPECS:
 		scan_scn.call(Cooked.scene_path(String(spec["id"])))
+	for roof_scn in [
+		"rooftop/vehicle_truck.scn",
+		"rooftop/vehicle_police.scn",
+		"rooftop/vehicle_sedan.scn",
+		"rooftop/vehicle_luxury.scn",
+		"rooftop/city_backdrop_no_central.scn",
+		"rooftop/city_far_skyline.scn",
+		"rooftop/city_landmarks.scn",
+		"rooftop/central_deck.scn",
+	]:
+		scan_scn.call(Cooked.bundle_path(roof_scn))
 
-	var cap_mat: Material = DeathFracture._cap_material()
-	if cap_mat != null:
-		by_key[ShaderPrewarmer.material_key(cap_mat)] = cap_mat
+	# Additional procedural enemy & rooftop_parkour module materials (for Tier 2 startup warmup).
+	for extra_rig_path in [
+		"res://runtime/enemies/mobs/shard_phantom/design/scripts/character.gd",
+		"res://runtime/enemies/bosses/leviathan/design/scripts/boss/boss.gd",
+	]:
+		if ResourceLoader.exists(extra_rig_path):
+			var sc = load(extra_rig_path)
+			if sc != null:
+				var holder := Node3D.new()
+				root.add_child(holder)
+				var rig: Node3D = sc.new()
+				if extra_rig_path.contains("leviathan"):
+					rig.set("manual", true)
+					rig.set("auto_laser", false)
+					rig.set("auto_roles", false)
+				holder.add_child(rig)
+				_collect_unique_mats(holder, by_key)
+				holder.free()
+
+	var cm_sc = load("res://runtime/levels/rooftop_parkour/city/city_materials.gd")
+	if cm_sc != null:
+		var cm_dict: Variant = cm_sc.call("build")
+		if cm_dict is Dictionary:
+			for m in (cm_dict as Dictionary).values():
+				if m is Material:
+					add_mat.call(m)
+		add_mat.call(cm_sc.call("upper_material", false))
+		add_mat.call(cm_sc.call("upper_material", true))
+		add_mat.call(cm_sc.call("backdrop_material"))
+		add_mat.call(cm_sc.call("far_chunk_material"))
+	var cmed_sc = load("res://runtime/levels/rooftop_parkour/city/city_media.gd")
+	if cmed_sc != null:
+		add_mat.call(cmed_sc.call("material"))
+	var cen_sc = load("res://runtime/levels/rooftop_parkour/central/central.gd")
+	if cen_sc != null:
+		var cen = cen_sc.new()
+		cen.call("_build_materials")
+		var cmats: Variant = cen.get("_mats")
+		if cmats is Dictionary:
+			for m in (cmats as Dictionary).values():
+				if m is Material:
+					add_mat.call(m)
+		cen.free()
+	var riv_sc = load("res://runtime/levels/rooftop_parkour/river/river.gd")
+	if riv_sc != null:
+		var riv = riv_sc.new()
+		if riv.has_method("_build_water_material"):
+			var wm = riv.call("_build_water_material")
+			if wm is Material:
+				add_mat.call(wm)
+		riv.free()
+
+	add_mat.call(DeathFracture._cap_material())
 	var bs = load("res://core/blade_scorch.gd")
 	if bs != null:
-		var smat: Material = bs.call("ensure_material")
-		if smat != null:
-			by_key[ShaderPrewarmer.material_key(smat)] = smat
+		add_mat.call(bs.call("ensure_material"))
+
+	# Compute deterministic SHA-256 fingerprint across all runtime & core shader sources.
+	var shader_paths_set := {}
+	_scan_shader_sources("res://runtime", shader_paths_set)
+	_scan_shader_sources("res://core", shader_paths_set)
+	var shader_paths: Array[String] = []
+	for p in shader_paths_set.keys():
+		shader_paths.append(String(p))
+	shader_paths.sort()
+	var hctx := HashingContext.new()
+	hctx.start(HashingContext.HASH_SHA256)
+	for sp in shader_paths:
+		hctx.update(sp.to_utf8_buffer())
+		hctx.update(PackedByteArray([0]))
+		if FileAccess.file_exists(sp):
+			hctx.update(FileAccess.get_file_as_bytes(sp))
+		hctx.update(PackedByteArray([10]))
+	var cooked_shader_hash := hctx.finish().hex_encode()
 
 	var unique_mats: Array = []
 	for k in by_key.keys():
 		unique_mats.append(by_key[k])
 	var out_path := ShaderPrewarmer.SHADERS_PATH
-	var err := _save_bundle("shader_materials", {"materials": unique_mats}, out_path)
+	var err := _save_bundle("shader_materials", {
+		"materials": unique_mats,
+		"shader_paths": shader_paths,
+		"cooked_shader_hash": cooked_shader_hash,
+	}, out_path)
 	var ms := (Time.get_ticks_usec() - t0) / 1000.0
-	print("[cook][shdr]  collected %d unique shader pipelines in %.1f ms -> %s" % [
-		unique_mats.size(), ms, "OK" if err == OK else error_string(err)])
-	return {"ok": err == OK, "pipelines": unique_mats.size(), "ms": snappedf(ms, 0.1)}
+	print("[cook][shdr]  collected %d unique shader pipelines (%d shader files, hash=%s) in %.1f ms -> %s" % [
+		unique_mats.size(), shader_paths.size(), cooked_shader_hash.substr(0, 12),
+		ms, "OK" if err == OK else error_string(err)])
+	return {
+		"ok": err == OK,
+		"pipelines": unique_mats.size(),
+		"shader_files": shader_paths.size(),
+		"cooked_shader_hash": cooked_shader_hash,
+		"ms": snappedf(ms, 0.1),
+	}
+
+
+func _scan_shader_sources(dir_path: String, out: Dictionary) -> void:
+	var da := DirAccess.open(dir_path)
+	if da == null:
+		return
+	da.list_dir_begin()
+	var fname := da.get_next()
+	while not fname.is_empty():
+		if not fname.begins_with("."):
+			var full := dir_path.path_join(fname)
+			if da.current_is_dir():
+				if full != Cooked.COOKED_ROOT:
+					_scan_shader_sources(full, out)
+			elif fname.ends_with(".gdshader") or fname.ends_with(".gdshaderinc"):
+				out[full] = true
+		fname = da.get_next()
+	da.list_dir_end()
 
 
 func _collect_unique_mats(node: Node, by_key: Dictionary) -> void:
@@ -550,6 +1145,11 @@ func _collect_unique_mats(node: Node, by_key: Dictionary) -> void:
 				by_key[k] = mi.material_override
 		if mi.mesh != null:
 			for s in mi.mesh.get_surface_count():
+				var sov := mi.get_surface_override_material(s)
+				if sov != null:
+					var ks := ShaderPrewarmer.material_key(sov)
+					if not ks.is_empty() and not by_key.has(ks):
+						by_key[ks] = sov
 				var sm := mi.mesh.surface_get_material(s)
 				if sm != null:
 					var k := ShaderPrewarmer.material_key(sm)
@@ -561,5 +1161,12 @@ func _collect_unique_mats(node: Node, by_key: Dictionary) -> void:
 			var k := ShaderPrewarmer.material_key(mmi.material_override)
 			if not k.is_empty() and not by_key.has(k):
 				by_key[k] = mmi.material_override
+		if mmi.multimesh != null and mmi.multimesh.mesh != null:
+			for s in mmi.multimesh.mesh.get_surface_count():
+				var sm2 := mmi.multimesh.mesh.surface_get_material(s)
+				if sm2 != null:
+					var k2 := ShaderPrewarmer.material_key(sm2)
+					if not k2.is_empty() and not by_key.has(k2):
+						by_key[k2] = sm2
 	for child in node.get_children():
 		_collect_unique_mats(child, by_key)

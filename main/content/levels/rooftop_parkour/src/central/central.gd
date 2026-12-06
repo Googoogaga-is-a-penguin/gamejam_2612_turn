@@ -84,6 +84,9 @@ var _sleep_motion: FoldMotion
 var _sleep_breath := 0.0
 
 var _cloud_layers: Array[MeshInstance3D] = []
+static var _vol_shape_tex: ImageTexture3D
+static var _vol_detail_tex: ImageTexture3D
+static var _vol_weather_tex: ImageTexture
 
 
 # ================================================================== lifecycle
@@ -102,6 +105,7 @@ func setup(ctx: Dictionary) -> void:
 	_build_materials()
 	_build_world()
 	_register_arena_platform()
+	_ensure_sleeping_fold()
 	set_process(true)
 
 
@@ -137,6 +141,7 @@ func setup_async(ctx: Dictionary, _loading: Node = null) -> void:
 		await tree.process_frame
 	var deck: Node3D = Deck.build()["node"]
 	deck.position = get_platform_center()
+	_apply_deck_far_lod(deck)
 	add_child(deck)
 	if tree != null:
 		await tree.process_frame
@@ -150,6 +155,9 @@ func setup_async(ctx: Dictionary, _loading: Node = null) -> void:
 	_build_overlay()
 	_build_collision()
 	_register_arena_platform()
+	if tree != null:
+		await tree.process_frame
+	_ensure_sleeping_fold()
 	set_process(true)
 
 
@@ -174,18 +182,25 @@ func _process(delta: float) -> void:
 		_sleep_motion.apply(_sleep_motion.sample("wake_intro", 0.0, _sleep_breath))
 
 
+func _ensure_sleeping_fold() -> void:
+	if is_instance_valid(_sleeping_fold):
+		return
+	_sleeping_fold = FoldModel.instantiate()
+	_sleeping_fold.name = "SleepingFold"
+	_sleeping_fold.position = get_platform_center() + Deck.FOLD_START * U
+	_sleeping_fold.scale = Vector3.ONE * FoldMotion.ARENA_SCALE
+	_sleeping_fold.visible = false
+	add_child(_sleeping_fold)
+	_sleep_motion = FoldMotion.new(_sleeping_fold)
+	var rest := _sleep_motion.sample("wake_intro", 0.0)
+	_sleep_motion.apply(rest)
+	_sleeping_fold.set_motion_lights(0.0, 0.0, 0.0, 0.0, 0.0, rest.lamp_power)
+
+
 func on_phase(phase: String) -> void:
 	var approaching := phase in ["ascent", "finish"]
-	if approaching and not is_instance_valid(_sleeping_fold):
-		_sleeping_fold = FoldModel.instantiate()
-		_sleeping_fold.name = "SleepingFold"
-		_sleeping_fold.position = get_platform_center() + Deck.FOLD_START * U
-		_sleeping_fold.scale = Vector3.ONE * FoldMotion.ARENA_SCALE
-		add_child(_sleeping_fold)
-		_sleep_motion = FoldMotion.new(_sleeping_fold)
-		var rest := _sleep_motion.sample("wake_intro", 0.0)
-		_sleep_motion.apply(rest)
-		_sleeping_fold.set_motion_lights(0.0, 0.0, 0.0, 0.0, 0.0, rest.lamp_power)
+	if approaching:
+		_ensure_sleeping_fold()
 	if is_instance_valid(_sleeping_fold):
 		_sleeping_fold.visible = approaching
 
@@ -343,6 +358,21 @@ func _build_materials() -> void:
 		"u_magenta": Color(0.98, 0.22, 0.62),
 	})
 	_mats["sky"] = _make_mat("sky_preview.gdshader", {})
+	_ensure_volumetric_cloud_textures()
+	_mats["volumetric_cloud"] = _make_mat("volumetric_cloud_sea.gdshader", {
+		"u_shape_tex": _vol_shape_tex,
+		"u_detail_tex": _vol_detail_tex,
+		"u_weather_tex": _vol_weather_tex,
+		"u_box_half": Vector3(2600.0, 72.0, 2800.0),
+		"u_tower_xz_local": Vector2(0.0, 750.0),
+		"u_unit": U,
+		"u_coverage": 0.62,
+		"u_density_scale": 0.044,
+		"u_drift_speed": 1.0,
+		"u_cyan": Color(0.14, 0.84, 1.00),
+		"u_magenta": Color(1.00, 0.22, 0.64),
+		"u_amber": Color(1.00, 0.74, 0.38),
+	})
 	_mats["overlay"] = _make_mat("cloud_overlay_3d.gdshader", {})
 	_overlay_mat = _mats["overlay"]
 
@@ -420,6 +450,7 @@ func _build_world() -> void:
 	_build_tower_far(_world)
 	var deck: Node3D = Deck.build()["node"]
 	deck.position = get_platform_center()
+	_apply_deck_far_lod(deck)
 	add_child(deck)
 	_build_clouds(_world)
 	_build_corp_landmarks(_world)
@@ -1437,83 +1468,75 @@ func _add_omni(pos_m: Vector3, color: Color, energy: float, range_m: float) -> v
 
 # ================================================================== clouds (280m..380m)
 
-func _build_clouds(parent: Node, height_offset := 0.0, with_puffs := true) -> void:
-	var layer_y := [286.0, 314.0, 342.0, 370.0]
-	for i in 4:
-		var plane := PlaneMesh.new()
-		plane.size = Vector2(CLOUD_SIZE_M, CLOUD_SIZE_M)
-		var base_mat: ShaderMaterial = _mats["cloud_floor"] if i == 0 else _mats["cloud_%d" % i]
-		var material: ShaderMaterial = base_mat
-		if i > 0 and not is_zero_approx(height_offset):
-			material = base_mat.duplicate()
-			material.set_shader_parameter("u_layer_y", layer_y[i] + height_offset)
-		plane.material = material
-		var mi := MeshInstance3D.new()
-		mi.name = "CloudLayer%d" % i
-		mi.mesh = plane
-		mi.material_override = material
-		mi.position = Vector3(0.0, layer_y[i], 0.0)
-		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		mi.gi_mode = GeometryInstance3D.GI_MODE_DISABLED
-		mi.extra_cull_margin = 800.0
-		mi.ignore_occlusion_culling = true
-		parent.add_child(mi)
-		_cloud_layers.append(mi)
+static func _ensure_volumetric_cloud_textures() -> void:
+	# Headless Godot cannot serialize the volume slices stored in ImageTexture3D.
+	if DisplayServer.get_name() == "headless":
+		return
+	if _vol_shape_tex != null and _vol_detail_tex != null and _vol_weather_tex != null:
+		return
+	var t0 := Time.get_ticks_usec()
+	# 1. C++ Native Seamless 3D Inverted Cellular-Worley Cumulus Billow Texture (48 x 24 x 48, L8)
+	var fn_shape := FastNoiseLite.new()
+	fn_shape.seed = 20261204
+	fn_shape.noise_type = FastNoiseLite.TYPE_CELLULAR
+	fn_shape.cellular_distance_function = FastNoiseLite.DISTANCE_EUCLIDEAN
+	fn_shape.cellular_return_type = FastNoiseLite.RETURN_DISTANCE
+	fn_shape.fractal_type = FastNoiseLite.FRACTAL_FBM
+	fn_shape.fractal_octaves = 3
+	fn_shape.fractal_lacunarity = 2.05
+	fn_shape.fractal_gain = 0.52
+	fn_shape.frequency = 0.125
+	var shape_slices := fn_shape.get_seamless_image_3d(48, 24, 48, true)
+	_vol_shape_tex = ImageTexture3D.new()
+	_vol_shape_tex.create(shape_slices[0].get_format(), 48, 24, 48, false, shape_slices)
 
-	if with_puffs:
-		_build_cloud_puffs(parent)
+	# 2. C++ Native Seamless 3D High-Frequency Turbulent Wisp Erosion Texture (32 x 24 x 32, L8)
+	var fn_det := FastNoiseLite.new()
+	fn_det.seed = 909173
+	fn_det.noise_type = FastNoiseLite.TYPE_CELLULAR
+	fn_det.cellular_distance_function = FastNoiseLite.DISTANCE_EUCLIDEAN
+	fn_det.cellular_return_type = FastNoiseLite.RETURN_DISTANCE
+	fn_det.fractal_type = FastNoiseLite.FRACTAL_FBM
+	fn_det.fractal_octaves = 3
+	fn_det.frequency = 0.21
+	var det_slices := fn_det.get_seamless_image_3d(32, 24, 32, true)
+	_vol_detail_tex = ImageTexture3D.new()
+	_vol_detail_tex.create(det_slices[0].get_format(), 32, 24, 32, false, det_slices)
+
+	# 3. C++ Native Seamless 2D Macro Weather & Cumulus Height Map (128 x 128, L8)
+	var fn_w := FastNoiseLite.new()
+	fn_w.seed = 55119
+	fn_w.noise_type = FastNoiseLite.TYPE_SIMPLEX_SMOOTH
+	fn_w.fractal_type = FastNoiseLite.FRACTAL_FBM
+	fn_w.fractal_octaves = 4
+	fn_w.frequency = 0.032
+	var w_img := fn_w.get_seamless_image(128, 128, false, false, 0.45)
+	_vol_weather_tex = ImageTexture.create_from_image(w_img)
+
+	var dt_ms := float(Time.get_ticks_usec() - t0) / 1000.0
+	print("[central] C++ 3D volumetric cloud textures baked: %.1f ms" % dt_ms)
 
 
-func _build_cloud_puffs(parent: Node) -> void:
-	var quad := QuadMesh.new()
-	quad.size = Vector2(1.0, 1.0)
-	quad.material = _mats["puff"]
-	var mm := MultiMesh.new()
-	mm.transform_format = MultiMesh.TRANSFORM_3D
-	mm.use_colors = true
-	mm.mesh = quad
-	var count := 180
-	mm.instance_count = count
-	var rng := RandomNumberGenerator.new()
-	rng.seed = 0x51A0C1
-	for i in count:
-		var ang := rng.randf() * TAU
-		var pick := rng.randf()
-		var near := pick < 0.52
-		var rim := pick > 0.80
-		var radius := rng.randf_range(160.0, 760.0) if near else (
-			rng.randf_range(1800.0, 2080.0) if rim else rng.randf_range(760.0, 1800.0))
-		var y := rng.randf_range(348.0, 379.0) if near else (
-			rng.randf_range(360.0, 379.0) if rim else rng.randf_range(318.0, 378.0))
-		var s := rng.randf_range(120.0, 420.0) if near else (
-			rng.randf_range(320.0, 620.0) if rim else rng.randf_range(100.0, 360.0))
-		if radius < 95.0:
-			radius += 120.0
-		var p := Vector3(cos(ang) * radius, y, sin(ang) * radius)
-		var basis := Basis(Vector3.UP, rng.randf() * TAU).scaled(Vector3(s, s * 0.72, 1.0))
-		mm.set_instance_transform(i, Transform3D(basis, p))
-		var a := rng.randf_range(0.20, 0.48)
-		mm.set_instance_color(i, Color(rng.randf(), 1.0, 1.0, a))
-	for i in 50:
-		var idx := count - 50 + i
-		var cang := rng.randf() * TAU
-		var cradius := rng.randf_range(105.0, 560.0)
-		var cy := rng.randf_range(288.0, 376.0)
-		var cs := rng.randf_range(150.0, 410.0)
-		var cp := Vector3(cos(cang) * cradius, cy, sin(cang) * cradius)
-		var cb := Basis(Vector3.UP, rng.randf() * TAU).scaled(Vector3(cs, cs * 0.78, 1.0))
-		mm.set_instance_transform(idx, Transform3D(cb, cp))
-		mm.set_instance_color(idx, Color(rng.randf(), 1.0, 1.0, rng.randf_range(0.28, 0.56)))
-	var mmi := MultiMeshInstance3D.new()
-	mmi.name = "CloudPuffs"
-	mmi.multimesh = mm
-	mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	mmi.gi_mode = GeometryInstance3D.GI_MODE_DISABLED
-	mmi.custom_aabb = AABB(Vector3(-2700, 250, -2700), Vector3(5400, 180, 5400))
-	mmi.extra_cull_margin = 600.0
-	mmi.ignore_occlusion_culling = true
-	mmi.material_override = _mats["puff"]
-	parent.add_child(mmi)
+func _build_clouds(parent: Node, _height_offset := 0.0, _with_puffs := true) -> void:
+	_ensure_volumetric_cloud_textures()
+	var box := BoxMesh.new()
+	box.size = Vector3(5200.0, 144.0, 5600.0)
+	var mat: ShaderMaterial = _mats.get("volumetric_cloud")
+	box.material = mat
+	var mi := MeshInstance3D.new()
+	mi.name = "CloudVolumetricSea"
+	mi.mesh = box
+	mi.material_override = mat
+	if mat != null:
+		mat.render_priority = 12
+	# Centered at z = -750m relative to Central Tower (5450m) -> covers z = 1900m..7500m (entire Upper City & Tower).
+	mi.position = Vector3(0.0, 332.0, -750.0)
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	mi.gi_mode = GeometryInstance3D.GI_MODE_DISABLED
+	mi.extra_cull_margin = 2400.0
+	mi.ignore_occlusion_culling = true
+	parent.add_child(mi)
+	_cloud_layers.append(mi)
 
 
 func _build_overlay() -> void:
@@ -1531,19 +1554,23 @@ func _build_overlay() -> void:
 
 
 func _update_cloud_overlay() -> void:
+	var vp_c := get_viewport() if is_inside_tree() else null
+	var cam_c := vp_c.get_camera_3d() if vp_c != null else null
 	if _overlay == null or _overlay_mat == null:
 		return
+	# CloudVolumetricSea raymarches seamlessly inside [260m, 404m] with zero near-plane clipping;
+	# keep only a delicate visor mist hint right inside the densest condensation core.
 	var cam := get_viewport().get_camera_3d()
 	if cam == null:
 		return
 	var y_m := cam.global_position.y / U
 	var tower_w := Vector3(TOWER_X, 0, TOWER_Z) * U
-	var dxz := Vector2(cam.global_position.x - tower_w.x, cam.global_position.z - tower_w.z).length() / U
-	var vert := smoothstep(276.0, 302.0, y_m) * (1.0 - smoothstep(358.0, 392.0, y_m))
-	var radial := 1.0 - smoothstep(2600.0, 3000.0, dxz)
-	var immersion := clampf(vert * radial, 0.0, 1.0)
+	var dxz := Vector2(cam.global_position.x - tower_w.x, cam.global_position.z - tower_w.z + 750.0 * U).length() / U
+	var vert := smoothstep(285.0, 315.0, y_m) * (1.0 - smoothstep(350.0, 385.0, y_m))
+	var radial := 1.0 - smoothstep(2400.0, 2800.0, dxz)
+	var immersion := clampf(vert * radial, 0.0, 1.0) * 0.14
 	_overlay_mat.set_shader_parameter("u_immersion", immersion)
-	if immersion <= 0.012:
+	if immersion <= 0.008:
 		_overlay.visible = false
 		return
 	_overlay.visible = true
@@ -1684,25 +1711,23 @@ static func build_antenna_undervista() -> Node3D:
 	source._commit(b, "UnderdeckTowerCrown", source._mats, metres, 0.0, 0.0)
 
 	source._build_corp_landmarks(metres, 260.0, false)
-	for ci: int in [0, 2]:
-		var cplane := PlaneMesh.new()
-		cplane.size = Vector2(4400.0, 4400.0)
-		var cmat: ShaderMaterial = source._mats["cloud_floor"] if ci == 0 else source._mats["cloud_2"].duplicate()
-		if ci > 0:
-			cmat.set_shader_parameter("u_layer_y", 348.0 - DECK_Y)
-		cplane.material = cmat
-		var cmi := MeshInstance3D.new()
-		cmi.name = "UnderCloud%d" % ci
-		cmi.mesh = cplane
-		cmi.material_override = cmat
-		cmi.position = Vector3(0.0, 296.0 if ci == 0 else 348.0, 0.0)
-		cmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		cmi.gi_mode = GeometryInstance3D.GI_MODE_DISABLED
-		cmi.extra_cull_margin = 600.0
-		metres.add_child(cmi)
+	source._build_clouds(metres, 0.0, false)
 	source._build_beams(metres)
 	source.free()
 	return view
+
+
+static func restore_antenna_cloud_textures(arena_root: Node3D) -> void:
+	if DisplayServer.get_name() == "headless":
+		return
+	var cloud := arena_root.get_node_or_null("CentralUnderdeckVista/UnderdeckMeters/CloudVolumetricSea") as MeshInstance3D
+	if cloud == null or not cloud.material_override is ShaderMaterial:
+		return
+	_ensure_volumetric_cloud_textures()
+	var material := cloud.material_override as ShaderMaterial
+	material.set_shader_parameter("u_shape_tex", _vol_shape_tex)
+	material.set_shader_parameter("u_detail_tex", _vol_detail_tex)
+	material.set_shader_parameter("u_weather_tex", _vol_weather_tex)
 
 
 static func build_landing_view() -> Node3D:
@@ -1800,3 +1825,18 @@ func _with_phase(c: Color, phase: float) -> Color:
 
 func _fract_hash(v: float) -> float:
 	return fposmod(sin(v * 12.9898) * 43758.5453, 1.0)
+
+
+func _apply_deck_far_lod(deck: Node) -> void:
+	if deck == null:
+		return
+	for ch in deck.get_children():
+		if ch is MeshInstance3D:
+			var mi := ch as MeshInstance3D
+			mi.visibility_range_end = 1720.0 * U
+			mi.visibility_range_end_margin = 120.0 * U
+		elif ch is OmniLight3D:
+			var ol := ch as OmniLight3D
+			ol.distance_fade_enabled = true
+			ol.distance_fade_begin = 320.0 * U
+			ol.distance_fade_length = 80.0 * U

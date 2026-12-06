@@ -111,8 +111,7 @@ static func _build(tree: SceneTree) -> void:
 		_building = false
 		return
 
-	var is_sw := RenderingServer.get_video_adapter_name().to_lower().find("llvmpipe") >= 0
-	var vp_scale := 0.25 if is_sw else 1.0
+	var vp_scale := 1.0
 	var vp := SubViewport.new()
 	vp.name = "PosterAtlasViewport"
 	vp.size = Vector2i(int(ATLAS_SIZE.x * vp_scale), int(ATLAS_SIZE.y * vp_scale))

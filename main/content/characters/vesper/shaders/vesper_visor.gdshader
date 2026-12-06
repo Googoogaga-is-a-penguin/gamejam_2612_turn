@@ -30,7 +30,11 @@ uniform float scan_strength = 0.16;
 uniform float inner_glow = 0.28;
 uniform float seed = 0.0;
 
+#if CURRENT_RENDERER == RENDERER_COMPATIBILITY
+uniform vec4 cargo_print_clip = vec4(1e5, 0.0, 0.08, 0.24);
+#else
 instance uniform vec4 cargo_print_clip = vec4(1e5, 0.0, 0.08, 0.24);
+#endif
 varying vec3 print_wpos;
 
 void vertex() {

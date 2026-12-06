@@ -1,5 +1,7 @@
 extends Node3D
 
+const _BaseActorSep = preload("res://core/actor_separation.gd")
+
 var rig
 var kind := "mob"
 var enemy_id := ""
@@ -39,6 +41,32 @@ func center() -> Vector3:
 
 func mark_radius() -> float:
 	return 1.65
+
+
+func body_radius() -> float:
+	return 0.0
+
+
+func body_height() -> float:
+	return 3.2
+
+
+func constrain_player_motion(start: Vector3, goal: Vector3, player_radius: float, is_zero_g := false) -> Vector3:
+	var r := body_radius()
+	if not alive or r <= 0.0 or rig == null:
+		return goal
+	var min_dist := player_radius + r
+	if is_zero_g:
+		var offset_up := Vector3.UP * 1.85
+		var safe := _BaseActorSep.slide_around_3d(start + offset_up, goal + offset_up, center(), min_dist)
+		return safe - offset_up
+	var res := _BaseActorSep.resolve_player_enemy_3d(start, goal, Vector3.ZERO,
+		ground_position(), r, body_height(), player_radius, false, 0.016)
+	return res["pos"]
+
+
+func push_aside(_delta_xz: Vector3) -> Vector3:
+	return Vector3.ZERO
 
 
 ## 「死于 X 的Y」死亡行；没有武器名时只报型号。

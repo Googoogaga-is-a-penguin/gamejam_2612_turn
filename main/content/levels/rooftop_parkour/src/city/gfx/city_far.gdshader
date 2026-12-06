@@ -9,6 +9,9 @@
 shader_type spatial;
 render_mode diffuse_burley, specular_schlick_ggx, fog_disabled;
 
+
+#include "res://rooftop_parkour/src/city/gfx/backdrop_stream_mask.gdshaderinc"
+
 uniform vec3 haze_color : source_color = vec3(0.012, 0.018, 0.052);
 uniform vec3 haze_top : source_color = vec3(0.026, 0.038, 0.098);
 uniform float haze_start = 1850.0;
@@ -52,6 +55,9 @@ void vertex() {
 }
 
 void fragment() {
+	if (streamed_city_covers(v_world)) {
+		discard;
+	}
 	int mid = int(floor(v_code.x / 16.0 + 0.001));
 	float seed = (v_color.a > 0.005 && v_color.a < 0.995) ? v_color.a : v_code.y;
 	vec3 tint = v_color.rgb;

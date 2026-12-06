@@ -16,12 +16,9 @@ const PANEL_WIDTH := 720
 const BIND_LABELS := {
 	"attack_light": "轻击 / 方向斩",
 	"parry": "格挡 / 弹反",
-	"cam_mode": "切换第一 / 第三人称",
-	"fp_mask": "第一人称视野遮罩",
 	"pause": "暂停",
 	"restart": "重新开始本关",
 }
-const ADVANCED_ACTIONS := ["tuning", "hud_toggle", "audio_test", "replay_toggle"]
 
 var level_title := ""
 var level_hint := ""
@@ -34,7 +31,7 @@ var options: Dictionary = {}
 var _page := Page.PAUSE
 var _section := Section.DISPLAY
 var _confirm_exit := false
-var _advanced_controls := false
+var _debug_controls := false
 var _capturing := ""
 var _bind_buttons: Dictionary = {}
 var _root: Control
@@ -43,6 +40,7 @@ var _sheet: VBoxContainer
 var _body: VBoxContainer
 var _status: Label
 var _fullscreen: CheckButton
+var _post_fx: CheckButton
 var _focus: Control
 var _scroll: ScrollContainer
 
@@ -87,6 +85,10 @@ func back() -> void:
 		_show(Page.PAUSE)
 
 
+func is_capturing() -> bool:
+	return _capturing != ""
+
+
 func request_exit() -> void:
 	_request_transition(true)
 
@@ -126,6 +128,7 @@ func _show_page() -> void:
 	_capturing = ""
 	_bind_buttons.clear()
 	_fullscreen = null
+	_post_fx = null
 	_focus = null
 
 	_panel_card = PanelContainer.new()
@@ -236,7 +239,7 @@ func _accept_transition() -> void:
 
 func _open_settings() -> void:
 	_section = Section.DISPLAY
-	_advanced_controls = false
+	_debug_controls = false
 	_show(Page.SETTINGS)
 
 
@@ -258,10 +261,12 @@ func _settings() -> void:
 			_focus = tab
 	match _section:
 		Section.DISPLAY:
+			_graphics_quality_control()
 			_fullscreen = _toggle("全屏", get_window().mode in [Window.MODE_FULLSCREEN,
 				Window.MODE_EXCLUSIVE_FULLSCREEN], "display.fullscreen")
 			_toggle("垂直同步", bool(_option("display.vsync", false)), "display.vsync")
-			_toggle("后期特效", bool(_option("display.post_fx", true)), "display.post_fx")
+			_post_fx = _toggle("后期特效", bool(_option("display.post_fx", true)), "display.post_fx")
+			_sync_post_fx(TurnSession.graphics_quality())
 			_slider("镜头震动", "cam.shake_scale", 0.0, 4.0, 0.05, 100.0)
 		Section.AUDIO:
 			_slider("总音量", "audio.master", 0.0, 1.5, 0.01, 100.0, 1.0)
@@ -273,6 +278,51 @@ func _settings() -> void:
 		Section.CONTROLS:
 			_slider("鼠标灵敏度", "cam.sensitivity", 0.0002, 0.02, 0.0001, 0.0)
 			_binding_rows()
+
+
+func _graphics_quality_control() -> void:
+	var section := VBoxContainer.new()
+	section.add_theme_constant_override("separation", 6)
+	_body.add_child(section)
+	section.add_child(_label("画质", 22))
+	var row := HBoxContainer.new()
+	row.name = "GraphicsQuality"
+	row.add_theme_constant_override("separation", 8)
+	section.add_child(row)
+	var detail := _label("", 17, MUTED)
+	section.add_child(detail)
+
+	var active := TurnSession.graphics_quality()
+	var group := ButtonGroup.new()
+	var presets := {
+		"standard": ["标准", "沿用各关卡的原有画质"],
+		"balanced": ["均衡", "降低 3D 渲染分辨率，保留光影细节"],
+		"performance": ["性能", "进一步降低 3D 分辨率，减少抗锯齿和光影开销"],
+	}
+	for quality: String in presets:
+		var preset: Array = presets[quality]
+		var button := Style.button(preset[0])
+		button.name = quality.capitalize()
+		button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		button.alignment = HORIZONTAL_ALIGNMENT_CENTER
+		button.toggle_mode = true
+		button.button_group = group
+		button.set_pressed_no_signal(quality == active)
+		row.add_child(button)
+		button.pressed.connect(func() -> void:
+			if TurnSession.graphics_quality() == quality:
+				return
+			detail.text = preset[1]
+			options["display.quality"] = quality
+			setting_changed.emit("display.quality", quality)
+			_sync_post_fx(quality))
+	detail.text = presets[active][1]
+
+
+func _sync_post_fx(quality: String) -> void:
+	var reduced := quality == "performance"
+	_post_fx.disabled = reduced
+	_post_fx.set_pressed_no_signal(not reduced and bool(_option("display.post_fx", true)))
 
 
 func _slider(title: String, key: String, low: float, high: float, step_size: float, percent: float,
@@ -327,30 +377,48 @@ func _toggle(title: String, enabled: bool, key: String) -> CheckButton:
 
 func _binding_rows() -> void:
 	_body.add_child(_label("按键绑定", 24))
+	var debug_actions: Array[Dictionary] = []
 	for action: Dictionary in binds.actions():
-		var id: String = action["id"]
-		if id in ADVANCED_ACTIONS and not _advanced_controls:
+		if String(action.get("group", "")) == "调试":
+			debug_actions.append(action)
 			continue
-		var row := HBoxContainer.new()
-		_body.add_child(row)
-		var label := _label(BIND_LABELS.get(id, action["label"]), 21)
-		label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-		row.add_child(label)
-		var key := _add_action(row, binds.event_text(id), _start_binding.bind(id))
-		key.custom_minimum_size.x = 160
-		key.alignment = HORIZONTAL_ALIGNMENT_CENTER
-		_bind_buttons[id] = key
-	var extra := _add_action(_body, "收起调试按键" if _advanced_controls else "显示调试按键", _toggle_advanced)
-	extra.name = "AdvancedBindings"
+		_add_binding_row(action)
+	if not debug_actions.is_empty():
+		var gap := Control.new()
+		gap.custom_minimum_size.y = 12
+		_body.add_child(gap)
+		var extra := _add_action(_body, "收起调试按键" if _debug_controls else "显示调试按键", _toggle_debug_controls)
+		extra.name = "AdvancedBindings"
+		if _debug_controls:
+			var debug_title := _label("调试", 24, FOCUS)
+			debug_title.name = "DebugBindingsHeader"
+			_body.add_child(debug_title)
+			for action: Dictionary in debug_actions:
+				_add_binding_row(action)
 	_add_action(_body, "恢复默认按键", _reset_bindings)
 
 
-func _toggle_advanced() -> void:
-	_advanced_controls = not _advanced_controls
+func _toggle_debug_controls() -> void:
+	_debug_controls = not _debug_controls
 	_show_page()
-	var control := _body.get_node("AdvancedBindings") as Control
-	control.grab_focus()
+	var control := _body.get_node_or_null("AdvancedBindings") as Control
+	if control != null:
+		control.grab_focus()
+
+
+func _add_binding_row(action: Dictionary) -> void:
+	var id: String = action["id"]
+	var row := HBoxContainer.new()
+	_body.add_child(row)
+	var label := _label(BIND_LABELS.get(id, action["label"]), 21)
+	label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	row.add_child(label)
+	var key := _add_action(row, binds.event_text(id), _start_binding.bind(id))
+	key.name = "Bind_" + id
+	key.custom_minimum_size.x = 160
+	key.alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_bind_buttons[id] = key
 
 
 func _start_binding(id: String) -> void:
@@ -389,24 +457,13 @@ func _input(event: InputEvent) -> void:
 		if key == KEY_ESCAPE:
 			_cancel_binding()
 			return
-		if key in [KEY_F1, KEY_F11]:
-			_set_status("F1 和 F11 用作系统快捷键")
-			return
 	elif event.button_index in [MOUSE_BUTTON_WHEEL_UP, MOUSE_BUTTON_WHEEL_DOWN,
 			MOUSE_BUTTON_WHEEL_LEFT, MOUSE_BUTTON_WHEEL_RIGHT]:
 		return
-	var previous: String = binds.rebind(_capturing, event)
+	binds.rebind(_capturing, event)
 	_capturing = ""
 	_refresh_bindings()
-	if previous.is_empty():
-		_set_status("按键已更新")
-	else:
-		var moved := previous
-		for action: Dictionary in binds.actions():
-			if action["id"] == previous:
-				moved = BIND_LABELS.get(previous, action["label"])
-				break
-		_set_status("按键已更新，「%s」原按键已解除" % moved)
+	_set_status("按键已更新")
 
 
 func _help() -> void:
@@ -414,7 +471,6 @@ func _help() -> void:
 	_help_row("跳跃 / 冲刺", ["jump", "dash"])
 	_help_row("攻击", ["attack_light"])
 	_help_row("格挡 / 弹反", ["parry"])
-	_help_row("切换视角", ["cam_mode"])
 	if not level_hint.is_empty():
 		var spacer := Control.new()
 		spacer.custom_minimum_size.y = 10

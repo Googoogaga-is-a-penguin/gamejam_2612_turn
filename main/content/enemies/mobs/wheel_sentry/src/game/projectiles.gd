@@ -111,15 +111,19 @@ func spawn_qi(pos: Vector3, dir: Vector3, speed: float, damage: float, radius: f
 ## 它只有一个使命：在空中撞掉弹回来的那把剑，两边一起报废。
 ## 所以一出生就是 `spent` —— 伤不到人、不能被弹反、也不会触发下一次补射；
 ## 之后每帧朝目标当前位置修正航向，保证必然撞上；目标没了就当场消失。
-func spawn_interceptor(from: Vector3, target_it: Dictionary, speed: float) -> Dictionary:
+func spawn_interceptor(from: Vector3, target_it: Dictionary, speed: float,
+		host_vel := Vector3.ZERO) -> Dictionary:
 	var tpos: Vector3 = target_it["pos"]
 	var tvel: Vector3 = target_it["vel"]
-	var d := tpos - from
-	var tof := d.length() / maxf(speed, 1.0)
-	var aim := tpos + tvel * tof * 0.85
-	var dir: Vector3 = (aim - from).normalized()
-	var it := spawn_arrow(from, dir, speed, 0.0, "enemy", Color(0.55, 0.85, 1.0),
+	var rel_tvel := tvel - host_vel
+	var rel_dir := _predict_intercept_dir(from, maxf(speed, 1.0), tpos, rel_tvel)
+	var it := spawn_arrow(from, rel_dir, speed, 0.0, "enemy", Color(0.55, 0.85, 1.0),
 		bool(target_it.get("beam_bolt", false)))
+	if host_vel.length_squared() > 1e-4:
+		it["vel"] = host_vel + rel_dir * speed
+		it["speed0"] = (it["vel"] as Vector3).length()
+	it["host_vel"] = host_vel
+	it["rel_speed"] = maxf(speed, 1.0)
 	it["interceptor"] = true
 	it["spent"] = true
 	it["target"] = target_it
@@ -152,7 +156,39 @@ func step(dt: float, ctx: Dictionary) -> Array:
 				events.append({"kind": "clash", "pos": it["pos"]})
 				continue
 			if gap > 0.0001:
-				it["vel"] = to_t / gap * maxf(float(it["speed0"]), 1.0)
+				var hvel: Vector3 = it.get("host_vel", Vector3.ZERO)
+				var rsp: float = maxf(float(it.get("rel_speed", float(it["speed0"]))), 1.0)
+				it["vel"] = hvel + (to_t / gap) * rsp
+		elif String(it["owner"]) == "player" and not bool(it.get("spent", false)) and it.has("refl_target"):
+			var rt = it.get("refl_target")
+			if rt != null and is_instance_valid(rt) and bool(rt.get("alive")):
+				var rpos: Vector3 = rt.center() if rt.has_method("center") else (rt as Node3D).global_position
+				var cur_p: Vector3 = it["pos"]
+				var p_carried: Vector3 = cur_p
+				var carried_by_xf := false
+				if rt.has_meta(&"deck"):
+					var rcar = rt.get_meta(&"deck")
+					if rcar != null and is_instance_valid(rcar) and "curr_transform" in rcar and "prev_transform" in rcar:
+						var cxf: Transform3D = rcar.curr_transform
+						var pxf: Transform3D = rcar.prev_transform
+						if not pxf.is_equal_approx(cxf):
+							p_carried = (cxf * pxf.affine_inverse()) * cur_p
+						carried_by_xf = true
+				var rvel: Vector3 = rt.current_velocity() if rt.has_method("current_velocity") else Vector3.ZERO
+				if not carried_by_xf:
+					p_carried = cur_p + rvel * dt
+				var to_r := rpos - p_carried
+				var rdist := to_r.length()
+				var rsp_r: float = maxf(float(it.get("refl_rel_speed", float(it.get("rel_speed0", 60.0)))), 30.0)
+				if carried_by_xf and dt > 1e-5:
+					var step_p: Vector3 = p_carried + ((to_r / rdist) * rsp_r * dt if rdist > 0.01 else Vector3.ZERO)
+					it["vel"] = (step_p - cur_p) / dt
+				elif rdist > 0.01:
+					it["vel"] = rvel + (to_r / rdist) * rsp_r
+				else:
+					it["vel"] = rvel
+			else:
+				it.erase("refl_target")
 		var node: Node3D = it["node"]
 		it["prev"] = it["pos"]
 		var prev: Vector3 = it["pos"]
@@ -246,6 +282,13 @@ func _pairwise(events: Array) -> void:
 				continue
 			if bool(a["spent"]) and bool(b["spent"]):
 				continue
+			var a_int := bool(a.get("interceptor", false))
+			var b_int := bool(b.get("interceptor", false))
+			if not a_int and not b_int:
+				if String(a["owner"]) == String(b["owner"]):
+					continue
+				if a.has("refl_target") or b.has("refl_target"):
+					continue
 			var res: Dictionary = Hit.sphere_pair(a["prev"], a["pos"], float(a["radius"]) * 1.8,
 				b["prev"], b["pos"], float(b["radius"]) * 1.8)
 			if bool(res.get("hit", false)):
@@ -298,15 +341,28 @@ func _predict_intercept_dir(origin: Vector3, speed: float, target_pos: Vector3, 
 func _reflect(it: Dictionary, player: PlayerUnit, events: Array, pending_counters: Array = []) -> void:
 	var v: Vector3 = it["vel"]
 	var mult := P.getf("parry.reflect_speed")
-	var refl_speed := v.length() * mult
-	var refl_dir := -v.normalized()
-	# 按对手当前匀速运动假设解二次方程预瞄弹道，使反弹子弹精准命中移动中的对手
+	var pvel: Vector3 = player.current_velocity() if (player != null and player.has_method("current_velocity")) else Vector3.ZERO
+	var v_rel_in := v - pvel
+	var rel_base := maxf(v_rel_in.length(), float(it.get("rel_speed0", 0.0)))
+	if rel_base < 0.1:
+		rel_base = maxf(v.length(), 20.0)
+	var rel_refl_speed := rel_base * mult
+	# 在对手伽利略参考系中以相对弹回速率直指对手中心，保证高速车流中弹回光束必追上移动中的哨卫
 	var target_enemy = it.get("source") if it.get("source") != null else it.get("shooter")
 	if target_enemy != null and is_instance_valid(target_enemy) and bool(target_enemy.get("alive")):
 		var tpos: Vector3 = target_enemy.center() if target_enemy.has_method("center") else target_enemy.global_position
 		var tvel: Vector3 = target_enemy.current_velocity() if target_enemy.has_method("current_velocity") else Vector3.ZERO
-		refl_dir = _predict_intercept_dir(it["pos"], refl_speed, tpos, tvel)
-	it["vel"] = refl_dir * refl_speed
+		var to_t := tpos - (it["pos"] as Vector3)
+		var refl_dir := to_t.normalized() if to_t.length_squared() > 1e-5 else (-v_rel_in.normalized() if v_rel_in.length_squared() > 1e-5 else -v.normalized())
+		it["vel"] = tvel + refl_dir * rel_refl_speed
+		if target_enemy.has_meta(&"deck") or bool(target_enemy.get("zero_g_mode")) or tvel.length_squared() > 1.0:
+			it["refl_target"] = target_enemy
+			it["refl_rel_speed"] = rel_refl_speed
+	else:
+		var fallback_dir := -v_rel_in.normalized() if v_rel_in.length_squared() > 1e-5 else -v.normalized()
+		it["vel"] = pvel + fallback_dir * rel_refl_speed
+	it["speed0"] = (it["vel"] as Vector3).length()
+	it["rel_speed0"] = rel_refl_speed
 	it["owner"] = "player"
 	it["life"] = maxf(float(it["life"]), 4.0)
 	var node: Node3D = it["node"]
@@ -363,13 +419,25 @@ func _reflect(it: Dictionary, player: PlayerUnit, events: Array, pending_counter
 	# 注意：这里只登记请求，由 step() 在遍历结束后统一生成，绝不在遍历中改 items。
 	var ctx_archers: Array = _ctx.get("archers", [])
 	var cam: GameCam = _ctx.get("cam")
+	var src = it.get("source")
+	if src != null and is_instance_valid(src):
+		if bool(src.get("alive")) and src.has_method("can_counter") and src.can_counter() \
+				and cam != null and src.counter_in_view(cam.camera):
+			if get("defer_counters") == true:
+				pending_counters.append({"archer": src, "target": it, "muzzle": src.counter_origin()})
+			else:
+				var src_vel: Vector3 = src.current_velocity() if src.has_method("current_velocity") else Vector3.ZERO
+				var arrow := spawn_interceptor(src.counter_origin(), it, P.getf("archer.counter_speed"), src_vel)
+				events.append({"kind": "counter", "pos": src.counter_origin(), "it": arrow})
+		return
 	for a in ctx_archers:
 		if a != null and a.alive and a.can_counter() and cam != null \
 				and a.counter_in_view(cam.camera):
 			if get("defer_counters") == true:
 				pending_counters.append({"archer": a, "target": it, "muzzle": a.counter_origin()})
 			else:
-				var arrow := spawn_interceptor(a.counter_origin(), it, P.getf("archer.counter_speed"))
+				var a_vel: Vector3 = a.current_velocity() if a.has_method("current_velocity") else Vector3.ZERO
+				var arrow := spawn_interceptor(a.counter_origin(), it, P.getf("archer.counter_speed"), a_vel)
 				events.append({"kind": "counter", "pos": a.counter_origin(), "it": arrow})
 			break
 

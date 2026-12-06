@@ -1,4 +1,5 @@
 extends "res://src/game/level.gd"
+const TurnNativeBridge = preload("res://core/turn_native_bridge.gd")
 ## 楼顶跑酷 —— 关卡流程骨架。
 ##
 ## 阶段：roof_a → parking → roof_c → river_wave → upper_waves →
@@ -18,6 +19,7 @@ const MoveSolver = preload("res://core/move_solver.gd")
 const BODY_RADIUS := 1.10
 const BODY_HEIGHT := 3.80
 const BODY_STEP_UP := 0.45
+const DOCK_DEPART_DURATION := 2.4
 
 const PHASES := [
 	"roof_a", "parking", "roof_c", "river_wave",
@@ -51,10 +53,6 @@ const MODULE_SCENES := {
 
 ## 车流检查点占位：traffic agent 可用 set_checkpoint("river_wave", ...) 覆盖。
 const RIVER_CHECKPOINT_FALLBACK := Vector3(0.0, 62.0, 2016.0)
-
-## 本关性能档：3D 渲染分辨率默认降到 0.82（capture 与正常游玩一致）。
-## --perf-scale=1 用于截图验收/性能对照。
-const DEFAULT_PERF_SCALE := 0.67
 
 var phase := "roof_a"
 var checkpoint_phase := "roof_a"
@@ -130,6 +128,7 @@ func start_level_async(loading: Node = null) -> void:
 	await super.start_level_async(loading)
 	_lp("super_start_level", _lp0)
 	_setup_spawn_and_checkpoints()
+	_install_route_occluders()
 	_lp0 = Time.get_ticks_usec()
 	if not _skip_modules():
 		await _load_modules_async(loading)
@@ -139,7 +138,7 @@ func start_level_async(loading: Node = null) -> void:
 	_lp0 = Time.get_ticks_usec()
 	if not _skip_modules():
 		await _setup_waves_async(loading)
-		if _started_before and waves != null and is_instance_valid(waves) and waves.has_method("after_respawn"):
+		if resuming and waves != null and is_instance_valid(waves) and waves.has_method("after_respawn"):
 			waves.after_respawn()
 	_lp("setup_waves", _lp0)
 	_finalize_start_level(resuming)
@@ -162,6 +161,7 @@ func start_level() -> void:
 	super.start_level()
 	_lp("super_start_level", _lp0)
 	_setup_spawn_and_checkpoints()
+	_install_route_occluders()
 	_lp0 = Time.get_ticks_usec()
 	if not _skip_modules():
 		_load_modules()
@@ -172,7 +172,7 @@ func start_level() -> void:
 	if not _skip_modules():
 		_setup_waves()
 		_prewarm_parking_wave()
-		if _started_before and waves != null and is_instance_valid(waves) and waves.has_method("after_respawn"):
+		if resuming and waves != null and is_instance_valid(waves) and waves.has_method("after_respawn"):
 			waves.after_respawn()
 	_lp("setup_waves", _lp0)
 	_finalize_start_level(resuming)
@@ -220,10 +220,6 @@ func _finalize_start_level(resuming: bool) -> void:
 	if PHASES.has(boot_phase) and boot_phase != phase:
 		set_phase(boot_phase, false)
 	_maybe_skip_prewarm()
-	# session 在 add_child 之后还会调 _apply_render_options()（会把 3D scale 复位
-	# 到 1.0），所以延后一帧再写本关的性能档，保证 capture / 正常游玩都生效。
-	_apply_perf_scale.call_deferred()
-
 	if "--rooftop-god" in _cmd_flags() or "--rooftop-autotest" in _cmd_flags():
 		P.set_value("rules.god_mode", true)
 	if "--rooftop-autotest" in _cmd_flags() and not _autotest_running:
@@ -319,6 +315,8 @@ func _place_at(xf: Transform3D, keep_hp: bool) -> void:
 		player._last_carried_xf = Transform3D.IDENTITY
 	if "_prev_step_y" in player:
 		player._prev_step_y = xf.origin.y
+	if "_last_platform" in player:
+		player._last_platform = xf.origin.y
 	player.rig.position = xf.origin
 	player.rig.ground_height = xf.origin.y
 	player.rig.vertical_velocity = 0.0
@@ -438,29 +436,6 @@ func _mark_warm(prewarmer: Node, mat: Material) -> bool:
 		return false
 	prewarmer.call("mark_material_warm", mat)
 	return true
-
-
-## 本关性能档：--perf-scale=<0.5..1.0>，默认 0.82。
-## Godot 4.7 的 3D 缩放模式用 FSR（动态分辨率升采样）；scale=1 时用 bilinear。
-## session 的 --perf-* 解析会先设一次，这里延后覆盖成关卡默认值/本关参数。
-func _apply_perf_scale() -> void:
-	if DisplayServer.get_name() == "headless":
-		return
-	var scale := DEFAULT_PERF_SCALE
-	var raw := _flag_value("perf-scale")
-	if raw != "":
-		scale = clampf(float(raw), 0.5, 1.0)
-	var vp := get_viewport()
-	if vp == null:
-		return
-	vp.scaling_3d_scale = scale
-	if scale < 0.999:
-		vp.scaling_3d_mode = Viewport.SCALING_3D_MODE_FSR
-	else:
-		vp.scaling_3d_mode = Viewport.SCALING_3D_MODE_BILINEAR
-	print("[rooftop] perf-scale=%.2f (3d_scale=%.2f mode=%s)" % [
-		scale, vp.scaling_3d_scale,
-		"FSR" if vp.scaling_3d_mode == Viewport.SCALING_3D_MODE_FSR else "BILINEAR"])
 
 
 func _flag_value(key: String) -> String:
@@ -687,8 +662,10 @@ func _mount_player_on_car(car: Node3D, keep_hp: bool) -> void:
 		return
 	var traffic = _traffic_node()
 	_place_at(_car_stand_xf(car), keep_hp)
-	if traffic != null and traffic.has_method("_update_platforms"):
-		traffic.call("_update_platforms")
+	if traffic != null:
+		traffic.set("_car_cache_serial", -1)
+		if traffic.has_method("_update_platforms"):
+			traffic.call("_update_platforms")
 	if waves != null and is_instance_valid(waves) and waves.has_method("_sync_ride_platforms"):
 		waves.call("_sync_ride_platforms")
 	if "riding_car" in player:
@@ -703,17 +680,100 @@ func _mount_player_on_car(car: Node3D, keep_hp: bool) -> void:
 		traffic.call("_update_player_state")
 
 
+func _sync_traffic_flow_for_respawn(traffic) -> void:
+	if traffic == null or not is_instance_valid(traffic):
+		return
+	traffic.set("_car_cache_serial", -1)
+	var flow = traffic.get("_flow")
+	if flow == null or not is_instance_valid(flow):
+		return
+	if flow.get("_native_flow") == null or not flow.has_method("_sync_one_car_from_native"):
+		return
+	var cars_t = flow.get("_cars_t")
+	var cpx = flow.get("_car_px")
+	var cpy = flow.get("_car_py")
+	var cpz = flow.get("_car_pz")
+	var crzx = flow.get("_car_rzx")
+	var crzz = flow.get("_car_rzz")
+	var cs = flow.get("_car_s")
+	var cspd = flow.get("_car_spd")
+	var cloop = flow.get("_car_is_loop")
+	if not (cars_t is Array) or not (cpx is PackedFloat32Array):
+		return
+	var n := mini(cars_t.size(), cpx.size())
+	for ci in n:
+		if cpy[ci] < -1e8:
+			continue
+		flow.call("_sync_one_car_from_native", ci, cpx[ci], cpy[ci], cpz[ci],
+			crzx[ci], crzz[ci], cs[ci], cspd[ci], cloop[ci], true, false, 60.0)
+		var c = cars_t[ci]
+		if c != null and is_instance_valid(c):
+			c.prev_transform = c.curr_transform
+			c.step_delta = Vector3.ZERO
+			c.yaw_delta = 0.0
+			c.just_teleported = false
+
+
+func _finalize_respawn_car(traffic, rcar, cp_phase: String, force_target: bool) -> Node3D:
+	if traffic == null or not is_instance_valid(traffic):
+		return rcar
+	var flow = traffic.get("_flow")
+	if not force_target and cp_phase == "river_wave" and flow != null and is_instance_valid(flow):
+		var bad_pos := (rcar == null or not is_instance_valid(rcar))
+		if not bad_pos:
+			var rxf: Transform3D = rcar.curr_transform if "curr_transform" in rcar else rcar.global_transform
+			var rm := rxf.origin / U
+			if String(rcar.get("route_kind")) != "feeder" or rm.z > 2150.0 or absf(rm.x) > 180.0:
+				bad_pos = true
+		if bad_pos and flow.has_method("closest_car_to"):
+			var near_c = flow.call("closest_car_to", Vector3(0.0, 62.0, 2016.0), 400.0, "feeder")
+			if near_c != null and is_instance_valid(near_c):
+				rcar = near_c
+				traffic.set("_player_car", rcar)
+				traffic.set("_last_player_car", rcar)
+				traffic.set("_debug_anchor_car", rcar)
+				if traffic.has_method("reset_active_wave_cars_for_respawn"):
+					traffic.call("reset_active_wave_cars_for_respawn", rcar, cp_phase)
+	if rcar == null or not is_instance_valid(rcar):
+		return null
+	if flow != null and is_instance_valid(flow) and "flow_index" in rcar and "just_teleported" in rcar:
+		if flow.get("_native_flow") != null:
+			var fi := int(rcar.get("flow_index"))
+			var cs = flow.get("_car_s")
+			var cloop = flow.get("_car_is_loop")
+			if cs is PackedFloat32Array and cloop is PackedByteArray and fi >= 0 and fi < cs.size() and fi < cloop.size():
+				var want_loop := 1 if bool(rcar.get("is_loop")) else 0
+				if absf(cs[fi] - float(rcar.get("flow_s"))) > 0.05 or int(cloop[fi]) != want_loop:
+					rcar.set("just_teleported", true)
+					if flow.has_method("_sync_native_flow_state"):
+						flow.call("_sync_native_flow_state")
+					if flow.has_method("_step_native"):
+						flow.call("_step_native", 0.0)
+					if rcar.has_method("refresh_position"):
+						rcar.call("refresh_position", float(traffic.get("_time")), true)
+					rcar.set("just_teleported", false)
+	if "curr_transform" in rcar and "prev_transform" in rcar:
+		rcar.prev_transform = rcar.curr_transform
+	if "step_delta" in rcar:
+		rcar.step_delta = Vector3.ZERO
+	if "yaw_delta" in rcar:
+		rcar.yaw_delta = 0.0
+	return rcar
+
+
 func _mount_respawn_car_if_river(keep_hp: bool) -> bool:
 	if not RIVER_PHASES.has(checkpoint_phase) or checkpoint_phase == "finish":
 		return false
 	var traffic = _traffic_node()
 	if traffic == null or not traffic.has_method("prepare_respawn_car"):
 		return false
+	_sync_traffic_flow_for_respawn(traffic)
 	# Direct target-car respawn: boarded the target car (or already in the ascent) means the
 	# player must ALWAYS come back on top of _target_car, never on a random flow car.
 	var force_target := checkpoint_phase == "ascent" \
 		or (checkpoint_phase == "target_appears" and _target_boarded_checkpoint)
 	var rcar = traffic.prepare_respawn_car("target_boarded" if force_target else checkpoint_phase, force_target)
+	rcar = _finalize_respawn_car(traffic, rcar, checkpoint_phase, force_target)
 	if rcar == null or not is_instance_valid(rcar):
 		return false
 	_mount_player_on_car(rcar, keep_hp)
@@ -1076,7 +1136,7 @@ func _run_city_audit() -> void:
 			var flight_t := 0.0
 			while flight_t < 7.0:
 				await get_tree().process_frame
-				flight_t += get_process_delta_time()
+				flight_t += minf(get_process_delta_time(), 0.05)
 				if ecar == null or not is_instance_valid(ecar):
 					break
 				var em: Vector3 = ecar.curr_transform.origin / U
@@ -1129,7 +1189,7 @@ func _run_city_audit() -> void:
 				max_drift, yaw_deg, str(stayed), "OK" if turn_ok else "FAIL"])
 	ok = ok and turn_ok
 
-	# 5) Target car ascent climb angle <= 20 deg.
+	# 5) Target car ascent climb pitch == 0 deg (level deck).
 	var pitch_ok := false
 	if traffic != null and traffic.has_method("spawn_target_car") and traffic.has_method("begin_target_ascent"):
 		var tcar = traffic.spawn_target_car(true)
@@ -1146,8 +1206,8 @@ func _run_city_audit() -> void:
 					var flat_len := Vector2(fwd_b.x, fwd_b.z).length()
 					var pdeg := absf(rad_to_deg(atan2(fwd_b.y, maxf(flat_len, 1e-4))))
 					max_pitch_deg = maxf(max_pitch_deg, pdeg)
-				pitch_ok = max_pitch_deg <= 20.0
-			print("[city-audit] ascent max_pitch=%.2fdeg (<=20deg) %s" % [
+				pitch_ok = max_pitch_deg <= 0.01
+			print("[city-audit] ascent max_pitch=%.2fdeg (==0deg) %s" % [
 				max_pitch_deg, "OK" if pitch_ok else "FAIL"])
 	ok = ok and pitch_ok
 
@@ -1902,19 +1962,22 @@ func _arrive_finish(car: Node3D = null) -> void:
 	state_t = 0.0
 	var hud = _hud()
 	if hud != null:
-		hud.show_banner("抵达中心塔", "从车头跳到蓝色引导灯之间", 4.0)
+		hud.show_banner("Aethel 出行", "目的地已到达,扣费25信用点,期待与您下次相见", 5.0)
 
 
 func _at_dock_exit() -> bool:
-	if not checkpoints.has("finish") or not player.alive or player.riding_car != null:
+	if not player.alive or player.riding_car != null:
 		return false
 	if player.rig.jump_state != "GROUND" and player.rig.jump_state != "LANDING":
 		return false
-	var finish: Transform3D = checkpoints["finish"]["xf"]
-	var delta: Vector3 = player.rig.global_position - finish.origin
-	# The marked lane also catches a running jump from the taller police car.
-	return absf(delta.y) < 0.25 * U and absf(delta.x) < 2.2 * U \
-		and delta.z >= -1.25 * U and delta.z <= 9.2 * U
+	var central = modules.get("central")
+	var deck := Vector3(0.0, 660.0, 5450.0) * U
+	if central != null and is_instance_valid(central) and central.has_method("get_platform_center"):
+		deck = central.get_platform_center()
+	elif checkpoints.has("finish"):
+		deck = (checkpoints["finish"]["xf"] as Transform3D).origin
+	var p: Vector3 = player.rig.global_position
+	return absf(p.y - deck.y) < 1.5 * U and absf(p.x - deck.x) <= 58.0 * U and absf(p.z - deck.z) <= 58.0 * U
 
 
 func _rebuild_ctx() -> void:
@@ -1935,6 +1998,11 @@ func _rebuild_ctx() -> void:
 
 func _notify_phase(p: String) -> void:
 	module_ctx["phase"] = p
+	if waves != null and is_instance_valid(waves) and waves.has_method("on_phase"):
+		waves.on_phase(p)
+	var an = arena.get("node") if arena is Dictionary else null
+	if an is Node3D and is_instance_valid(an):
+		(an as Node3D).visible = p in ["roof_a", "parking", "roof_c", "river_wave"]
 	for key in MODULE_ORDER:
 		var node = modules.get(key)
 		if node != null and is_instance_valid(node) and node.has_method("on_phase"):
@@ -2104,6 +2172,9 @@ func _respawn(reason: String) -> bool:
 	_skip_ride_car = null
 	if projectiles != null and projectiles.has_method("clear"):
 		projectiles.clear()
+	var df := LevelDeath.find(self)
+	if df != null and df.has_method("reset"):
+		df.reset()
 	for e in enemies:
 		if is_instance_valid(e) and e.has_method("respawn"):
 			e.respawn()
@@ -2188,17 +2259,40 @@ func _pin_skip_ride() -> void:
 func step(dt: float, ctx: Dictionary) -> void:
 	_enemy_tick += 1
 	state_t += dt
+	var vp_step := get_viewport()
+	var cam_step := vp_step.get_camera_3d() if vp_step != null else null
+	var fplanes := TurnNativeBridge.get_frustum_planes(cam_step) if cam_step != null else PackedFloat32Array()
+	var has_fplanes := fplanes.size() == 24 and not _autotest_running
+	if has_fplanes:
+		_cull_world_meshes(cam_step, fplanes)
+		_cull_fp_lower_body(cam_step)
 	var ppos: Vector3 = player.rig.global_position if (player != null and player.rig != null) else Vector3.ZERO
-	var cull_proc_d2 := (36.0 * U) * (36.0 * U)
+	var cull_proc_d2 := (32.0 * U) * (32.0 * U)
+	var enemy_rad_w := 1.65 * U
 	for idx in enemies.size():
 		var e = enemies[idx]
 		if not is_instance_valid(e):
 			continue
 		if phase == "parking" and not _autotest_running and bool(e.get("alive")) and ppos != Vector3.ZERO and e is Node3D:
 			var n3: Node3D = e as Node3D
-			if not n3.visible:
-				n3.visible = true
-			var d2: float = n3.global_position.distance_squared_to(ppos)
+			var r_in = e.get("rig")
+			var epos: Vector3 = (r_in as Node3D).global_position if (r_in is Node3D and is_instance_valid(r_in)) else n3.global_position
+			var d2: float = epos.distance_squared_to(ppos)
+			var in_view := true
+			if has_fplanes:
+				in_view = TurnNativeBridge.sphere_in_frustum(epos + Vector3(0.0, 1.05 * U, 0.0), enemy_rad_w, fplanes)
+			if in_view and d2 > (8.5 * U) * (8.5 * U) and _sw_wall_segs_f32.size() >= 4:
+				var tn_los := TurnNativeBridge.inst()
+				if tn_los != null and cam_step != null:
+					var cp := cam_step.global_position
+					if absf(cp.y - epos.y) < 4.5 * U:
+						var b_c: bool = tn_los.los_blocked_2d(cp.x, cp.z, epos.x, epos.z, _sw_wall_segs_f32)
+						if b_c:
+							var b_l: bool = tn_los.los_blocked_2d(cp.x, cp.z, epos.x - 0.85 * U, epos.z, _sw_wall_segs_f32)
+							var b_r: bool = tn_los.los_blocked_2d(cp.x, cp.z, epos.x + 0.85 * U, epos.z, _sw_wall_segs_f32)
+							if b_l and b_r:
+								in_view = false
+			_set_enemy_render_visible(n3, r_in, in_view)
 			if d2 > cull_proc_d2:
 				if n3.process_mode != Node.PROCESS_MODE_DISABLED:
 					n3.process_mode = Node.PROCESS_MODE_DISABLED
@@ -2209,8 +2303,14 @@ func step(dt: float, ctx: Dictionary) -> void:
 			var nd: Node = e as Node
 			if nd.process_mode != Node.PROCESS_MODE_INHERIT:
 				nd.process_mode = Node.PROCESS_MODE_INHERIT
-			if nd is Node3D and not (nd as Node3D).visible:
-				(nd as Node3D).visible = true
+			if nd is Node3D:
+				var n3b := nd as Node3D
+				var r_inb = e.get("rig")
+				var epos_b: Vector3 = (r_inb as Node3D).global_position if (r_inb is Node3D and is_instance_valid(r_inb)) else n3b.global_position
+				var in_view_b := true
+				if has_fplanes and ppos != Vector3.ZERO:
+					in_view_b = TurnNativeBridge.sphere_in_frustum(epos_b + Vector3(0.0, 1.05 * U, 0.0), enemy_rad_w, fplanes)
+				_set_enemy_render_visible(n3b, r_inb, in_view_b)
 		e.step(dt, ctx)
 		_clamp_enemy(e)
 	if shadow != null and is_instance_valid(shadow):
@@ -2233,6 +2333,13 @@ func step(dt: float, ctx: Dictionary) -> void:
 			pass
 		"dock_exit":
 			if _at_dock_exit():
+				var traffic_dep = modules.get("traffic")
+				if traffic_dep != null and is_instance_valid(traffic_dep) and traffic_dep.has_method("begin_target_departure"):
+					traffic_dep.begin_target_departure()
+				state = "dock_departing"
+				state_t = 0.0
+		"dock_departing":
+			if state_t >= DOCK_DEPART_DURATION:
 				state = "finished"
 				state_t = 0.0
 		"clear":
@@ -2334,7 +2441,7 @@ func clear_route_guard() -> void:
 # ================================================================== 刷怪接口（待 gameplay agent）
 func can_advance() -> bool:
 	## 骨架阶段只有走到终点阶段才允许按 N 跳过；敌人/车流接入后按 phase 判断。
-	return phase == "finish" and state != "dock_exit"
+	return phase == "finish" and state not in ["dock_exit", "dock_departing"]
 
 
 func _spawn_enemies() -> void:
@@ -2398,3 +2505,242 @@ func on_target_car_ready() -> void:
 func _hud():
 	var parent := get_parent()
 	return parent.get("hud") if parent != null else null
+
+
+var _cull_nodes: Array[MeshInstance3D] = []
+var _cull_aabbs_f32 := PackedFloat32Array()
+var _cull_rescan_tick := -1000
+var _fp_lower_cached_rig: Object = null
+var _fp_lower_meshes: Array[Node3D] = []
+var _fp_lower_hidden := false
+
+
+func _rebuild_world_cull_list() -> void:
+	_cull_nodes.clear()
+	var an = arena.get("node") if arena is Dictionary else null
+	if an is Node3D and is_instance_valid(an) and (an as Node3D).visible:
+		_collect_static_cull_meshes(an)
+	for mod_key in ["city", "route", "river", "central"]:
+		var mod_node = modules.get(mod_key)
+		if mod_node != null and is_instance_valid(mod_node):
+			_collect_static_cull_meshes(mod_node)
+	var n := _cull_nodes.size()
+	_cull_aabbs_f32.resize(n * 6)
+	var pad := 2.5 * U
+	for i in n:
+		var mi: MeshInstance3D = _cull_nodes[i]
+		var wb: AABB = mi.global_transform * mi.get_aabb()
+		var o := i * 6
+		_cull_aabbs_f32[o + 0] = wb.position.x - pad
+		_cull_aabbs_f32[o + 1] = wb.position.y - pad
+		_cull_aabbs_f32[o + 2] = wb.position.z - pad
+		_cull_aabbs_f32[o + 3] = wb.position.x + wb.size.x + pad
+		_cull_aabbs_f32[o + 4] = wb.position.y + wb.size.y + pad
+		_cull_aabbs_f32[o + 5] = wb.position.z + wb.size.z + pad
+
+
+func _collect_static_cull_meshes(node: Node) -> void:
+	if node == null or not is_instance_valid(node):
+		return
+	var nm := String(node.name)
+	if nm == "CloudVolumetricSea" or nm == "CloudOverlayQuad" or nm == "UpperBackdrop" or nm == "LowerBackdrop" or nm == "CityChunks" or nm == "FarSkyline" or "Boat" in nm or "Traffic" in nm:
+		return
+	if node is Node3D and not (node as Node3D).visible and not node.has_meta(&"frustum_culled"):
+		return
+	if node is MeshInstance3D and not (node is MultiMeshInstance3D):
+		var mi := node as MeshInstance3D
+		if mi.mesh != null and mi.get_aabb().size.length_squared() > 1.0:
+			_cull_nodes.append(mi)
+	for ch in node.get_children():
+		_collect_static_cull_meshes(ch)
+
+
+func _cull_world_meshes(_cam: Camera3D, planes: PackedFloat32Array) -> void:
+	var tn := TurnNativeBridge.inst()
+	if tn == null:
+		return
+	if _enemy_tick - _cull_rescan_tick >= 45 or _cull_nodes.is_empty():
+		_cull_rescan_tick = _enemy_tick
+		_rebuild_world_cull_list()
+	if _cull_nodes.is_empty():
+		return
+	var vis: PackedByteArray = tn.cull_aabbs(_cull_aabbs_f32, planes)
+	var cnt := mini(_cull_nodes.size(), vis.size())
+	for i in cnt:
+		var mi := _cull_nodes[i]
+		if not is_instance_valid(mi):
+			continue
+		var want := vis[i] != 0
+		if mi.visible != want:
+			mi.visible = want
+			if not want:
+				mi.set_meta(&"frustum_culled", true)
+			elif mi.has_meta(&"frustum_culled"):
+				mi.remove_meta(&"frustum_culled")
+
+
+func _cull_fp_lower_body(cam: Camera3D) -> void:
+	if player == null or player.rig == null or not is_instance_valid(player.rig):
+		return
+	var rig_obj: Object = player.rig
+	var inner = rig_obj.get("_mech") if "_mech" in rig_obj else rig_obj
+	if inner == null or not is_instance_valid(inner):
+		return
+	if _fp_lower_cached_rig != inner:
+		_fp_lower_cached_rig = inner
+		if rig_obj is Node:
+			_batch_vesper_exact_leaves(rig_obj as Node)
+		_fp_lower_meshes.clear()
+		_fp_lower_hidden = false
+		var legs_v = inner.get("legs")
+		if legs_v is Array:
+			for leg in legs_v:
+				if leg is Dictionary and leg.has("hip") and is_instance_valid(leg["hip"]):
+					_fp_lower_meshes.append(leg["hip"])
+		var body_n = inner.get("body")
+		var torso_n = inner.get("torso")
+		if body_n is Node3D:
+			for ch in (body_n as Node3D).get_children():
+				if ch is Node3D and ch != torso_n and not _fp_lower_meshes.has(ch):
+					_fp_lower_meshes.append(ch)
+	var is_fp := P.gets("cam.mode") == "first"
+	var cam_fwd_y := -cam.global_transform.basis.z.y
+	var want_hide := is_fp and (cam_fwd_y > -0.48)
+	if want_hide != _fp_lower_hidden:
+		_fp_lower_hidden = want_hide
+		for nd in _fp_lower_meshes:
+			if is_instance_valid(nd):
+				nd.visible = not want_hide
+
+
+func _batch_vesper_exact_leaves(rig_root: Node) -> void:
+	if rig_root == null or rig_root.has_meta(&"vesper_leaf_batched"):
+		return
+	rig_root.set_meta(&"vesper_leaf_batched", true)
+	var protect := {}
+	for key in ["head_green_dot", "reactor_ring", "contact_shadow", "weapon_root", "weapon_spin", "blade_base", "blade_tip", "hair"]:
+		var v = rig_root.get(key)
+		if v is Object and is_instance_valid(v):
+			protect[(v as Object).get_instance_id()] = true
+	for arr_key in ["thruster_nodes", "engine_petals", "left_indicator_meshes"]:
+		var arr = rig_root.get(arr_key)
+		if arr is Array:
+			for it in arr:
+				if it is Object and is_instance_valid(it):
+					protect[(it as Object).get_instance_id()] = true
+				elif it is Dictionary:
+					for dv in (it as Dictionary).values():
+						if dv is Object and is_instance_valid(dv):
+							protect[(dv as Object).get_instance_id()] = true
+	var skip_tags := ["fx", "trail", "blade", "sword", "weapon", "hair", "thruster", "petal", "visor", "lens", "decal", "shadow", "ring", "indicator"]
+	var groups := {}
+	var stack: Array = [rig_root]
+	while not stack.is_empty():
+		var cur: Node = stack.pop_back()
+		if protect.has(cur.get_instance_id()):
+			continue
+		var cnm := String(cur.name).to_lower()
+		var bad_cur := false
+		for tg in skip_tags:
+			if cnm.find(tg) >= 0:
+				bad_cur = true
+				break
+		if bad_cur and cur != rig_root:
+			continue
+		if cur is Node3D:
+			for ch in cur.get_children():
+				if ch is MeshInstance3D:
+					var mi := ch as MeshInstance3D
+					if protect.has(mi.get_instance_id()) or not mi.visible or mi.get_child_count() > 0 or mi.get_script() != null:
+						continue
+					var mnm := String(mi.name).to_lower()
+					var bad_m := false
+					for tg2 in skip_tags:
+						if mnm.find(tg2) >= 0:
+							bad_m = true
+							break
+					if bad_m or mi.mesh == null or not mi.skeleton.is_empty() or mi.material_overlay != null or mi.transparency > 0.001:
+						continue
+					if mi.mesh.get_surface_count() != 1:
+						continue
+					if mi.mesh is ArrayMesh and (mi.mesh as ArrayMesh).surface_get_primitive_type(0) != Mesh.PRIMITIVE_TRIANGLES:
+						continue
+					var mat := mi.material_override if mi.material_override != null else mi.get_active_material(0)
+					if mat == null:
+						continue
+					var fmt := (mi.mesh as ArrayMesh).surface_get_format(0) if mi.mesh is ArrayMesh else 0
+					var gkey := "%d|%d|%d|%d|%d" % [cur.get_instance_id(), mat.get_instance_id(), mi.layers, mi.gi_mode, fmt]
+					if not groups.has(gkey):
+						groups[gkey] = {"parent": cur, "mat": mat, "ref": mi, "items": []}
+					(groups[gkey]["items"] as Array).append(mi)
+				else:
+					stack.append(ch)
+		else:
+			for ch2 in cur.get_children():
+				stack.append(ch2)
+	for gkey in groups:
+		var g: Dictionary = groups[gkey]
+		var items: Array = g["items"]
+		if items.size() < 2:
+			continue
+		var st := SurfaceTool.new()
+		st.begin(Mesh.PRIMITIVE_TRIANGLES)
+		for mi2: MeshInstance3D in items:
+			st.append_from(mi2.mesh, 0, mi2.transform)
+		var am := st.commit()
+		if am == null or am.get_surface_count() == 0:
+			continue
+		var ref: MeshInstance3D = g["ref"]
+		var out := MeshInstance3D.new()
+		out.name = "VesperBatchLeaf"
+		out.mesh = am
+		out.material_override = g["mat"]
+		out.cast_shadow = ref.cast_shadow
+		out.layers = ref.layers
+		out.gi_mode = ref.gi_mode
+		(g["parent"] as Node).add_child(out)
+		for mi3: MeshInstance3D in items:
+			if is_instance_valid(mi3):
+				mi3.visible = false
+				if mi3.get_parent() != null:
+					mi3.get_parent().remove_child(mi3)
+				mi3.queue_free()
+
+var _sw_occluder_root: Node3D = null
+var _sw_wall_segs_f32 := PackedFloat32Array()
+
+func _set_enemy_render_visible(n3: Node3D, r_in: Variant, vis: bool) -> void:
+	if n3.visible != vis:
+		n3.visible = vis
+	if r_in is Node3D and is_instance_valid(r_in):
+		var rn := r_in as Node3D
+		if rn.visible != vis:
+			rn.visible = vis
+		var mf = rn.get("module_field") if "module_field" in rn else rn.get_node_or_null("ModuleField")
+		if mf is Node3D and is_instance_valid(mf) and (mf as Node3D).visible != vis:
+			(mf as Node3D).visible = vis
+			for mc in (mf as Node3D).get_children():
+				if mc is Node3D and (mc as Node3D).visible != vis:
+					(mc as Node3D).visible = vis
+
+func _install_route_occluders() -> void:
+	if _sw_occluder_root != null and is_instance_valid(_sw_occluder_root):
+		return
+	var solids: Array = arena.get("solids", []) if arena is Dictionary else []
+	if solids.is_empty():
+		return
+	_sw_occluder_root = Node3D.new()
+	_sw_occluder_root.name = "RouteBoxOccluders"
+	add_child(_sw_occluder_root)
+	var segs := PackedFloat32Array()
+	var inset := 0.28 * U
+	for item in solids:
+		if not (item is AABB):
+			continue
+		var b: AABB = item as AABB
+		# Collect tall partition walls on Building B (y crossing 75m..78m) for 2D enemy LOS culling
+		if b.position.y <= 76.2 * U and (b.position.y + b.size.y) >= 77.2 * U and (b.size.x >= 2.2 * U or b.size.z >= 2.2 * U):
+			var x0 := b.position.x; var z0 := b.position.z
+			var x1 := x0 + b.size.x; var z1 := z0 + b.size.z
+			segs.append_array(PackedFloat32Array([x0, z0, x1, z0, x1, z0, x1, z1, x1, z1, x0, z1, x0, z1, x0, z0]))
+	_sw_wall_segs_f32 = segs

@@ -13,6 +13,7 @@ class_name ArcRig3
 
 const MK := preload("res://scripts/kit/mesh_kit.gd")
 const BodyColliders := preload("res://core/body_colliders.gd")
+const BodyVision := preload("res://core/body_vision.gd")
 const SK := preload("res://scripts/kit/shape_kit.gd")
 const AM := preload("res://scripts/ch/arc_materials.gd")
 const KIN := preload("res://scripts/ch/arc_kin.gd")
@@ -57,6 +58,7 @@ var cam_shell_z := 0.302
 var cam_shell_r := 0.192
 var _leds: Array = []
 var _body_colliders: Dictionary = {}
+var _body_vision: Dictionary = {}
 var track_x := 0.44
 var track_hw := 0.10
 var wheel_r := 0.142
@@ -75,6 +77,7 @@ func build(p: Dictionary) -> void:
 	_belts.clear()
 	_leds.clear()
 	_body_colliders = {}          # anchors regenerados → refit perezoso
+	_body_vision = {}
 	var _cooked_arc := TurnCookedAssets.instantiate_cooked_subtree(
 		TurnCookedAssets.enemy_scene_path("arc_sentinel"),
 		TurnCookedAssets.enemy_meta_path("arc_sentinel"), self)
@@ -1132,7 +1135,7 @@ func body_colliders() -> Array:
 	return BodyColliders.world_parts(_body_colliders)["parts"]
 
 
-func _build_body_colliders() -> Dictionary:
+func _body_anchors() -> Array:
 	var anchors: Array = [J["root"], J["body"], J["optic_shell"], J["eye_aim"],
 		J["sh"], J["elb"], J["wr"], J["tool"], J["trackL"], J["trackR"]]
 	for nm in ["trackL", "trackR"]:
@@ -1140,19 +1143,44 @@ func _build_body_colliders() -> Dictionary:
 			var wn: Node3D = J["wheel_%s%d" % [nm, i]]
 			if wn != null:
 				anchors.append(wn)
+	return anchors
+
+
+func _body_mesh_filter(mi: MeshInstance3D) -> bool:
+	var n: Node = mi
+	while n != null and n != self:
+		if n == blade_fx or bool(n.get_meta(&"vision_ignore", false)):
+			return false
+		n = n.get_parent()
+	return true
+
+
+func _build_body_colliders() -> Dictionary:
 	return BodyColliders.build({
 		"root": self,
-		"anchors": anchors,
+		"anchors": _body_anchors(),
 		"k_max": 3,
 		"budget": 30,
-		"mesh_filter": func(mi: MeshInstance3D) -> bool:
-			var n: Node = mi
-			while n != null and n != self:
-				if n == blade_fx:
-					return false
-				n = n.get_parent()
-			return true,
+		"mesh_filter": _body_mesh_filter,
 	})
+
+
+func _ensure_body_vision() -> Dictionary:
+	if _body_vision.is_empty():
+		_body_vision = BodyVision.build({
+			"root": self,
+			"anchors": _body_anchors(),
+			"mesh_filter": _body_mesh_filter,
+		})
+	return _body_vision
+
+
+func body_bounding_sphere() -> Dictionary:
+	return BodyVision.bounding_sphere(_ensure_body_vision(), 0.06)
+
+
+func body_in_view(camera: Camera3D) -> bool:
+	return BodyVision.body_in_view(camera, _ensure_body_vision(), self)
 
 
 # ================================================================== apply
@@ -1184,10 +1212,20 @@ func apply_pose(pose: Dictionary) -> void:
 		blade_light.light_energy = 1.0 * on
 	if blade_fx:
 		blade_fx.visible = on > 0.02
-	var fx := get_node_or_null("root/body/sh/elb/wr/tool/blade_fx/ArcSwordFX")
-	if fx:
-		fx.visible = on > 0.02
-		fx.external_intensity = on
+	if _arc_sword_fx == null and not _arc_sword_fx_probed:
+		_arc_sword_fx_probed = true
+		_arc_sword_fx = get_node_or_null("root/body/sh/elb/wr/tool/blade_fx/ArcSwordFX")
+	if _arc_sword_fx != null and is_instance_valid(_arc_sword_fx):
+		_arc_sword_fx.visible = on > 0.02
+		_arc_sword_fx.external_intensity = on
+
+
+var _arc_sword_fx: Node = null
+var _arc_sword_fx_probed := false
+var _last_belt_travel: Dictionary = {}
+var _last_blade_scale := -1.0
+var _last_blade_intensity := -1.0
+var _last_led_t := -1.0
 
 
 func _apply_joint(j: String, pose: Dictionary) -> void:
@@ -1206,24 +1244,67 @@ func _update_belt(nm: String, travel: float) -> void:
 	var path: Dictionary = _belts.get(nm, {})
 	if path.is_empty():
 		return
+	if _last_belt_travel.has(nm) and absf(travel - float(_last_belt_travel[nm])) < 0.006:
+		return
+	_last_belt_travel[nm] = travel
 	var mm: MultiMesh = path.get("mm", null)
 	if mm == null:
 		return
+	if not path.has("pts_p"):
+		var raw_pts: Array = path["pts"]
+		var rn := raw_pts.size()
+		var pp_arr := PackedVector2Array()
+		var tt_arr := PackedVector2Array()
+		var nn_arr := PackedVector2Array()
+		pp_arr.resize(rn)
+		tt_arr.resize(rn)
+		nn_arr.resize(rn)
+		for k in rn:
+			var d: Dictionary = raw_pts[k]
+			pp_arr[k] = d["p"]
+			tt_arr[k] = d["t"]
+			nn_arr[k] = d["n"]
+		path["pts_p"] = pp_arr
+		path["pts_t"] = tt_arr
+		path["pts_n"] = nn_arr
+	var pts_p: PackedVector2Array = path["pts_p"]
+	var pts_t: PackedVector2Array = path["pts_t"]
+	var pts_n: PackedVector2Array = path["pts_n"]
+	var n := pts_p.size()
+	var sp: float = path["spacing"]
+	var inv_sp := 1.0 / sp
+	var loop_len := float(n) * sp
 	var plates := int(path["plates"])
-	for i in plates:
-		mm.set_instance_transform(i, belt_plate_xf(nm, i, travel))
+	var total: float = path["len"]
+	var spacing := total / float(plates)
 	var mm2: MultiMesh = path.get("mm_acc", null)
-	if mm2 != null:
-		var step := int(path["acc_step"])
-		for j in mm2.instance_count:
-			mm2.set_instance_transform(j, belt_plate_xf(nm, j * step + 2, travel))
-	# The wheels drive the belt: one wheel turn advances the belt by the wheel
-	# circumference, so the angle is travel / wheel_r (sign: +X spin pushes the
-	# contact patch backwards, i.e. the vehicle forward).
+	var acc_step := int(path.get("acc_step", 0)) if mm2 != null else 0
+	var acc_cnt := mm2.instance_count if mm2 != null else 0
+	for i in plates:
+		var s := fposmod(float(i) * spacing + travel, total)
+		var fi := fposmod(s, loop_len) * inv_sp
+		var idx0 := int(fi) % n
+		var idx1 := (idx0 + 1) % n
+		var f: float = fi - floorf(fi)
+		var pp := pts_p[idx0].lerp(pts_p[idx1], f)
+		var tt := pts_t[idx0].lerp(pts_t[idx1], f).normalized()
+		var nn := pts_n[idx0].lerp(pts_n[idx1], f).normalized()
+		var xf := Transform3D(
+			Basis(Vector3.RIGHT, Vector3(0.0, tt.y, tt.x), Vector3(0.0, nn.y, nn.x)),
+			Vector3(0.0, pp.y + nn.y * 0.024, pp.x + nn.x * 0.024))
+		mm.set_instance_transform(i, xf)
+		if acc_step > 0 and i >= 2 and ((i - 2) % acc_step) == 0:
+			var j := (i - 2) / acc_step
+			if j < acc_cnt:
+				mm2.set_instance_transform(j, xf)
 	var wrot := -travel / wheel_r
-	for i in 3:
-		var wn: Node3D = J["wheel_%s%d" % [nm, i]]
-		wn.rotation = Vector3(wrot, 0, 0)
+	var wheels: Array = path.get("wheels", [])
+	if wheels.is_empty():
+		for i in 3:
+			wheels.append(J["wheel_%s%d" % [nm, i]])
+		path["wheels"] = wheels
+	for wn in wheels:
+		(wn as Node3D).rotation = Vector3(wrot, 0, 0)
 	var rollers: Array = path.get("rollers", [])
 	if not rollers.is_empty():
 		var rrot := -travel / 0.060
@@ -1301,12 +1382,16 @@ func belt_plate_xf(nm: String, index: int, travel: float) -> Transform3D:
 
 
 func set_blade_params(intensity: float, _speed: float, _charge: float) -> void:
-	var fx := get_node_or_null("root/body/sh/elb/wr/tool/blade_fx/ArcSwordFX")
-	if fx:
-		fx.external_intensity = clampf(intensity, 0.0, 3.0)
+	if _arc_sword_fx == null and not _arc_sword_fx_probed:
+		_arc_sword_fx_probed = true
+		_arc_sword_fx = get_node_or_null("root/body/sh/elb/wr/tool/blade_fx/ArcSwordFX")
+	if _arc_sword_fx != null and is_instance_valid(_arc_sword_fx):
+		_arc_sword_fx.external_intensity = clampf(intensity, 0.0, 3.0)
 		var bs := clampf(float(P.get("blade_length", 1.03)) / 2.24, 0.05, 2.0)
-		if fx.has_method("set_blade_scale"):
-			fx.set_blade_scale(bs)
+		if absf(bs - _last_blade_scale) > 1e-4:
+			_last_blade_scale = bs
+			if _arc_sword_fx.has_method("set_blade_scale"):
+				_arc_sword_fx.set_blade_scale(bs)
 
 
 func set_lens_params(intensity: float, _x: float) -> void:
@@ -1315,6 +1400,9 @@ func set_lens_params(intensity: float, _x: float) -> void:
 
 ## Blink the status LED row. `t` is the character clock.
 func set_status_time(t: float) -> void:
+	if _last_led_t >= 0.0 and absf(t - _last_led_t) < 0.065:
+		return
+	_last_led_t = t
 	for led in _leds:
 		var phase: float = led["phase"]
 		var rate: float = led["rate"]

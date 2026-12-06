@@ -150,9 +150,9 @@ func add_billboard(size: Vector2, pos: Vector3, yaw := 0.0, tint := Color.WHITE)
 	idx.append(base); idx.append(base + 3); idx.append(base + 2)
 
 
-func build() -> ArrayMesh:
+func build_arrays() -> Array:
 	if verts.is_empty():
-		return null
+		return []
 	var arr := []
 	arr.resize(Mesh.ARRAY_MAX)
 	arr[Mesh.ARRAY_VERTEX] = verts
@@ -160,6 +160,13 @@ func build() -> ArrayMesh:
 	arr[Mesh.ARRAY_TEX_UV] = uvs
 	arr[Mesh.ARRAY_COLOR] = cols
 	arr[Mesh.ARRAY_INDEX] = idx
+	return arr
+
+
+func build() -> ArrayMesh:
+	var arr := build_arrays()
+	if arr.is_empty():
+		return null
 	var mesh := ArrayMesh.new()
 	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arr)
 	return mesh

@@ -48,7 +48,7 @@ func _build() -> Dictionary:
 	a.root.name = "Arena_city_street"
 	a.environment()
 	Access.build(a, true)
-	_surface()
+	_surface(true)
 	_market_approach()
 	_main_avenue()
 	_checkpoint()
@@ -64,7 +64,7 @@ func _build() -> Dictionary:
 	for span: Vector3 in [Vector3(23, 24, 10.5), Vector3(60, 16, 9), Vector3(120, 15, 10.3)]:
 		a.rain(Vector3(span.x, 12, 0), Vector3(span.y, 2.8, span.z), 750)
 	return {
-		"node": a.root, "name_cn": "城市街道", "hint": "", "lift": lift, "compact_street": true,
+		"node": a.root, "name_cn": "雨陌突重围", "hint": "", "lift": lift, "compact_street": true,
 		"bounds": AABB(Vector3(-4, 0, -10.8) * U, Vector3(STREET_END_X + 5.6, 25, 21.6) * U),
 		"floor_y": 0.0, "walls": [], "cover": [], "solids": a.solids,
 		"player_spawn": Transform3D(Basis(Vector3.UP, -PI * 0.5), Vector3(Access.ENTRY_X, 0, 0) * U),
@@ -75,13 +75,17 @@ func _build() -> Dictionary:
 	}
 
 
-func _surface() -> void:
+func _surface(has_lift := false) -> void:
 	for span: Vector3 in SECTIONS:
 		var length := span.y - span.x
 		var middle := (span.x + span.y) * 0.5
-		a.box("road", Vector3(length, 0.42, span.z * 2.0), Vector3(middle, -0.21, 0), true)
 		if span.x >= DOOR_X - 2.0:
+			if has_lift:
+				_lift_approach_surface(span)
+			else:
+				_road_slice(span.x, span.y, -span.z, span.z, true)
 			continue
+		_road_slice(span.x, span.y, -span.z, span.z, true)
 		for side: float in [-1.0, 1.0]:
 			if span.x > Access.GROUND_END:
 				var boundary := (span.z - 0.15) * side
@@ -108,6 +112,21 @@ func _surface() -> void:
 			a.box("edge", Vector3(0.42, 0.12, edge.z - edge.y + 0.14), Vector3(edge.x, 2.17, across))
 			a.box("yellow", Vector3(0.40, 0.09, edge.z - edge.y + 0.08), Vector3(edge.x, 1.05, across))
 
+
+func _lift_approach_surface(span: Vector3) -> void:
+	var left := Lift.STREET.x - Lift.FLOOR_SIZE.x * 0.5
+	var right := Lift.STREET.x + Lift.FLOOR_SIZE.x * 0.5
+	var half_width := Lift.FLOOR_SIZE.z * 0.5
+	# Keep continuous ground collision, but leave the visible cabin footprint to the lift.
+	a.solid_box(Vector3(span.y - span.x, 0.42, span.z * 2.0), Vector3((span.x + span.y) * 0.5, -0.21, 0))
+	_road_slice(span.x, left, -span.z, span.z)
+	_road_slice(right, span.y, -span.z, span.z)
+	_road_slice(left, right, -span.z, -half_width)
+	_road_slice(left, right, half_width, span.z)
+
+
+func _road_slice(x0: float, x1: float, z0: float, z1: float, solid := false) -> void:
+	a.box("road", Vector3(x1 - x0, 0.42, z1 - z0), Vector3((x0 + x1) * 0.5, -0.21, (z0 + z1) * 0.5), solid)
 
 
 func _market_approach() -> void:

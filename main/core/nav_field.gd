@@ -26,6 +26,10 @@ var drop_links: Array = []        # {from_rect:Rect2,from_y:float,to_y:float}
 var phys_clear: Callable          # 可选物理净空回调: (pos: Vector3, radius: float, allow_air: bool) -> bool
 var _region_grid := {}            # Vector2i -> Array[int]
 var _obstacle_grid := {}          # Vector2i -> Array[int]
+var _large_regions: Array = []    # 跨格数 > GRID_LARGE_CELLS 的超大区域（避免填满数万字典桶）
+var _large_obstacles: Array = []
+var _large_pt_obstacles := PackedInt32Array()
+const GRID_LARGE_CELLS := 1024
 var _adj := {}                    # region index -> Array[{to:int, link:String, line:int}]
 var _adjacent_step := ADJACENT_STEP
 
@@ -378,8 +382,11 @@ static func _v2(p: Variant) -> Vector2:
 
 # ============================================================== 索引/邻接
 func _index() -> void:
-	_region_grid = _grid_index(regions, func(r: Dictionary) -> Rect2: return r["aabb"])
-	_obstacle_grid = _grid_index(obstacles, func(o: Dictionary) -> Rect2: return o["aabb"])
+	_large_regions.clear()
+	_large_obstacles.clear()
+	_large_pt_obstacles = PackedInt32Array()
+	_region_grid = _grid_index(regions, func(r: Dictionary) -> Rect2: return r["aabb"], _large_regions)
+	_obstacle_grid = _grid_index(obstacles, func(o: Dictionary) -> Rect2: return o["aabb"], _large_obstacles)
 	# 热路径用的扁平障碍表：避免逐次 Dictionary 取值 / String() 转换。
 	_ob_y0 = PackedFloat64Array()
 	_ob_y1 = PackedFloat64Array()
@@ -402,8 +409,15 @@ func _index() -> void:
 	_ob_pt_grid = {}
 	for i in obstacles.size():
 		var r: Rect2 = (_ob_rect[i] as Rect2).grow(PT_PAD + 0.01)
-		for gx in range(int(floor(r.position.x / PT_CELL)), int(floor(r.end.x / PT_CELL)) + 1):
-			for gz in range(int(floor(r.position.y / PT_CELL)), int(floor(r.end.y / PT_CELL)) + 1):
+		var gx0 := int(floor(r.position.x / PT_CELL))
+		var gx1 := int(floor(r.end.x / PT_CELL))
+		var gz0 := int(floor(r.position.y / PT_CELL))
+		var gz1 := int(floor(r.end.y / PT_CELL))
+		if (gx1 - gx0 + 1) * (gz1 - gz0 + 1) > GRID_LARGE_CELLS:
+			_large_pt_obstacles.append(i)
+			continue
+		for gx in range(gx0, gx1 + 1):
+			for gz in range(gz0, gz1 + 1):
 				var key := Vector2i(gx, gz)
 				var cell = _ob_pt_grid.get(key)
 				if cell == null:
@@ -465,7 +479,14 @@ func _region_has(i: int, p: Vector2) -> bool:
 ## 点 p 周围 reach 内的障碍候选。
 func _pt_obstacles(p: Vector2, reach: float) -> Variant:
 	if reach <= PT_PAD:
-		return _ob_pt_grid.get(Vector2i(int(floor(p.x / PT_CELL)), int(floor(p.y / PT_CELL))), _EMPTY_I)
+		var cell: PackedInt32Array = _ob_pt_grid.get(Vector2i(int(floor(p.x / PT_CELL)), int(floor(p.y / PT_CELL))), _EMPTY_I)
+		if _large_pt_obstacles.is_empty():
+			return cell
+		if cell.is_empty():
+			return _large_pt_obstacles
+		var merged := cell.duplicate()
+		merged.append_array(_large_pt_obstacles)
+		return merged
 	return _r_obstacle_candidates(Rect2(p, Vector2.ZERO).grow(reach))
 
 
@@ -488,12 +509,19 @@ func _ob_within(i: int, p: Vector2, pad: float) -> bool:
 	return _poly_signed_dist(_ob_poly[i], p) < pad
 
 
-static func _grid_index(list: Array, aabb: Callable) -> Dictionary:
+static func _grid_index(list: Array, aabb: Callable, large_out: Array) -> Dictionary:
 	var grid := {}
 	for i in list.size():
 		var rect: Rect2 = aabb.call(list[i])
-		for gx in range(int(floor(rect.position.x / GRID_CELL)), int(floor(rect.end.x / GRID_CELL)) + 1):
-			for gz in range(int(floor(rect.position.y / GRID_CELL)), int(floor(rect.end.y / GRID_CELL)) + 1):
+		var gx0 := int(floor(rect.position.x / GRID_CELL))
+		var gx1 := int(floor(rect.end.x / GRID_CELL))
+		var gz0 := int(floor(rect.position.y / GRID_CELL))
+		var gz1 := int(floor(rect.end.y / GRID_CELL))
+		if (gx1 - gx0 + 1) * (gz1 - gz0 + 1) > GRID_LARGE_CELLS:
+			large_out.append(i)
+			continue
+		for gx in range(gx0, gx1 + 1):
+			for gz in range(gz0, gz1 + 1):
 				var key := Vector2i(gx, gz)
 				if not grid.has(key):
 					grid[key] = []
@@ -502,7 +530,14 @@ static func _grid_index(list: Array, aabb: Callable) -> Dictionary:
 
 
 func _region_candidates(p: Vector2) -> Array:
-	return _region_grid.get(Vector2i(int(floor(p.x / GRID_CELL)), int(floor(p.y / GRID_CELL))), _EMPTY)
+	var cell: Array = _region_grid.get(Vector2i(int(floor(p.x / GRID_CELL)), int(floor(p.y / GRID_CELL))), _EMPTY)
+	if _large_regions.is_empty():
+		return cell
+	if cell.is_empty():
+		return _large_regions
+	var merged := cell.duplicate()
+	merged.append_array(_large_regions)
+	return merged
 
 
 func _r_obstacle_candidates(rect: Rect2) -> Array:
@@ -511,7 +546,14 @@ func _r_obstacle_candidates(rect: Rect2) -> Array:
 	var gz0 := int(floor(rect.position.y / GRID_CELL))
 	var gz1 := int(floor(rect.end.y / GRID_CELL))
 	if gx0 == gx1 and gz0 == gz1:
-		return _obstacle_grid.get(Vector2i(gx0, gz0), _EMPTY)
+		var cell: Array = _obstacle_grid.get(Vector2i(gx0, gz0), _EMPTY)
+		if _large_obstacles.is_empty():
+			return cell
+		if cell.is_empty():
+			return _large_obstacles
+		var merged := cell.duplicate()
+		merged.append_array(_large_obstacles)
+		return merged
 	if _ob_seen.size() != obstacles.size():
 		_ob_seen.resize(obstacles.size())
 		_ob_seen.fill(0)
@@ -529,6 +571,10 @@ func _r_obstacle_candidates(rect: Rect2) -> Array:
 				if _ob_seen[i] != _ob_stamp:
 					_ob_seen[i] = _ob_stamp
 					out.append(i)
+	for li: int in _large_obstacles:
+		if _ob_seen[li] != _ob_stamp:
+			_ob_seen[li] = _ob_stamp
+			out.append(li)
 	return out
 
 
@@ -1284,6 +1330,7 @@ func _get_graph(radius: float, step_height: float, upper: Dictionary) -> Diction
 		return _graphs[gkey]
 	var nodes: Array = []
 	var r_cells: Dictionary = {}   # ri -> {Vector2i: node_id}
+	var r_cell_size: Dictionary = {} # ri -> float (effective cell size)
 	var l_cells: Dictionary = {}   # li -> Array[node_id]
 	var has_upper := not upper.is_empty()
 	var u_rad := float(upper.get("radius", 0.0))
@@ -1291,7 +1338,8 @@ func _get_graph(radius: float, step_height: float, upper: Dictionary) -> Diction
 	var u_top := float(upper.get("top", 0.0))
 
 	var has_phys := phys_clear.is_valid()
-	# 1. 每个 region 采样网格点
+	# 1. 每个 region 采样网格点（超大型开放场地按上限自适应加粗步长，常规场地保持 GRAPH_CELL 不变）
+	const MAX_REGION_GRAPH_CELLS := 3000.0
 	for ri in regions.size():
 		var region: Dictionary = regions[ri]
 		var rid := String(region["id"])
@@ -1299,14 +1347,19 @@ func _get_graph(radius: float, step_height: float, upper: Dictionary) -> Diction
 		var aabb: Rect2 = region["aabb"]
 		var ry := float(region["y0"])
 		var poly: PackedVector2Array = region["poly"]
+		var cell := GRAPH_CELL
+		var est_cells := (aabb.size.x / cell) * (aabb.size.y / cell)
+		if est_cells > MAX_REGION_GRAPH_CELLS:
+			cell *= sqrt(est_cells / MAX_REGION_GRAPH_CELLS)
+		r_cell_size[ri] = cell
 		var grid := {}
-		var gx0 := int(floor(aabb.position.x / GRAPH_CELL))
-		var gx1 := int(ceil(aabb.end.x / GRAPH_CELL))
-		var gz0 := int(floor(aabb.position.y / GRAPH_CELL))
-		var gz1 := int(ceil(aabb.end.y / GRAPH_CELL))
+		var gx0 := int(floor(aabb.position.x / cell))
+		var gx1 := int(ceil(aabb.end.x / cell))
+		var gz0 := int(floor(aabb.position.y / cell))
+		var gz1 := int(ceil(aabb.end.y / cell))
 		for gx in range(gx0, gx1 + 1):
 			for gz in range(gz0, gz1 + 1):
-				var p2 := Vector2((float(gx) + 0.5) * GRAPH_CELL, (float(gz) + 0.5) * GRAPH_CELL)
+				var p2 := Vector2((float(gx) + 0.5) * cell, (float(gz) + 0.5) * cell)
 				if not _poly_contains(poly, p2):
 					continue
 				var p3 := Vector3(p2.x, ry, p2.y)
@@ -1364,7 +1417,8 @@ func _get_graph(radius: float, step_height: float, upper: Dictionary) -> Diction
 		var ga: Dictionary = r_cells.get(ri, {})
 		if ga.is_empty():
 			continue
-		var ra: Rect2 = (regions[ri]["aabb"] as Rect2).grow(GRAPH_CELL * 2.0)
+		var ca_step: float = float(r_cell_size.get(ri, GRAPH_CELL))
+		var ra: Rect2 = (regions[ri]["aabb"] as Rect2).grow(ca_step * 2.0)
 		for e in _adj.get(ri, []):
 			if String(e["link"]) != "edge":
 				continue
@@ -1374,7 +1428,9 @@ func _get_graph(radius: float, step_height: float, upper: Dictionary) -> Diction
 			var gb: Dictionary = r_cells.get(rj, {})
 			if gb.is_empty():
 				continue
-			var rb: Rect2 = (regions[rj]["aabb"] as Rect2).grow(GRAPH_CELL * 2.0)
+			var cb_step: float = float(r_cell_size.get(rj, GRAPH_CELL))
+			var step_max := maxf(ca_step, cb_step)
+			var rb: Rect2 = (regions[rj]["aabb"] as Rect2).grow(cb_step * 2.0)
 			var overlap := ra.intersection(rb)
 			if overlap.size.x <= 0.0 or overlap.size.y <= 0.0:
 				continue
@@ -1390,7 +1446,7 @@ func _get_graph(radius: float, step_height: float, upper: Dictionary) -> Diction
 				var pb: Vector3 = nodes[idb]["pos"]
 				if overlap.has_point(Vector2(pb.x, pb.z)):
 					cb_near.append(idb)
-			var max_d2 := GRAPH_CELL * GRAPH_CELL * 3.5
+			var max_d2 := step_max * step_max * 3.5
 			for ida: int in ca_near:
 				var pa: Vector3 = nodes[ida]["pos"]
 				for idb: int in cb_near:

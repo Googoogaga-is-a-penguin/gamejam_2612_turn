@@ -51,6 +51,9 @@ float r_noise2(vec2 p) {
 }
 
 float r_fbm2(vec2 p, int oct) {
+#if CURRENT_RENDERER == RENDERER_COMPATIBILITY
+	return r_noise2(p);
+#else
 	vec2 fwv = fwidth(p);
 	float fw = max(fwv.x, fwv.y);
 	float a = 0.5;
@@ -65,9 +68,13 @@ float r_fbm2(vec2 p, int oct) {
 		a *= 0.5;
 	}
 	return s / max(n, 0.0001);
+#endif
 }
 
 float r_turb2(vec2 p, int oct) {
+#if CURRENT_RENDERER == RENDERER_COMPATIBILITY
+	return abs(r_noise2(p) * 2.0 - 1.0);
+#else
 	vec2 fwv = fwidth(p);
 	float fw = max(fwv.x, fwv.y);
 	float a = 0.5;
@@ -82,6 +89,7 @@ float r_turb2(vec2 p, int oct) {
 		a *= 0.5;
 	}
 	return s / max(n, 0.0001);
+#endif
 }
 
 // Panel seam mask. p in meters, cell_size in meters.

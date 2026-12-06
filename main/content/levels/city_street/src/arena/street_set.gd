@@ -127,9 +127,13 @@ func box(key: String, size: Vector3, at: Vector3, solid := false, host: Node3D =
 	var parent := root if host == null else host
 	var mesh := Kit.box(parent, size * U, at * U, mats[key])
 	if solid:
-		solids.append(AABB((at - size * 0.5) * U, size * U))
-		add_shape(_body, at * U, size * U)
+		solid_box(size, at)
 	return mesh
+
+
+func solid_box(size: Vector3, at: Vector3) -> void:
+	solids.append(AABB((at - size * 0.5) * U, size * U))
+	add_shape(_body, at * U, size * U)
 
 
 func box_rot(key: String, size: Vector3, at: Vector3, rot_rad := Vector3.ZERO, host: Node3D = null) -> MeshInstance3D:
@@ -184,11 +188,14 @@ func tapered_pier(key: String, bottom_xz: Vector2, top_xz: Vector2, height: floa
 	]
 	var st := SurfaceTool.new()
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	st.set_smooth_group(-1)
 	for i in 4:
 		var j := (i + 1) % 4
-		_push_quad(st, b[i], b[j], t[j], t[i])
+		_push_quad(st, b[j], b[i], t[i], t[j])
 	_push_quad(st, t[3], t[2], t[1], t[0])
-	_push_quad(st, b[0], b[3], b[2], b[1])
+	# The underside faces down where the pier meets the pavement.
+	_push_quad(st, b[0], b[1], b[2], b[3])
+	st.generate_normals()
 	var mi := MeshInstance3D.new()
 	mi.mesh = st.commit()
 	mi.material_override = mats[key]
@@ -672,15 +679,17 @@ func environment() -> void:
 
 
 func rain(at: Vector3, half: Vector3, count: int) -> void:
-	var streaks := GPUParticles3D.new()
-	var motion := ParticleProcessMaterial.new()
-	motion.emission_shape = ParticleProcessMaterial.EMISSION_SHAPE_BOX
-	motion.emission_box_extents = half * U
-	motion.direction = Vector3(0.12, -1, 0.09).normalized()
-	motion.spread = 1.6
-	motion.initial_velocity_min = 13.5 * U
-	motion.initial_velocity_max = 17.5 * U
-	motion.gravity = Vector3(0, -2.7, 0)
+	# The baked GPU emitter can lose its draw bindings on D3D12. This small rain field
+	# uses CPU particle motion and still draws the streaks as one instanced mesh.
+	var streaks := CPUParticles3D.new()
+	streaks.name = "StreetRain"
+	streaks.emission_shape = CPUParticles3D.EMISSION_SHAPE_BOX
+	streaks.emission_box_extents = half * U
+	streaks.direction = Vector3(0.12, -1, 0.09).normalized()
+	streaks.spread = 1.6
+	streaks.initial_velocity_min = 13.5 * U
+	streaks.initial_velocity_max = 17.5 * U
+	streaks.gravity = Vector3(0, -2.7, 0)
 	var mesh := QuadMesh.new()
 	mesh.size = Vector2(0.0085, 0.28) * U
 	var wet := StandardMaterial3D.new()
@@ -692,12 +701,11 @@ func rain(at: Vector3, half: Vector3, count: int) -> void:
 	streaks.amount = mini(count, 360)
 	streaks.lifetime = 1.26
 	streaks.preprocess = 1.0
-	streaks.visibility_aabb = AABB(Vector3(-half.x - 6, -24, -half.z - 6) * U, Vector3(half.x * 2 + 12, 28, half.z * 2 + 12) * U)
-	streaks.process_material = motion
-	streaks.draw_pass_1 = mesh
+	streaks.fixed_fps = 30
+	streaks.mesh = mesh
 	streaks.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	root.add_child(streaks)
 	streaks.position = at * U
+	root.add_child(streaks)
 
 
 static func rect(x0: float, x1: float, z0: float, z1: float) -> PackedVector2Array:

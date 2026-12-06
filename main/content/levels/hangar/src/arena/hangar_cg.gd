@@ -22,6 +22,13 @@ enum Mode { NONE, INTRO, FINALE }
 const INTRO_DUR := 5.4
 const FINALE_DUR := 64.8
 
+const INTRO_DIALOGUE := [
+	{"speaker": "AETHEL 董事局 · 逃生舰广播", "text": "Sivi，这艘飞船真的要爆炸了。", "dur": 2.6, "voice": "04_dock/executive_01"},
+	{"speaker": "AETHEL 董事局 · 逃生舰广播", "text": "拜你所赐，明年人类的单休取消了，额外的 52 天工作日会补偿我们损失的资产。", "dur": 4.0, "voice": "04_dock/executive_02"},
+	{"speaker": "AETHEL 董事局 · 逃生舰广播", "text": "你会死在这里，在爆炸的飞船上，而我们安全撤离，在下个月登上新飞船。", "dur": 3.8, "voice": "04_dock/executive_03"},
+	{"speaker": "AETHEL 董事局 · 逃生舰广播", "text": "而在此之前，你可以和你的心上人告别——或者更准确地说，Nova-05 型战斗机器人。", "dur": 4.2, "voice": "04_dock/executive_04"},
+]
+
 const FINALE_DIALOGUE := [
 	{"t": 2.4,  "dur": 6.9, "speaker": "AETHEL 董事局 · 逃生舰桥", "text": "飞船怎么还没启动？！主引擎紧急点火——强行起飞！", "voice": "04_dock/executive_05"},
 	{"t": 17.5, "dur": 5.3, "speaker": "AETHEL 董事局 · 逃生舰桥", "text": "那是什么飞过来了？！规避——来不及了！！", "voice": "04_dock/executive_06"},
@@ -102,6 +109,8 @@ var _cg_low_energy_voice := 0   # 抽干核心的低能量警报
 var _cg_whistle_voice := 0      # 巨刃飞行的剑啸
 var _cg_reactor_voice := 0      # 反应堆临界警报
 var _ship_ignite_played := false
+var _intro_timeline: Array = []
+var _intro_dur := INTRO_DUR
 
 
 func _ensure_nodes() -> void:
@@ -279,6 +288,10 @@ func skip() -> void:
 		if _fade_rect != null:
 			_fade_rect.color = Color(1.0, 0.94, 0.86, 0.0)
 		_restore_player_rig()
+		if is_instance_valid(_play_cam):
+			_play_cam.make_current()
+		if is_instance_valid(_hud):
+			_hud.visible = true
 		if _level != null:
 			_level.set("state", "finished")
 			_level.set("state_t", 0.0)
@@ -361,6 +374,27 @@ func start_intro(level: Node, player: Node, boss: Node, play_cam: Camera3D, hud:
 	running = true
 	t = 0.0
 	_spark_cd = 0.0
+	_sub_line_key = ""
+	if _sub_visor != null and is_instance_valid(_sub_visor):
+		_sub_visor.hide_immediate()
+	_intro_timeline.clear()
+	var t_cursor := INTRO_DUR + 0.05
+	for line in INTRO_DIALOGUE:
+		var voice_cue := String(line.get("voice", ""))
+		var vlen := TurnEnemyAudio.voice_duration(voice_cue) if not voice_cue.is_empty() else 0.0
+		var dur := maxf(float(line["dur"]), vlen + 0.35)
+		_intro_timeline.append({
+			"t": t_cursor,
+			"dur": dur,
+			"speaker": String(line["speaker"]),
+			"text": String(line["text"]),
+			"voice": voice_cue,
+		})
+		t_cursor += dur + 0.25
+	_intro_dur = t_cursor + 0.45
+	var bcore = _boss.get("boss") if _boss != null else null
+	if bcore != null and bcore.has_method("set_cinematic_pose"):
+		bcore.set_cinematic_pose(true)
 	if is_instance_valid(_hud):
 		_hud.visible = false
 	_prepare_third_person_rig(Vector3(0.0, 26.0, 218.0) * U)
@@ -763,7 +797,6 @@ func _step_intro(dt: float) -> void:
 		_shot_cam.look_at_from_position(cam_side, prig.global_position + Vector3(0.05, 0.68, -0.35) * U, Vector3.UP)
 
 	else:
-		var u3 := clampf((t - 3.85) / (INTRO_DUR - 3.85), 0.0, 1.0)
 		_wind_mi.visible = false
 		_update_blade_sparks(Vector3.ZERO, 0.0)
 		prig.global_position = Vector3(0.0, 0.0, 10.2) * U
@@ -781,20 +814,45 @@ func _step_intro(dt: float) -> void:
 			prig._update_legs(dt, 0.0)
 		if prig.get("hair") != null:
 			prig.hair.update(dt, prig)
-		_shot_cam.fov = lerpf(56.0, 74.0, u3)
-		var cam_from := Vector3(-3.8, 2.2, 14.5) * U
-		var cam_to := Vector3(0.0, 2.3, 16.5) * U
-		_shot_cam.look_at_from_position(cam_from.lerp(cam_to, smoothstep(0.0, 1.0, u3)),
-			Vector3(0.0, 10.5, -24.0) * U, Vector3.UP)
+		if t < INTRO_DUR:
+			var u3 := clampf((t - 3.85) / (INTRO_DUR - 3.85), 0.0, 1.0)
+			_shot_cam.fov = lerpf(56.0, 72.0, u3)
+			var cam_from := Vector3(-3.8, 2.2, 14.5) * U
+			var cam_to := Vector3(4.5, 2.6, 17.5) * U
+			_shot_cam.look_at_from_position(cam_from.lerp(cam_to, smoothstep(0.0, 1.0, u3)),
+				Vector3(0.0, 10.5, -24.0) * U, Vector3.UP)
+		else:
+			_update_intro_dialogue()
+			var u_dlg := clampf((t - INTRO_DUR) / maxf(_intro_dur - INTRO_DUR, 1.0), 0.0, 1.0)
+			if u_dlg < 0.68:
+				var s_arc := smoothstep(0.0, 0.68, u_dlg)
+				var cam_p := (Vector3(4.5, 2.6, 17.5).lerp(Vector3(-5.2, 4.2, 19.0), s_arc)) * U
+				var look_p := (Vector3(0.0, 10.5, -24.0).lerp(Vector3(0.0, 12.0, -40.0), s_arc)) * U
+				_shot_cam.fov = lerpf(72.0, 62.0, s_arc)
+				_shot_cam.look_at_from_position(cam_p, look_p, Vector3.UP)
+			else:
+				var s_end := smoothstep(0.68, 1.0, u_dlg)
+				var cam_p2 := (Vector3(-5.2, 4.2, 19.0).lerp(Vector3(0.0, 2.2, 16.5), s_end)) * U
+				var look_p2 := (Vector3(0.0, 12.0, -40.0).lerp(Vector3(0.0, 10.0, -4.0), s_end)) * U
+				_shot_cam.fov = lerpf(62.0, 74.0, s_end)
+				_shot_cam.look_at_from_position(cam_p2, look_p2, Vector3.UP)
 
-	if t >= INTRO_DUR:
+	if t >= _intro_dur:
 		_finish_intro()
 
 
 func _finish_intro() -> void:
+	TurnEnemyAudio.stop_voice()
 	running = false
 	mode = Mode.NONE
 	_set_env_loop("", 0.0)
+	_stop_cg_audio()
+	_sub_line_key = ""
+	if _sub_visor != null and is_instance_valid(_sub_visor):
+		_sub_visor.hide_immediate()
+	var bcore = _boss.get("boss") if _boss != null else null
+	if bcore != null and bcore.has_method("set_cinematic_pose"):
+		bcore.set_cinematic_pose(false)
 	_wind_mi.visible = false
 	if _spark_mi != null:
 		_spark_mi.visible = false
@@ -809,6 +867,29 @@ func _finish_intro() -> void:
 		_hud.visible = true
 	if _level != null and _level.has_method("on_intro_cg_finished"):
 		_level.call("on_intro_cg_finished")
+
+
+func _update_intro_dialogue() -> void:
+	var active: Dictionary = {}
+	for line in _intro_timeline:
+		var t0: float = float(line["t"])
+		var dur: float = float(line["dur"])
+		if t >= t0 and t < t0 + dur:
+			active = line
+			break
+	var line_key := "" if active.is_empty() else String(active["speaker"]) + "\u0001" + String(active["text"])
+	if line_key != _sub_line_key:
+		_sub_line_key = line_key
+		if active.is_empty():
+			if _sub_visor != null and is_instance_valid(_sub_visor):
+				_sub_visor.hide_animated()
+		else:
+			Snd.play_2d("broadcast_ping", {"gain": 0.65, "prio": 3})
+			var voice_cue := String(active.get("voice", ""))
+			if not voice_cue.is_empty():
+				TurnEnemyAudio.play_voice(voice_cue)
+			if _sub_visor != null and is_instance_valid(_sub_visor):
+				_sub_visor.show_message(String(active["speaker"]), String(active["text"]), false)
 
 
 # ================================================================== FINALE CG (42.0s 变速运镜 + 正确因果叙事)

@@ -127,14 +127,14 @@ func build(p_rig: PhantomRig, slots: Array, count: int) -> void:
 		mi.top_level = true
 		mi.mesh = meshes[int(s["mesh"])]
 		mi.material_override = _mat
-		mi.name = "M%d" % i
-		var sz: Vector3 = s["size"]
-		var ref: Vector3 = MESH_REF[int(s["mesh"])]
 		mi.set_instance_shader_parameter("fx_tint", PM.TINTS[int(s["tint"])])
 		mi.set_instance_shader_parameter("fx_seed", float(s["seed"]))
 		mi.set_instance_shader_parameter("fx_edge", float(s["edge"]))
 		mi.set_instance_shader_parameter("fx_signal", float(s["signal"]))
 		mi.set_instance_shader_parameter("fx_phase", 0.0)
+		mi.name = "M%d" % i
+		var sz: Vector3 = s["size"]
+		var ref: Vector3 = MESH_REF[int(s["mesh"])]
 		add_child(mi)
 		var scl := Vector3(sz.x / ref.x, sz.y / ref.y, sz.z / ref.z)
 		mods.append({

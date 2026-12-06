@@ -4,9 +4,21 @@ render_mode unshaded, cull_disabled, depth_draw_never, blend_add, fog_disabled, 
 // Camera-facing arc ribbons. Ported from the Voltaic Edge sword shader, with a
 // deep orange-red aura and a white-hot orange core instead of pale gold.
 
+#if CURRENT_RENDERER == RENDERER_COMPATIBILITY
+uniform float arc_intensity = 1.0;
+#else
 instance uniform float arc_intensity = 1.0;
+#endif
+#if CURRENT_RENDERER == RENDERER_COMPATIBILITY
+uniform float arc_phase = 0.0;
+#else
 instance uniform float arc_phase = 0.0;
+#endif
+#if CURRENT_RENDERER == RENDERER_COMPATIBILITY
+uniform float arc_mesh_scale = 1.0;
+#else
 instance uniform float arc_mesh_scale = 1.0;
+#endif
 uniform float atten_ref_dist : hint_range(0.5, 20.0) = 3.0;
 uniform float atten_soft_dist : hint_range(0.5, 20.0) = 5.5;
 

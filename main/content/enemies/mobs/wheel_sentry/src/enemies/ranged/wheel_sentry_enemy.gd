@@ -5,6 +5,7 @@ const Model = preload("res://scenes/ranged/wheel_sentry_model.tscn")
 const Beam = preload("res://src/enemies/ranged/wheel_sentry_beam.gd")
 const Knockdown = preload("res://src/enemies/ranged/wheel_sentry_knockdown.gd")
 const Units = preload("res://src/core/units.gd")
+const ActorSep = preload("res://core/actor_separation.gd")
 
 enum Phase { PATROL, BRAKE, LIGHT, CHARGE, FIRING, RECOVERY }
 
@@ -133,11 +134,45 @@ func _on_respawn() -> void:
 
 
 func center() -> Vector3:
+	if rig != null and rig.has_method("body_bounding_sphere"):
+		var bs: Dictionary = rig.body_bounding_sphere()
+		if bool(bs.get("valid", false)):
+			return bs["center"]
 	return rig.turret.to_global(Vector3(0, 0, -0.15))
 
 
 func mark_radius() -> float:
+	if rig != null and rig.has_method("body_bounding_sphere"):
+		var bs: Dictionary = rig.body_bounding_sphere()
+		if bool(bs.get("valid", false)):
+			return float(bs["radius"])
 	return 1.62
+
+
+func is_in_view(camera: Camera3D) -> bool:
+	return rig != null and rig.body_in_view(camera)
+
+
+func body_radius() -> float:
+	return 1.10
+
+
+func body_height() -> float:
+	return 3.66
+
+
+func push_aside(delta_xz: Vector3) -> Vector3:
+	if not alive or zero_g_mode or rig == null or phase == Phase.CHARGE or phase == Phase.FIRING:
+		return Vector3.ZERO
+	var flat := Vector3(delta_xz.x, 0.0, delta_xz.z)
+	if flat.length_squared() < 1e-8:
+		return Vector3.ZERO
+	var from: Vector3 = rig.global_position - Vector3.UP * _ground_lift
+	var travel := flat * 0.55
+	var goal: Vector3 = _ground_roll.call(from, from + travel) if _ground_roll.is_valid() \
+		else from + travel * _clear_roll(travel)
+	_fit_ground_pose(goal, float(rig.wheel_frame.rotation.y))
+	return (goal - from).slide(Vector3.UP)
 
 
 func fire_origin() -> Vector3:
@@ -167,7 +202,7 @@ func on_seen_block(source: Vector3) -> void:
 		Fx.beam(origin, target, 0.14, Color(1.0, 0.42, 0.14), 0.14)
 		Fx.spark(target, (origin - target).normalized(), 1.15)
 		Fx.clang(target, (origin - target).normalized())
-	_play_sound("laser_small", "laser", origin, {"gain": 0.65, "rate": 1.35})
+	_play_sound("laser_small", "laser", origin, {"gain": 1.05, "rate": 1.35, "prio": 3})
 
 
 func can_counter() -> bool:
@@ -175,17 +210,7 @@ func can_counter() -> bool:
 
 
 func counter_in_view(observer: Camera3D) -> bool:
-	# 粗筛：整机包围球都不在画面里 → 逐件细查必然是 false，先省掉 25×2 次
-	# 视锥采样 + unproject（单次 counter_in_view 原本要 ~1ms）。
-	if observer == null:
-		return false
-	if not Vision.is_visible(observer, center(), mark_radius() * 2.5):
-		return false
-	for part: Dictionary in hit_parts():
-		for point: Vector3 in [part["a"], part["b"]]:
-			if Vision.is_visible(observer, point, part["r"]):
-				return true
-	return false
+	return is_in_view(observer)
 
 
 func hit_parts() -> Array:
@@ -394,6 +419,9 @@ func _drive(facing: float, steer: float, desired_speed: float, dt: float, evadin
 	var travel := forward * _wheel_speed * dt
 	var goal: Vector3 = _ground_roll.call(from, from + travel) if _ground_roll.is_valid() \
 		else from + travel * _clear_roll(travel)
+	if player != null and player.alive and player.rig != null:
+		goal = ActorSep.constrain_enemy_from_player_xz(from, goal, body_height(),
+			player.rig.global_position, ActorSep.PLAYER_RADIUS + body_radius(), _ground_roll)
 	_fit_ground_pose(goal, yaw)
 	var distance := from.distance_to(goal) * signf(_wheel_speed)
 	rig.wheel.rotation.x = wrapf(rig.wheel.rotation.x - distance / rig.WHEEL_RADIUS, -PI, PI)
@@ -438,7 +466,11 @@ func _light_bolt_speed() -> float:
 
 
 func _max_gun_pitch() -> float:
-	return deg_to_rad(82.0) if zero_g_mode else MAX_GUN_PITCH
+	if zero_g_mode:
+		return deg_to_rad(82.0)
+	if has_meta(&"deck"):
+		return deg_to_rad(52.0)
+	return MAX_GUN_PITCH
 
 
 func _target_point() -> Vector3:
@@ -501,15 +533,21 @@ func _charge_light(dt: float) -> void:
 	if projectiles != null:
 		if zero_g_mode:
 			_aim_at(target, 1.0)
-			target = _predict_player_intercept(fire_origin(), speed, dt)
+			target = _predict_player_intercept(fire_origin(), speed, 0.0)
 			_aim_at(target, 1.0)
 			fire_light_bolt(target)
 		else:
-			if not _has_shot(target):
-				target = _target_point()
 			if _has_shot(target):
 				_aim_at(target, 1.0)
-				fire_light_bolt()
+				var refined := _predict_player_intercept(fire_origin(), speed, 0.0)
+				if _has_shot(refined):
+					target = refined
+					_aim_at(target, 1.0)
+				fire_light_bolt(target)
+			elif _has_shot(_target_point()):
+				target = _target_point()
+				_aim_at(target, 1.0)
+				fire_light_bolt(target)
 	rig.set_attack_charge(0.0, false)
 	# 零重力太空关：0.14s 前摇 + 0.193s 间隔 ≈ 0.333s（1 秒 3 发）
 	_fire_cd = 0.193 if zero_g_mode else P.getf("archer.fire_interval")
@@ -520,19 +558,24 @@ func fire_light_bolt(aim_target := Vector3.INF) -> void:
 	var origin := fire_origin()
 	var speed := _light_bolt_speed()
 	var direction: Vector3 = -rig.turret.global_basis.z.normalized()
-	if zero_g_mode and aim_target.is_finite() and (aim_target - origin).length_squared() > 0.01:
+	if aim_target.is_finite() and (aim_target - origin).length_squared() > 0.01:
 		direction = (aim_target - origin).normalized()
 	var shot: Dictionary = projectiles.spawn_arrow(origin, direction, speed,
 		P.getf("archer.arrow_damage"), "enemy", Color("b27dff"), true)
+	shot["rel_speed0"] = speed
+	shot["defer_step"] = true
 	var car_vel := _deck_velocity()
 	if car_vel.length_squared() > 0.01:
 		shot["vel"] = (shot["vel"] as Vector3) + car_vel
 		shot["speed0"] = (shot["vel"] as Vector3).length()
 	shot["source"] = self
+	var fly_snd := int(shot.get("snd", 0))
+	if fly_snd != 0:
+		Snd.set_gain(fly_snd, 1.15)
 	_light_count += 1
 	Fx.sentry_bolt_flash(origin, direction)
 	Fx.shake(0.24)
-	_play_sound("laser_small", "laser", origin, {"gain": 0.40})
+	_play_sound("laser_small", "laser", origin, {"gain": 1.25, "rate": 1.15, "prio": 3})
 
 
 func _begin_beam() -> void:
@@ -685,7 +728,7 @@ func _play_sound(cue: String, fallback: String, at: Vector3, options: Dictionary
 
 
 func _update_charge_sound(progress: float, heavy: bool) -> void:
-	var gain := lerpf(0.32, 1.55, progress) if heavy else lerpf(0.28, 0.74, progress)
+	var gain := lerpf(0.32, 1.55, progress) if heavy else lerpf(0.50, 1.05, progress)
 	var rate := lerpf(0.80, 2.10, progress * progress) if heavy else lerpf(1.50, 2.20, progress)
 	if _recorded_audio != null:
 		var recording: AudioStream = _recorded_audio.stream("wheel", "charge_loop", true)
@@ -706,7 +749,8 @@ func stop_charge_sound() -> void:
 	if _charge_player != null:
 		_charge_player.stop()
 	if _charge_sound != 0:
-		Snd.stop(_charge_sound)
+		if Snd != null:
+			Snd.stop(_charge_sound)
 		_charge_sound = 0
 
 
@@ -838,7 +882,16 @@ func _navigate_zero_g(dt: float) -> float:
 	var desired_vel := desired_dir * max_spd
 	var accel := (desired_vel - zero_g_vel).limit_length(14.0)
 	zero_g_vel += accel * dt
+	var prev_c := center()
 	rig.global_position += zero_g_vel * dt
+	if player != null and player.alive and player.rig != null:
+		var cur_c := center()
+		var p_c: Vector3 = player.rig.global_position + Vector3.UP * 1.85
+		var p_vel: Vector3 = player.zero_g_velocity if player.get("zero_g_velocity") != null else Vector3.ZERO
+		var safe_c := ActorSep.slide_around_3d(prev_c, cur_c, p_c, ActorSep.PLAYER_RADIUS + body_radius() + 0.1)
+		if not safe_c.is_equal_approx(cur_c):
+			rig.global_position += safe_c - cur_c
+			zero_g_vel = ActorSep.cancel_closing_velocity_3d(zero_g_vel, p_vel, safe_c, p_c)
 	rig.wheel_frame.rotation.y = rotate_toward(rig.wheel_frame.rotation.y, atan2(-dir.x, -dir.z), dt * 6.5)
 	if randf() < dt * 0.32:
 		_zg_orbit_dir = -_zg_orbit_dir
@@ -874,28 +927,33 @@ func _solve_intercept_time(origin: Vector3, target_pos: Vector3, rel_vel: Vector
 ## 迭代法精确求解弹道交点（耦合炮口旋转偏移与目标匀速直线运动，全关卡通用）：
 ## 每轮求解精确二次拦截方程得到命中时间 t，再反算炮塔俯仰/偏航后的真实炮口位置，
 ## 迭代收敛至炮口射出的弹道与目标匀速轨迹精确重合。
-func _predict_player_intercept(origin: Vector3, bullet_speed: float, frame_dt := 0.0) -> Vector3:
+func _predict_player_intercept(origin: Vector3, bullet_speed: float, _frame_dt := 0.0) -> Vector3:
 	var t0 := _target_point()
 	if player == null or bullet_speed <= 0.1:
 		return t0
-	var drifting: Variant = player.get("zero_g_mode")
-	var velocity: Variant = player.get("zero_g_velocity") if drifting is bool and drifting else null
-	if velocity is not Vector3:
-		velocity = player.get("measured_velocity")
-	var pvel: Vector3 = velocity if velocity is Vector3 else player.rig.move_command
+	var pvel := Vector3.ZERO
+	if player.has_method("current_velocity"):
+		var cv: Variant = player.current_velocity()
+		if cv is Vector3:
+			pvel = cv as Vector3
+	else:
+		var drifting: Variant = player.get("zero_g_mode")
+		var velocity: Variant = player.get("zero_g_velocity") if drifting is bool and drifting else null
+		if velocity is not Vector3:
+			velocity = player.get("measured_velocity")
+		pvel = velocity if velocity is Vector3 else player.rig.move_command
 	var car_vel := _deck_velocity()
 	var rel_vel := pvel - car_vel
 	if rel_vel.length_squared() < 1e-5:
 		return t0
-	var t0_eff := t0 - rel_vel * (0.5 * frame_dt)
 	var muzzle := origin
 	var t := clampf(muzzle.distance_to(t0) / bullet_speed, 0.0, 4.0)
 	var predicted := t0
 	var max_p := _max_gun_pitch()
 	for _iter in 4:
-		var t_sol := _solve_intercept_time(muzzle, t0_eff, rel_vel, bullet_speed, 8.0)
+		var t_sol := _solve_intercept_time(muzzle, t0, rel_vel, bullet_speed, 8.0)
 		var t_next := t_sol if t_sol >= 0.0 else clampf(muzzle.distance_to(t0) / bullet_speed, 0.0, 2.0)
-		predicted = t0_eff + rel_vel * t_next
+		predicted = t0 + rel_vel * t_next
 		var aim := _gun_angles(predicted)
 		var pitch := clampf(aim.x, -max_p, max_p)
 		var local_axes := Basis.from_euler(Vector3(pitch, aim.y, 0.0))
@@ -904,4 +962,4 @@ func _predict_player_intercept(origin: Vector3, bullet_speed: float, frame_dt :=
 			t = t_next
 			break
 		t = t_next
-	return t0_eff + rel_vel * t
+	return t0 + rel_vel * t

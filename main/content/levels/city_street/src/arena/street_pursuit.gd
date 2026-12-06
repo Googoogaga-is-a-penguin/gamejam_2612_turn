@@ -59,8 +59,12 @@ func _spawn_response_gunner(host: Node3D) -> void:
 	gunner.name = "ResponseWheelSentry"
 	gunner.process_mode = Node.PROCESS_MODE_DISABLED
 	gunner.level = host
+	gunner.position = GUN_START * U
 	host.add_child(gunner)
 	gunner.setup_sentry(-PI * 0.5)
+	# Respawn restores the chassis from these transforms, even for cinematic actors.
+	gunner.spawn_xf = gunner.global_transform
+	gunner.spawn_rig_xf = gunner.rig.transform
 	# The lead gunner stays standing after one reflected bolt.
 	gunner.set_health(maxf(gunner.max_hp, P.getf("archer.arrow_damage") + 1.0))
 
@@ -78,7 +82,6 @@ func _spawn_response_phantom(host: Node3D) -> void:
 func _apply_reset(host: Node3D) -> void:
 	gunner.respawn()
 	gunner.projectiles = host.get("projectiles")
-	gunner.position = GUN_START * U
 	gunner.rig.wheel_frame.rotation.y = -PI * 0.5
 	gunner.rig.wheel.rotation.x = 0.0
 	gunner.rig.set_aim(-PI * 0.5, 0.0)

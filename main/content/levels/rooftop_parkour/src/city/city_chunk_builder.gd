@@ -9,6 +9,8 @@ const Fallback = preload("res://rooftop_parkour/src/city/city_fallback_archetype
 const Kit = preload("res://rooftop_parkour/src/city/city_kit.gd")
 const Geo = preload("res://rooftop_parkour/src/city/city_geo.gd")
 const CityMedia = preload("res://rooftop_parkour/src/city/city_media.gd")
+const UpperCorridorDetail = preload("res://rooftop_parkour/src/city/upper/upper_corridor_detail.gd")
+const UpperGround = preload("res://rooftop_parkour/src/city/upper/upper_ground_detail.gd")
 
 const LOWER_PATH := "res://rooftop_parkour/src/city/lower/lower_archetypes.gd"
 const UPPER_PATH := "res://rooftop_parkour/src/city/upper/upper_archetypes.gd"
@@ -21,9 +23,8 @@ static var _upper_ok := false
 
 static var _hero_cache := {}
 static var _hero_order: Array = []
-static var _hero2_cache := {}
-static var _hero2_order: Array = []
 static var _hero_ms := 0.0
+static var _cache_mutex := Mutex.new()
 static var _gov := {
 	"lower": {"d1_ms": 0.0, "d1_tris": 0.0, "d0_ms": 0.0, "d0_tris": 0.0, "cool": 0, "warned": false},
 	"upper": {"d1_ms": 0.0, "d1_tris": 0.0, "d0_ms": 0.0, "d0_tris": 0.0, "cool": 0, "warned": false},
@@ -65,18 +66,76 @@ static func build(cx: int, cz: int, detail: int, mats: Dictionary, material: Mat
 	if not Lots.is_active(cx, cz):
 		return {"mesh": null, "tris": 0, "lots": 0, "keep": false}
 	_ensure_loaded()
+	var is_upper_chunk := Lots.chunk_origin(cx, cz).z >= Lots.RIVER_Z1
+	var eff_detail := 1 if is_upper_chunk else detail
 	var t_plan0 := Time.get_ticks_usec()
-	var plan := Lots.plan_chunk(cx, cz, detail)
+	var plan := Lots.plan_chunk(cx, cz, eff_detail)
 	var t_plan1 := Time.get_ticks_usec()
 	if not plan.get("keep", false):
 		return {"mesh": null, "tris": 0, "lots": 0, "keep": false}
 	var parts: Array = []
+	var micro_parts: Array = []
 	var platforms: Array = []
 	var lights: Array = []
 	var billboards: Array = []
 	var lots: Array = plan["lots"]
 	var hero_built := 0
-	if detail == 0:
+	var upper_mats := {"arrays_only": true}
+	var origin_m: Vector3 = plan["origin"]
+	var mid_x := origin_m.x + Lots.CHUNK * 0.5
+	var mid_z := origin_m.z + Lots.CHUNK * 0.5
+	var quad_parts: Array = [[], [], [], []]
+	if is_upper_chunk:
+		var up_lot_det := 2
+		for lot in lots:
+			var style := int(lot["style"])
+			var seed01 := _seed01(int(lot["seed"]))
+			var lc: Vector3 = lot["center"]
+			var q_idx := (1 if lc.x >= mid_x else 0) + (2 if lc.z >= mid_z else 0)
+			var q_arr: Array = quad_parts[q_idx]
+			var res := _build_lot(lot, up_lot_det, upper_mats)
+			if res.is_empty():
+				res = Fallback.build_lot(lot, 1, mats)
+			var lot_all_parts: Array = []
+			for rp in res.get("parts", []):
+				if typeof(rp) != TYPE_DICTIONARY:
+					continue
+				lot_all_parts.append(rp)
+				if int(rp.get("layer", 0)) == 1:
+					_append_parts(micro_parts, [rp], style, seed01)
+				else:
+					_append_parts(q_arr, [rp], style, seed01)
+			var shell_rng := RandomNumberGenerator.new()
+			shell_rng.seed = int(lot["seed"]) ^ 0x2f6e2b1
+			var shell := _near_shell(lot, shell_rng, true)
+			var shell_parts: Array = shell.get("parts", [])
+			for sp in shell_parts:
+				if typeof(sp) == TYPE_DICTIONARY:
+					lot_all_parts.append(sp)
+			lot["_profile"] = Kit.compute_lot_profile(lot_all_parts, lot["center"], float(lot["height"]))
+			_append_parts(micro_parts, shell_parts, style, seed01)
+			hero_built += 1
+			for p in res.get("platforms", []):
+				if typeof(p) == TYPE_DICTIONARY:
+					platforms.append(p)
+			for l in res.get("lights", []):
+				if typeof(l) == TYPE_DICTIONARY:
+					lights.append(l)
+			var bb_aabbs: Array[AABB] = []
+			for existing_b in billboards:
+				bb_aabbs.append(_billboard_slot_aabb(existing_b))
+			for b in res.get("billboards", []):
+				if typeof(b) == TYPE_DICTIONARY:
+					var ba := _billboard_slot_aabb(b)
+					var overlaps_b := false
+					for prev_ba in bb_aabbs:
+						if ba.intersects(prev_ba):
+							overlaps_b = true
+							break
+					if not overlaps_b:
+						bb_aabbs.append(ba)
+						billboards.append(b)
+	elif eff_detail == 0:
 		_far_lod_parts(parts, lots)
 	else:
 		var detailed := 0
@@ -88,18 +147,19 @@ static func build(cx: int, cz: int, detail: int, mats: Dictionary, material: Mat
 			var style := int(lot["style"])
 			var seed01 := _seed01(int(lot["seed"]))
 			var c: Vector3 = lot["center"]
-			var ld := detail
-			var hero := detail == 1 and _is_hero_lot(lot)
+			var ld := eff_detail
+			var hero := eff_detail == 1 and _is_hero_lot(lot)
 			var hlevel := 1
-			if hero and String(lot["zone"]) == "upper" and _is_hero2_lot(lot) \
-					and hero2_count < 2 and _hero2_cache.size() < 24:
-				hlevel = 2
-			if detail == 1:
+			var near_target_cor := false
+			if eff_detail == 1:
 				var dist := Vector2(c.x - focus_m.x, c.z - focus_m.z).length()
+				var max_heroes := 4
+				var max_h_dist := 260.0
+				var max_det := 6
 				if hero:
-					if hero_count >= 4 or dist > 260.0:
+					if hero_count >= max_heroes or dist > max_h_dist:
 						ld = 0
-				elif detailed >= 6 or detail_tris >= 160000 or dist > 235.0:
+				elif detailed >= max_det or detail_tris >= 160000 or dist > 235.0:
 					ld = 0
 			var res := {}
 			if ld == 0:
@@ -109,12 +169,10 @@ static func build(cx: int, cz: int, detail: int, mats: Dictionary, material: Mat
 					res = _cheap_far_lot(lot)
 			elif ld == 1 and hero:
 				var t_hero := Time.get_ticks_usec()
-				res = _hero2_detail(lot, mats) if hlevel == 2 else _hero_detail(lot, mats)
+				res = _hero_detail(lot, mats)
 				if not res.is_empty():
 					hero_count += 1
 					hero_built += 1
-					if hlevel == 2:
-						hero2_count += 1
 					var hms := float(Time.get_ticks_usec() - t_hero) / 1000.0
 					if hms > 0.01:
 						_hero_ms = lerpf(_hero_ms, hms, 0.4)
@@ -128,7 +186,7 @@ static func build(cx: int, cz: int, detail: int, mats: Dictionary, material: Mat
 				res = Fallback.build_lot(lot, ld, mats)
 			var lt := _res_tris(res)
 			if ld == 1:
-				var cap := 26000 if hlevel == 2 else (22000 if hero else 28000)
+				var cap := 22000 if hero else 28000
 				if lt > cap or detail_tris + lt > 96000:
 					res = _cheap_far_lot(lot)
 					lt = _res_tris(res)
@@ -153,59 +211,173 @@ static func build(cx: int, cz: int, detail: int, mats: Dictionary, material: Mat
 			for l in res.get("lights", []):
 				if typeof(l) == TYPE_DICTIONARY:
 					lights.append(l)
-			if detail == 1:
+			if eff_detail == 1:
+				var bb_aabbs: Array[AABB] = []
+				for existing_b in billboards:
+					bb_aabbs.append(_billboard_slot_aabb(existing_b))
 				for b in res.get("billboards", []):
 					if typeof(b) == TYPE_DICTIONARY:
-						billboards.append(b)
+						var ba := _billboard_slot_aabb(b)
+						var overlaps_b := false
+						for prev_ba in bb_aabbs:
+							if ba.intersects(prev_ba):
+								overlaps_b = true
+								break
+						if not overlaps_b:
+							bb_aabbs.append(ba)
+							billboards.append(b)
 	var t_parts1 := Time.get_ticks_usec()
 	var neighbors: Array = []
-	if detail == 1:
+	if eff_detail == 1:
 		for off in [Vector2i(1, 0), Vector2i(0, 1)]:
 			var oo: Vector2i = off
 			var nx: int = cx + oo.x
 			var nz: int = cz + oo.y
 			if not Lots.is_active(nx, nz):
 				continue
-			var np := Lots.plan_chunk(nx, nz, 0)
+			var np := Lots.plan_chunk(nx, nz, 1 if is_upper_chunk else 0)
 			for nl in np["lots"]:
 				neighbors.append({"lot": nl, "cx": nx, "cz": nz})
-	var br := Connectors.build(lots, detail, neighbors, focus_m)
+	var conn := Connectors.build_with_records(lots, eff_detail, neighbors, Vector3.INF if is_upper_chunk else focus_m)
+	var br: Array = conn.get("parts", [])
 	for p in br:
-		parts.append(p)
-	_add_ground(parts, plan, detail, lots)
-	# Media layer runs on both detail==1 (full billboards + wrap screens + flowing neon)
-	# and detail==0 (lightweight single-quad mega-ads + comet spines for seamless mid-ground).
-	var media := CityMedia.build_chunk(plan, lots, detail, focus_m, Connectors.last_records if detail == 1 else [])
-	var t_ground := Time.get_ticks_usec()
-	var merged := {}
-	if detail == 1:
-		merged = Merge.merge_groups(parts, plan["origin"], material, 0, _seed01(int(plan["seed"])))
+		if is_upper_chunk:
+			micro_parts.append(p)
+		else:
+			parts.append(p)
+	var cdet := UpperCorridorDetail.build_chunk_corridor_details(plan, lots, eff_detail, Vector3.INF if is_upper_chunk else focus_m)
+	for cp in cdet.get("parts", []):
+		if is_upper_chunk:
+			var cq := _part_quadrant(cp, mid_x, mid_z)
+			(quad_parts[cq] as Array).append(cp)
+		else:
+			parts.append(cp)
+	var bridge_recs: Array = []
+	if eff_detail == 1:
+		bridge_recs.append_array(conn.get("records", []))
+		bridge_recs.append_array(cdet.get("bridge_records", []))
+		for cbb in cdet.get("billboards", []):
+			if typeof(cbb) == TYPE_DICTIONARY:
+				billboards.append(cbb)
+	var ground_detail_parts: Array = []
+	if is_upper_chunk:
+		var rect: Rect2 = plan["rect"]
+		var hx := rect.size.x * 0.5
+		var hz := rect.size.y * 0.5
+		for qz_i in 2:
+			for qx_i in 2:
+				var qx0 := rect.position.x + float(qx_i) * hx
+				var qz0 := rect.position.y + float(qz_i) * hz
+				(quad_parts[qx_i + qz_i * 2] as Array).append(Merge.quad_part(
+					Vector3(qx0, 0.0, qz0),
+					Vector3(qx0, 0.0, qz0 + hz),
+					Vector3(qx0 + hx, 0.0, qz0 + hz),
+					Vector3(qx0 + hx, 0.0, qz0), "ground_wet"))
+		UpperGround.add_upper_ground(ground_detail_parts, plan, 1, lots, Vector3.INF)
+		Kit.merge_parts_into_profiles(lots, cdet.get("parts", []))
 	else:
-		merged = Merge.merge(parts, plan["origin"], material, 0, _seed01(int(plan["seed"])))
+		_add_ground(parts, plan, eff_detail, lots, focus_m)
+	var media_ctx := {"cdet_parts": cdet.get("parts", []), "cdet_billboards": cdet.get("billboards", [])} if is_upper_chunk else {}
+	var media := CityMedia.build_chunk(plan, lots, eff_detail, Vector3.INF if is_upper_chunk else focus_m, bridge_recs, is_upper_chunk, media_ctx)
+	var t_ground := Time.get_ticks_usec()
+	var chunk_seed01 := _seed01(int(plan["seed"]))
+	if is_upper_chunk:
+		var core_quads: Array = []
+		var core_t := 0
+		for qi in 4:
+			var q_arr2: Array = quad_parts[qi]
+			if q_arr2.is_empty():
+				continue
+			var q_raw := Merge.merge_single_raw(q_arr2, plan["origin"], 0, chunk_seed01)
+			var q_surfs: Array = q_raw["surfaces"]
+			if not q_surfs.is_empty():
+				core_quads.append(q_surfs)
+				core_t += int(q_raw["tris"])
+		var micro_raw := {"surfaces": [], "tris": 0}
+		if not micro_parts.is_empty():
+			micro_raw = Merge.merge_single_raw(micro_parts, plan["origin"], 0, chunk_seed01)
+		var gd_raw := {"surfaces": [], "tris": 0}
+		if not ground_detail_parts.is_empty():
+			gd_raw = Merge.merge_single_raw(ground_detail_parts, plan["origin"], 0, chunk_seed01)
+		var t_merge_u := Time.get_ticks_usec()
+		var cdet_br_u := (cdet.get("bridge_records", []) as Array).size()
+		var micro_t := int(micro_raw["tris"])
+		var gd_t := int(gd_raw["tris"])
+		var occ_verts := PackedVector3Array()
+		var occ_indices := PackedInt32Array()
+		_append_upper_occluders(lots, plan["origin"], occ_verts, occ_indices)
+		var first_surfs: Array = core_quads[0] if not core_quads.is_empty() else []
+		return {
+			"mesh": null,
+			"occluder_verts": occ_verts,
+			"occluder_indices": occ_indices,
+			"core_quads": core_quads,
+			"core_surfaces": first_surfs,
+			"micro_surfaces": micro_raw["surfaces"],
+			"ground_detail_surfaces": gd_raw["surfaces"],
+			"tris": core_t + micro_t + gd_t,
+			"core_tris": core_t,
+			"micro_tris": micro_t,
+			"ground_detail_tris": gd_t,
+			"lots": lots.size(),
+			"bridges": br.size() + cdet_br_u,
+			"bridge_count": int(conn.get("actual", 0)) + cdet_br_u,
+			"platforms": platforms, "lights": lights, "billboards": billboards,
+			"keep": true, "detail": eff_detail, "cx": cx, "cz": cz,
+			"seed": plan["seed"], "hero_built": hero_built, "hero_ms": _hero_ms,
+			"t_plan_ms": float(t_plan1 - t_plan0) / 1000.0,
+			"t_parts_ms": float(t_parts1 - t_plan1) / 1000.0,
+			"t_conn_ms": float(t_ground - t_parts1) / 1000.0,
+			"t_merge_ms": float(t_merge_u - t_ground) / 1000.0,
+			"surfaces": core_quads.size(),
+			"parts": parts.size() + micro_parts.size(), "verts": 0,
+			"media_mesh": null,
+			"giant_media_mesh": null,
+			"mid_media_mesh": null,
+			"small_media_mesh": null,
+			"giant_media_arrays": media.get("giant_arrays", []),
+			"mid_media_arrays": media.get("mid_arrays", []),
+			"small_media_arrays": media.get("small_arrays", []),
+			"media_panels": int(media.get("panels", 0)),
+			"giant_panels": int(media.get("giant_panels", 0)),
+			"upper_lots": int(media.get("upper_lots", 0)),
+			"media_tris": int(media.get("tris", 0)),
+		}
+	var merged := {}
+	if eff_detail == 1:
+		merged = Merge.merge_groups(parts, plan["origin"], material, 0, chunk_seed01)
+	else:
+		merged = Merge.merge(parts, plan["origin"], material, 0, chunk_seed01)
 	var t_merge := Time.get_ticks_usec()
+	var cdet_br_n := (cdet.get("bridge_records", []) as Array).size()
+	var total_tris := int(merged["tris"])
 	return {
-		"mesh": merged["mesh"], "tris": merged["tris"], "lots": lots.size(),
-		"bridges": br.size(), "bridge_count": Connectors.last_actual, "platforms": platforms, "lights": lights, "billboards": billboards,
-		"keep": true, "detail": detail, "cx": cx, "cz": cz,
+		"mesh": merged["mesh"], "tris": total_tris, "lots": lots.size(),
+		"ground_detail_mesh": null,
+		"ground_detail_tris": 0,
+		"bridges": br.size() + cdet_br_n, "bridge_count": int(conn.get("actual", 0)) + cdet_br_n,
+		"platforms": platforms, "lights": lights, "billboards": billboards,
+		"keep": true, "detail": eff_detail, "cx": cx, "cz": cz,
 		"seed": plan["seed"], "hero_built": hero_built, "hero_ms": _hero_ms,
 		"t_plan_ms": float(t_plan1 - t_plan0) / 1000.0,
 		"t_parts_ms": float(t_parts1 - t_plan1) / 1000.0,
 		"t_conn_ms": float(t_ground - t_parts1) / 1000.0,
 		"t_merge_ms": float(t_merge - t_ground) / 1000.0, "surfaces": int(merged.get("surfaces", 1)),
 		"parts": parts.size(), "verts": merged.get("verts", 0),
-		"media_mesh": media.get("mesh", null), "media_panels": int(media.get("panels", 0)),
+		"media_mesh": media.get("mesh", null),
+		"giant_media_mesh": media.get("giant_mesh", null),
+		"mid_media_mesh": media.get("mid_mesh", null),
+		"small_media_mesh": media.get("small_mesh", null),
+		"media_panels": int(media.get("panels", 0)),
+		"giant_panels": int(media.get("giant_panels", 0)),
+		"upper_lots": int(media.get("upper_lots", 0)),
 		"media_tris": int(media.get("tris", 0)),
 	}
 
 
 static func _far_lod_parts(parts: Array, lots: Array) -> void:
-	# Batched mid-range (180..620 m) silhouettes matching V5 Upper City sculptural
-	# skyscrapers and V4 Lower City industrial furnace bastions!
+	# Batched mid-range (180..620 m) silhouettes for V4 Lower City industrial furnace bastions.
 	var geos := {}
-	var upper_neons := [
-		Color(0.14, 0.86, 1.00), Color(1.00, 0.24, 0.66),
-		Color(1.00, 0.76, 0.34), Color(0.16, 0.94, 0.76),
-	]
 	for lot in lots:
 		var c: Vector3 = lot["center"]
 		var fp: Vector2 = lot["footprint"]
@@ -213,87 +385,12 @@ static func _far_lod_parts(parts: Array, lots: Array) -> void:
 		var seed_i := int(lot["seed"])
 		var raw_st := int(lot["style"])
 		var zone := String(lot.get("zone", "lower"))
+		if zone == "upper":
+			continue
 		var sa := clampf(0.03 + 0.94 * _seed01(seed_i), 0.03, 0.97)
 		var wcol := Color(1.0, 1.0, 1.0, sa)
 		var uvo := Vector2(float(seed_i & 255) * 0.7, float((seed_i >> 8) & 255) * 0.5)
-
-		if zone == "upper":
-			var st := raw_st % 8
-			if st == 7:
-				var pool := [0, 1, 3, 4, 5, 7, 0, 7]
-				st = pool[posmod(seed_i, pool.size())]
-			elif st == 1 and (seed_i % 3 == 0):
-				st = 0
-			var g_gl: Geo = _geo(geos, "facade_glass")
-			var g_mt: Geo = _geo(geos, "metal")
-			var g_nn: Geo = _geo(geos, "neon")
-			var ncol_raw: Color = upper_neons[posmod(seed_i, upper_neons.size())]
-			var ncol := Color(ncol_raw.r, ncol_raw.g, ncol_raw.b, sa)
-			var ph := clampf(h * 0.08, 12.0, 22.0)
-			_geo(geos, "facade_a").add_box(Vector3(fp.x * 0.96, ph, fp.y * 0.96), c + Vector3(0, ph * 0.5, 0), 0.0, wcol, 1.0, uvo)
-
-			if st == 0: # Helical Twist (5 rotated stacked glass tiers!)
-				var span := minf(fp.x, fp.y) * 0.68
-				var tdir := 1.0 if (seed_i & 1) == 0 else -1.0
-				var segs := 5
-				var sh := (h - ph) / float(segs)
-				for s in segs:
-					var t0 := float(s) / float(segs)
-					var sc := lerpf(1.0, 0.74, t0)
-					var yaw := t0 * deg_to_rad(75.0) * tdir
-					var y_mid := ph + (float(s) + 0.5) * sh
-					g_gl.add_box(Vector3(span * sc, sh - 0.3, span * sc * 0.88), c + Vector3(0, y_mid, 0), yaw, wcol, 1.0, uvo)
-					if s == 2 or s == 4:
-						g_nn.add_box(Vector3(span * sc + 0.6, 0.55, span * sc * 0.88 + 0.6), c + Vector3(0, ph + float(s + 1) * sh, 0), yaw, ncol)
-				g_mt.add_cylinder(0.45, 24.0, 6, c + Vector3(0, h, 0))
-			elif st == 1: # Parabolic Sail (4 asymmetric tapering tiers + arch rib + mast)
-				var bdir := 1.0 if (seed_i & 2) == 0 else -1.0
-				var segs2 := 4
-				var sh2 := (h - ph) / float(segs2)
-				for s in segs2:
-					var t1 := float(s + 1) / float(segs2)
-					var sc2 := lerpf(0.92, 0.42, t1)
-					var sx_off := -bdir * fp.x * 0.10 * t1
-					g_gl.add_box(Vector3(fp.x * sc2, sh2, fp.y * sc2 * 0.82), c + Vector3(sx_off, ph + (float(s) + 0.5) * sh2, 0), 0.0, wcol, 1.0, uvo)
-				g_mt.add_box(Vector3(1.1, h - ph + 16.0, 1.4), c + Vector3(bdir * fp.x * 0.24, ph + (h - ph + 16.0) * 0.5, 0))
-				g_nn.add_box(Vector3(0.55, h - ph + 14.0, 0.55), c + Vector3(bdir * (fp.x * 0.24 + 0.6), ph + (h - ph + 14.0) * 0.5, 0), 0.0, ncol)
-			elif st == 3: # Twin Skybridge + Sky-Club Pod
-				var sw := fp.x * 0.36
-				var sd := fp.y * 0.72
-				var off := fp.x * 0.27
-				g_gl.add_box(Vector3(sw, h - ph, sd), c + Vector3(-off, ph + (h - ph) * 0.5, 0), 0.0, wcol, 1.0, uvo)
-				g_gl.add_box(Vector3(sw * 0.94, (h * 0.88) - ph, sd * 0.94), c + Vector3(off, ph + (h * 0.88 - ph) * 0.5, 0), 0.0, wcol, 1.0, uvo)
-				var by := h * 0.62
-				g_gl.add_box(Vector3(off * 2.0, 5.2, sd * 0.38), c + Vector3(0, by, 0), 0.0, wcol, 1.0, uvo)
-				g_nn.add_cylinder(minf(off * 0.55, 7.5), 1.2, 12, c + Vector3(0, by - 3.0, 0), ncol)
-			elif st == 5: # Bio-Garden Cylinder (3 drum segments + glowing emerald-cyan atrium rings!)
-				var rad := minf(fp.x, fp.y) * 0.43
-				var bio_c := Color(0.14, 0.95, 0.78, sa)
-				var dh := (h - ph - 14.0) / 3.0
-				for s in 3:
-					var y0 := ph + float(s) * (dh + 6.0)
-					g_gl.add_cylinder(rad, dh, 14, c + Vector3(0, y0, 0), wcol)
-					if s < 2:
-						g_nn.add_cylinder(rad * 0.82, 5.8, 12, c + Vector3(0, y0 + dh, 0), bio_c)
-						g_mt.add_cylinder(rad * 1.04, 0.7, 14, c + Vector3(0, y0 + dh, 0))
-			elif st == 4 or st == 7: # Crystal Shard / Supertall Portal
-				var tiers3 := 3
-				var sh3 := (h - ph) / float(tiers3)
-				for s in tiers3:
-					var sc3 := lerpf(0.84, 0.48, float(s) / float(tiers3))
-					var yaw3 := PI * 0.25 if (st == 4 and s == 1) else 0.0
-					g_gl.add_box(Vector3(fp.x * sc3, sh3, fp.y * sc3), c + Vector3(0, ph + (float(s) + 0.5) * sh3, 0), yaw3, wcol, 1.0, uvo)
-					g_nn.add_box(Vector3(fp.x * sc3 + 0.6, 0.65, fp.y * sc3 + 0.6), c + Vector3(0, ph + float(s + 1) * sh3 - 0.5, 0), yaw3, ncol)
-				g_mt.add_cylinder(0.55, 32.0, 6, c + Vector3(0, h, 0))
-				g_nn.add_box(Vector3(0.9, 0.9, 0.9), c + Vector3(0, h + 32.0, 0), 0.0, Color(1.0, 0.2, 0.28))
-			else: # Setback Terrace / Galleria Tower
-				var h1 := (h - ph) * 0.56
-				var h2 := (h - ph) - h1
-				g_gl.add_box(Vector3(fp.x * 0.86, h1, fp.y * 0.86), c + Vector3(0, ph + h1 * 0.5, 0), 0.0, wcol, 1.0, uvo)
-				g_gl.add_box(Vector3(fp.x * 0.62, h2, fp.y * 0.62), c + Vector3(0, ph + h1 + h2 * 0.5, 0), 0.0, wcol, 1.0, uvo)
-				g_nn.add_box(Vector3(fp.x * 0.88, 0.6, fp.y * 0.88), c + Vector3(0, ph + h1, 0), 0.0, ncol)
-				g_nn.add_box(Vector3(fp.x * 0.64, 0.6, fp.y * 0.64), c + Vector3(0, h - 0.6, 0), 0.0, Color(1.0, 0.78, 0.36, sa))
-		else:
+		if true:
 			# V4 Lower City industrial / brutalist silhouettes + cooling towers + smokestacks + furnace vents!
 			var st_l := raw_st % 6
 			var mat := "facade_b" if (st_l == 3 or st_l == 5) else "facade_a"
@@ -317,14 +414,14 @@ static func _far_lod_parts(parts: Array, lots: Array) -> void:
 
 			# Rooftop V4 industrial landmarks: Hyperbolic Cooling Tower OR Twin Smokestacks!
 			var ind_pick := posmod(seed_i, 7)
-			if ind_pick == 0 and minf(fp.x, fp.y) >= 22.0:
+			if ind_pick == 0 and minf(fp.x, fp.y) >= 22.0 and _roof_clear_of_corridors(c, h, 24.0):
 				var cr := minf(fp.x, fp.y) * 0.24
 				var ch := clampf(h * 0.22, 12.0, 24.0)
 				g_con.add_cylinder(cr, ch * 0.48, 12, c + Vector3(0, h, 0))
 				g_con.add_cylinder(cr * 0.76, ch * 0.32, 12, c + Vector3(0, h + ch * 0.48, 0))
 				g_con.add_cylinder(cr * 0.88, ch * 0.20, 12, c + Vector3(0, h + ch * 0.80, 0))
 				g_nn2.add_cylinder(cr * 0.80, 0.5, 10, c + Vector3(0, h + ch - 0.3, 0), furnace_col)
-			elif ind_pick == 1 and fp.x >= 20.0:
+			elif ind_pick == 1 and fp.x >= 20.0 and _roof_clear_of_corridors(c, h, 30.0):
 				var sh_s := clampf(h * 0.32, 16.0, 30.0)
 				for sx in [-3.2, 3.2]:
 					g_met.add_cylinder(1.4, sh_s, 10, c + Vector3(sx, h, 0))
@@ -358,23 +455,6 @@ static func _is_hero_lot(lot: Dictionary) -> bool:
 	return false
 
 
-static func _is_hero2_lot(lot: Dictionary) -> bool:
-	var c: Vector3 = lot["center"]
-	if String(lot.get("zone", "lower")) != "upper":
-		return false
-	if c.z >= 3000.0 and c.z <= 3320.0 and absf(c.x) < 820.0:
-		return true
-	var p := Vector2(c.x, c.z)
-	for idx in [0, 1, 2, 3, 4]:
-		if idx >= Lots.CORRIDORS.size():
-			continue
-		var pts: Array = Lots.CORRIDORS[idx]["pts"]
-		for i in pts.size() - 1:
-			if Lots._dist_point_seg(p, pts[i], pts[i + 1]) < 165.0:
-				return true
-	return false
-
-
 static func _hero_key(lot: Dictionary) -> String:
 	var fp: Vector2 = lot["footprint"]
 	return "%s|%d|%d|%d|%d|%d" % [
@@ -384,41 +464,26 @@ static func _hero_key(lot: Dictionary) -> String:
 
 static func _hero_detail(lot: Dictionary, mats: Dictionary) -> Dictionary:
 	var key := _hero_key(lot)
-	if _hero_cache.has(key):
-		return _hero_cache[key]
+	_cache_mutex.lock()
+	var cached = _hero_cache.get(key, null)
+	_cache_mutex.unlock()
+	if cached != null:
+		return cached
 	var t0 := Time.get_ticks_usec()
 	var res := _build_lot(lot, 1, mats)
 	var ms := float(Time.get_ticks_usec() - t0) / 1000.0
 	if res.is_empty():
 		return {}
+	_cache_mutex.lock()
 	_hero_cache[key] = res
 	_hero_order.append(key)
 	while _hero_order.size() > 72:
 		var old = _hero_order.pop_front()
 		_hero_cache.erase(old)
+	var csz := _hero_cache.size()
+	_cache_mutex.unlock()
 	print("[city] hero detail %s cached: %.1f ms, %d tris (cache %d)" % [
-		String(lot["zone"]), ms, _res_tris(res), _hero_cache.size()])
-	return res
-
-
-static func _hero2_detail(lot: Dictionary, mats: Dictionary) -> Dictionary:
-	var key := _hero_key(lot) + "|h2"
-	if _hero2_cache.has(key):
-		return _hero2_cache[key]
-	var t0 := Time.get_ticks_usec()
-	var res := _build_lot(lot, 2, mats)
-	if res.is_empty():
-		res = _build_lot(lot, 1, mats)
-	var ms := float(Time.get_ticks_usec() - t0) / 1000.0
-	if res.is_empty():
-		return {}
-	_hero2_cache[key] = res
-	_hero2_order.append(key)
-	while _hero2_order.size() > 24:
-		var old = _hero2_order.pop_front()
-		_hero2_cache.erase(old)
-	print("[city] hero2 detail %s cached: %.1f ms, %d tris (cache %d)" % [
-		String(lot["zone"]), ms, _res_tris(res), _hero2_cache.size()])
+		String(lot["zone"]), ms, _res_tris(res), csz])
 	return res
 
 
@@ -427,28 +492,40 @@ static func _arch_allowed(lot: Dictionary, detail: int) -> bool:
 	var script = _lower if zone == "lower" else _upper
 	if script == null:
 		return false
+	_cache_mutex.lock()
 	var st: Dictionary = _gov[zone]
-	if int(st["cool"]) > Time.get_ticks_msec():
+	var cool_until := int(st["cool"])
+	var d1_ms := float(st["d1_ms"])
+	var d1_tris := float(st["d1_tris"])
+	var d0_ms := float(st["d0_ms"])
+	var d0_tris := float(st["d0_tris"])
+	_cache_mutex.unlock()
+	if cool_until > Time.get_ticks_msec():
 		return false
 	if detail == 1:
-		return float(st["d1_ms"]) <= 80.0 and float(st["d1_tris"]) <= 25000.0
-	return float(st["d0_ms"]) <= 2.5 and float(st["d0_tris"]) <= 1200.0
+		return d1_ms <= 80.0 and d1_tris <= 25000.0
+	return d0_ms <= 2.5 and d0_tris <= 1200.0
 
 
 static func _record_arch(lot: Dictionary, detail: int, ms: float, tris: int) -> void:
 	var zone := String(lot.get("zone", "lower"))
-	var st: Dictionary = _gov[zone]
 	var mk := "d1_ms" if detail == 1 else "d0_ms"
 	var tk := "d1_tris" if detail == 1 else "d0_tris"
+	_cache_mutex.lock()
+	var st: Dictionary = _gov[zone]
 	st[mk] = lerpf(float(st[mk]), ms, 0.4)
 	st[tk] = lerpf(float(st[tk]), float(tris), 0.4)
 	var over := (detail == 1 and (ms > 150.0 or tris > 42000)) or (detail == 0 and (ms > 10.0 or tris > 4000))
+	var warn_now := false
 	if over:
 		st["cool"] = Time.get_ticks_msec() + 120000
 		if not bool(st["warned"]):
 			st["warned"] = true
-			print("[city] perf guard: %s archetype detail=%d is %.1f ms / %d tris; using fast fallback for 120 s" % [
-				zone, detail, ms, tris])
+			warn_now = true
+	_cache_mutex.unlock()
+	if warn_now:
+		print("[city] perf guard: %s archetype detail=%d is %.1f ms / %d tris; using fast fallback for 120 s" % [
+			zone, detail, ms, tris])
 
 
 static func perf_report() -> Dictionary:
@@ -474,7 +551,7 @@ static func _calibrate() -> void:
 		var script = s["script"]
 		if script == null:
 			continue
-		for d in [1, 0]:
+		for d in ([1] if String(s["zone"]) == "upper" else [1, 0]):
 			var t0 := Time.get_ticks_usec()
 			var res = null
 			if script.has_method("build_lot"):
@@ -537,7 +614,7 @@ static func _near_shell(lot: Dictionary, rng: RandomNumberGenerator, dense := fa
 		for mat_u in geos:
 			var gu: Geo = geos[mat_u]
 			if not gu.is_empty():
-				parts_u.append({"mesh": gu.build(), "xf": Transform3D.IDENTITY, "mat": mat_u})
+				parts_u.append({"mesh": null, "arrays": gu.build_arrays(), "xf": Transform3D.IDENTITY, "mat": mat_u})
 		return {"parts": parts_u, "platforms": [], "lights": []}
 
 	# V4 Lower City: Heavy raw concrete ledges, black-iron geothermal risers, AC cages & molten-orange vents!
@@ -588,24 +665,24 @@ static func _near_shell(lot: Dictionary, rng: RandomNumberGenerator, dense := fa
 		(con if rng.randf() < 0.4 else met).add_box(sz, p_r)
 
 	var ah := rng.randf_range(9.0, 22.0)
-	var ap := c + Vector3(rng.randf_range(-fp.x * 0.2, fp.x * 0.2), roof + 0.4, rng.randf_range(-fp.y * 0.2, fp.y * 0.2))
-	met.add_cylinder(0.16, ah, 6, ap)
-	neon.add_box(Vector3(0.55, 0.55, 0.55), ap + Vector3(0, ah, 0), 0.0, Color(1.0, 0.18, 0.22))
+	if _roof_clear_of_corridors(c, roof, ah + 1.0):
+		var ap := c + Vector3(rng.randf_range(-fp.x * 0.2, fp.x * 0.2), roof + 0.4, rng.randf_range(-fp.y * 0.2, fp.y * 0.2))
+		met.add_cylinder(0.16, ah, 6, ap)
+		neon.add_box(Vector3(0.55, 0.55, 0.55), ap + Vector3(0, ah, 0), 0.0, Color(1.0, 0.18, 0.22))
 	neon.add_box(Vector3(fp.x + 0.5, 0.16, 0.16), Vector3(c.x, 6.8, c.z + fp.y * 0.5 + 0.28), 0.0, col)
 
 	var parts: Array = []
 	for mat in geos:
 		var g: Geo = geos[mat]
 		if not g.is_empty():
-			parts.append({"mesh": g.build(), "xf": Transform3D.IDENTITY, "mat": mat})
+			parts.append({"mesh": null, "arrays": g.build_arrays(), "xf": Transform3D.IDENTITY, "mat": mat})
 	return {"parts": parts, "platforms": [], "lights": []}
 
 
-static func _quad_0_1(mesh: Mesh) -> ArrayMesh:
-	var arr: Array = mesh.surface_get_arrays(0)
+static func _arrays_0_1(arr: Array) -> Array:
 	var uv: PackedVector2Array = arr[Mesh.ARRAY_TEX_UV]
 	if uv.size() != 4:
-		return mesh as ArrayMesh
+		return arr
 	var lo := Vector2(1e20, 1e20)
 	var hi := Vector2(-1e20, -1e20)
 	for k in 4:
@@ -615,25 +692,16 @@ static func _quad_0_1(mesh: Mesh) -> ArrayMesh:
 	var nuv := PackedVector2Array()
 	for k in 4:
 		nuv.append(Vector2((uv[k].x - lo.x) / ds.x, (uv[k].y - lo.y) / ds.y))
-	var out := []
-	out.resize(Mesh.ARRAY_MAX)
-	out[Mesh.ARRAY_VERTEX] = arr[Mesh.ARRAY_VERTEX]
-	out[Mesh.ARRAY_NORMAL] = arr[Mesh.ARRAY_NORMAL]
+	var out := arr.duplicate()
 	out[Mesh.ARRAY_TEX_UV] = nuv
-	out[Mesh.ARRAY_INDEX] = arr[Mesh.ARRAY_INDEX]
-	if arr[Mesh.ARRAY_COLOR] != null:
-		out[Mesh.ARRAY_COLOR] = arr[Mesh.ARRAY_COLOR]
-	var am := ArrayMesh.new()
-	am.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, out)
-	return am
+	return out
 
 
-static func _quad_metric_uv(mesh: Mesh) -> ArrayMesh:
-	var arr: Array = mesh.surface_get_arrays(0)
+static func _arrays_metric_uv(arr: Array) -> Array:
 	var vv: PackedVector3Array = arr[Mesh.ARRAY_VERTEX]
 	var nn: PackedVector3Array = arr[Mesh.ARRAY_NORMAL]
 	if vv.size() != 4:
-		return mesh as ArrayMesh
+		return arr
 	var n := Vector3.UP
 	if nn.size() == 4:
 		n = nn[0].normalized()
@@ -652,17 +720,9 @@ static func _quad_metric_uv(mesh: Mesh) -> ArrayMesh:
 	var nuv := PackedVector2Array()
 	for k in 4:
 		nuv.append(Vector2(vv[k].dot(ua), vv[k].dot(va)))
-	var out := []
-	out.resize(Mesh.ARRAY_MAX)
-	out[Mesh.ARRAY_VERTEX] = vv
-	out[Mesh.ARRAY_NORMAL] = nn
+	var out := arr.duplicate()
 	out[Mesh.ARRAY_TEX_UV] = nuv
-	out[Mesh.ARRAY_INDEX] = arr[Mesh.ARRAY_INDEX]
-	if arr[Mesh.ARRAY_COLOR] != null:
-		out[Mesh.ARRAY_COLOR] = arr[Mesh.ARRAY_COLOR]
-	var am := ArrayMesh.new()
-	am.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, out)
-	return am
+	return out
 
 
 static func _build_lot(lot: Dictionary, detail: int, mats: Dictionary) -> Dictionary:
@@ -690,17 +750,15 @@ static func _append_parts(out: Array, parts: Array, style: int, seed01: float) -
 	for p in parts:
 		if typeof(p) != TYPE_DICTIONARY:
 			continue
-		if p.get("mesh") == null:
+		var has_arrays := p.get("arrays") is Array and not (p.get("arrays") as Array).is_empty()
+		var mm = p.get("mesh", null)
+		if not has_arrays and mm == null:
 			continue
 		var q: Dictionary = p.duplicate()
-		var mm = q.get("mesh")
-		if mm is Mesh and (mm as Mesh).get_surface_count() > 0:
-			var aa: Array = (mm as Mesh).surface_get_arrays(0)
-			if aa.is_empty():
-				q["_style"] = style
-				q["_seed"] = seed01
-				out.append(q)
-				continue
+		var aa: Array = q["arrays"] if has_arrays else []
+		if aa.is_empty() and mm is Mesh and (mm as Mesh).get_surface_count() > 0:
+			aa = (mm as Mesh).surface_get_arrays(0)
+		if not aa.is_empty():
 			var vv: PackedVector3Array = aa[Mesh.ARRAY_VERTEX] if (aa.size() > Mesh.ARRAY_VERTEX and aa[Mesh.ARRAY_VERTEX] != null) else PackedVector3Array()
 			if vv.size() == 4:
 				var uu: PackedVector2Array = aa[Mesh.ARRAY_TEX_UV] if (aa.size() > Mesh.ARRAY_TEX_UV and aa[Mesh.ARRAY_TEX_UV] != null) else PackedVector2Array()
@@ -713,20 +771,143 @@ static func _append_parts(out: Array, parts: Array, style: int, seed01: float) -
 						hi = Vector2(maxf(hi.x, uu[k].x), maxf(hi.y, uu[k].y))
 					wide = (hi.x - lo.x) > 1.2 or (hi.y - lo.y) > 1.2
 				if wide or String(q.get("mat", "")) == "neon":
-					q["mesh"] = _quad_0_1(mm)
+					q["arrays"] = _arrays_0_1(aa)
+					q["mesh"] = null
 					q["mat"] = "billboard_frame"
 				elif String(q.get("mat", "")).begins_with("facade"):
-					q["mesh"] = _quad_metric_uv(mm)
+					q["arrays"] = _arrays_metric_uv(aa)
+					q["mesh"] = null
 		q["_style"] = style
 		q["_seed"] = seed01
 		out.append(q)
+
+
+static func _roof_clear_of_corridors(c: Vector3, roof_y: float, extra_h: float) -> bool:
+	var p := Vector2(c.x, c.z)
+	for cor in Lots.CORRIDORS:
+		var cy := float(cor["y"])
+		if roof_y + extra_h < cy - 8.0 or roof_y > cy + 8.0:
+			continue
+		var reach := float(cor["half"]) + 24.0
+		var pts: Array = cor["pts"]
+		for i in pts.size() - 1:
+			if Lots._dist_point_seg(p, pts[i], pts[i + 1]) < reach:
+				return false
+	return true
+
+
+static func _billboard_slot_aabb(slot: Dictionary) -> AABB:
+	var center: Vector3 = slot.get("center", slot.get("position", Vector3.ZERO))
+	var sz: Vector2 = slot.get("size", Vector2(30.0, 15.0))
+	var n: Vector3 = (slot.get("normal", Vector3.BACK) as Vector3).normalized()
+	var right := Vector3(n.z, 0.0, -n.x)
+	var half := Vector3(
+		absf(right.x) * sz.x * 0.5 + absf(n.x) * 1.2 + 0.5,
+		sz.y * 0.5 + 0.5,
+		absf(right.z) * sz.x * 0.5 + absf(n.z) * 1.2 + 0.5
+	)
+	return AABB(center - half, half * 2.0)
 
 
 static func _seed01(s: int) -> float:
 	return float(s & 0xffff) / 65535.0
 
 
-static func _add_ground(parts: Array, plan: Dictionary, detail: int, lots: Array) -> void:
+static func _part_quadrant(p: Variant, mid_x: float, mid_z: float) -> int:
+	if typeof(p) != TYPE_DICTIONARY:
+		return 0
+	var pd: Dictionary = p
+	var arr = pd.get("arrays", [])
+	if not (arr is Array) or (arr as Array).size() <= Mesh.ARRAY_VERTEX:
+		var mm = pd.get("mesh", null)
+		if mm is ArrayMesh and (mm as ArrayMesh).get_surface_count() > 0:
+			arr = (mm as ArrayMesh).surface_get_arrays(0)
+	if not (arr is Array) or (arr as Array).size() <= Mesh.ARRAY_VERTEX:
+		return 0
+	var vv = (arr as Array)[Mesh.ARRAY_VERTEX]
+	if not (vv is PackedVector3Array) or (vv as PackedVector3Array).is_empty():
+		return 0
+	var verts: PackedVector3Array = vv
+	var xf: Transform3D = pd.get("xf", Transform3D.IDENTITY)
+	var v0 := xf * verts[0]
+	var vm := xf * verts[verts.size() / 2]
+	var mp := 0.5 * (v0 + vm)
+	return (1 if mp.x >= mid_x else 0) + (2 if mp.z >= mid_z else 0)
+
+
+static func _append_upper_occluders(lots: Array, origin_m: Vector3,
+		out_verts: PackedVector3Array, out_indices: PackedInt32Array) -> void:
+	for lot in lots:
+		var style := int(lot.get("style", 0)) % 8
+		if style == 3:
+			continue
+		var h := float(lot.get("height", 0.0))
+		if h < 75.0:
+			continue
+		var prof: Dictionary = lot.get("_profile", {})
+		if not bool(prof.get("valid", false)):
+			continue
+		var slices: Array = prof["slices"]
+		if slices.size() < 13:
+			continue
+		var x0 := -1e20
+		var x1 := 1e20
+		var z0 := -1e20
+		var z1 := 1e20
+		var all_ok := true
+		for s in range(2, 13):
+			var sl: Dictionary = slices[s]
+			if not bool(sl["valid"]):
+				all_ok = false
+				break
+			x0 = maxf(x0, float(sl["min_x"]))
+			x1 = minf(x1, float(sl["max_x"]))
+			z0 = maxf(z0, float(sl["min_z"]))
+			z1 = minf(z1, float(sl["max_z"]))
+		if not all_ok:
+			continue
+		x0 += 1.8; x1 -= 1.8
+		z0 += 1.8; z1 -= 1.8
+		if x1 - x0 < 5.0 or z1 - z0 < 5.0:
+			continue
+		var y0 := 2.0
+		var y1 := h * 0.76
+		var bx0 := (x0 - origin_m.x) * Kit.U
+		var bx1 := (x1 - origin_m.x) * Kit.U
+		var bz0 := (z0 - origin_m.z) * Kit.U
+		var bz1 := (z1 - origin_m.z) * Kit.U
+		var by0 := (y0 - origin_m.y) * Kit.U
+		var by1 := (y1 - origin_m.y) * Kit.U
+		var base := out_verts.size()
+		out_verts.append(Vector3(bx0, by0, bz0))
+		out_verts.append(Vector3(bx1, by0, bz0))
+		out_verts.append(Vector3(bx1, by1, bz0))
+		out_verts.append(Vector3(bx0, by1, bz0))
+		out_verts.append(Vector3(bx0, by0, bz1))
+		out_verts.append(Vector3(bx1, by0, bz1))
+		out_verts.append(Vector3(bx1, by1, bz1))
+		out_verts.append(Vector3(bx0, by1, bz1))
+		var qidx: Array[int] = [
+			4, 5, 6, 7,
+			1, 0, 3, 2,
+			5, 1, 2, 6,
+			0, 4, 7, 3,
+			7, 6, 2, 3,
+			0, 1, 5, 4,
+		]
+		# Emit top/bottom/side quads using exact CW winding matching _Geo.add_quad
+		var i := 0
+		while i < 24:
+			var a := base + qidx[i]
+			var b := base + qidx[i + 1]
+			var c2 := base + qidx[i + 2]
+			var d := base + qidx[i + 3]
+			out_indices.append(a); out_indices.append(c2); out_indices.append(b)
+			out_indices.append(a); out_indices.append(d); out_indices.append(c2)
+			i += 4
+
+
+static func _add_ground(parts: Array, plan: Dictionary, detail: int, lots: Array, focus_m := Vector3.INF) -> void:
 	var rect: Rect2 = plan["rect"]
 	var x0 := rect.position.x
 	var z0 := rect.position.y
@@ -735,6 +916,9 @@ static func _add_ground(parts: Array, plan: Dictionary, detail: int, lots: Array
 	parts.append(Merge.quad_part(
 		Vector3(x0, 0.0, z0), Vector3(x0, 0.0, z1),
 		Vector3(x1, 0.0, z1), Vector3(x1, 0.0, z0), "ground_wet"))
+	if z0 >= 2950.0:
+		UpperGround.add_upper_ground(parts, plan, detail, lots, focus_m)
+		return
 	if detail == 1:
 		var is_upper := z0 >= 2950.0
 		var geos := {}

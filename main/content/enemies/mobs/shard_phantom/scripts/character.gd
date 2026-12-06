@@ -15,6 +15,7 @@ extends Node3D
 
 const RigScript := preload("res://scripts/phantom/phantom_rig.gd")
 const BodyColliders := preload("res://core/body_colliders.gd")
+const BodyVision := preload("res://core/body_vision.gd")
 const FieldScript := preload("res://scripts/phantom/module_field.gd")
 const ShurikenScript := preload("res://scripts/phantom/energy_shuriken.gd")
 const PK := preload("res://scripts/phantom/phantom_kit.gd")
@@ -113,6 +114,7 @@ var _manual := false
 
 
 var _body_colliders: Dictionary = {}
+var _body_vision: Dictionary = {}
 
 ## Cápsulas multi-cilindro (requirement #2): esqueleto rígido (joints) +
 ## cada módulo suelto cubierto en el espacio de SU articulación — la unión
@@ -121,6 +123,31 @@ func body_colliders() -> Array:
 	if _body_colliders.is_empty():
 		_body_colliders = _build_body_colliders()
 	return BodyColliders.world_parts(_body_colliders)["parts"]
+
+
+func _ensure_body_vision() -> Dictionary:
+	if _body_vision.is_empty():
+		var extra: Array = []
+		if field != null:
+			for m: Dictionary in field.mods:
+				var mi: Variant = m.get("node")
+				if mi is MeshInstance3D:
+					extra.append(mi)
+		_body_vision = BodyVision.build({
+			"root": self,
+			"anchors": rig.joints.values(),
+			"mesh_filter": _body_mesh_filter,
+			"extra_nodes": extra,
+		})
+	return _body_vision
+
+
+func body_bounding_sphere() -> Dictionary:
+	return BodyVision.bounding_sphere(_ensure_body_vision(), 0.02)
+
+
+func body_in_view(camera: Camera3D) -> bool:
+	return BodyVision.body_in_view(camera, _ensure_body_vision(), self)
 
 
 func _build_body_colliders() -> Dictionary:
@@ -168,7 +195,7 @@ func _body_mesh_filter(mi: MeshInstance3D) -> bool:
 	while n != null and n != self:
 		# Modules/flight FX/decoración no son cuerpo rígido del rig.
 		if n == field or n == charge_orb or n == shadow \
-				or n == ring_node or n == glow_node:
+				or n == ring_node or n == glow_node or bool(n.get_meta(&"vision_ignore", false)):
 			return false
 		if String(n.name).begins_with("Shuriken"):
 			return false
@@ -309,6 +336,8 @@ func _build_rig_and_field() -> void:
 
 
 func _rebuild_rig() -> void:
+	_body_colliders = {}
+	_body_vision = {}
 	var pose := rig.joint_values.duplicate()
 	rig.module_size = P["module_size"]
 	rig.module_gap = P["module_gap"]
@@ -325,6 +354,8 @@ func _rebuild_rig() -> void:
 func _rebuild_field() -> void:
 	if field == null:
 		return
+	_body_colliders = {}
+	_body_vision = {}
 	rig.module_size = P["module_size"]
 	rig.module_gap = P["module_gap"]
 	rig.regenerate_slots()

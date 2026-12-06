@@ -40,22 +40,32 @@ static func merge(parts: Array, origin_m: Vector3, material: Material,
 	for part in parts:
 		if typeof(part) != TYPE_DICTIONARY:
 			continue
-		var mesh = part.get("mesh")
-		if mesh == null or not (mesh is Mesh):
-			continue
-		var m: Mesh = mesh
 		var xf: Transform3D = part.get("xf", Transform3D.IDENTITY)
 		var key := String(part.get("mat", "concrete"))
 		var mid := int(MAT_IDS.get(key, 3))
 		var pst := float(part.get("_style", st))
 		var psd := fposmod(float(part.get("_seed", sd)), 1.0)
 		var code := Vector2(float(mid) * 16.0 + pst, psd)
-		var surf_count := m.get_surface_count()
-		for s in surf_count:
-			var arr := m.surface_get_arrays(s)
+		var surfs: Array = []
+		var raw_arr = part.get("arrays", null)
+		if raw_arr is Array and not raw_arr.is_empty():
+			surfs.append(raw_arr)
+		else:
+			var mesh = part.get("mesh")
+			if mesh == null or not (mesh is Mesh):
+				continue
+			var m: Mesh = mesh
+			for si in m.get_surface_count():
+				var a := m.surface_get_arrays(si)
+				if not a.is_empty():
+					surfs.append(a)
+		for arr in surfs:
 			if arr.is_empty():
 				continue
-			var v: PackedVector3Array = arr[Mesh.ARRAY_VERTEX]
+			var raw_v = arr[Mesh.ARRAY_VERTEX]
+			if raw_v == null:
+				continue
+			var v: PackedVector3Array = raw_v
 			if v.is_empty():
 				continue
 			var n := PackedVector3Array()
@@ -154,8 +164,25 @@ static func merge(parts: Array, origin_m: Vector3, material: Material,
 ## ShaderMaterial.
 static func merge_groups(parts: Array, origin_m: Vector3, material: Material,
 		style := 0, seed := 0.0) -> Dictionary:
+	var raw := merge_groups_raw(parts, origin_m, style, seed)
+	var surfaces: Array = raw["surfaces"]
+	var out := ArrayMesh.new()
+	for arr2 in surfaces:
+		out.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arr2)
+		out.surface_set_material(out.get_surface_count() - 1, material)
+	return {"mesh": out if out.get_surface_count() > 0 else null, "tris": int(raw["tris"]),
+		"surfaces": out.get_surface_count(), "verts": 0}
+
+
+static func merge_single_raw(parts: Array, origin_m: Vector3, style := 0, seed := 0.0) -> Dictionary:
+	return merge_groups_raw(parts, origin_m, style, seed, true)
+
+
+static func merge_groups_raw(parts: Array, origin_m: Vector3, style := 0, seed := 0.0,
+		single_surface := false) -> Dictionary:
+	var order: Array = ["all"] if single_surface else GROUP_ORDER
 	var buckets := {}
-	for g in GROUP_ORDER:
+	for g in order:
 		buckets[g] = {
 			"v": PackedVector3Array(), "n": PackedVector3Array(),
 			"uv": PackedVector2Array(), "uv2": PackedVector2Array(),
@@ -167,13 +194,9 @@ static func merge_groups(parts: Array, origin_m: Vector3, material: Material,
 	for part in parts:
 		if typeof(part) != TYPE_DICTIONARY:
 			continue
-		var mesh = part.get("mesh")
-		if mesh == null or not (mesh is Mesh):
-			continue
-		var m: Mesh = mesh
 		var xf: Transform3D = part.get("xf", Transform3D.IDENTITY)
 		var key := String(part.get("mat", "concrete"))
-		var gname := String(GROUPS.get(key, "struct"))
+		var gname := "all" if single_surface else String(GROUPS.get(key, "struct"))
 		var b: Dictionary = buckets[gname]
 		var bv: PackedVector3Array = b["v"]
 		var bn: PackedVector3Array = b["n"]
@@ -187,12 +210,26 @@ static func merge_groups(parts: Array, origin_m: Vector3, material: Material,
 		var psd := fposmod(float(part.get("_seed", sd)), 1.0)
 		var code := Vector2(float(mid) * 16.0 + pst, psd)
 		var tint: Color = Color.WHITE
-		var surf_count := m.get_surface_count()
-		for si in surf_count:
-			var arr: Array = m.surface_get_arrays(si)
+		var surfs: Array = []
+		var raw_arr = part.get("arrays", null)
+		if raw_arr is Array and not raw_arr.is_empty():
+			surfs.append(raw_arr)
+		else:
+			var mesh = part.get("mesh")
+			if mesh == null or not (mesh is Mesh):
+				continue
+			var m: Mesh = mesh
+			for si in m.get_surface_count():
+				var a: Array = m.surface_get_arrays(si)
+				if not a.is_empty():
+					surfs.append(a)
+		for arr in surfs:
 			if arr.is_empty():
 				continue
-			var v: PackedVector3Array = arr[Mesh.ARRAY_VERTEX]
+			var raw_v = arr[Mesh.ARRAY_VERTEX]
+			if raw_v == null:
+				continue
+			var v: PackedVector3Array = raw_v
 			if v.is_empty():
 				continue
 			var n := PackedVector3Array()
@@ -247,9 +284,9 @@ static func merge_groups(parts: Array, origin_m: Vector3, material: Material,
 		b["c"] = bc
 		b["i"] = bi
 		b["tris"] = btris
-	var out := ArrayMesh.new()
+	var surfaces: Array = []
 	var total := 0
-	for g in GROUP_ORDER:
+	for g in order:
 		var b: Dictionary = buckets[g]
 		if (b["v"] as PackedVector3Array).is_empty():
 			continue
@@ -261,19 +298,17 @@ static func merge_groups(parts: Array, origin_m: Vector3, material: Material,
 		arr2[Mesh.ARRAY_TEX_UV2] = b["uv2"]
 		arr2[Mesh.ARRAY_COLOR] = b["c"]
 		arr2[Mesh.ARRAY_INDEX] = b["i"]
-		out.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arr2)
-		out.surface_set_material(out.get_surface_count() - 1, material)
+		surfaces.append(arr2)
 		total += int(b["tris"])
-	return {"mesh": out if out.get_surface_count() > 0 else null, "tris": total,
-		"surfaces": out.get_surface_count(), "verts": 0}
+	return {"surfaces": surfaces, "tris": total}
 
 
 ## Adds a quad (four corners, metres) to a parts array.
 static func quad_part(a: Vector3, b: Vector3, c: Vector3, d: Vector3, mat := "concrete") -> Dictionary:
-	var mesh := Kit.quad(a, b, c, d)
-	return {"mesh": mesh, "xf": Transform3D.IDENTITY, "mat": mat}
+	var arr := Kit.quad_arrays(a, b, c, d)
+	return {"mesh": null, "arrays": arr, "xf": Transform3D.IDENTITY, "mat": mat}
 
 
 static func box_part(size: Vector3, xf: Transform3D, mat := "concrete") -> Dictionary:
-	var mesh := Kit.box(size, xf)
-	return {"mesh": mesh, "xf": Transform3D.IDENTITY, "mat": mat}
+	var arr := Kit.box_arrays(size, xf)
+	return {"mesh": null, "arrays": arr, "xf": Transform3D.IDENTITY, "mat": mat}

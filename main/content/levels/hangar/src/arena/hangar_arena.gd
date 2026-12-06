@@ -75,7 +75,7 @@ static func build(origin := Vector3.ZERO) -> Dictionary:
 	return {
 		"node": root,
 		"kind": "hangar",
-		"name_cn": "三号船坞",
+		"name_cn": "白焰与君归",
 		"hint": "一阶段右键格挡触手后反击斩断；二阶段熄灯后勿直视红核，观察墙面影子迎击。",
 		"floor_y": 0.0,
 		"abyss_platform_r": PLAT_R * U,
@@ -428,7 +428,7 @@ static func _energy_barrier(root: Node3D) -> Dictionary:
 
 	for side: float in [-1.0, 1.0]:
 		_b(rig, Vector3(6.0, ROOF_H, 6.4), Vector3(side * (WALL_X - 3.15), ROOF_H * 0.5, BARRIER_Z), _M["steel"])
-		_b(rig, Vector3(1.1, ROOF_H - 8.0, 1.1), Vector3(side * (WALL_X - 7.0), ROOF_H * 0.5, BARRIER_Z), _M["cyan"])
+		_b(rig, Vector3(1.1, ROOF_H - 8.0, 1.1), Vector3(side * (WALL_X - 7.12), ROOF_H * 0.5, BARRIER_Z), _M["cyan"])
 
 	if _barrier_shader == null:
 		_barrier_shader = load(BARRIER_SHADER_PATH)

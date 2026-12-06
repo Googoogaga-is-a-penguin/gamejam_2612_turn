@@ -4,7 +4,7 @@ extends Node3D
 const Controller = preload("res://team/fold/src/enemies/phase_boss/phase_boss_combat.gd")
 const State = preload("res://team/fold/src/enemies/phase_boss/phase_boss_state.gd")
 const Body = preload("res://team/fold/src/enemies/phase_boss/phase_boss_body.gd")
-const BOSS_HEALTH := 12.0
+const BOSS_HEALTH := 6.0
 const COVER_MARGIN := 1.2
 const IMPACT_METERS := {
 	"sweep": 5.0, "tail": 5.0, "tail_left": 5.0, "phase": 5.0,
@@ -74,7 +74,7 @@ func step(dt: float, ctx: Dictionary) -> void:
 		return
 	var player: PlayerUnit = ctx["player"]
 	var cam: GameCam = ctx["cam"]
-	if level.state in ["intro", "antenna_arrival"]:
+	if level.state in ["intro", "antenna_arrival", "antenna_greeting", "antenna_dock_departure"]:
 		controller.advance_intro(dt)
 	elif player.alive and level.state == "fight":
 		controller.step(dt, player.rig.global_position, cam.camera, player.capsule(),
@@ -118,7 +118,7 @@ func hurt_by_blade(amount: float, normal: Vector3, knock: float,
 
 
 func hurt(amount: float, _normal := Vector3.UP, _knock := 0.0) -> float:
-	if not alive or (_arena.get("kind") == "antenna" and level.state == "antenna_arrival"):
+	if not alive or (_arena.get("kind") == "antenna" and level.state in ["antenna_arrival", "antenna_greeting", "antenna_dock_departure"]):
 		return 0.0
 	var visible_now := is_fold_visible(level.cam.camera)
 	var damage := controller.take_damage(amount, visible_now, level.player.rig.global_position)
