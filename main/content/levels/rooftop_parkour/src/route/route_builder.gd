@@ -14,7 +14,7 @@ const MatLib := preload("res://rooftop_parkour/src/route/route_mats.gd")
 
 const U := 1.0 / 0.547
 # Both rooftop arenas bake this route. Bump the revision when its geometry changes.
-const ROUTE_GEOMETRY_REVISION := 1
+const ROUTE_GEOMETRY_REVISION := 2
 
 # A -------------------------------------------------------------------------
 const A_CX := 0.0
@@ -1209,7 +1209,7 @@ static func _hvac(kit, ctx: Dictionary, base: Vector3, count: int, phase: float)
 			Vector3(x0 + 0.25, base.y + h * 0.65, z1 - 0.02),
 			Vector3(x1 - 0.25, base.y + h * 0.65, z1 - 0.02), 0.065, 0.85, 8, Color.WHITE, C_DARK)
 		# Leave a depth gap on both sides of the glowing exchanger face.
-		kit.box("furnace", Vector3(0.02, 0.72, d - 0.45), Vector3(x0 - 0.017, base.y + 0.82, cz),
+		kit.box("furnace", Vector3(0.02, 0.66, d - 0.45), Vector3(x0 - 0.017, base.y + 0.82, cz),
 			Basis.IDENTITY, Color(1.0, 0.45, 0.12, 0.65))
 		for j in 6:
 			_fbox(kit, "metal_dark", x0 - 0.055, x0 + 0.02, base.y + 0.42 + float(j) * 0.14,
@@ -1388,7 +1388,7 @@ static func _b_tower_detail(kit, _ctx: Dictionary) -> void:
 			if lit < 0.44:
 				continue
 			var col := Color(1.0, 0.58, 0.22, 0.85) if lit > 0.68 else Color(0.46, 0.82, 1.0, 0.75)
-			kit.box("lamp", Vector3(0.06, 1.15, 1.65), Vector3(x + 0.02, y, z), Basis.IDENTITY, col)
+			kit.box("lamp", Vector3(0.06, 1.15, 1.65), Vector3(x + 0.008, y, z), Basis.IDENTITY, col)
 			# Heavy cast-iron hooded window frame
 			kit.box("metal_dark", Vector3(0.28, 0.16, 1.92), Vector3(x - 0.08, y + 0.64, z), Basis.IDENTITY, C_DARK)
 			kit.box("metal_dark", Vector3(0.22, 0.14, 1.92), Vector3(x - 0.06, y - 0.64, z), Basis.IDENTITY, C_DARK)
@@ -1487,7 +1487,7 @@ static func _b_tower_south(kit, _ctx: Dictionary) -> void:
 			if h < 0.44:
 				continue
 			var col := Color(1.0, 0.58, 0.22, 0.85) if h > 0.66 else Color(0.46, 0.82, 1.0, 0.72)
-			kit.box("lamp", Vector3(1.45, 1.12, 0.06), Vector3(x, y, z - 0.02), Basis.IDENTITY, col)
+			kit.box("lamp", Vector3(1.45, 1.12, 0.06), Vector3(x, y, z - 0.033), Basis.IDENTITY, col)
 			kit.box("metal_dark", Vector3(1.65, 0.14, 0.24), Vector3(x, y + 0.62, z - 0.10), Basis.IDENTITY, C_DARK)
 			kit.box("metal_dark", Vector3(1.65, 0.12, 0.20), Vector3(x, y - 0.62, z - 0.08), Basis.IDENTITY, C_DARK)
 
@@ -1785,12 +1785,12 @@ static func _c_roof_detail(kit, ctx: Dictionary) -> void:
 	for fz in [1973.5, 1976.0, 1978.5]:
 		kit.tube("steel_dark", Vector3(18.05, C_TOP + 6.25, fz), Vector3(17.35, C_TOP + 6.38, fz), 0.04, 6, C_METAL)
 		kit.box("metal_dark", Vector3(0.32, 0.12, 0.44), Vector3(17.32, C_TOP + 6.36, fz), Basis.IDENTITY, C_DARK)
-		kit.box("lamp", Vector3(0.24, 0.06, 0.34), Vector3(17.36, C_TOP + 6.29, fz), Basis.IDENTITY,
+		kit.box("lamp", Vector3(0.24, 0.06, 0.34), Vector3(17.34, C_TOP + 6.278, fz), Basis.IDENTITY,
 			Color(1.0, 0.84, 0.52, 0.95))
 
 	# Dark armored backing + vivid amber border + bright yellow diagonal graffiti arrow!
 	_fbox(kit, "metal_dark", 18.22, 18.48, C_TOP + 1.65, C_TOP + 6.12, 1972.15, 1979.85, C_DARK)
-	_fbox(kit, "concrete_dark", 18.17, 18.23, C_TOP + 1.85, C_TOP + 5.95, 1972.35, 1979.65, Color(0.12, 0.13, 0.16))
+	_fbox(kit, "concrete_dark", 18.17, 18.23, C_TOP + 1.87, C_TOP + 5.95, 1972.35, 1979.65, Color(0.12, 0.13, 0.16))
 	_fbox(kit, "lamp", 18.14, 18.18, C_TOP + 1.85, C_TOP + 1.98, 1972.3, 1979.7, Color(1.0, 0.76, 0.12, 0.96))
 	_fbox(kit, "lamp", 18.14, 18.18, C_TOP + 5.82, C_TOP + 5.95, 1972.3, 1979.7, Color(1.0, 0.76, 0.12, 0.96))
 	_fbox(kit, "lamp", 18.14, 18.18, C_TOP + 1.98, C_TOP + 5.82, 1972.3, 1972.44, Color(1.0, 0.56, 0.12, 0.90))

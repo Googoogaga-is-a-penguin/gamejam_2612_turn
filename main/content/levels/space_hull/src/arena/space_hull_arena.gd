@@ -938,14 +938,15 @@ static func _build_stern_dock(root: Node3D, dark_steel: Material, steel_mat: Mat
 	root.add_child(dock_root)
 
 	# 船坞纵深洞穴外壳（顶 / 底 / 左 / 右 / +Z 深处封底舱壁，-Z 端完全敞开朝后）
-	_box(dock_root, "DockRoof", Vector3(bay_w + wall_t * 2.0, wall_t, bay_d + wall_t),
-		Vector3(0.0, bay_h * 0.5 + wall_t * 0.5, wall_t * 0.5), dark_steel)
-	_box(dock_root, "DockFloor", Vector3(bay_w + wall_t * 2.0, wall_t, bay_d + wall_t),
-		Vector3(0.0, -bay_h * 0.5 - wall_t * 0.5, wall_t * 0.5), steel_mat)
-	_box(dock_root, "DockWallL", Vector3(wall_t, bay_h, bay_d + wall_t),
-		Vector3(-bay_w * 0.5 - wall_t * 0.5, 0.0, wall_t * 0.5), dark_steel)
-	_box(dock_root, "DockWallR", Vector3(wall_t, bay_h, bay_d + wall_t),
-		Vector3(bay_w * 0.5 + wall_t * 0.5, 0.0, wall_t * 0.5), dark_steel)
+	# The bulkhead owns the rear face. The other plates meet its inside edge.
+	_box(dock_root, "DockRoof", Vector3(bay_w + wall_t * 2.0, wall_t, bay_d),
+		Vector3(0.0, bay_h * 0.5 + wall_t * 0.5, 0.0), dark_steel)
+	_box(dock_root, "DockFloor", Vector3(bay_w + wall_t * 2.0, wall_t, bay_d),
+		Vector3(0.0, -bay_h * 0.5 - wall_t * 0.5, 0.0), steel_mat)
+	_box(dock_root, "DockWallL", Vector3(wall_t, bay_h, bay_d),
+		Vector3(-bay_w * 0.5 - wall_t * 0.5, 0.0, 0.0), dark_steel)
+	_box(dock_root, "DockWallR", Vector3(wall_t, bay_h, bay_d),
+		Vector3(bay_w * 0.5 + wall_t * 0.5, 0.0, 0.0), dark_steel)
 	# 纵深洞穴尽头（+Z 端）封闭闸门背墙
 	_box(dock_root, "DockBackBulkhead", Vector3(bay_w + wall_t * 2.0, bay_h + wall_t * 2.0, wall_t),
 		Vector3(0.0, 0.0, bay_d * 0.5 + wall_t * 0.5), dark_steel)

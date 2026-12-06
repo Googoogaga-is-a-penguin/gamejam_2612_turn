@@ -540,25 +540,29 @@ func _build_single_skywalk(edge_center: Vector3, out_dir: Vector3, reach: float,
 	)
 	_b.box_at("skywalk_glass", glass_c, floor_sz, Color(0.85, 0.95, 1.0, 0.92))
 
-	# Precision Champagne-Titanium Structural Floor Grid (4 longitudinal stringers + 4 transverse ribs)
+	# Seat the ribs below the glass so the upper faces cannot compete for the same depth.
+	var rib_y := glass_c.y - floor_sz.y * 0.5 - 0.14
 	for s_i in 5:
 		var lat_off := lerpf(-half_w, half_w, float(s_i) / 4.0)
-		var p0 := edge_center + lat_n * lat_off - Vector3(0.0, 0.16, 0.0)
-		var p1 := tip_c + lat_n * lat_off - Vector3(0.0, 0.16, 0.0)
+		var p0 := edge_center + lat_n * lat_off
+		var p1 := tip_c + lat_n * lat_off
+		p0.y = rib_y
+		p1.y = rib_y
 		var thick := 0.42 if (s_i == 0 or s_i == 4) else 0.18
 		_b.beam("metal", p0, p1, thick, 0.28, C_CHAMPAGNE if (s_i == 0 or s_i == 4) else C_GUNMETAL)
 
 	for r_i in 5:
 		var d_off := float(r_i) / 4.0 * reach
-		var rc := edge_center + out_n * d_off - Vector3(0.0, 0.15, 0.0)
+		var rc := edge_center + out_n * d_off
+		rc.y = rib_y
 		var thick_r := 0.46 if (r_i == 0 or r_i == 4) else 0.18
 		_b.beam("metal", rc - lat_n * half_w, rc + lat_n * half_w, thick_r, 0.28, C_CHAMPAGNE)
 
 	# Outer Tip Nose Bumper + Luminous Horizon Cove Strip
 	_b.beam("metal", tip_c - lat_n * (half_w + 0.35) - Vector3(0, 0.08, 0),
 		tip_c + lat_n * (half_w + 0.35) - Vector3(0, 0.08, 0), 0.56, 0.42, C_CHAMPAGNE)
-	_b.beam("neon", tip_c + out_n * 0.32 - lat_n * half_w,
-		tip_c + out_n * 0.32 + lat_n * half_w, 0.14, 0.14, _phase(col_a, 0.15))
+	_b.beam("neon", tip_c + out_n * 0.34 - lat_n * half_w,
+		tip_c + out_n * 0.34 + lat_n * half_w, 0.14, 0.14, _phase(col_a, 0.15))
 
 	# Transparent Glass Wind-Barrier Parapets + Champagne Top Handrails (strictly outside +-52.3m!)
 	var rail_h := 1.28
@@ -579,8 +583,9 @@ func _build_single_skywalk(edge_center: Vector3, out_dir: Vector3, reach: float,
 		var s_lat := lat_n * (s_side * half_w)
 		var side_start := edge_center + out_n * 0.45 + s_lat
 		var side_end := tip_c + s_lat
-		var side_mid := (side_start + side_end) * 0.5
-		var side_len := side_start.distance_to(side_end)
+		var glass_end := side_end - out_n * 0.10
+		var side_mid := (side_start + glass_end) * 0.5
+		var side_len := side_start.distance_to(glass_end)
 		var side_glass_sz := Vector3(
 			absf(out_n.x) * side_len + absf(lat_n.x) * 0.08,
 			rail_h,
@@ -590,7 +595,7 @@ func _build_single_skywalk(edge_center: Vector3, out_dir: Vector3, reach: float,
 		_b.beam("metal", side_start + Vector3(0.0, rail_h + 0.05, 0.0),
 			side_end + Vector3(0.0, rail_h + 0.05, 0.0), 0.18, 0.12, C_CHAMPAGNE)
 		_b.beam("neon", side_start + Vector3(0.0, 0.08, 0.0),
-			side_end + Vector3(0.0, 0.08, 0.0), 0.09, 0.09, _phase(col_a, 0.35))
+			glass_end - out_n * 0.04 + Vector3(0.0, 0.08, 0.0), 0.09, 0.09, _phase(col_a, 0.35))
 
 		# Stanchion posts along side & front
 		for p_i in 4:

@@ -1,7 +1,7 @@
 extends RefCounted
 ## A through-car armored industrial freight lift.
 ## Its west doors open at street level and its east doors open on the roof.
-## Preserves 100% of collision AABBs, moving door bodies, and floor indicator contract.
+## The street approach uses FLOOR_SIZE to end its paving at the cabin threshold.
 
 const Set := preload("res://city_street/src/arena/street_set.gd")
 const U := Set.U
@@ -11,11 +11,13 @@ const ROOF := Vector3(-14.1, 0, 2.05)
 const CABIN_STOP := Vector3(-0.67, 0, 0)
 const ROOF_STOP := Vector3(3.55, 0, 0)
 const HALF_LENGTH := 2.02
+const FLOOR_TOP := 0.032
+const FLOOR_SIZE := Vector3(4.15, 0.254 + FLOOR_TOP, 5.24)
 
 
 static func build(a: Set, at: Vector3, exit_side: float) -> Dictionary:
-	# Exact solid floor & ceiling shells preserved
-	a.box("iron_armor", Vector3(4.15, 0.26, 5.24), at + Vector3(0, -0.124, 0), true)
+	# Clear the roof deck's inlaid seams with a single solid cabin floor.
+	a.box("iron_armor", FLOOR_SIZE, at + Vector3(0, FLOOR_TOP - FLOOR_SIZE.y * 0.5, 0), true)
 	a.box("graphite", Vector3(4.25, 0.39, 5.33), at + Vector3(0, 3.39, 0), true)
 
 	# Heavy grated industrial ceiling frame + recessed warm/cool cabin luminaires (`solid = false`)
@@ -33,15 +35,15 @@ static func build(a: Set, at: Vector3, exit_side: float) -> Dictionary:
 			a.box("cladding", Vector3(0.11, 2.92, 0.085), at + Vector3(x, 1.59, side * 2.645))
 		for y: float in [0.22, 0.98, 2.18]:
 			a.box("edge" if y < 2.0 else "steel", Vector3(3.86, 0.11, 0.14), at + Vector3(0.0, y, side * 2.285))
-		a.box("yellow", Vector3(3.84, 0.055, 0.15), at + Vector3(0.0, 0.22, side * 2.28))
+		a.box("yellow", Vector3(3.84, 0.055, 0.15), at + Vector3(0.0, 0.22, side * 2.248))
 		for x: float in [-1.26, 0.0, 1.26]:
 			a.box("warm", Vector3(0.56, 0.032, 0.18), at + Vector3(x, 3.175, side * 1.68))
 
 	# Threshold safety strips & floor tread ribs (`solid = false`)
 	for x: float in [-1.75, 1.75]:
-		a.box("yellow", Vector3(0.11, 0.012, 2.86), at + Vector3(x, 0.012, 0))
+		a.box("yellow", Vector3(0.11, 0.012, 2.86), at + Vector3(x, FLOOR_TOP + 0.008, 0))
 	for z_rib: float in [-1.2, -0.4, 0.4, 1.2]:
-		a.box("edge", Vector3(3.2, 0.008, 0.045), at + Vector3(0.0, 0.008, z_rib))
+		a.box("edge", Vector3(3.2, 0.008, 0.045), at + Vector3(0.0, FLOOR_TOP + 0.006, z_rib))
 
 	var moving: Array[Dictionary] = []
 	for face: float in [-1.0, 1.0]:
