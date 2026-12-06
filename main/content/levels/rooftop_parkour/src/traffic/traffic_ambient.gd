@@ -1,4 +1,5 @@
 extends Node3D
+const TurnNativeBridge = preload("res://core/turn_native_bridge.gd")
 ## Far traffic driven by MultiMesh.  ~220 cars over 4 loops, 60 Hz updates.
 ## One MultiMesh per vehicle type (2 surfaces each) keeps draw calls tiny.
 ## Instances are scaled by 1/U so the metre-authored meshes match world units.
@@ -38,6 +39,7 @@ var _k_bob: Array = []      # kind_idx -> PackedFloat32Array
 var _time := 0.0
 var _rng := RandomNumberGenerator.new()
 var _built := false
+var _native_amb: RefCounted = null
 
 
 func setup(route_defs: Array, seed_value := 7123) -> void:
@@ -207,13 +209,91 @@ func setup(route_defs: Array, seed_value := 7123) -> void:
 		_k_y[ki] = y_arr
 		_k_phase[ki] = ph_arr
 		_k_bob[ki] = bo_arr
+	_init_native_ambient()
 	_advance(0.0, true)
+
+
+func _init_native_ambient() -> void:
+	_native_amb = TurnNativeBridge.new_instance()
+	if _native_amb == null:
+		return
+	var n_luts := _lut_px.size()
+	var lut_sizes := PackedInt32Array()
+	lut_sizes.resize(n_luts)
+	var total_pts := 0
+	for r in n_luts:
+		var sz: int = (_lut_px[r] as PackedFloat32Array).size()
+		lut_sizes[r] = sz
+		total_pts += sz
+	var lut_flat := PackedFloat32Array()
+	lut_flat.resize(total_pts * 5)
+	var loff := 0
+	for r in n_luts:
+		var pxa: PackedFloat32Array = _lut_px[r]
+		var pya: PackedFloat32Array = _lut_py[r]
+		var pza: PackedFloat32Array = _lut_pz[r]
+		var rxa: PackedFloat32Array = _lut_rx[r]
+		var rza: PackedFloat32Array = _lut_rz[r]
+		for i in pxa.size():
+			lut_flat[loff + 0] = pxa[i]
+			lut_flat[loff + 1] = pya[i]
+			lut_flat[loff + 2] = pza[i]
+			lut_flat[loff + 3] = rxa[i]
+			lut_flat[loff + 4] = rza[i]
+			loff += 5
+	var kind_counts := PackedInt32Array()
+	kind_counts.resize(KINDS.size())
+	var total_cars := 0
+	for ki in KINDS.size():
+		var cnt: int = (_k_lut_idx[ki] as PackedInt32Array).size()
+		kind_counts[ki] = cnt
+		total_cars += cnt
+	var car_flat := PackedFloat32Array()
+	car_flat.resize(total_cars * 9)
+	var coff := 0
+	for ki in KINDS.size():
+		var arr: Array = _entries.get(KINDS[ki], [])
+		var lidx_a: PackedInt32Array = _k_lut_idx[ki]
+		var la: PackedFloat32Array = _k_len[ki]
+		var sa: PackedFloat32Array = _k_s[ki]
+		var spa: PackedFloat32Array = _k_spd[ki]
+		var lna: PackedFloat32Array = _k_lane[ki]
+		var ya: PackedFloat32Array = _k_y[ki]
+		var pha: PackedFloat32Array = _k_phase[ki]
+		var boa: PackedFloat32Array = _k_bob[ki]
+		for i in lidx_a.size():
+			var e: Dictionary = arr[i]
+			car_flat[coff + 0] = float(lidx_a[i])
+			car_flat[coff + 1] = la[i]
+			car_flat[coff + 2] = sa[i]
+			car_flat[coff + 3] = spa[i]
+			car_flat[coff + 4] = lna[i]
+			car_flat[coff + 5] = ya[i]
+			car_flat[coff + 6] = pha[i]
+			car_flat[coff + 7] = boa[i]
+			car_flat[coff + 8] = float(e.get("rand_a", 0.5))
+			coff += 9
+	_native_amb.ambient_init(lut_sizes, lut_flat, kind_counts, car_flat)
 
 
 func _process(dt: float) -> void:
 	if not _built or not visible:
 		return
 	_time += dt
+	if _native_amb != null:
+		var vp := get_viewport()
+		var cam := vp.get_camera_3d() if vp != null else null
+		var planes := TurnNativeBridge.get_frustum_planes(cam) if cam != null else PackedFloat32Array()
+		var vis_counts: PackedInt32Array = _native_amb.ambient_step(dt, _time, _LUT_INV_STEP, planes.size() == 24, planes)
+		for ki in vis_counts.size():
+			var mm: MultiMesh = _mm_arr[ki]
+			if mm == null:
+				continue
+			var vc := vis_counts[ki]
+			mm.visible_instance_count = vc
+			if vc > 0:
+				RenderingServer.multimesh_set_buffer(_mm_rid[ki], _native_amb.ambient_get_buf(ki))
+		return
 	for ki in KINDS.size():
 		_advance_kind_soa(ki, dt)
 

@@ -1,5 +1,6 @@
 extends RefCounted
 class_name Combat
+const TurnNativeBridge = preload("res://core/turn_native_bridge.gd")
 ## 伤害结算：刀用「真实网格体积」做扫掠判定 ——
 ##   玩家这一刀 vs 敌人按关节拆出的多个判定件（hit_parts：躯干/头/四肢）；
 ##   敌人这一刀 vs 玩家机体胶囊。
@@ -76,7 +77,6 @@ static func _seg_seg_dist_sq(p0: Vector3, p1: Vector3, q0: Vector3, q1: Vector3)
 
 static func _blades_near_swept(prev_a: Transform3D, cur_a: Transform3D, span_a: Vector2,
 		prev_b: Transform3D, cur_b: Transform3D, span_b: Vector2, max_d: float) -> bool:
-	var max_d2 := max_d * max_d
 	var a00 := prev_a * Vector3(0.0, span_a.x, 0.0)
 	var a01 := prev_a * Vector3(0.0, span_a.y, 0.0)
 	var a10 := cur_a * Vector3(0.0, span_a.x, 0.0)
@@ -85,6 +85,10 @@ static func _blades_near_swept(prev_a: Transform3D, cur_a: Transform3D, span_a: 
 	var b01 := prev_b * Vector3(0.0, span_b.y, 0.0)
 	var b10 := cur_b * Vector3(0.0, span_b.x, 0.0)
 	var b11 := cur_b * Vector3(0.0, span_b.y, 0.0)
+	var tn := TurnNativeBridge.inst()
+	if tn != null:
+		return bool(tn.blades_near_swept(a00, a01, a10, a11, b00, b01, b10, b11, max_d))
+	var max_d2 := max_d * max_d
 	if _seg_seg_dist_sq(a10, a11, b10, b11) <= max_d2:
 		return true
 	if _seg_seg_dist_sq(a00, a01, b00, b01) <= max_d2:
@@ -228,7 +232,7 @@ static func enemy_swing(enemy, player: PlayerUnit, terrain_clear := Callable()) 
 	# 受击判定走机体原件分段（骨盆/胸/头/肩/四肢），不再用单颗大胶囊：
 	# 高过头顶的横斩不会蹭到空气判定，贴腿扫过来的刀也打得到。
 	var res: Dictionary = Hit.sweep_blade_parts(rig.weapon_prev_xf, rig.weapon_xf, rig.blade_proxy,
-			player.rig.hit_parts())
+			TurnNativeBridge.get_hit_parts_entry(player.rig)["parts"])
 	if not bool(res.get("hit", false)) or not _blade_path_is_clear(rig, res, terrain_clear):
 		return {"hit": false}
 	if serials is Dictionary:

@@ -32,6 +32,16 @@ WORK="$(mktemp -d "${TMPDIR:-/tmp}/TURN-startup-XXXXXX")"
 READY="$WORK/ready"
 GAME_LOG="$WORK/game.log"
 
+
+if command -v g++ >/dev/null 2>&1 && [ -f main/native/turn_native.cpp ]; then
+    mkdir -p main/native/bin
+    if [ ! -f main/native/bin/libturn_native.so ] || [ main/native/turn_native.cpp -nt main/native/bin/libturn_native.so ]; then
+        echo '正在编译 C++ 原生加速扩展 (GDExtension)'
+        g++ -O3 -std=c++17 -mavx2 -mfma -ffast-math -fno-exceptions -fno-rtti -fPIC -shared main/native/turn_native.cpp -o main/native/bin/libturn_native.so 2>/dev/null \
+            || g++ -O3 -std=c++17 -ffast-math -fno-exceptions -fno-rtti -fPIC -shared main/native/turn_native.cpp -o main/native/bin/libturn_native.so 2>/dev/null || true
+    fi
+fi
+
 echo '正在准备游戏资源'
 "$PYTHON" -X utf8 main/tools/prepare_game.py >"$WORK/prepare.log" 2>"$WORK/prepare.err" \
     || { cat "$WORK/prepare.err" >&2; fail "游戏资源准备失败（日志：$WORK）"; }

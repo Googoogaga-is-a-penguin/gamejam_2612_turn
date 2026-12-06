@@ -1,4 +1,5 @@
 extends Node
+const TurnNativeBridge = preload("res://core/turn_native_bridge.gd")
 
 const MENU := "res://ui/menu/menu.tscn"
 const Catalog = preload("res://core/level_catalog.gd")
@@ -640,13 +641,16 @@ func _apply_render_options() -> void:
 		msaa = get_option("display.msaa", 1)
 	if msaa != null:
 		vp.msaa_3d = int(msaa)
+	elif TurnNativeBridge.is_llvmpipe():
+		vp.msaa_3d = Viewport.MSAA_DISABLED
 	else:
 		vp.msaa_3d = Viewport.MSAA_2X
 	var scale3d: Variant = cli.get("scale", null)
 	if scale3d != null:
 		vp.scaling_3d_scale = float(scale3d)
 		if not is_equal_approx(vp.scaling_3d_scale, 1.0):
-			vp.scaling_3d_mode = Viewport.SCALING_3D_MODE_FSR
+			var is_compat := RenderingServer.get_current_rendering_method() == "gl_compatibility"
+			vp.scaling_3d_mode = Viewport.SCALING_3D_MODE_BILINEAR if is_compat else Viewport.SCALING_3D_MODE_FSR
 	else:
 		vp.scaling_3d_scale = 1.0
 	var ssr: Variant = cli.get("ssr", null)
@@ -885,8 +889,6 @@ func _switch(index: int, extra_arguments := PackedStringArray()) -> void:
 	tree.current_scene = current
 	if use_async_init:
 		await current.call("run_async_init", _loading)
-	if hide_during_init and is_instance_valid(current):
-		(current as Node3D).visible = prev_current_visible
 	if market_arrival.is_finite():
 		current.get("level").call("arrive_from_market", market_arrival)
 	if street_arrival:
@@ -923,6 +925,8 @@ func _switch(index: int, extra_arguments := PackedStringArray()) -> void:
 			await _warmup_shaders_sliced(current, to_id)
 		_loading.set_stage("准备就绪", 1.0)
 		await RenderingServer.frame_post_draw
+		if hide_during_init and is_instance_valid(current):
+			(current as Node3D).visible = prev_current_visible
 		_end_loading()
 		current.process_mode = current_mode
 	if not antenna_landing.is_empty():
@@ -990,11 +994,11 @@ func _warmup_shaders_sliced(scene: Node, level_id := "") -> void:
 	var total := cold_list.size()
 	var holder := Node3D.new()
 	holder.name = "ShaderWarmup"
-	holder.position = Vector3(0.0, 0.0, -2.5)
-	cam.add_child(holder)
+	get_tree().root.add_child(holder)
+	holder.global_transform = cam.global_transform * Transform3D(Basis.IDENTITY, Vector3(0.0, 0.0, -2.5))
 	var quad := QuadMesh.new()
 	quad.size = Vector2(0.02, 0.02)
-	const SLICE := 4
+	const SLICE := 32
 	var idx := 0
 	while idx < total:
 		for c in holder.get_children():

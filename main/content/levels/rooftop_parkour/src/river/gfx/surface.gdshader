@@ -51,6 +51,9 @@ float vnoise(vec2 p) {
 		mix(h12(i + vec2(0, 1)), h12(i + vec2(1, 1)), u.x), u.y), _fade);
 }
 float fbm2(vec2 p) {
+#ifdef OUTPUT_IS_SRGB
+	return vnoise(p);
+#else
 	float s = 0.0;
 	float a = 0.5;
 	for (int i = 0; i < 2; i++) {
@@ -59,8 +62,12 @@ float fbm2(vec2 p) {
 		a *= 0.5;
 	}
 	return s * 1.33;
+#endif
 }
 float fbm3(vec2 p) {
+#ifdef OUTPUT_IS_SRGB
+	return vnoise(p);
+#else
 	float s = 0.0;
 	float a = 0.5;
 	for (int i = 0; i < 3; i++) {
@@ -69,10 +76,14 @@ float fbm3(vec2 p) {
 		a *= 0.5;
 	}
 	return s * 1.14;
+#endif
 }
 
 // derivative bump mapping, no tangents needed (works on merged meshes)
 vec3 bump_map(vec3 n, vec3 p, float h, float strength) {
+#ifdef OUTPUT_IS_SRGB
+	return n;
+#else
 	vec3 dpx = dFdx(p);
 	vec3 dpy = dFdy(p);
 	vec3 r1 = cross(dpy, n);
@@ -80,6 +91,7 @@ vec3 bump_map(vec3 n, vec3 p, float h, float strength) {
 	float det = dot(dpx, r1);
 	vec3 grad = sign(det) * (dFdx(h) * r1 + dFdy(h) * r2);
 	return normalize(abs(det) * n - grad * strength);
+#endif
 }
 
 // vertical run-off streaks on walls

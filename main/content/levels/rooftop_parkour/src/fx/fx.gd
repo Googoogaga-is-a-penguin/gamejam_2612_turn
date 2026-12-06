@@ -1,4 +1,5 @@
 extends Node3D
+const TurnNativeBridge = preload("res://core/turn_native_bridge.gd")
 ## Rooftop parkour — weather / atmosphere module.
 ##
 ## Owns: procedural sky, WorldEnvironment (glow, exponential depth haze, SSAO,
@@ -17,6 +18,22 @@ const VEIL_SHADER := preload("res://rooftop_parkour/src/fx/gfx/rain_veil.gdshade
 const SPLASH_SHADER := preload("res://rooftop_parkour/src/fx/gfx/rain_splash.gdshader")
 const GLOW_SHADER := preload("res://rooftop_parkour/src/fx/gfx/fx_glow.gdshader")
 const LENS_SHADER := preload("res://rooftop_parkour/src/fx/gfx/wet_lens.gdshader")
+const SKY_PANO_SHADER_CODE := """
+shader_type sky;
+uniform sampler2D sky_pano : filter_linear, repeat_enable;
+uniform vec3 lightning_col = vec3(0.62, 0.74, 1.0);
+uniform float flash = 0.0;
+void sky() {
+	vec3 d = normalize(EYEDIR);
+	float u = atan(d.z, d.x) * 0.15915494309 + 0.5;
+	float v = clamp(0.5 - asin(clamp(d.y, -1.0, 1.0)) * 0.31830988618, 0.002, 0.998);
+	vec3 col = texture(sky_pano, vec2(u, v)).rgb;
+	col += lightning_col * flash * vec3(0.14, 0.17, 0.22);
+	COLOR = col;
+}
+"""
+var _using_baked_sky := false
+var _baked_sky_mood := ""
 
 const MOODS := {
 	"storm": {
@@ -174,6 +191,7 @@ var _have_cam := false
 
 var _mood := "storm"
 var _pal_cur: Dictionary = {}
+var _sky_cache: Dictionary = {}
 var _pal_target: Dictionary = {}
 
 var _rain := 0.0
@@ -396,12 +414,22 @@ static func mount_rooftop_environment(parent: Node3D) -> void:
 func _build_environment() -> void:
 	_env = Environment.new()
 	_env.background_mode = Environment.BG_SKY
+	var is_sw_sky := TurnNativeBridge.is_llvmpipe()
 	var sky := Sky.new()
 	sky.sky_material = ShaderMaterial.new()
 	_sky_mat = sky.sky_material
-	_sky_mat.shader = SKY_SHADER
-	sky.radiance_size = Sky.RADIANCE_SIZE_128
-	sky.process_mode = Sky.PROCESS_MODE_INCREMENTAL
+	if is_sw_sky and TurnNativeBridge.inst() != null:
+		var psh := Shader.new()
+		psh.code = SKY_PANO_SHADER_CODE
+		_sky_mat.shader = psh
+		_using_baked_sky = true
+		sky.radiance_size = Sky.RADIANCE_SIZE_64
+		sky.process_mode = Sky.PROCESS_MODE_AUTOMATIC
+	else:
+		_sky_mat.shader = SKY_SHADER
+		_using_baked_sky = false
+		sky.radiance_size = Sky.RADIANCE_SIZE_128
+		sky.process_mode = Sky.PROCESS_MODE_INCREMENTAL
 	_env.sky = sky
 
 	_env.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
@@ -410,16 +438,18 @@ func _build_environment() -> void:
 	_env.ambient_light_energy = 0.42
 	_env.reflected_light_source = Environment.REFLECTION_SOURCE_SKY
 
-	_env.tonemap_mode = Environment.TONE_MAPPER_FILMIC
-	_env.tonemap_exposure = 0.90
+	var is_sw_tm := TurnNativeBridge.is_llvmpipe()
+	_env.tonemap_mode = Environment.TONE_MAPPER_LINEAR if is_sw_tm else Environment.TONE_MAPPER_FILMIC
+	_env.tonemap_exposure = 1.0 if is_sw_tm else 0.90
 	_env.tonemap_white = 2.65
 
-	_env.adjustment_enabled = true
+	_env.adjustment_enabled = not is_sw_tm
 	_env.adjustment_brightness = 1.0
 	_env.adjustment_contrast = 1.13
 	_env.adjustment_saturation = 1.05
 
-	_env.glow_enabled = true
+	var is_sw := TurnNativeBridge.is_llvmpipe()
+	_env.glow_enabled = not is_sw
 	_env.glow_intensity = 0.44
 	_env.glow_strength = 0.84
 	_env.glow_bloom = 0.03
@@ -445,7 +475,7 @@ func _build_environment() -> void:
 
 	# Physically-based contact occlusion & wet-surface / curtain-wall reflections.
 	# NEVER enable sdfgi_enabled (Mesa LLVM 15 crash)!
-	_env.ssao_enabled = true
+	_env.ssao_enabled = not is_sw
 	_env.ssao_radius = 2.4
 	_env.ssao_intensity = 2.65
 	_env.ssao_power = 1.85
@@ -454,7 +484,7 @@ func _build_environment() -> void:
 	_env.ssao_sharpness = 0.92
 	_env.ssao_light_affect = 0.25
 
-	_env.ssr_enabled = true
+	_env.ssr_enabled = not is_sw
 	_env.ssr_max_steps = 16
 	_env.ssr_fade_in = 0.15
 	_env.ssr_fade_out = 2.0
@@ -480,9 +510,16 @@ func _build_lights() -> void:
 	_key.light_angular_distance = 0.65
 	_key.rotation_degrees = Vector3(-42.0, 145.0, 0.0)
 	_key.shadow_enabled = true
-	_key.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
-	_key.directional_shadow_blend_splits = true
-	_key.directional_shadow_max_distance = 185.0
+	if TurnNativeBridge.is_llvmpipe():
+		RenderingServer.directional_shadow_atlas_set_size(512, true)
+		RenderingServer.directional_soft_shadow_filter_set_quality(RenderingServer.SHADOW_QUALITY_HARD)
+		_key.directional_shadow_mode = DirectionalLight3D.SHADOW_ORTHOGONAL
+		_key.directional_shadow_blend_splits = false
+		_key.directional_shadow_max_distance = 50.0
+	else:
+		_key.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
+		_key.directional_shadow_blend_splits = true
+		_key.directional_shadow_max_distance = 185.0
 	_key.directional_shadow_split_1 = 0.24
 	_key.shadow_bias = 0.085
 	_key.shadow_normal_bias = 2.1
@@ -499,6 +536,8 @@ func _build_lights() -> void:
 	_fill.rotation_degrees = Vector3(-26.0, -40.0, 0.0)
 	_fill.shadow_enabled = false
 	_fill.light_volumetric_fog_energy = 0.0
+	if TurnNativeBridge.is_llvmpipe():
+		_fill.visible = false
 	add_child(_fill)
 
 	_bolt = DirectionalLight3D.new()
@@ -509,6 +548,7 @@ func _build_lights() -> void:
 	_bolt.rotation_degrees = Vector3(-58.0, 132.0, 0.0)
 	_bolt.shadow_enabled = false
 	_bolt.light_volumetric_fog_energy = 0.0
+	_bolt.visible = false
 	add_child(_bolt)
 
 
@@ -522,10 +562,11 @@ func _build_weather() -> void:
 	var near_mat := ShaderMaterial.new()
 	near_mat.shader = RAIN_SHADER
 	near_mat.set_shader_parameter("tint", Vector3(0.68, 0.78, 0.96))
-	near_mat.set_shader_parameter("alpha", 0.30)
-	near_mat.set_shader_parameter("brightness", 0.85)
+	var is_sw_w := TurnNativeBridge.is_llvmpipe()
+	near_mat.set_shader_parameter("alpha", 0.36 if is_sw_w else 0.30)
+	near_mat.set_shader_parameter("brightness", 0.90 if is_sw_w else 0.85)
 	near_mat.set_shader_parameter("near_fade", 1.0)
-	_rain_near = _make_rain("RainNear", 1400, 1.05, 40,
+	_rain_near = _make_rain("RainNear", 180 if is_sw_w else 1400, 1.05, 40,
 		Vector3(0.30, -1.0, 0.14), 39.0, Vector2(0.011, 0.54), near_mat,
 		Vector3(64.0, 64.0, 64.0), 40)
 
@@ -537,7 +578,7 @@ func _build_weather() -> void:
 	mid_mat.set_shader_parameter("near_fade", 1.0)
 	mid_mat.set_shader_parameter("near_begin", 10.0)
 	mid_mat.set_shader_parameter("near_end", 42.0)
-	_rain_mid = _make_rain("RainMid", 600, 1.7, 100,
+	_rain_mid = null if is_sw_w else _make_rain("RainMid", 600, 1.7, 100,
 		Vector3(0.30, -1.0, 0.14), 35.0, Vector2(0.020, 0.80), mid_mat,
 		Vector3(160.0, 140.0, 160.0), 25)
 
@@ -548,7 +589,7 @@ func _build_weather() -> void:
 	_veil_near_mat.set_shader_parameter("lines", 150.0)
 	_veil_near_mat.set_shader_parameter("scroll_speed", 2.8)
 	_veil_near_mat.set_shader_parameter("seed", 1.0)
-	_veil_near = _make_veil("RainVeilNear", 62.0, 140.0, _veil_near_mat)
+	_veil_near = null if is_sw_w else _make_veil("RainVeilNear", 62.0, 140.0, _veil_near_mat)
 	_veil_far = null
 
 
@@ -614,6 +655,8 @@ func _make_veil(name: String, radius: float, height: float, mat: ShaderMaterial)
 
 
 func _build_splash() -> void:
+	if TurnNativeBridge.is_llvmpipe():
+		return
 	var mat := ShaderMaterial.new()
 	mat.shader = SPLASH_SHADER
 	mat.set_shader_parameter("tint", Vector3(0.64, 0.74, 0.94))
@@ -661,6 +704,8 @@ func _build_splash() -> void:
 
 
 func _build_lens() -> void:
+	if TurnNativeBridge.is_llvmpipe():
+		return
 	_lens_layer = CanvasLayer.new()
 	_lens_layer.name = "FxPostLayer"
 	_lens_layer.layer = 1
@@ -739,17 +784,23 @@ func _update_camera(_delta: float) -> void:
 		_last_cam_pos = cam.global_position
 		_have_cam = true
 		if _world_root != null:
-			_rain_near.global_position = cam.global_position
-			_rain_mid.global_position = cam.global_position
-			_veil_near.global_position = cam.global_position + Vector3(0.0, 18.0, 0.0)
+			if _rain_near != null:
+				_rain_near.global_position = cam.global_position
+			if _rain_mid != null:
+				_rain_mid.global_position = cam.global_position
+			if _veil_near != null:
+				_veil_near.global_position = cam.global_position + Vector3(0.0, 18.0, 0.0)
 			if _veil_far != null:
 				_veil_far.global_position = cam.global_position + Vector3(0.0, 30.0, 0.0)
 			if jumped:
 				_restart_weather()
 	elif _player != null and _world_root != null:
-		_rain_near.global_position = _player.global_position
-		_rain_mid.global_position = _player.global_position
-		_veil_near.global_position = _player.global_position + Vector3(0.0, 18.0, 0.0)
+		if _rain_near != null:
+			_rain_near.global_position = _player.global_position
+		if _rain_mid != null:
+			_rain_mid.global_position = _player.global_position
+		if _veil_near != null:
+			_veil_near.global_position = _player.global_position + Vector3(0.0, 18.0, 0.0)
 		if _veil_far != null:
 			_veil_far.global_position = _player.global_position + Vector3(0.0, 30.0, 0.0)
 
@@ -781,26 +832,36 @@ func _update_palette(delta: float) -> void:
 				cur = target
 		_pal_cur[key] = cur
 	if _sky_mat != null:
-		_sky_mat.set_shader_parameter("zenith_col", _pal_cur["zenith"])
-		_sky_mat.set_shader_parameter("mid_col", _pal_cur["mid"])
-		_sky_mat.set_shader_parameter("horizon_col", _pal_cur["horizon"])
-		_sky_mat.set_shader_parameter("city_glow", _pal_cur["glow_a"])
-		_sky_mat.set_shader_parameter("city_glow_2", _pal_cur["glow_b"])
-		_sky_mat.set_shader_parameter("cloud_dark", _pal_cur["cloud_dark"])
-		_sky_mat.set_shader_parameter("cloud_lit", _pal_cur["cloud_lit"])
-		_sky_mat.set_shader_parameter("cloud_cover", float(_pal_cur["cloud_cover"]) + _rain * 0.04)
-		_sky_mat.set_shader_parameter("cloud_soft", _pal_cur["cloud_soft"])
-		_sky_mat.set_shader_parameter("moon_energy", _pal_cur["moon"])
-		_sky_mat.set_shader_parameter("stars", _pal_cur["stars"])
-		_sky_mat.set_shader_parameter("smog", 0.48 + 0.24 * _rain)
-		_sky_mat.set_shader_parameter("rain_haze", 0.30 + 0.55 * _rain)
-		_sky_mat.set_shader_parameter("flash", _flash)
+		if _using_baked_sky:
+			if _baked_sky_mood != _mood:
+				_rebake_sky_pano()
+			if _flash > 0.01 or float(_sky_cache.get("flash", 0.0)) > 0.01:
+				_set_sky_param_dirty("flash", _flash)
+		else:
+			_set_sky_param_dirty("zenith_col", _pal_cur["zenith"])
+			_set_sky_param_dirty("mid_col", _pal_cur["mid"])
+			_set_sky_param_dirty("horizon_col", _pal_cur["horizon"])
+			_set_sky_param_dirty("city_glow", _pal_cur["glow_a"])
+			_set_sky_param_dirty("city_glow_2", _pal_cur["glow_b"])
+			_set_sky_param_dirty("cloud_dark", _pal_cur["cloud_dark"])
+			_set_sky_param_dirty("cloud_lit", _pal_cur["cloud_lit"])
+			_set_sky_param_dirty("cloud_cover", float(_pal_cur["cloud_cover"]) + _rain * 0.04)
+			_set_sky_param_dirty("cloud_soft", _pal_cur["cloud_soft"])
+			_set_sky_param_dirty("moon_energy", _pal_cur["moon"])
+			_set_sky_param_dirty("stars", _pal_cur["stars"])
+			_set_sky_param_dirty("smog", 0.48 + 0.24 * _rain)
+			_set_sky_param_dirty("rain_haze", 0.30 + 0.55 * _rain)
+			_set_sky_param_dirty("flash", _flash)
 	if _key != null:
 		_key.light_color = Color(0.74, 0.85, 1.0).lerp(Color(0.82, 0.80, 1.0), _flash)
-		_key.light_energy = 1.85 + _flash * 0.70
+		_key.light_energy = 1.85 + _flash * (1.45 if _using_baked_sky else 0.70)
 	if _bolt != null:
-		_bolt.light_energy = _flash * 2.2
-	if _fill != null:
+		var show_bolt := (_flash > 0.01) and not _using_baked_sky
+		if _bolt.visible != show_bolt:
+			_bolt.visible = show_bolt
+		if show_bolt:
+			_bolt.light_energy = _flash * 2.2
+	if _fill != null and not _using_baked_sky:
 		_fill.light_energy = 0.48 + 0.08 * _rain
 
 
@@ -814,8 +875,11 @@ func _apply_environment() -> void:
 	_env.fog_density = float(p["fog_density"]) * (0.82 + 0.60 * _rain)
 	_env.fog_height = 0.0
 	_env.fog_height_density = 0.0
-	_env.ambient_light_color = p["ambient_col"] as Color
-	_env.ambient_light_energy = float(p["ambient_energy"]) * (1.0 + 0.5 * _flash)
+	var amb_c := p["ambient_col"] as Color
+	if _using_baked_sky:
+		amb_c = amb_c.lerp(Color(0.24, 0.33, 0.58), 0.35)
+	_env.ambient_light_color = amb_c
+	_env.ambient_light_energy = (float(p["ambient_energy"]) + (0.28 if _using_baked_sky else 0.0)) * (1.0 + 0.5 * _flash)
 	_env.glow_intensity = float(p["glow_intensity"]) * (1.0 + 0.10 * _rain)
 	_env.glow_hdr_threshold = float(p["glow_threshold"])
 	_env.adjustment_saturation = float(p["sat"])
@@ -961,3 +1025,52 @@ func _update_probe(_delta: float) -> void:
 
 func _log(msg: String) -> void:
 	print("[rooftop-fx] ", msg)
+
+
+func _set_sky_param_dirty(key: String, val: Variant) -> void:
+	if _sky_cache.has(key):
+		var old_v: Variant = _sky_cache[key]
+		if typeof(val) == TYPE_FLOAT and absf(float(val) - float(old_v)) < 0.002:
+			return
+		if typeof(val) == TYPE_COLOR:
+			var c1: Color = val
+			var c0: Color = old_v
+			if absf(c1.r - c0.r) + absf(c1.g - c0.g) + absf(c1.b - c0.b) < 0.003:
+				return
+	_sky_cache[key] = val
+	_sky_mat.set_shader_parameter(key, val)
+
+func _rebake_sky_pano() -> void:
+	var tn := TurnNativeBridge.inst()
+	if tn == null or _sky_mat == null or _pal_cur.is_empty():
+		return
+	_baked_sky_mood = _mood
+	var z: Vector3 = _pal_cur["zenith"]
+	var m: Vector3 = _pal_cur["mid"]
+	var h: Vector3 = _pal_cur["horizon"]
+	var ga: Vector3 = _pal_cur["glow_a"]
+	var gb: Vector3 = _pal_cur["glow_b"]
+	var cd: Vector3 = _pal_cur["cloud_dark"]
+	var cl: Vector3 = _pal_cur["cloud_lit"]
+	var r := float(_pal_cur.get("rain", 0.82))
+	var params := PackedFloat32Array([
+		z.x, z.y, z.z,
+		m.x, m.y, m.z,
+		h.x, h.y, h.z,
+		ga.x, ga.y, ga.z,
+		gb.x, gb.y, gb.z,
+		cd.x, cd.y, cd.z,
+		cl.x, cl.y, cl.z,
+		float(_pal_cur["cloud_cover"]) + r * 0.04,
+		float(_pal_cur["moon"]),
+		0.34, 0.46, -0.82,
+		float(_pal_cur["stars"]),
+		0.48 + 0.24 * r,
+		0.30 + 0.55 * r,
+		1.0,
+	])
+	var bytes: PackedByteArray = tn.bake_rooftop_sky_pano(512, 256, params)
+	if bytes.size() == 512 * 256 * 12:
+		var img := Image.create_from_data(512, 256, false, Image.FORMAT_RGBF, bytes)
+		var tex := ImageTexture.create_from_image(img)
+		_sky_mat.set_shader_parameter("sky_pano", tex)

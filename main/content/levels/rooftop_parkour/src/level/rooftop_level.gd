@@ -1,4 +1,5 @@
 extends "res://src/game/level.gd"
+const TurnNativeBridge = preload("res://core/turn_native_bridge.gd")
 ## 楼顶跑酷 —— 关卡流程骨架。
 ##
 ## 阶段：roof_a → parking → roof_c → river_wave → upper_waves →
@@ -455,7 +456,8 @@ func _apply_perf_scale() -> void:
 	if vp == null:
 		return
 	vp.scaling_3d_scale = scale
-	if scale < 0.999:
+	var is_compat := RenderingServer.get_current_rendering_method() == "gl_compatibility"
+	if scale < 0.999 and not is_compat:
 		vp.scaling_3d_mode = Viewport.SCALING_3D_MODE_FSR
 	else:
 		vp.scaling_3d_mode = Viewport.SCALING_3D_MODE_BILINEAR
@@ -1676,8 +1678,9 @@ func _configure_route_async() -> void:
 		_arena_builder.call("clear_route_override")
 
 
-func _load_res_async(path: String, type_hint: String) -> Resource:
-	if ResourceLoader.load_threaded_request(path, type_hint) != OK:
+func _load_res_async(path: String, _type_hint: String) -> Resource:
+	return load(path)
+	if false:
 		return load(path)
 	var progress := []
 	var status := ResourceLoader.load_threaded_get_status(path, progress)
@@ -1939,6 +1942,11 @@ func _rebuild_ctx() -> void:
 
 func _notify_phase(p: String) -> void:
 	module_ctx["phase"] = p
+	if waves != null and is_instance_valid(waves) and waves.has_method("on_phase"):
+		waves.on_phase(p)
+	var an = arena.get("node") if arena is Dictionary else null
+	if an is Node3D and is_instance_valid(an):
+		(an as Node3D).visible = p in ["roof_a", "parking", "roof_c", "river_wave"]
 	for key in MODULE_ORDER:
 		var node = modules.get(key)
 		if node != null and is_instance_valid(node) and node.has_method("on_phase"):
@@ -2192,17 +2200,32 @@ func _pin_skip_ride() -> void:
 func step(dt: float, ctx: Dictionary) -> void:
 	_enemy_tick += 1
 	state_t += dt
+	var vp_step := get_viewport()
+	var cam_step := vp_step.get_camera_3d() if vp_step != null else null
+	var fplanes := TurnNativeBridge.get_frustum_planes(cam_step) if cam_step != null else PackedFloat32Array()
+	var has_fplanes := fplanes.size() == 24 and not _autotest_running
+	if has_fplanes:
+		_cull_world_meshes(cam_step, fplanes)
+		_cull_fp_lower_body(cam_step)
+		if TurnNativeBridge.is_llvmpipe() and (_enemy_tick & 7) == 1:
+			_cull_sw_point_lights(cam_step.global_position)
 	var ppos: Vector3 = player.rig.global_position if (player != null and player.rig != null) else Vector3.ZERO
-	var cull_proc_d2 := (36.0 * U) * (36.0 * U)
+	var cull_proc_d2 := (32.0 * U) * (32.0 * U)
+	var enemy_rad_w := 1.65 * U
 	for idx in enemies.size():
 		var e = enemies[idx]
 		if not is_instance_valid(e):
 			continue
 		if phase == "parking" and not _autotest_running and bool(e.get("alive")) and ppos != Vector3.ZERO and e is Node3D:
 			var n3: Node3D = e as Node3D
-			if not n3.visible:
-				n3.visible = true
-			var d2: float = n3.global_position.distance_squared_to(ppos)
+			var r_in = e.get("rig")
+			var epos: Vector3 = (r_in as Node3D).global_position if (r_in is Node3D and is_instance_valid(r_in)) else n3.global_position
+			var d2: float = epos.distance_squared_to(ppos)
+			var in_view := true
+			if has_fplanes:
+				in_view = TurnNativeBridge.sphere_in_frustum(epos + Vector3(0.0, 1.05 * U, 0.0), enemy_rad_w, fplanes)
+			if n3.visible != in_view:
+				n3.visible = in_view
 			if d2 > cull_proc_d2:
 				if n3.process_mode != Node.PROCESS_MODE_DISABLED:
 					n3.process_mode = Node.PROCESS_MODE_DISABLED
@@ -2213,8 +2236,15 @@ func step(dt: float, ctx: Dictionary) -> void:
 			var nd: Node = e as Node
 			if nd.process_mode != Node.PROCESS_MODE_INHERIT:
 				nd.process_mode = Node.PROCESS_MODE_INHERIT
-			if nd is Node3D and not (nd as Node3D).visible:
-				(nd as Node3D).visible = true
+			if nd is Node3D:
+				var n3b := nd as Node3D
+				var r_inb = e.get("rig")
+				var epos_b: Vector3 = (r_inb as Node3D).global_position if (r_inb is Node3D and is_instance_valid(r_inb)) else n3b.global_position
+				var in_view_b := true
+				if has_fplanes and ppos != Vector3.ZERO:
+					in_view_b = TurnNativeBridge.sphere_in_frustum(epos_b + Vector3(0.0, 1.05 * U, 0.0), enemy_rad_w, fplanes)
+				if n3b.visible != in_view_b:
+					n3b.visible = in_view_b
 		e.step(dt, ctx)
 		_clamp_enemy(e)
 	if shadow != null and is_instance_valid(shadow):
@@ -2409,3 +2439,250 @@ func on_target_car_ready() -> void:
 func _hud():
 	var parent := get_parent()
 	return parent.get("hud") if parent != null else null
+
+
+var _cull_nodes: Array[MeshInstance3D] = []
+var _cull_aabbs_f32 := PackedFloat32Array()
+var _cull_rescan_tick := -1000
+var _fp_lower_cached_rig: Object = null
+var _fp_lower_meshes: Array[Node3D] = []
+var _fp_lower_hidden := false
+var _sw_lights_list: Array[Light3D] = []
+var _sw_lights_rescan_tick := -1000
+
+
+func _rebuild_world_cull_list() -> void:
+	_cull_nodes.clear()
+	var an = arena.get("node") if arena is Dictionary else null
+	if an is Node3D and is_instance_valid(an) and (an as Node3D).visible:
+		_collect_static_cull_meshes(an)
+	for mod_key in ["city", "route", "river", "central"]:
+		var mod_node = modules.get(mod_key)
+		if mod_node != null and is_instance_valid(mod_node):
+			_collect_static_cull_meshes(mod_node)
+	var n := _cull_nodes.size()
+	_cull_aabbs_f32.resize(n * 6)
+	var pad := 16.0 * U
+	for i in n:
+		var mi: MeshInstance3D = _cull_nodes[i]
+		var wb: AABB = mi.global_transform * mi.get_aabb()
+		var o := i * 6
+		_cull_aabbs_f32[o + 0] = wb.position.x - pad
+		_cull_aabbs_f32[o + 1] = wb.position.y - pad
+		_cull_aabbs_f32[o + 2] = wb.position.z - pad
+		_cull_aabbs_f32[o + 3] = wb.position.x + wb.size.x + pad
+		_cull_aabbs_f32[o + 4] = wb.position.y + wb.size.y + pad
+		_cull_aabbs_f32[o + 5] = wb.position.z + wb.size.z + pad
+
+
+func _collect_static_cull_meshes(node: Node) -> void:
+	if node == null or not is_instance_valid(node):
+		return
+	var nm := String(node.name)
+	if nm == "CloudVolumetricSea" or nm == "CloudOverlayQuad" or "Boat" in nm or "Traffic" in nm:
+		return
+	if node is Node3D and not (node as Node3D).visible and not node.has_meta(&"frustum_culled"):
+		return
+	if node is MeshInstance3D and not (node is MultiMeshInstance3D):
+		var mi := node as MeshInstance3D
+		if mi.mesh != null and mi.get_aabb().size.length_squared() > 1.0:
+			_cull_nodes.append(mi)
+	for ch in node.get_children():
+		_collect_static_cull_meshes(ch)
+
+
+func _cull_world_meshes(_cam: Camera3D, planes: PackedFloat32Array) -> void:
+	var tn := TurnNativeBridge.inst()
+	if tn == null:
+		return
+	if _enemy_tick - _cull_rescan_tick >= 45 or _cull_nodes.is_empty():
+		_cull_rescan_tick = _enemy_tick
+		_rebuild_world_cull_list()
+	if _cull_nodes.is_empty():
+		return
+	var vis: PackedByteArray = tn.cull_aabbs(_cull_aabbs_f32, planes)
+	var cnt := mini(_cull_nodes.size(), vis.size())
+	for i in cnt:
+		var mi := _cull_nodes[i]
+		if not is_instance_valid(mi):
+			continue
+		var want := vis[i] != 0
+		if mi.visible != want:
+			mi.visible = want
+			if not want:
+				mi.set_meta(&"frustum_culled", true)
+			elif mi.has_meta(&"frustum_culled"):
+				mi.remove_meta(&"frustum_culled")
+
+
+func _cull_fp_lower_body(cam: Camera3D) -> void:
+	if player == null or player.rig == null or not is_instance_valid(player.rig):
+		return
+	var rig_obj: Object = player.rig
+	var inner = rig_obj.get("_mech") if "_mech" in rig_obj else rig_obj
+	if inner == null or not is_instance_valid(inner):
+		return
+	if _fp_lower_cached_rig != inner:
+		_fp_lower_cached_rig = inner
+		if TurnNativeBridge.is_llvmpipe() and rig_obj is Node:
+			for gi in (rig_obj as Node).find_children("*", "GeometryInstance3D", true, false):
+				(gi as GeometryInstance3D).cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			_batch_vesper_exact_leaves(rig_obj as Node)
+		_fp_lower_meshes.clear()
+		_fp_lower_hidden = false
+		var legs_v = inner.get("legs")
+		if legs_v is Array:
+			for leg in legs_v:
+				if leg is Dictionary and leg.has("hip") and is_instance_valid(leg["hip"]):
+					_fp_lower_meshes.append(leg["hip"])
+		var body_n = inner.get("body")
+		var torso_n = inner.get("torso")
+		if body_n is Node3D:
+			for ch in (body_n as Node3D).get_children():
+				if ch is Node3D and ch != torso_n and not _fp_lower_meshes.has(ch):
+					_fp_lower_meshes.append(ch)
+	var is_fp := P.gets("cam.mode") == "first"
+	var cam_fwd_y := -cam.global_transform.basis.z.y
+	var want_hide := is_fp and (cam_fwd_y > -0.48)
+	if want_hide != _fp_lower_hidden:
+		_fp_lower_hidden = want_hide
+		for nd in _fp_lower_meshes:
+			if is_instance_valid(nd):
+				nd.visible = not want_hide
+
+
+func _cull_sw_point_lights(cam_pos: Vector3) -> void:
+	if _enemy_tick - _sw_lights_rescan_tick >= 90 or _sw_lights_list.is_empty():
+		_sw_lights_rescan_tick = _enemy_tick
+		_sw_lights_list.clear()
+		var an = arena.get("node") if arena is Dictionary else null
+		if an is Node and is_instance_valid(an):
+			_collect_point_lights(an)
+		_collect_point_lights(self)
+	var max_d2 := (14.0 * U) * (14.0 * U)
+	var b0_i := -1
+	var b1_i := -1
+	var b0_d2 := max_d2
+	var b1_d2 := max_d2
+	var allow_local := ROOF_PHASES.has(phase)
+	if allow_local:
+		for i in _sw_lights_list.size():
+			var l := _sw_lights_list[i]
+			if not is_instance_valid(l) or not l.is_inside_tree():
+				continue
+			var d2 := l.global_position.distance_squared_to(cam_pos)
+			if d2 < b0_d2:
+				b1_d2 = b0_d2; b1_i = b0_i
+				b0_d2 = d2; b0_i = i
+			elif d2 < b1_d2:
+				b1_d2 = d2; b1_i = i
+	for i in _sw_lights_list.size():
+		var l := _sw_lights_list[i]
+		if not is_instance_valid(l):
+			continue
+		var want := (i == b0_i or i == b1_i)
+		if l.visible != want:
+			l.visible = want
+
+
+func _collect_point_lights(node: Node) -> void:
+	if node == null or not is_instance_valid(node):
+		return
+	if node is OmniLight3D or node is SpotLight3D:
+		_sw_lights_list.append(node as Light3D)
+	for ch in node.get_children():
+		_collect_point_lights(ch)
+
+
+func _batch_vesper_exact_leaves(rig_root: Node) -> void:
+	if rig_root == null or rig_root.has_meta(&"vesper_leaf_batched"):
+		return
+	rig_root.set_meta(&"vesper_leaf_batched", true)
+	var protect := {}
+	for key in ["head_green_dot", "reactor_ring", "contact_shadow", "weapon_root", "weapon_spin", "blade_base", "blade_tip", "hair"]:
+		var v = rig_root.get(key)
+		if v is Object and is_instance_valid(v):
+			protect[(v as Object).get_instance_id()] = true
+	for arr_key in ["thruster_nodes", "engine_petals", "left_indicator_meshes"]:
+		var arr = rig_root.get(arr_key)
+		if arr is Array:
+			for it in arr:
+				if it is Object and is_instance_valid(it):
+					protect[(it as Object).get_instance_id()] = true
+				elif it is Dictionary:
+					for dv in (it as Dictionary).values():
+						if dv is Object and is_instance_valid(dv):
+							protect[(dv as Object).get_instance_id()] = true
+	var skip_tags := ["fx", "trail", "blade", "sword", "weapon", "hair", "thruster", "petal", "visor", "lens", "decal", "shadow", "ring", "indicator"]
+	var groups := {}
+	var stack: Array = [rig_root]
+	while not stack.is_empty():
+		var cur: Node = stack.pop_back()
+		if protect.has(cur.get_instance_id()):
+			continue
+		var cnm := String(cur.name).to_lower()
+		var bad_cur := false
+		for tg in skip_tags:
+			if cnm.find(tg) >= 0:
+				bad_cur = true
+				break
+		if bad_cur and cur != rig_root:
+			continue
+		if cur is Node3D:
+			for ch in cur.get_children():
+				if ch is MeshInstance3D:
+					var mi := ch as MeshInstance3D
+					if protect.has(mi.get_instance_id()) or not mi.visible or mi.get_child_count() > 0 or mi.get_script() != null:
+						continue
+					var mnm := String(mi.name).to_lower()
+					var bad_m := false
+					for tg2 in skip_tags:
+						if mnm.find(tg2) >= 0:
+							bad_m = true
+							break
+					if bad_m or mi.mesh == null or not mi.skeleton.is_empty() or mi.material_overlay != null or mi.transparency > 0.001:
+						continue
+					if mi.mesh.get_surface_count() != 1:
+						continue
+					if mi.mesh is ArrayMesh and (mi.mesh as ArrayMesh).surface_get_primitive_type(0) != Mesh.PRIMITIVE_TRIANGLES:
+						continue
+					var mat := mi.material_override if mi.material_override != null else mi.get_active_material(0)
+					if mat == null:
+						continue
+					var fmt := (mi.mesh as ArrayMesh).surface_get_format(0) if mi.mesh is ArrayMesh else 0
+					var gkey := "%d|%d|%d|%d|%d" % [cur.get_instance_id(), mat.get_instance_id(), mi.layers, mi.gi_mode, fmt]
+					if not groups.has(gkey):
+						groups[gkey] = {"parent": cur, "mat": mat, "ref": mi, "items": []}
+					(groups[gkey]["items"] as Array).append(mi)
+				else:
+					stack.append(ch)
+		else:
+			for ch2 in cur.get_children():
+				stack.append(ch2)
+	for gkey in groups:
+		var g: Dictionary = groups[gkey]
+		var items: Array = g["items"]
+		if items.size() < 2:
+			continue
+		var st := SurfaceTool.new()
+		st.begin(Mesh.PRIMITIVE_TRIANGLES)
+		for mi2: MeshInstance3D in items:
+			st.append_from(mi2.mesh, 0, mi2.transform)
+		var am := st.commit()
+		if am == null or am.get_surface_count() == 0:
+			continue
+		var ref: MeshInstance3D = g["ref"]
+		var out := MeshInstance3D.new()
+		out.name = "VesperBatchLeaf"
+		out.mesh = am
+		out.material_override = g["mat"]
+		out.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		out.layers = ref.layers
+		out.gi_mode = ref.gi_mode
+		(g["parent"] as Node).add_child(out)
+		for mi3: MeshInstance3D in items:
+			if is_instance_valid(mi3):
+				mi3.visible = false
+				if mi3.get_parent() != null:
+					mi3.get_parent().remove_child(mi3)
+				mi3.queue_free()

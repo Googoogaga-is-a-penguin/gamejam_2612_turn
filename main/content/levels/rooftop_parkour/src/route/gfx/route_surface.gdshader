@@ -61,10 +61,16 @@ void fragment() {
 	// Shared multi-scale procedural fields (sampled once, reused across all styles)
 	float macro_p = r_noise2(p * 0.21 + vec2(3.7, 5.1) + seed);
 	float broad = r_fbm2(p * noise_scale * 0.52 + seed, 2);
+#ifdef OUTPUT_IS_SRGB
+	float fine = (det_med > 0.02) ? r_noise2_raw(p * noise_scale * 8.5 + seed * 1.9) : 0.5;
+	float micro = 0.5;
+	float streaks = r_noise2_raw(vec2(p.x * 2.4, p.y * 0.20) + seed * 2.0);
+#else
 	float fine = r_noise2(p * noise_scale * 8.5 + seed * 1.9);
 	float micro = r_noise2(p * noise_scale * 32.0 + seed * 3.1);
 	float streaks = r_noise2(vec2(p.x * 2.4, p.y * 0.20) + seed * 2.0) * 0.65
 		+ r_noise2(vec2(p.x * 5.8, p.y * 0.45) + seed * 3.7) * 0.35;
+#endif
 
 	vec3 col = tint;
 	float rough = roughness_base;
@@ -251,6 +257,12 @@ void fragment() {
 	AO_LIGHT_AFFECT = 0.55;
 
 	// Filter the finished bump normal at oblique and distant rooftop pixels.
+#ifdef OUTPUT_IS_SRGB
+	if (dist_m < 18.0) {
+		NORMAL = r_bump(NORMAL, VERTEX, height, bump_strength * 0.75);
+	}
+#else
 	vec3 bumped = r_bump(NORMAL, VERTEX, height, bump_strength * mix(0.45, 1.0, far_fade));
 	NORMAL = normalize(mix(NORMAL, bumped, rooftop_floor ? roof_detail : 1.0));
+#endif
 }

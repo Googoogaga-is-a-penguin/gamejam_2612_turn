@@ -79,6 +79,9 @@ float vnoise(vec2 p) {
 }
 
 float fbm(vec2 p) {
+#ifdef OUTPUT_IS_SRGB
+	return vnoise(p);
+#else
 	float s = 0.0;
 	float a = 0.5;
 	for (int i = 0; i < 4; i++) {
@@ -87,9 +90,13 @@ float fbm(vec2 p) {
 		a *= 0.5;
 	}
 	return s;
+#endif
 }
 
 float fbm3(vec2 p) {
+#ifdef OUTPUT_IS_SRGB
+	return vnoise(p);
+#else
 	float s = 0.0;
 	float a = 0.5;
 	for (int i = 0; i < 3; i++) {
@@ -98,6 +105,7 @@ float fbm3(vec2 p) {
 		a *= 0.5;
 	}
 	return s * 1.33;
+#endif
 }
 
 // Surface-gradient bump (tangent-free; stable on merged chunk meshes).
@@ -140,6 +148,16 @@ vec3 normal_tex_world(vec3 n_world, vec3 p, vec2 uv, vec3 tn) {
 
 // Per-pane coated curtain-wall glass reflection & normal perturbation (zero flat emission!).
 vec3 fake_glass_reflection(inout vec3 wn, vec3 world_pos, vec3 cam_pos, vec2 uv, vec2 bay, float seed, float pane_mask, bool do_tilt) {
+#ifdef OUTPUT_IS_SRGB
+	vec3 view_d = normalize(cam_pos - world_pos);
+	vec3 rdir = reflect(-view_d, wn);
+	float one_m = 1.0 - clamp(abs(dot(wn, view_d)), 0.0, 1.0);
+	float fres = one_m * one_m * one_m;
+	vec3 sky_grad = mix(vec3(0.018, 0.042, 0.115), vec3(0.09, 0.22, 0.48), clamp((rdir.y + 0.2) * 1.4, 0.0, 1.0));
+	float hb = max(0.0, 1.0 - abs(rdir.y - 0.08) * 3.2);
+	vec3 env_col = sky_grad + vec3(0.24, 0.38, 0.76) * (hb * hb) * 0.65;
+	return env_col * mix(0.12, 0.85, fres);
+#else
 	vec3 view_d = normalize(cam_pos - world_pos);
 	if (do_tilt) {
 		vec2 pane_id = floor(uv / max(bay, vec2(0.5)));
@@ -160,6 +178,7 @@ vec3 fake_glass_reflection(inout vec3 wn, vec3 world_pos, vec3 cam_pos, vec2 uv,
 	vec3 streak_col = mix(vec3(0.18, 0.72, 1.00), vec3(0.95, 0.74, 0.42), step(0.58, sin(az * 5.0) * 0.5 + 0.5));
 	vec3 env_col = sky_grad + hor_col * h_band * 0.75 + streak_col * streak_mask * 0.42;
 	return env_col * mix(0.12, 0.85, fres);
+#endif
 }
 
 // ------------------------------------------------------------------- facades
@@ -755,7 +774,11 @@ void fragment() {
 	vec3 wn = N;
 
 	float cam_d_u = length(v_world - v_cam_pos);
+#ifdef OUTPUT_IS_SRGB
+	bool near_norm = false;
+#else
 	bool near_norm = cam_d_u < 360.0;
+#endif
 
 	if (mid <= 1) {
 		facade_surface(v_uv, int(style + 0.5), mid, seed, tint, alb, emis, rough, spec, metal, hgt, glass_m, bay);

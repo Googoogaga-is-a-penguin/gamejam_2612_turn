@@ -1,4 +1,5 @@
 extends Node3D
+const TurnNativeBridge = preload("res://core/turn_native_bridge.gd")
 ## River / boats / reflections module for the rooftop level.
 ##
 ## Fixed runtime path: res://levels/rooftop_parkour/river/river_root.tscn
@@ -606,7 +607,9 @@ func _mesh_tris(mesh: Mesh) -> int:
 # ================================================================== reflection
 
 func _build_reflection() -> void:
-	if not reflection_enabled:
+	if not reflection_enabled or TurnNativeBridge.is_llvmpipe():
+		if _mat_water != null:
+			_mat_water.set_shader_parameter("planar_mix", 0.0)
 		return
 	var init_size := Vector2i(640, 360)
 	var root_vp := get_viewport()

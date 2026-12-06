@@ -31,3 +31,8 @@ Thumbs.db
 # Generated resources for the unified project and local exports.
 /main/runtime/
 /main/build/
+
+# Compiled GDExtension binaries (built automatically on startup/prepare)
+main/native/bin/*.so
+main/native/bin/*.dll
+main/native/bin/*.dylib

@@ -72,6 +72,36 @@ void vertex() {
 }
 
 void fragment() {
+#ifdef OUTPUT_IS_SRGB
+	float panel = fract(sin(fx_seed * 91.73 + 1.7) * 43758.5453);
+	float border = min(min(UV.x, 1.0 - UV.x), min(UV.y, 1.0 - UV.y));
+	float facing = smoothstep(0.35, 0.92, abs(l_nrm.z));
+	float corner = (1.0 - smoothstep(0.0, 0.11, border)) * (1.0 - style);
+	float panel_edge = (1.0 - smoothstep(0.0, 0.035, border)) * (1.0 - style);
+	float redness = clamp((fx_tint.r / max(max(fx_tint.g, fx_tint.b), 1e-5) - 1.0) * 2.0, 0.0, 1.0);
+	float one_m = 1.0 - clamp(dot(NORMAL, VIEW), 0.0, 1.0);
+	float wear = panel_edge * 0.75 + (one_m * one_m * one_m * one_m) * 0.12;
+	vec3 tint = mix(fx_tint.rgb, vec3(dot(fx_tint.rgb, vec3(0.299, 0.587, 0.114))), 0.28 + 0.34 * redness);
+	vec3 col = mix(base_color.rgb, tint, 0.86 * (1.0 - style)) * (0.94 + panel * 0.12) * (1.0 - 0.12 * redness);
+	col = mix(col, col * vec3(0.66, 0.66, 0.64), corner * 0.60) + vec3(0.034, 0.032, 0.029) * wear;
+	ALBEDO = col;
+	METALLIC = clamp(metallic_value, 0.0, 1.0);
+	ROUGHNESS = clamp(roughness_value - wear * 0.05, 0.30, 0.70);
+	SPECULAR = 0.35;
+	float line = 1.0 - smoothstep(edge_width * 0.30, edge_width, border);
+	float sig = 0.0;
+	if (fx_signal > 0.52) {
+		float s0 = 0.5 + 0.5 * sin(TIME * (0.55 + fract(fx_seed * 7.13) * 1.9) + fx_seed * 41.0);
+		float s4 = s0 * s0; s4 *= s4;
+		sig = s4 * s4 * s4 * s4;
+	}
+	float bar = smoothstep(0.045, 0.0, abs(UV.y - 0.17)) * smoothstep(0.30, 0.22, abs(UV.x - 0.5)) * facing;
+	float edge = line * facing;
+	float phase = clamp(fx_phase, 0.0, 1.0);
+	vec3 em = edge_color.rgb * (edge * fx_edge * edge_gain + sig * bar * 4.2);
+	em += edge_color.rgb * phase * (edge * 1.45 + 0.012);
+	EMISSION = em * (1.0 - style);
+#else
 	float panel = fract(sin(fx_seed * 91.73 + 1.7) * 43758.5453);
 	float panel2 = fract(sin(fx_seed * 43.17 + 9.1) * 21374.918);
 	// low-frequency only: panel-scale blotches, no per-pixel grain
@@ -148,4 +178,5 @@ void fragment() {
 	em += edge_color.rgb * phase * (edge * 1.45 + 0.012);
 	em *= (1.0 - style);
 	EMISSION = em;
+#endif
 }

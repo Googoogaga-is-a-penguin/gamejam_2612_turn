@@ -23,6 +23,9 @@ float v_noise2(vec2 p) {
 }
 
 float v_fbm2(vec2 p, int oct) {
+#ifdef OUTPUT_IS_SRGB
+	return v_noise2(p);
+#else
 	float v = 0.0;
 	float a = 0.5;
 	float n = 0.0;
@@ -33,9 +36,13 @@ float v_fbm2(vec2 p, int oct) {
 		a *= 0.5;
 	}
 	return v / max(n, 0.0001);
+#endif
 }
 
 float v_turb2(vec2 p, int oct) {
+#ifdef OUTPUT_IS_SRGB
+	return abs(v_noise2(p) * 2.0 - 1.0);
+#else
 	float v = 0.0;
 	float a = 0.5;
 	float n = 0.0;
@@ -46,6 +53,7 @@ float v_turb2(vec2 p, int oct) {
 		a *= 0.5;
 	}
 	return v / max(n, 0.0001);
+#endif
 }
 
 float v_noise3(vec3 p) {
@@ -93,6 +101,9 @@ float v_scratches(vec2 uv, float scale, float seed) {
 
 // Derivative bump (stable at grazing angles).
 vec3 v_bump(vec3 N, vec3 P, float h, float strength) {
+#ifdef OUTPUT_IS_SRGB
+	return N;
+#else
 	vec3 dpdx = dFdx(P);
 	vec3 dpdy = dFdy(P);
 	float dhdx = dFdx(h) * strength;
@@ -104,6 +115,7 @@ vec3 v_bump(vec3 N, vec3 P, float h, float strength) {
 	vec3 slope = grad / max(abs(det), 1e-8);
 	slope /= max(1.0, length(slope) / 1.2);
 	return normalize(N - slope);
+#endif
 }
 
 float v_aa_line(float x, float width) {
@@ -131,6 +143,9 @@ float l_noise(vec2 p) {
 }
 
 float l_fbm(vec2 p) {
+#ifdef OUTPUT_IS_SRGB
+	return l_noise(p);
+#else
 	float v = 0.0;
 	float a = 0.5;
 	for (int i = 0; i < 5; i++) {
@@ -139,9 +154,14 @@ float l_fbm(vec2 p) {
 		a *= 0.5;
 	}
 	return v;
+#endif
 }
 
 vec2 l_cell(vec2 p) {
+#ifdef OUTPUT_IS_SRGB
+	vec2 n0 = floor(p);
+	return vec2(length(fract(p) - 0.5), l_hash21(n0));
+#else
 	vec2 n = floor(p);
 	vec2 f = fract(p);
 	float d1 = 8.0;
@@ -159,6 +179,7 @@ vec2 l_cell(vec2 p) {
 		}
 	}
 	return vec2(sqrt(d1), id);
+#endif
 }
 
 float l_line(float x, float center, float width) {
@@ -213,6 +234,9 @@ float t_noise2(vec2 p) {
 }
 
 float t_fbm2(vec2 p, int oct) {
+#ifdef OUTPUT_IS_SRGB
+	return t_noise2(p);
+#else
 	float a = 0.5;
 	float s = 0.0;
 	float n = 0.0;
@@ -223,9 +247,13 @@ float t_fbm2(vec2 p, int oct) {
 		a *= 0.5;
 	}
 	return s / max(n, 0.0001);
+#endif
 }
 
 float t_turb2(vec2 p, int oct) {
+#ifdef OUTPUT_IS_SRGB
+	return abs(t_noise2(p) * 2.0 - 1.0);
+#else
 	float a = 0.5;
 	float s = 0.0;
 	float n = 0.0;
@@ -236,6 +264,7 @@ float t_turb2(vec2 p, int oct) {
 		a *= 0.5;
 	}
 	return s / max(n, 0.0001);
+#endif
 }
 
 float t_panels(vec2 uv, vec2 size, float stagger, float seed,
@@ -265,6 +294,9 @@ float t_scratches(vec2 uv, float scale, float seed) {
 }
 
 vec3 t_bump(vec3 N, vec3 P, float h, float strength) {
+#ifdef OUTPUT_IS_SRGB
+	return N;
+#else
 	vec3 dpdx = dFdx(P);
 	vec3 dpdy = dFdy(P);
 	float foot = max(length(dpdx), length(dpdy));
@@ -286,6 +318,7 @@ vec3 t_bump(vec3 N, vec3 P, float h, float strength) {
 	float sl = length(slope);
 	slope /= (1.0 + sl / 0.45);
 	return normalize(N - slope);
+#endif
 }
 
 // ---------------------------------------------------------------- layering

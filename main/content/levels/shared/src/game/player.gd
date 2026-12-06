@@ -1,5 +1,6 @@
 extends Node3D
 class_name PlayerUnit
+const TurnNativeBridge = preload("res://core/turn_native_bridge.gd")
 ## 玩家：四足机甲 + 武士刀。
 ##
 ## 输入映射（全部可在 Esc 面板重绑）：
@@ -738,7 +739,7 @@ func _find_reachable_intercept(erig, best: Dictionary, torso_turn: float, t_star
 	var out_dir: Vector3 = best["normal"]
 	# Multi-cilindro del jugador: el contacto se estima contra las piezas
 	# reales (requirement #2); la hoja enemiga se mide via BladeProxy (req #1).
-	var parts: Array = rig.hit_parts() if rig.has_method("hit_parts") else []
+	var parts: Array = TurnNativeBridge.get_hit_parts_entry(rig)["parts"] if rig.has_method("hit_parts") else []
 	# 敌刀参与判定的轴区间：有 blade_span() 就用（duelist 的开刀扫掠段），
 	# 否则取凸体代理自身的包围区间（arc sentinel）。
 	var espan: Vector2 = erig.blade_span() if erig.has_method("blade_span") else eproxy.span
@@ -1817,7 +1818,7 @@ func dash_fill() -> float:
 
 
 ## ⚠ Sólo cápsula de contorno para queries gruesas (cámara/distancia).
-## Prohibido usarla para daño o bloqueo: eso va por rig.hit_parts()
+## Prohibido usarla para daño o bloqueo: eso va por TurnNativeBridge.get_hit_parts_entry(rig)["parts"]
 ## (multi-cilindro, requirement #2).
 func apply_body_collision(position_after_collision: Vector3) -> void:
 	var correction: Vector3 = position_after_collision - rig.global_position

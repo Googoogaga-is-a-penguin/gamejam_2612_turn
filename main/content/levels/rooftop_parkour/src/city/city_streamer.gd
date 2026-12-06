@@ -1,4 +1,5 @@
 extends Node3D
+const TurnNativeBridge = preload("res://core/turn_native_bridge.gd")
 ## Streaming cyberpunk city for the rooftop_parkour level.
 ##
 ## Public API (called by the level root after instantiation):
@@ -648,7 +649,9 @@ func _update_chunk_lod_tiers() -> void:
 			if is_instance_valid(cmi) and (cmi as MeshInstance3D).cast_shadow != want_sh:
 				(cmi as MeshInstance3D).cast_shadow = want_sh
 		var coi = st.get("occluder_node", null)
-		if is_instance_valid(coi) and (not live_cap or occ_toggles < 2):
+		if is_instance_valid(coi) and TurnNativeBridge.is_llvmpipe():
+			(coi as OccluderInstance3D).visible = false
+		elif is_instance_valid(coi) and (not live_cap or occ_toggles < 2):
 			var oc_inst := coi as OccluderInstance3D
 			if oc_inst.visible and d_now > OCC_DISABLE_R:
 				oc_inst.visible = false

@@ -230,5 +230,7 @@ void fragment() {
 	AO = clamp(ao, 0.45, 1.0);
 	AO_LIGHT_AFFECT = 0.55;
 
+#ifndef OUTPUT_IS_SRGB
 	NORMAL = r_bump(NORMAL, VERTEX, h, 1.25 * mix(1.0, 0.35, lod));
+#endif
 }

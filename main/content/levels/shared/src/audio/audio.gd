@@ -1308,8 +1308,15 @@ func _update_spatial(v: V, dt: float, k_gain: float) -> void:
 	var occ := 1.0
 	v.occ_gain = 1.0
 	if occlusion and not _wall_segs.is_empty():
-		if Vision.los_blocked_2d(Vector2(listener_pos.x, listener_pos.z), Vector2(p.x, p.z),
-				_wall_segs):
+		var f_occ := Engine.get_process_frames()
+		var need_occ := (not v.has_meta(&"occ_f")) or ((f_occ + v.get_instance_id()) & 3) == 0
+		var blocked := false
+		if need_occ:
+			blocked = Vision.los_blocked_2d(Vector2(listener_pos.x, listener_pos.z), Vector2(p.x, p.z), _wall_segs)
+			v.set_meta(&"occ_f", blocked)
+		else:
+			blocked = bool(v.get_meta(&"occ_f"))
+		if blocked:
 			occ = 0.20
 			v.occ_gain = 0.55
 	v.behind_gain = lerpf(1.0, 0.85, behind)

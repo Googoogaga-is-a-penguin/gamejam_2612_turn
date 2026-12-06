@@ -201,16 +201,39 @@ const _BATCH_SKIP_TAGS := [
 
 const _PBR_BATCH_SHADER_CODE := """
 shader_type spatial;
-varying vec3 v_col;
-varying vec2 v_mr;
+varying vec4 v_col;
+varying vec2 v_re;
+varying vec2 v_em;
 void vertex() {
-	v_col = COLOR.rgb;
-	v_mr = UV2;
+	v_col = COLOR;
+	v_re = UV;
+	v_em = UV2;
 }
 void fragment() {
-	ALBEDO = v_col;
-	METALLIC = v_mr.x;
-	ROUGHNESS = v_mr.y;
+	vec3 base = v_col.rgb;
+	float rough = v_re.x;
+	float wear = v_re.y;
+	if (wear > 0.005) {
+		float fres = 1.0 - clamp(dot(NORMAL, VIEW), 0.0, 1.0);
+		fres = fres * fres * fres;
+		float edge = clamp(fres * wear * 1.6, 0.0, 1.0);
+		float is_orange = clamp((base.r - base.b) * 4.5, 0.0, 1.0);
+		vec3 ecol = mix(vec3(0.28, 0.29, 0.32), vec3(0.92, 0.24, 0.045), is_orange);
+		base = mix(base, ecol, edge * 0.55);
+		rough = mix(rough, 0.16, edge * 0.45);
+	}
+	ALBEDO = base;
+	METALLIC = v_col.a;
+	ROUGHNESS = rough;
+	if (v_em.x > 0.001) {
+		int hc = int(v_em.y + 0.5);
+		vec3 ec = vec3(1.0, 0.24, 0.04);
+		if (hc == 1) ec = vec3(1.0, 0.46, 0.12);
+		else if (hc == 2) ec = vec3(1.0, 0.16, 0.03);
+		else if (hc == 3) ec = vec3(0.22, 0.68, 1.0);
+		else if (hc == 4) ec = vec3(0.92, 0.95, 1.0);
+		EMISSION = ec * v_em.x;
+	}
 }
 """
 
@@ -226,24 +249,64 @@ static func _get_pbr_batch_mat() -> ShaderMaterial:
 	return _pbr_batch_mat
 
 
-static func _is_plain_pbr_std(mat: Material) -> bool:
-	if not (mat is StandardMaterial3D):
-		return false
-	var sm := mat as StandardMaterial3D
-	if sm.emission_enabled or sm.clearcoat_enabled or sm.rim_enabled or sm.backlight_enabled:
-		return false
-	if sm.transparency != BaseMaterial3D.TRANSPARENCY_DISABLED:
-		return false
-	if sm.shading_mode != BaseMaterial3D.SHADING_MODE_PER_PIXEL:
-		return false
-	if sm.cull_mode != BaseMaterial3D.CULL_BACK:
-		return false
-	if sm.albedo_texture != null or sm.normal_texture != null or sm.roughness_texture != null \
-			or sm.metallic_texture != null or sm.ao_texture != null or sm.next_pass != null:
-		return false
-	if sm.vertex_color_use_as_albedo:
-		return false
-	return true
+static func _extract_batch_pbr(mat: Material, out_params: Array) -> bool:
+	if mat is StandardMaterial3D:
+		var sm := mat as StandardMaterial3D
+		if sm.clearcoat_enabled or sm.rim_enabled or sm.backlight_enabled:
+			return false
+		if sm.transparency != BaseMaterial3D.TRANSPARENCY_DISABLED:
+			return false
+		if sm.cull_mode != BaseMaterial3D.CULL_BACK:
+			return false
+		if sm.albedo_texture != null or sm.normal_texture != null or sm.roughness_texture != null \
+				or sm.metallic_texture != null or sm.ao_texture != null or sm.next_pass != null \
+				or (sm.emission_enabled and sm.emission_texture != null):
+			return false
+		if sm.vertex_color_use_as_albedo:
+			return false
+		var lc := sm.albedo_color.srgb_to_linear()
+		var em_e := 0.0
+		var em_h := 0.0
+		if sm.emission_enabled:
+			var ec := sm.emission.srgb_to_linear()
+			em_e = maxf(ec.r, maxf(ec.g, ec.b)) * sm.emission_energy_multiplier
+			if ec.b > ec.r * 1.3:
+				em_h = 3.0
+			elif ec.g > 0.75 and ec.b > 0.75:
+				em_h = 4.0
+			elif ec.g > ec.r * 0.35:
+				em_h = 1.0
+			elif ec.g < ec.r * 0.20:
+				em_h = 2.0
+			else:
+				em_h = 0.0
+		out_params.clear()
+		out_params.append(Color(lc.r, lc.g, lc.b, clampf(sm.metallic, 0.0, 1.0)))
+		out_params.append(Vector2(clampf(sm.roughness, 0.04, 0.98), 0.0))
+		out_params.append(Vector2(em_e, em_h))
+		return true
+	if mat is ShaderMaterial:
+		var shm := mat as ShaderMaterial
+		if shm.shader == null:
+			return false
+		var sp := String(shm.shader.resource_path)
+		if not (sp.ends_with("arc_metal_v2.gdshader") or shm.shader.code.find("arc_metal_v2") >= 0):
+			return false
+		var ac_v: Variant = shm.get_shader_parameter("albedo_color")
+		var ac: Color = ac_v if ac_v is Color else Color(0.042, 0.043, 0.050, 1.0)
+		var lc2 := ac.srgb_to_linear()
+		var met_v: Variant = shm.get_shader_parameter("metallic")
+		var met := float(met_v) if met_v != null else 1.0
+		var rgh_v: Variant = shm.get_shader_parameter("roughness_base")
+		var rgh := float(rgh_v) if rgh_v != null else 0.38
+		var wear_v: Variant = shm.get_shader_parameter("edge_wear")
+		var wear := float(wear_v) if wear_v != null else 0.35
+		out_params.clear()
+		out_params.append(Color(lc2.r, lc2.g, lc2.b, clampf(met, 0.0, 1.0)))
+		out_params.append(Vector2(clampf(rgh, 0.05, 0.95), clampf(wear, 0.0, 1.0)))
+		out_params.append(Vector2(0.0, 0.0))
+		return true
+	return false
 
 
 func _optimize_enemy_node(node: Node) -> void:
@@ -258,9 +321,20 @@ func _optimize_enemy_node(node: Node) -> void:
 		_batch_enemy_static_leaves(node)
 
 
+static var _simple_shoe_mesh: BoxMesh = null
+
 func _optimize_enemy_flags(node: Node) -> void:
 	if node is GeometryInstance3D:
 		(node as GeometryInstance3D).cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		if node is MultiMeshInstance3D:
+			var mmi := node as MultiMeshInstance3D
+			if mmi.multimesh != null and mmi.multimesh.instance_count >= 3 and mmi.multimesh.mesh != null:
+				var p_nm := String(mmi.get_parent().name) if mmi.get_parent() != null else ""
+				if p_nm.begins_with("track"):
+					if _simple_shoe_mesh == null:
+						_simple_shoe_mesh = BoxMesh.new()
+						_simple_shoe_mesh.size = Vector3(0.216, 0.026, 0.058)
+					mmi.multimesh.mesh = _simple_shoe_mesh
 	elif node is OmniLight3D or node is SpotLight3D:
 		(node as Light3D).visible = false
 	for ch in node.get_children():
@@ -320,11 +394,12 @@ func _batch_enemy_static_leaves(root: Node) -> void:
 				var mat: Material = mi.material_override
 				if mat == null:
 					mat = mi.get_active_material(0)
-				if _is_plain_pbr_std(mat):
+				var pbr_p := []
+				if _extract_batch_pbr(mat, pbr_p):
 					var pkey := "%d|%d|%d" % [anc.get_instance_id(), mi.layers, mi.gi_mode]
 					if not pbr_groups.has(pkey):
 						pbr_groups[pkey] = {"anchor": anc, "ref": mi, "items": []}
-					(pbr_groups[pkey]["items"] as Array).append({"mi": mi, "xf": rel_xf, "sm": mat})
+					(pbr_groups[pkey]["items"] as Array).append({"mi": mi, "xf": rel_xf, "col": pbr_p[0], "re": pbr_p[1], "em": pbr_p[2]})
 				else:
 					var ekey := "%d|%d|%d|%d|%d" % [
 						anc.get_instance_id(),
@@ -371,7 +446,9 @@ func _batch_enemy_static_leaves(root: Node) -> void:
 		for it in items:
 			var smi: MeshInstance3D = it["mi"]
 			var xf: Transform3D = it["xf"]
-			var sm: StandardMaterial3D = it["sm"]
+			var vcol_p: Color = it["col"]
+			var vre_p: Vector2 = it["re"]
+			var vem_p: Vector2 = it["em"]
 			var mesh: Mesh = smi.mesh
 			var arrs: Array = mesh.surface_get_arrays(0) if mesh is ArrayMesh else (mesh as PrimitiveMesh).get_mesh_arrays()
 			if arrs.is_empty() or arrs[Mesh.ARRAY_VERTEX] == null:
@@ -386,9 +463,6 @@ func _batch_enemy_static_leaves(root: Node) -> void:
 			var has_idx: bool = (idx is PackedInt32Array) and (idx as PackedInt32Array).size() >= 3
 			var nb := xf.basis.inverse().transposed()
 			var flip_wind := xf.basis.determinant() < 0.0
-			var lin_col := sm.albedo_color.srgb_to_linear()
-			lin_col.a = 1.0
-			var mr := Vector2(sm.metallic, sm.roughness)
 			var tri_cnt: int = ((idx as PackedInt32Array).size() if has_idx else vcount) / 3
 			for t in tri_cnt:
 				var i0: int = (idx as PackedInt32Array)[t * 3 + 0] if has_idx else (t * 3 + 0)
@@ -408,9 +482,9 @@ func _batch_enemy_static_leaves(root: Node) -> void:
 				else:
 					var fn := (v1 - v0).cross(v2 - v0).normalized()
 					n0 = fn; n1 = fn; n2 = fn
-				st.set_color(lin_col); st.set_uv2(mr); st.set_normal(n0); st.add_vertex(v0)
-				st.set_color(lin_col); st.set_uv2(mr); st.set_normal(n1); st.add_vertex(v1)
-				st.set_color(lin_col); st.set_uv2(mr); st.set_normal(n2); st.add_vertex(v2)
+				st.set_color(vcol_p); st.set_uv(vre_p); st.set_uv2(vem_p); st.set_normal(n0); st.add_vertex(v0)
+				st.set_color(vcol_p); st.set_uv(vre_p); st.set_uv2(vem_p); st.set_normal(n1); st.add_vertex(v1)
+				st.set_color(vcol_p); st.set_uv(vre_p); st.set_uv2(vem_p); st.set_normal(n2); st.add_vertex(v2)
 				wrote_any = true
 		if not wrote_any:
 			continue
@@ -498,6 +572,12 @@ func _register(name: String, group: Array) -> void:
 				if old_group is Array:
 					for old_e in old_group:
 						enemies_arr.erase(old_e)
+						if is_instance_valid(old_e) and not group.has(old_e):
+							_set_unit_hidden(old_e, true)
+	if name != "parking":
+		for pu in _prewarmed_parking:
+			if is_instance_valid(pu) and not group.has(pu):
+				_set_unit_hidden(pu, true)
 	_groups[name] = group
 	_cleared[name] = false
 	_current = name
@@ -529,12 +609,7 @@ func spawn_wave_for_phase(phase: String) -> Array:
 
 
 func _upfront_prewarm_count() -> int:
-	var count := 0
-	for spec in _parking_specs:
-		if String(spec.get("kind", "")).begins_with("pool_"):
-			break
-		count += 1
-	return count
+	return _parking_specs.size()
 
 
 func prewarm_parking() -> bool:
@@ -688,7 +763,8 @@ func _build_parking_slice(spec: Dictionary) -> void:
 	# 预暖切片：B 坪守卫保持可见但停 process（零突然刷出）；波次怪隐藏进池。
 	_remove_enemy(e)
 	var is_parking_unit := (kind != "wheel" and kind != "duelist")
-	e.visible = is_parking_unit
+	var cur_ph := String(_level.get("phase")) if _level != null else "roof_a"
+	e.visible = is_parking_unit and (cur_ph == "roof_a" or cur_ph == "parking")
 	e.process_mode = Node.PROCESS_MODE_DISABLED
 	if e.is_inside_tree():
 		if e.rig != null:
@@ -2600,3 +2676,26 @@ func _mark_car(car) -> void:
 ##   if "--rooftop-debug-waves" in _cmd_flags():
 ##       _place_at(Transform3D(Basis(Vector3.UP, PI), Vector3(0, 75, 1844) * U), false)
 ##       waves.spawn_wave_for_phase("debug_parking")
+
+
+func _set_unit_hidden(u, hide_it: bool) -> void:
+	if u == null or not is_instance_valid(u):
+		return
+	if u is Node3D:
+		(u as Node3D).visible = not hide_it
+		if hide_it:
+			(u as Node3D).process_mode = Node.PROCESS_MODE_DISABLED
+	var r = u.get("rig")
+	if r is Node3D and is_instance_valid(r):
+		(r as Node3D).visible = not hide_it
+
+
+func on_phase(p: String) -> void:
+	var show_prewarm := (p == "roof_a" or p == "parking")
+	for pu in _prewarmed_parking:
+		if is_instance_valid(pu):
+			_set_unit_hidden(pu, not show_prewarm)
+	if not show_prewarm and _groups.has("parking") and _current == "parking":
+		for pe in _groups["parking"]:
+			if is_instance_valid(pe):
+				_set_unit_hidden(pe, true)

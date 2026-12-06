@@ -124,6 +124,10 @@ func _run() -> void:
 	elif only == "rigs":
 		print("[cook] === Cooking rig caches (only) ===")
 		summary["rig_caches"] = _cook_rig_caches()
+	elif only == "vesper":
+		if not summary.has("characters") or typeof(summary["characters"]) != TYPE_DICTIONARY:
+			summary["characters"] = {}
+		summary["characters"]["vesper"] = _cook_vesper()
 	elif only == "arc_sentinel":
 		print("[cook] === Cooking arc_sentinel (only) ===")
 		if not summary.has("enemies") or typeof(summary["enemies"]) != TYPE_DICTIONARY:

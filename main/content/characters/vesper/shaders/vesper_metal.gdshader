@@ -160,6 +160,32 @@ void fragment() {
 		}
 	}
 	if (!is_lattice) {
+#ifdef OUTPUT_IS_SRGB
+	float contact_heat = (cargo_fabrication.w > 0.001)
+		? (cargo_fabrication.w * (1.0 - smoothstep(0.022, 0.176, distance(fabrication_pos, cargo_fabrication.xyz))))
+		: 0.0;
+	vec3 an = abs(onrm);
+	vec2 puv = (an.x > max(an.y, an.z)) ? opos.yz : ((an.y > an.z) ? opos.xz : opos.xy);
+	float panel = vnoise2(puv * panel_scale + vec2(4.1, 2.7));
+	float brush = vnoise2(vec2(puv.x * grain_scale * 1.4, puv.y * grain_scale * 0.12));
+	float one_m = 1.0 - clamp(dot(NORMAL, VIEW), 0.0, 1.0);
+	float fres = one_m * one_m * sqrt(max(one_m, 0.0001));
+	float edge = clamp(fres * (0.55 + 0.90 * smoothstep(0.35, 0.75, panel)) * edge_wear * 1.8, 0.0, 1.0);
+	float rough = roughness_base + (panel - 0.5) * roughness_variation * 1.5 + (brush - 0.5) * brush_strength * 0.25;
+	rough = mix(rough, 0.16, edge * 0.45);
+	vec3 base = albedo_color.rgb * (1.0 + (panel - 0.5) * panel_variation * 3.4) * (1.0 + (brush - 0.5) * brush_strength * 0.40);
+	base = mix(base, edge_color.rgb, edge * 0.58);
+	ALBEDO = base * mix(vec3(1.0), vec3(0.77, 0.66, 0.57), contact_heat);
+	METALLIC = clamp(metallic, 0.0, 1.0);
+	ROUGHNESS = clamp(rough + 0.12 * contact_heat, 0.05, 0.95);
+	SPECULAR = 0.5;
+	float sky = smoothstep(-0.55, 0.95, dot(wnrm, vec3(0.15, 1.0, 0.25)));
+	float sheen = env_sheen * (0.30 + 0.70 * fres) * (0.40 + 0.60 * sky);
+	EMISSION = tint_blue.rgb * sheen + edge_color.rgb * edge * env_sheen * 1.4;
+	if (contact_heat > 0.001 || print_seam > 0.001) {
+		EMISSION += vec3(1.0, 0.42, 0.10) * contact_heat * 2.1 + mix(vec3(0.18, 0.78, 1.0), vec3(1.0, 0.52, 0.14), print_seam) * print_seam * 2.4;
+	}
+#else
 	float contact_heat = cargo_fabrication.w
 		* (1.0 - smoothstep(0.022, 0.176, distance(fabrication_pos, cargo_fabrication.xyz)));
 	// triplanar weights from the object-space normal
@@ -239,5 +265,6 @@ void fragment() {
 	EMISSION = tint_blue.rgb * sheen + edge_color.rgb * edge * env_sheen * 1.4;
 	EMISSION += vec3(1.0, 0.42, 0.10) * contact_heat * 2.1;
 	EMISSION += mix(vec3(0.18, 0.78, 1.0), vec3(1.0, 0.52, 0.14), print_seam) * print_seam * 2.4;
+#endif
 	}
 }

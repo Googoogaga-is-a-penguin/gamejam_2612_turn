@@ -1,5 +1,6 @@
 extends RefCounted
 class_name Intercept
+const TurnNativeBridge = preload("res://core/turn_native_bridge.gd")
 
 const ActiveParry = preload("res://core/active_parry.gd")
 ## 兵器拦截规划：读威胁的轨迹 → 决定「刀该压住哪个点、刀轴朝哪」。
@@ -87,8 +88,8 @@ static func melee_threat(player, enemy, margin: float) -> Dictionary:
 	var v_e: Vector3 = _enemy_host_velocity(enemy)
 	var is_zg_enemy: bool = bool(enemy.get("zero_g_mode"))
 	var v_p := v_p_raw - v_e
-	var parts: Array = player.rig.hit_parts() if player.rig != null \
-		and player.rig.has_method("hit_parts") else []
+	var hp_entry: Dictionary = TurnNativeBridge.get_hit_parts_entry(player.rig) if player.rig != null else {"parts": [], "f32": PackedFloat32Array()}
+	var parts: Array = hp_entry["parts"]
 	# 在剩余判定窗口里往前扫：刀最早什么时候进到「身上 + margin」以内
 	var e0: float = maxf(t_now, rig.attack_hit_from)
 	var n := 16
@@ -261,6 +262,12 @@ static func nearest_on_blade(xf: Transform3D, rig, parts: Array, prune := 1e9, s
 	var s1: Vector3 = xf * Vector3(0.0, y_hi, 0.0)
 	var ws: Variant = rig.get("weapon_scale")
 	var blade_r := 0.24 * (float(ws) if ws != null else 1.0)
+	var tn := TurnNativeBridge.inst()
+	if tn != null and prune < 1e8 and not parts.is_empty():
+		var pf32 := TurnNativeBridge.pack_parts_f32(parts)
+		var r4: Vector4 = tn.nearest_on_seg_parts(s0 - shift, s1 - shift, pf32)
+		if r4.w - blade_r > prune:
+			return {"gap": r4.w - blade_r, "blade_pt": Vector3(r4.x, r4.y, r4.z) + shift, "body_pt": xf.origin, "y": y_lo}
 	var best_gap := 1e9
 	var best_bp := xf.origin
 	var best_q := xf.origin

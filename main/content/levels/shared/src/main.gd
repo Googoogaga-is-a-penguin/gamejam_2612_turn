@@ -34,6 +34,7 @@ var _parry_snd_cd := 0.0
 var _open_frame := -1
 var _last_state := ""
 var _was_in_cinematic := false
+var _snd_sync_tick := 0
 var _owns_mouse_capture := false
 var _mouse_capture_enabled := DisplayServer.get_name() != "headless" and "--no-mouse-capture" not in OS.get_cmdline_user_args()
 
@@ -238,7 +239,9 @@ func _process(delta: float) -> void:
 	if _mouse_capture_enabled and not _owns_mouse_capture:
 		return
 
-	Snd.sync_params()
+	_snd_sync_tick = (_snd_sync_tick + 1) & 15
+	if _snd_sync_tick == 1:
+		Snd.sync_params()
 	if B.just("audio_test"):
 		Snd.test_surround()
 	if B.just("replay_toggle"):

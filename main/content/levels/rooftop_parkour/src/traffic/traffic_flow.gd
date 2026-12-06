@@ -1,4 +1,5 @@
 extends Node3D
+const TurnNativeBridge = preload("res://core/turn_native_bridge.gd")
 ## Continuous, always-jumpable traffic field over the lower-city river.
 ##
 ## Every car is a real platform (deck top / prev+curr transform / carry maths)
@@ -263,6 +264,11 @@ var _light_f_lz := PackedFloat32Array()
 var _light_r_lz := PackedFloat32Array()
 var _light_s_lx := PackedFloat32Array()
 var _car_scaled_xf: Array[Transform3D] = []
+var _native_flow: RefCounted = null
+var _ext_flat := PackedFloat32Array()
+var _mm_near_rid: Array[RID] = []
+var _mm_far_rid: Array[RID] = []
+var _light_mm_rid: RID = RID()
 const _SCALE_U_XF := Transform3D(Basis(Vector3(U, 0, 0), Vector3(0, U, 0), Vector3(0, 0, U)), Vector3.ZERO)
 
 
@@ -772,6 +778,7 @@ func _finalize_flow_build() -> void:
 	_sync_car_soa_from_transforms()
 	_build_multimeshes()
 	_build_lights()
+	_init_native_flow()
 	var feeder_len: float = float(_feeder_path.total_length)
 	var loop_len: float = float(_loop_path.total_length)
 	var density := _density_percent()
@@ -1179,6 +1186,27 @@ func set_player_car(car) -> void:
 
 
 func closest_car_to(pos_m: Vector3, max_dist_m := 120.0, route_filter := ""):
+	if _native_flow != null and _car_px.size() == _cars_t.size():
+		var best_i := -1
+		var best_d2_m := max_dist_m * max_dist_m
+		var want_lp := 1 if route_filter == "loop" else (0 if route_filter == "feeder" else -1)
+		for ci in _cars_t.size():
+			var py := _car_py[ci]
+			if py < -1e8:
+				continue
+			if want_lp != -1 and int(_car_is_loop[ci]) != want_lp:
+				continue
+			var dx := _car_px[ci] - pos_m.x
+			var dy := py - pos_m.y
+			var dz := _car_pz[ci] - pos_m.z
+			var d2m := dx * dx + dy * dy + dz * dz
+			if d2m < best_d2_m:
+				best_d2_m = d2m
+				best_i = ci
+		if best_i >= 0:
+			_sync_one_car_from_native(best_i, _car_px[best_i], _car_py[best_i], _car_pz[best_i], _car_rzx[best_i], _car_rzz[best_i], _car_s[best_i], _car_spd[best_i], _car_is_loop[best_i], true, false, 60.0)
+			return _cars_t[best_i]
+		return null
 	var best = null
 	var best_d2 := max_dist_m * max_dist_m
 	var p := pos_m * U
@@ -3107,7 +3135,251 @@ func _audit_step_collisions_and_accel() -> void:
 					j = hnext[j]
 
 
+func _init_native_flow() -> void:
+	_native_flow = TurnNativeBridge.new_instance()
+	if _native_flow == null:
+		return
+	_mm_near_rid.resize(KINDS.size())
+	_mm_far_rid.resize(KINDS.size())
+	for ki in KINDS.size():
+		var mmn: MultiMesh = _mm_near_arr[ki]
+		var mmf: MultiMesh = _mm_far_arr[ki]
+		_mm_near_rid[ki] = mmn.get_rid() if mmn != null else RID()
+		_mm_far_rid[ki] = mmf.get_rid() if mmf != null else RID()
+	_light_mm_rid = _light_mm.get_rid() if _light_mm != null else RID()
+	_native_flow.flow_init_paths(
+		_f_pos.to_byte_array().to_float32_array(), _f_tan.to_byte_array().to_float32_array(),
+		_f_curv, _f_min_c70, _f_max_c70, _f_pinch, _f_merge, _f_len,
+		_l_pos.to_byte_array().to_float32_array(), _l_tan.to_byte_array().to_float32_array(),
+		_l_curv, _l_min_c70, _l_max_c70, _l_pinch, _l_merge, _l_len, _loop_handoff_s)
+	var m_obs := _obs_cx.size()
+	var obs_f32 := PackedFloat32Array()
+	obs_f32.resize(m_obs * 6)
+	for oi in m_obs:
+		var o := oi * 6
+		obs_f32[o + 0] = _obs_cx[oi]
+		obs_f32[o + 1] = _obs_cz[oi]
+		obs_f32[o + 2] = _obs_hx[oi]
+		obs_f32[o + 3] = _obs_hz[oi]
+		obs_f32[o + 4] = _obs_y0[oi]
+		obs_f32[o + 5] = _obs_y1[oi]
+	_native_flow.flow_init_obstacles(obs_f32)
+	var kc := PackedInt32Array()
+	kc.resize(KINDS.size())
+	for ki in KINDS.size():
+		kc[ki] = _mm_near_arr[ki].instance_count if _mm_near_arr[ki] != null else 0
+	var tf_cnt := PackedInt32Array()
+	tf_cnt.resize(_target_feeder_counts.size())
+	for li in _target_feeder_counts.size():
+		tf_cnt[li] = int(_target_feeder_counts[li])
+	var n := _cars_t.size()
+	var cs := PackedFloat32Array()
+	cs.resize(n * 31)
+	for i in n:
+		var o := i * 31
+		cs[o + 0] = _car_hx[i]
+		cs[o + 1] = _car_hz[i]
+		cs[o + 2] = _car_hy[i]
+		cs[o + 3] = _car_des_spd[i]
+		cs[o + 4] = _car_lat[i]
+		cs[o + 5] = _car_yoff[i]
+		cs[o + 6] = _car_dir[i]
+		cs[o + 7] = _car_bob_ph[i]
+		cs[o + 8] = float(_car_kind_idx[i])
+		cs[o + 9] = float(_car_lane[i])
+		var pc: Color = _car_paint_custom[i] if _car_paint_custom[i] is Color else Color.WHITE
+		cs[o + 10] = pc.r
+		cs[o + 11] = pc.g
+		cs[o + 12] = pc.b
+		cs[o + 13] = _light_f_sx[i]
+		cs[o + 14] = _light_r_sx[i]
+		cs[o + 15] = _light_s_sz[i]
+		cs[o + 16] = _light_f_lz[i]
+		cs[o + 17] = _light_r_lz[i]
+		cs[o + 18] = _light_s_lx[i]
+		for lci in 4:
+			var lc: Color = _car_light_cols[i * 4 + lci] if _car_light_cols[i * 4 + lci] is Color else Color.WHITE
+			cs[o + 19 + lci * 3 + 0] = lc.r
+			cs[o + 19 + lci * 3 + 1] = lc.g
+			cs[o + 19 + lci * 3 + 2] = lc.b
+	_native_flow.flow_init_cars(kc, tf_cnt, cs)
+	_sync_native_flow_state()
+
+
+func _sync_native_flow_state() -> void:
+	if _native_flow == null:
+		return
+	var n := _cars_t.size()
+	var st := PackedFloat32Array()
+	st.resize(n * 20)
+	for i in n:
+		var c: FlowCar = _cars_t[i]
+		var o := i * 20
+		st[o + 0] = _car_s[i]
+		st[o + 1] = _car_spd[i]
+		st[o + 2] = 1.0 if _car_is_loop[i] != 0 else 0.0
+		st[o + 3] = _car_lane_off[i]
+		st[o + 4] = _car_lane_off_t[i]
+		st[o + 5] = c.dodge_lat_m
+		st[o + 6] = c.dodge_lat_target
+		st[o + 7] = c.dodge_lat_vel
+		st[o + 8] = c.dodge_y_m
+		st[o + 9] = c.dodge_y_target
+		st[o + 10] = c.dodge_y_vel
+		st[o + 11] = c.dodge_hold_t
+		st[o + 12] = 1.0 if c.avoid_active else 0.0
+		st[o + 13] = c.avoid_t
+		st[o + 14] = c.avoid_dur
+		st[o + 15] = c.avoid_lat_amp
+		st[o + 16] = c.avoid_y_amp
+		st[o + 17] = c.avoid_cooldown
+		st[o + 18] = 1.0 if c.visible else 0.0
+		st[o + 19] = 1.0 if c.just_teleported else 0.0
+		_car_visible[i] = 1 if c.visible else 0
+	_native_flow.flow_sync_state(st, _time)
+
+
+func _sync_one_car_from_native(ci: int, px_m: float, py_m: float, pz_m: float, fx2: float, fz2: float, s_v: float, spd_v: float, is_lp: int, sync_global: bool, has_dt: bool, inv_dt: float) -> void:
+	var car2: FlowCar = _cars_t[ci]
+	car2.flow_s = s_v
+	car2.current_speed_mps = spd_v
+	var want_rk := "loop" if is_lp != 0 else "feeder"
+	if car2.route_kind != want_rk:
+		car2.route_kind = want_rk
+		car2.is_loop = (is_lp != 0)
+		car2._path = _loop_path if is_lp != 0 else _feeder_path
+	if py_m < -1e8:
+		return
+	var prev_xf := car2.curr_transform
+	car2.prev_transform = prev_xf
+	var orig_w := Vector3(px_m * U, py_m * U, pz_m * U)
+	var b_xf := Basis(Vector3(-fz2, 0.0, fx2), Vector3(0.0, 1.0, 0.0), Vector3(-fx2, 0.0, -fz2))
+	var xfc := Transform3D(b_xf, orig_w)
+	car2.curr_transform = xfc
+	if sync_global:
+		car2.global_transform = xfc
+	if car2.just_teleported:
+		car2.prev_transform = xfc
+		car2.world_velocity = Vector3.ZERO
+		car2.step_delta = Vector3.ZERO
+		car2.yaw_delta = 0.0
+		var y0 := atan2(fx2, fz2)
+		car2._curr_yaw = y0
+		car2._prev_yaw = y0
+		car2.just_teleported = false
+	else:
+		var sd3 := Vector3(orig_w.x - prev_xf.origin.x, orig_w.y - prev_xf.origin.y, orig_w.z - prev_xf.origin.z)
+		car2.step_delta = Vector3(sd3.x, 0.0, sd3.z)
+		if has_dt:
+			car2.world_velocity = sd3 * inv_dt
+			var pyaw := car2._curr_yaw
+			var cyaw := atan2(fx2, fz2)
+			car2._prev_yaw = pyaw
+			car2._curr_yaw = cyaw
+			car2.yaw_delta = wrapf(cyaw - pyaw, -PI, PI)
+
+
+func _step_native(dt: float) -> void:
+	_step_tick += 1
+	var n_cars := _cars_t.size()
+	var dirty := false
+	for ci in n_cars:
+		var c: FlowCar = _cars_t[ci]
+		var vis_b := 1 if c.visible else 0
+		if vis_b != _car_visible[ci] or c.just_teleported:
+			dirty = true
+			break
+	if dirty:
+		_sync_native_flow_state()
+	var pcar_idx := int(_player_car.flow_index) if (_player_car != null and is_instance_valid(_player_car) and "flow_index" in _player_car) else -1
+	var focus_pos_m := Vector3.ZERO
+	var has_focus := false
+	if pcar_idx >= 0 and pcar_idx < n_cars:
+		focus_pos_m = Vector3(_car_px[pcar_idx], _car_py[pcar_idx], _car_pz[pcar_idx])
+		has_focus = true
+	var vp := get_viewport() if is_inside_tree() else null
+	var cam := vp.get_camera_3d() if vp != null else null
+	var has_cam := false
+	var cam_pos_m := focus_pos_m
+	var planes := PackedFloat32Array()
+	if cam != null and is_instance_valid(cam):
+		has_cam = true
+		cam_pos_m = cam.global_position * INV_U
+		planes = TurnNativeBridge.get_frustum_planes(cam)
+		if not has_focus:
+			focus_pos_m = cam_pos_m
+			has_focus = true
+	if _ext_flat.size() != _ext_n * 13:
+		_ext_flat.resize(_ext_n * 13)
+	for ei in _ext_n:
+		var eo := ei * 13
+		_ext_flat[eo + 0] = _ext_px[ei]
+		_ext_flat[eo + 1] = _ext_py[ei]
+		_ext_flat[eo + 2] = _ext_pz[ei]
+		_ext_flat[eo + 3] = _ext_vx[ei]
+		_ext_flat[eo + 4] = _ext_vy[ei]
+		_ext_flat[eo + 5] = _ext_vz[ei]
+		_ext_flat[eo + 6] = _ext_rxx[ei]
+		_ext_flat[eo + 7] = _ext_rxz[ei]
+		_ext_flat[eo + 8] = _ext_rzx[ei]
+		_ext_flat[eo + 9] = _ext_rzz[ei]
+		_ext_flat[eo + 10] = _ext_hx[ei]
+		_ext_flat[eo + 11] = _ext_hz[ei]
+		_ext_flat[eo + 12] = _ext_hy[ei]
+	var counts: PackedInt32Array = _native_flow.flow_step(
+		dt, _time, pcar_idx, has_focus, focus_pos_m.x, focus_pos_m.z,
+		has_cam, cam_pos_m, planes, _ext_flat)
+	_car_px = _native_flow.flow_get_px()
+	_car_py = _native_flow.flow_get_py()
+	_car_pz = _native_flow.flow_get_pz()
+	_car_rzx = _native_flow.flow_get_fx()
+	_car_rzz = _native_flow.flow_get_fz()
+	_car_s = _native_flow.flow_get_s()
+	_car_spd = _native_flow.flow_get_spd()
+	_car_is_loop = _native_flow.flow_get_is_loop()
+	var has_dt := dt > 0.0001
+	var inv_dt := 1.0 / maxf(dt, 0.0001)
+	if counts.size() >= 15:
+		_collision_count = counts[14]
+		if counts[13] != 0:
+			var w_idx: PackedInt32Array = _native_flow.flow_get_wrapped_indices()
+			for wi in w_idx:
+				_cars_t[wi].just_teleported = true
+				_sync_one_car_from_native(wi, _car_px[wi], _car_py[wi], _car_pz[wi], _car_rzx[wi], _car_rzz[wi], _car_s[wi], _car_spd[wi], _car_is_loop[wi], false, false, inv_dt)
+	var near_idx: PackedInt32Array = _native_flow.flow_get_near_indices()
+	var fx_f := focus_pos_m.x
+	var fz_f := focus_pos_m.z
+	for ni in near_idx:
+		var px_n := _car_px[ni]
+		var pz_n := _car_pz[ni]
+		var d2_f := (px_n - fx_f) * (px_n - fx_f) + (pz_n - fz_f) * (pz_n - fz_f)
+		var sync_g := has_focus and ((ni == pcar_idx) or (d2_f < 4225.0) or (_cars_t[ni].get_child_count() > 0))
+		_sync_one_car_from_native(ni, px_n, _car_py[ni], pz_n, _car_rzx[ni], _car_rzz[ni], _car_s[ni], _car_spd[ni], _car_is_loop[ni], sync_g, has_dt, inv_dt)
+	if counts.size() >= 13:
+		for ki in KINDS.size():
+			var mmn: MultiMesh = _mm_near_arr[ki]
+			if mmn != null:
+				var ncnt := counts[ki]
+				mmn.visible_instance_count = ncnt
+				if ncnt > 0:
+					RenderingServer.multimesh_set_buffer(_mm_near_rid[ki], _native_flow.flow_get_near_buf(ki))
+			var mmf: MultiMesh = _mm_far_arr[ki]
+			if mmf != null:
+				var fcnt := counts[KINDS.size() + ki]
+				mmf.visible_instance_count = fcnt
+				if fcnt > 0:
+					RenderingServer.multimesh_set_buffer(_mm_far_rid[ki], _native_flow.flow_get_far_buf(ki))
+		if _light_mm != null:
+			var lcnt := counts[12]
+			_light_mm.visible_instance_count = lcnt
+			if lcnt > 0:
+				RenderingServer.multimesh_set_buffer(_light_mm_rid, _native_flow.flow_get_light_buf())
+
+
 func _step(dt: float) -> void:
+	if _native_flow != null:
+		_step_native(dt)
+		return
 	_step_tick += 1
 	var feeder_len: float = _f_len if _f_count >= 2 else 2696.0
 	var loop_len: float = _l_len if _l_count >= 2 else 4893.0
@@ -3408,12 +3680,23 @@ func _step(dt: float) -> void:
 func reset_flow_telemetry() -> void:
 	_collision_count = 0
 	_main_max_accel_mps2 = 0.0
+	if _native_flow != null:
+		_native_flow.flow_reset_telemetry()
 	for car in cars:
 		if is_instance_valid(car) and "inst_accel_mps2" in car:
 			car.inst_accel_mps2 = 0.0
 
 
 func get_flow_stats() -> Dictionary:
+	if _native_flow != null:
+		var tel: Vector4 = _native_flow.flow_get_telemetry()
+		return {
+			"collisions": int(tel.x),
+			"max_avoid_count": int(tel.z),
+			"dodge_cars": int(tel.w),
+			"main_max_accel_mps2": float(tel.y),
+			"car_count": cars.size(),
+		}
 	var max_avoid := 0
 	var dodge_cars := 0
 	for car in cars:

@@ -164,6 +164,23 @@ void vertex() {
 }
 
 void fragment() {
+#ifdef OUTPUT_IS_SRGB
+	vec3 an = abs(onrm);
+	vec2 puv = (an.x > max(an.y, an.z)) ? opos.yz : ((an.y > an.z) ? opos.xz : opos.xy);
+	float panel = vnoise(puv * panel_scale + vec2(4.1, 2.7));
+	float one_m = 1.0 - clamp(dot(NORMAL, VIEW), 0.0, 1.0);
+	float fres = one_m * one_m * one_m;
+	float edge = clamp(fres * (0.55 + 0.90 * smoothstep(0.35, 0.75, panel)) * edge_wear * 2.0, 0.0, 1.0);
+	float rough = clamp(roughness_base + (panel - 0.5) * roughness_variation * 1.5, 0.05, 0.95);
+	rough = mix(rough, 0.16, edge * 0.45);
+	vec3 base = albedo_color.rgb * (1.0 + (panel - 0.5) * panel_variation * 3.5);
+	base = mix(base, edge_color.rgb, edge * 0.55);
+	ALBEDO = base;
+	METALLIC = clamp(metallic, 0.0, 1.0);
+	ROUGHNESS = rough;
+	SPECULAR = 0.5;
+	EMISSION = vec3(0.0);
+#else
 	// --- triplanar weights from the object-space normal ---------------------
 	vec3 tw = pow(abs(onrm), vec3(4.0));
 	tw /= max(tw.x + tw.y + tw.z, 0.0001);
@@ -245,4 +262,5 @@ void fragment() {
 	// scratches, edge wear). The normal stays smooth: metal reads as metal,
 	// not as rough stone. A tiny procedural bump is not worth the noise.
 
+#endif
 }

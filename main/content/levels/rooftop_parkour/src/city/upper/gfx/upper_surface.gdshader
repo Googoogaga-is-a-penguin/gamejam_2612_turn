@@ -62,6 +62,9 @@ float vnoise(vec2 p) {
 }
 
 float fbm(vec2 p) {
+#ifdef OUTPUT_IS_SRGB
+	return vnoise(p);
+#else
 	float s = 0.0;
 	float a = 0.5;
 	for (int i = 0; i < 4; i++) {
@@ -70,6 +73,7 @@ float fbm(vec2 p) {
 		a *= 0.5;
 	}
 	return s;
+#endif
 }
 
 // Surface-gradient bump mapping; works without tangents or textures.
@@ -401,8 +405,10 @@ void fragment() {
 	AO = ao;
 	AO_LIGHT_AFFECT = 0.28;
 
+#ifndef OUTPUT_IS_SRGB
 	if (kind <= 5 || kind == 8) {
 		vec3 nb = bump_map(n_w, vpos, hgt, bump * 0.05);
 		NORMAL = normalize((VIEW_MATRIX * vec4(nb, 0.0)).xyz);
 	}
+#endif
 }

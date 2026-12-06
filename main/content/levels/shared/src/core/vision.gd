@@ -1,5 +1,6 @@
 extends RefCounted
 class_name Vision
+const TurnNativeBridge = preload("res://core/turn_native_bridge.gd")
 ## 「你看见了吗」——本 demo 的核心判定。
 ##
 ## 规则（用户定的）：只按相机画面算，零余量。敌人包围球必须**完全落在画面之外**
@@ -25,6 +26,11 @@ static func is_visible(cam: Camera3D, center: Vector3, radius: float) -> bool:
 
 ## 视线是否被墙段挡住（2D 俯视），可选功能，由 rules.vision_occlusion 开关
 static func los_blocked_2d(a: Vector2, b: Vector2, wall_segments: Array) -> bool:
+	if wall_segments.is_empty():
+		return false
+	var tn := TurnNativeBridge.inst()
+	if tn != null:
+		return bool(tn.los_blocked_2d(a.x, a.y, b.x, b.y, TurnNativeBridge.get_walls_f32(wall_segments)))
 	for w in wall_segments:
 		var p0: Vector2 = w["a"]
 		var p1: Vector2 = w["b"]

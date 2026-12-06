@@ -131,12 +131,16 @@ func mark_material_warm(mat: Material, persist_key := true) -> void:
 
 func pause_startup() -> void:
 	set_process(false)
+	if _viewport != null and is_instance_valid(_viewport):
+		_viewport.render_target_update_mode = SubViewport.UPDATE_DISABLED
 	if _cursor > 0:
 		RuntimeCache.save()
 
 
 func resume_startup() -> void:
 	if _running and not _done:
+		if _viewport != null and is_instance_valid(_viewport):
+			_viewport.render_target_update_mode = SubViewport.UPDATE_ALWAYS
 		set_process(true)
 
 

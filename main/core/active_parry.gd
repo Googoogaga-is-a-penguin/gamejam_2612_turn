@@ -1,4 +1,5 @@
 extends RefCounted
+const TurnNativeBridge = preload("res://core/turn_native_bridge.gd")
 ## 主动迎击：把敌方这一刀看成一条扫掠线段轨迹，在其上枚举「我方迎击接触」
 ## 候选，按   可行（不穿模、IK 可达、关节不硬超限）→ 尽量远 → 关节自然度
 ## 选出最好的一刀。
@@ -7,7 +8,7 @@ extends RefCounted
 ## 旧路径把刀静止地「放」在敌刀必经之路上等它来；这里刀在接触瞬间以
 ##   v = e·speed  的速度横切（e = 我方迎击方向，v ⟂ 我方刀轴 a），
 ## 主动把敌刀砍歪。几何仍走 BladeProxy 凸体，自穿模判定走
-## rig.hit_parts() 的多圆柱体件（requirement #1/#2），不用单胶囊。
+## TurnNativeBridge.get_hit_parts_entry(rig)["parts"] 的多圆柱体件（requirement #1/#2），不用单胶囊。
 ##
 ## 单位：世界单位（u），速度 u/s，弧度制。
 const JL = preload("res://core/joint_limits.gd")
@@ -154,7 +155,7 @@ static func _find_inner(player, enemy, margin: float, torso_turn: float, speed: 
 	var e_end := minf(hit_to, hit_to)
 	if e_end <= t_now + 0.015:
 		return {"gate": "late"}
-	var parts: Array = rig.hit_parts() if rig.has_method("hit_parts") else []
+	var parts: Array = TurnNativeBridge.get_hit_parts_entry(rig)["parts"] if rig.has_method("hit_parts") else []
 	if parts.is_empty():
 		return {"gate": "no_parts"}
 	var espan: Vector2 = src.blade_span() if src.has_method("blade_span") else eproxy.span
@@ -465,6 +466,23 @@ static func _self_sweep_hit(rig, res: Dictionary, e_dir: Vector3, parts: Array) 
 	var s1: Vector3 = xf_c * Vector3(0.0, span.y, 0.0)
 	var pre := -e_dir * PRE_TRAVEL
 	var post := e_dir * TRAVERSE
+	var tn := TurnNativeBridge.inst()
+	if tn != null and not parts.is_empty():
+		var n := parts.size()
+		var pf := PackedFloat32Array()
+		pf.resize(n * 8)
+		for i in n:
+			var p: Dictionary = parts[i]
+			var pa2: Vector3 = p["a"]
+			var pb2: Vector3 = p["b"]
+			var lb := String(p.get("label", ""))
+			var skip_arm := 1.0 if lb in ["upper_arm", "forearm", "hand", "finger"] else 0.0
+			var o := i * 8
+			pf[o + 0] = pa2.x; pf[o + 1] = pa2.y; pf[o + 2] = pa2.z
+			pf[o + 3] = pb2.x; pf[o + 4] = pb2.y; pf[o + 5] = pb2.z
+			pf[o + 6] = float(p["r"])
+			pf[o + 7] = skip_arm
+		return bool(tn.self_sweep_hit(s0, s1, pre, post, pf, SELF_BLADE_R, SELF_HIT_CLEAR))
 	for p: Dictionary in parts:
 		var label := String(p.get("label", ""))
 		if label in ["upper_arm", "forearm", "hand", "finger"]:

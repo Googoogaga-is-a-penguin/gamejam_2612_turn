@@ -135,6 +135,7 @@ func _nodes_for(rig) -> Array:
 		_collect_actor_nodes(rig, nodes)
 		while nodes.size() < NODES_PER_ACTOR:
 			nodes.append(rig)
+		_cache[rig] = nodes
 		return nodes
 	var list: Array = [rig, rig.body, rig.torso, rig.head, rig.weapon_root, rig.weapon_spin]
 	for leg in rig.legs:
