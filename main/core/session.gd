@@ -12,6 +12,7 @@ const RuntimeCache = preload("res://core/runtime_cache.gd")
 const CookedAssets = preload("res://core/cooked_assets.gd")
 const DeathFractureRef = preload("res://core/death_fracture.gd")
 const Style = preload("res://ui/turn_style.gd")
+const LevelFilm = preload("res://ui/replay/level_film.gd")
 const OPTIONS_PATH := "user://turn_options.cfg"
 const AUTHORED_SCREEN_EFFECTS := &"turn_authored_screen_effects"
 # x is the general scale; y preserves the parkour level's lower baseline.
@@ -45,6 +46,7 @@ var _cg_skip_frame := -10
 var _cg_skip_unlock_msec := 0
 var _cg_control_pending := false
 var _shared_cooked_warmed := false
+var _film: LevelFilm
 var shader_prewarmer: TurnShaderPrewarmer
 var _debug_hud: CanvasLayer
 var _debug_panel: PanelContainer
@@ -77,6 +79,10 @@ func _ready() -> void:
 	_apply_render_options()
 	_build_debug_hud()
 	_build_god_mode_badge()
+	_film = LevelFilm.new()
+	_film.name = "LevelFilm"
+	add_child(_film)
+	_film.closed.connect(_on_film_closed)
 	_cg_skip_prompt = CgSkipPrompt.new()
 	_cg_skip_prompt.name = "CgSkipPrompt"
 	add_child(_cg_skip_prompt)
@@ -405,6 +411,21 @@ func _input(event: InputEvent) -> void:
 	var key: Key = KEY_NONE
 	if event is InputEventKey:
 		key = event.keycode if event.keycode != 0 else event.physical_keycode
+	if _film.active:
+		if key == KEY_F9 or key == KEY_ESCAPE:
+			get_viewport().set_input_as_handled()
+			_film.close()
+		return
+	if key == KEY_F9 and _active >= 0 and not _changing and _pause_menu == null:
+		var current := get_tree().current_scene
+		if is_instance_valid(current) and current.has_method("_menus_open") and bool(current.call("_menus_open")):
+			return
+		if _film.open():
+			get_viewport().set_input_as_handled()
+			_debug_hud.hide()
+			_god_mode_badge.hide()
+			_cg_skip_prompt.hide_immediate()
+		return
 	var cg_level := _active_cg_level()
 	if cg_level != null and key != KEY_ESCAPE and key != KEY_F1 and key != KEY_F5 and key != KEY_F6 and key != KEY_F7 and key != KEY_F8 and key != KEY_F11:
 		var has_mod := (event is InputEventWithModifiers) and (
@@ -475,7 +496,14 @@ func _input(event: InputEvent) -> void:
 				_open_pause()
 
 
+func _on_film_closed() -> void:
+	_debug_hud.visible = _debug_on
+	_god_mode_badge.visible = _god_mode
+
+
 func _pause_on_focus_loss() -> void:
+	if _film != null and _film.active:
+		return
 	# 自动基准需要无人值守连续跑，焦点丢失不打断模拟。
 	var args := OS.get_cmdline_user_args()
 	var unattended := "--play-bench" in args or "--rooftop-capture" in args \
@@ -839,6 +867,7 @@ func _switch(index: int, extra_arguments := PackedStringArray()) -> void:
 		return
 
 	_close_pause()
+	_film.clear_recording()
 	TurnEnemyAudio.stop_voice()
 	if _cg_skip_prompt != null:
 		_cg_skip_prompt.hide_immediate()
@@ -953,6 +982,8 @@ func _switch(index: int, extra_arguments := PackedStringArray()) -> void:
 		_cg_control_pending = true
 	_cg_skip_unlock_msec = Time.get_ticks_msec() + 500
 	_changing = false
+	if index >= 0 and current is Node3D and DisplayServer.get_name() != "headless":
+		_film.record_level(current)
 
 
 ## 仅对 Tier 2 运行期缓存中尚未预编译的材质做分帧预热，完成后写回本地缓存。

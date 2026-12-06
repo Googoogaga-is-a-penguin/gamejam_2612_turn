@@ -268,6 +268,7 @@ const _SCALE_U_XF := Transform3D(Basis(Vector3(U, 0, 0), Vector3(0, U, 0), Vecto
 
 func _ready() -> void:
 	process_mode = Node.PROCESS_MODE_ALWAYS
+	add_to_group(&"film_traffic")
 
 
 func build() -> void:
@@ -1056,7 +1057,21 @@ func _build_lights() -> void:
 	_pack_multimeshes(false, Vector3.ZERO, 0.0, 1.0, true)
 
 
-func _pack_multimeshes(has_cam: bool, cam_pos_m: Vector3, cam_fwd_x: float, cam_fwd_z: float, do_lights: bool) -> void:
+func film_flow_snapshot() -> PackedFloat32Array:
+	var frame := _car_px.duplicate()
+	for component in [_car_py, _car_pz, _car_rxx, _car_rxz, _car_rzx, _car_rzz]:
+		frame.append_array(component)
+	return frame
+
+
+func film_render_flow(camera: Camera3D, snapshot: PackedFloat32Array) -> void:
+	if not _built or not is_instance_valid(camera):
+		return
+	var pose := camera.global_transform
+	_pack_multimeshes(true, pose.origin / U, -pose.basis.z.x, -pose.basis.z.z, true, snapshot)
+
+
+func _pack_multimeshes(has_cam: bool, cam_pos_m: Vector3, cam_fwd_x: float, cam_fwd_z: float, do_lights: bool, snapshot := PackedFloat32Array()) -> void:
 	_mm_near_cnt.fill(0)
 	_mm_far_cnt.fill(0)
 	const NEAR_D2 := 96.0 * 96.0
@@ -1077,6 +1092,14 @@ func _pack_multimeshes(has_cam: bool, cam_pos_m: Vector3, cam_fwd_x: float, cam_
 	var crxz := _car_rxz
 	var crzx := _car_rzx
 	var crzz := _car_rzz
+	if snapshot.size() == n_cars * 7 and n_cars > 0:
+		cpx = snapshot.slice(0, n_cars)
+		cpy = snapshot.slice(n_cars, n_cars * 2)
+		cpz = snapshot.slice(n_cars * 2, n_cars * 3)
+		crxx = snapshot.slice(n_cars * 3, n_cars * 4)
+		crxz = snapshot.slice(n_cars * 4, n_cars * 5)
+		crzx = snapshot.slice(n_cars * 5, n_cars * 6)
+		crzz = snapshot.slice(n_cars * 6)
 	var cam_x := cam_pos_m.x
 	var cam_y := cam_pos_m.y
 	var cam_z := cam_pos_m.z

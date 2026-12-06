@@ -475,6 +475,10 @@ func _start() -> void:
 func _on_frame() -> void:
 	if not _started:
 		return
+	# SceneTree.process_frame can emit even while this node is paused.
+	if not can_process():
+		_last_tick_ms = Time.get_ticks_msec()
+		return
 	var frame_t0 := Time.get_ticks_usec()
 	var now := Time.get_ticks_msec()
 	var dt := clampf(float(now - _last_tick_ms) / 1000.0, 0.001, 0.25)
