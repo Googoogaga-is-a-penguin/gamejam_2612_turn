@@ -1470,6 +1470,9 @@ func _add_omni(pos_m: Vector3, color: Color, energy: float, range_m: float) -> v
 # ================================================================== clouds (280m..380m)
 
 static func _ensure_volumetric_cloud_textures() -> void:
+	# Headless Godot cannot serialize the volume slices stored in ImageTexture3D.
+	if DisplayServer.get_name() == "headless":
+		return
 	if _vol_shape_tex != null and _vol_detail_tex != null and _vol_weather_tex != null:
 		return
 	var t0 := Time.get_ticks_usec()
@@ -1726,6 +1729,19 @@ static func build_antenna_undervista() -> Node3D:
 	source._build_beams(metres)
 	source.free()
 	return view
+
+
+static func restore_antenna_cloud_textures(arena_root: Node3D) -> void:
+	if DisplayServer.get_name() == "headless":
+		return
+	var cloud := arena_root.get_node_or_null("CentralUnderdeckVista/UnderdeckMeters/CloudVolumetricSea") as MeshInstance3D
+	if cloud == null or not cloud.material_override is ShaderMaterial:
+		return
+	_ensure_volumetric_cloud_textures()
+	var material := cloud.material_override as ShaderMaterial
+	material.set_shader_parameter("u_shape_tex", _vol_shape_tex)
+	material.set_shader_parameter("u_detail_tex", _vol_detail_tex)
+	material.set_shader_parameter("u_weather_tex", _vol_weather_tex)
 
 
 static func build_landing_view() -> Node3D:

@@ -46,6 +46,7 @@ var dash: Dictionary = {}
 var return_pose: Dictionary = {}
 var model: Node3D
 var center := Vector3.ZERO
+var pace_yaw := 0.0
 var _cover: Array = []
 var _bounds := AABB()
 var patrol := Patrol.new()
@@ -194,7 +195,7 @@ func advance_pacing(dt: float, focus: Vector3, settle: bool) -> bool:
 	elif _pace_elapsed >= Pace.DURATION:
 		_pace_elapsed -= Pace.DURATION
 		_pace_reverse = not _pace_reverse
-	Pace.apply(model, _pace_elapsed, center, 3.80, focus, _pace_reverse)
+	Pace.apply(model, _pace_elapsed, center, 3.80, focus, _pace_reverse, pace_yaw)
 	if not settle or _pace_elapsed < stop:
 		return false
 	_brace_from = _pace_elapsed
@@ -748,7 +749,7 @@ func begin_cross_car_slash(focus: Vector3) -> void:
 
 func _approach(sample: float, focus: Vector3) -> void:
 	var pacing := sample < Pace.DURATION
-	Pace.apply(model, sample if pacing else _brace_from, center, 3.80, focus, _pace_reverse)
+	Pace.apply(model, sample if pacing else _brace_from, center, 3.80, focus, _pace_reverse, pace_yaw)
 	if sample >= Pace.DURATION:
 		var elapsed := sample - Pace.DURATION
 		Brace.apply(model, Brace.depth_at(elapsed), true, focus, Charge.load_at(elapsed - Brace.CONTACT_TIME))

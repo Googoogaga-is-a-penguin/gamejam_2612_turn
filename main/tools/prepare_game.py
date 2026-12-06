@@ -355,14 +355,16 @@ def inject_cooked_hooks(text, episode, relative):
             "static func build(origin: Vector3 = Vector3.ZERO) -> Dictionary:\n",
             '\tif origin.is_zero_approx():\n'
             '\t\tvar _cooked := TurnCookedAssets.load_arena("rooftop_route")\n'
-            '\t\tif not _cooked.is_empty():\n'
+            '\t\tif _cooked.get("route_geometry_revision") == ROUTE_GEOMETRY_REVISION:\n'
             '\t\t\tif "--rooftop-capture" in TurnSession.level_arguments():\n'
             '\t\t\t\tvar _rn: Node3D = _cooked["node"]\n'
             '\t\t\t\t_rn.tree_entered.connect(func() -> void:\n'
             '\t\t\t\t\tvar _cs := _rn.get_tree().current_scene\n'
             '\t\t\t\t\tif _cs != null:\n'
             '\t\t\t\t\t\t_cs.set_meta(&"skip_shader_warmup", true), CONNECT_ONE_SHOT)\n'
-            '\t\t\treturn _cooked\n',
+            '\t\t\treturn _cooked\n'
+            '\t\tif not _cooked.is_empty():\n'
+            '\t\t\t_cooked["node"].free()\n',
         ),
     }
     for module, owner, script in [
@@ -375,19 +377,25 @@ def inject_cooked_hooks(text, episode, relative):
         )
         line_end = chr(10)
         indent = chr(9)
-        accept_cooked = 'if not _cooked.is_empty():'
+        accept_cooked = 'if not _cooked.is_empty()'
         discard_old = ()
         if module in ("city_street", "roof_entry", "antenna_plaza"):
             marker = {"city_street": "response_gate", "roof_entry": "stable_rooftop_lights",
                       "antenna_plaza": "stable_rooftop_surface"}[module]
             fixture_buttons = ' and _cooked.get("fixture_buttons", false)' if module != "antenna_plaza" else ""
-            accept_cooked = f'if _cooked.has("{marker}"){fixture_buttons}:'
+            accept_cooked = f'if _cooked.has("{marker}"){fixture_buttons}'
             discard_old = (indent + 'if not _cooked.is_empty():', indent * 2 + '_cooked["node"].free()')
+        if module == "roof_entry":
+            accept_cooked += ' and _cooked.get("route_geometry_revision") == Route.ROUTE_GEOMETRY_REVISION'
+        restore_visuals = ()
+        if module == "antenna_plaza":
+            restore_visuals = (indent * 2 + 'Central.restore_antenna_cloud_textures(_cooked["node"])',)
         arena_hooks[owner, script] = (
             signature + line_end,
             line_end.join((
                 indent + f'var _cooked := TurnCookedAssets.load_arena("{module}")',
-                indent + accept_cooked,
+                indent + accept_cooked + ":",
+                *restore_visuals,
                 indent * 2 + 'return _cooked',
                 *discard_old,
                 '',

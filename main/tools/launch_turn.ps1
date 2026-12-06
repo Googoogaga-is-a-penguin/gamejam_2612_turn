@@ -119,7 +119,11 @@ $timer.Add_Tick({
 
         if (-not $script:child.HasExited) { return }
         if ($script:child.ExitCode -ne 0) {
-            $action = if ($script:stage -eq 'prepare') { '准备' } else { '导入' }
+            $action = switch ($script:stage) {
+                'prepare' { '准备' }
+                'import' { '导入' }
+                'cook' { '烘焙' }
+            }
             Show-StartupError ('游戏资源' + $action + '失败')
             return
         }
@@ -130,9 +134,15 @@ $timer.Add_Tick({
             return
         }
 
-        $importLogs = @((Join-Path $work 'import.log'), (Join-Path $work 'import.err'))
-        if (Select-String -LiteralPath $importLogs -Pattern '^(SCRIPT ERROR:|ERROR: Failed to load)' -Quiet) {
-            Show-StartupError '游戏脚本导入失败'
+        if ($script:stage -eq 'import') {
+            $importLogs = @((Join-Path $work 'import.log'), (Join-Path $work 'import.err'))
+            if (Select-String -LiteralPath $importLogs -Pattern '^(SCRIPT ERROR:|ERROR: Failed to load)' -Quiet) {
+                Show-StartupError '游戏脚本导入失败'
+                return
+            }
+            $script:stage = 'cook'
+            $status.Text = '正在检查关卡资源'
+            Start-LoadingStep $script:importEngine '--headless --path main --script res://tools/cook_assets.gd -- --no-cooked --refresh-arenas'
             return
         }
 
@@ -158,7 +168,7 @@ try {
 }
 if ($script:failed) { exit 1 }
 if ($script:handedOff) {
-    foreach ($name in @('prepare.log', 'prepare.err', 'import.log', 'import.err', 'ready', 'game.log')) {
+    foreach ($name in @('prepare.log', 'prepare.err', 'import.log', 'import.err', 'cook.log', 'cook.err', 'ready', 'game.log')) {
         Remove-Item -LiteralPath (Join-Path $work $name) -ErrorAction SilentlyContinue
     }
     # The game may retain the log while it is running.

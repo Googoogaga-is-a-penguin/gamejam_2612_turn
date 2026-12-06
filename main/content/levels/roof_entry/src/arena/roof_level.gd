@@ -11,8 +11,17 @@ const U := Roof.U
 const DOOR_OPEN := 1.36
 const WALK_START := 0.92
 const WALK_STOP := 3.26
-const VIEW_END := 4.56
-const ARRIVAL_END := 4.75
+const DIALOGUE_AT := 4.02
+const DUELIST_REVEAL_END := 6.35
+# In swordsman_02 the threat starts at 2.68 s. The knees start to load before the drop.
+const CHALLENGE_BRACE_AT := 2.32
+const CHALLENGE_SETTLE_LEAD := 1.42
+const HANDOFF_BRACE_START := 0.28
+const HANDOFF_MIN_DURATION := 1.8
+const REACTION_CUT := 0.29
+const GUARD_CUT := 0.58
+const WIDE_CUT := 0.80
+enum ArrivalShot { DUELIST, PLAYER, GUARD, WIDE, CHALLENGE }
 const ROOF_YAW := -1.84
 const DEPARTURE_TURN_SPEED := 3.4
 const DEPARTURE_TOP_SPEED := 4.5 * U
@@ -32,12 +41,17 @@ const DUELIST_VOICE := [
 	"02_rooftop/swordsman_04",
 ]
 
-var _duelist: Node3D
+var _duelist: Duelist
 var _dialogue_step := 0
 var _speech_for := 0.0
 var _interaction := false
 var _arrival_time := 0.0
 var _arrival_started := false
+var _opening_line_at := 0.0
+var _opening_line_duration := 0.0
+var _challenge_brace_at := 0.0
+var _handoff_at := -1.0
+var _handoff_duration := 0.0
 var _departure_time := 0.0
 var _departure_route: Array = []
 var _departure_speed := 0.0
@@ -71,12 +85,11 @@ func _reset_roof_state() -> void:
 	cam.pitch = -0.06
 	cam.snap(arena)
 	var hud = get_parent().get("hud")
-	if hud != null:
-		hud.show()
-		if hud.has_method("clear_message"):
-			hud.clear_message()
+	hud.show_cinematic_dialogue_only(false)
+	hud.clear_message()
+	hud.show()
 	_move_lift(0.0)
-	_dialogue_step = 0
+	_dialogue_step = 2
 	_speech_for = 0.0
 	_interaction = false
 	for f: Dictionary in arena.fixtures:
@@ -97,13 +110,21 @@ func arrive_from_street() -> void:
 	_arrival_started = true
 	state = "lift_arrival"
 	_arrival_time = 0.0
+	_dialogue_step = 0
+	_opening_line_at = 0.0
+	_opening_line_duration = 0.0
+	_challenge_brace_at = 0.0
+	_handoff_at = -1.0
+	_handoff_duration = 0.0
 	P.set_value("cam.mode", "first")
 	player.reset(Transform3D(Basis(Vector3.UP, -PI * 0.5), (Lift.ROOF + Lift.CABIN_STOP) * U))
 	player.rig.follow_platform_height = false
 	cam.pitch = -0.034
 	cam.set_first_person(false)
-	_frame_arrival(player.rig.global_position)
-	get_parent().get("hud").hide()
+	_frame_arrival(player.rig.global_position, 0.0, 0.0)
+	var hud = get_parent().get("hud")
+	hud.show_cinematic_dialogue_only(true)
+	hud.show()
 
 
 func is_in_cinematic() -> bool:
@@ -112,26 +133,13 @@ func is_in_cinematic() -> bool:
 
 func skip_cinematic() -> void:
 	if state == "lift_arrival":
-		_arrival_time = ARRIVAL_END
+		_arrival_time = maxf(_arrival_time, WALK_STOP)
 		_move_lift(0.0)
 		var rig = player.rig
-		rig.facing_override = false
-		rig.move_command = Vector3.ZERO
-		rig.global_position = _arrival_feet(ARRIVAL_END)
+		rig.global_position = _arrival_feet(WALK_STOP)
 		rig.ground_height = rig.global_position.y
-		rig.heading = ROOF_YAW
-		rig.rotation.y = ROOF_YAW
-		rig.weapon_xf = rig.weapon_spin.global_transform
-		P.set_value("cam.mode", "first")
-		cam.set_first_person(true)
-		cam.yaw = ROOF_YAW
-		cam.pitch = 0.0
-		cam.snap(arena)
-		state = "fight"
-		state_t = 0.0
-		var hud = get_parent().get("hud")
-		if hud != null:
-			hud.show()
+		_duelist.skip_scripted_intro()
+		_finish_arrival()
 	elif state in ["roof_egress", "roof_departure"]:
 		TurnEnemyAudio.stop_voice()
 		_speech_for = 0.0
@@ -168,22 +176,81 @@ func step_cinematic(dt: float) -> bool:
 	if before < 4.29 and _arrival_time >= 4.29:
 		var doors_at := Lift.ROOF + Vector3(Lift.HALF_LENGTH, 1.25, 0.0)
 		Snd.play_at("slam", doors_at * U, {"gain": 0.44, "rate": 1.05})
+	var brace_progress := _step_arrival_dialogue(dt)
 	var rig = player.rig
 	var previous: Vector3 = rig.global_position
 	var at := _arrival_feet(_arrival_time)
 	rig.move_command = (at - _arrival_feet(before)) / maxf(dt, 0.001)
 	rig.facing_override = true
-	rig.facing_heading = lerpf(-PI * 0.5, ROOF_YAW, smoothstep(2.63, WALK_STOP, _arrival_time))
+	var arrival_yaw := lerpf(-PI * 0.5, ROOF_YAW, smoothstep(2.63, WALK_STOP, _arrival_time))
+	rig.facing_heading = lerp_angle(arrival_yaw, _duelist_view_yaw(at), smoothstep(3.10, 5.65, _arrival_time))
 	rig.advance(dt)
 	rig.global_position = at
 	EarthSet.resolve_feet(rig, previous, arena.solids)
 	rig.weapon_xf = rig.weapon_spin.global_transform
-	_frame_arrival(rig.global_position)
-	if _arrival_time >= ARRIVAL_END:
-		state = "fight"
-		state_t = 0.0
-		get_parent().get("hud").show()
+	var handoff := _arrival_handoff(brace_progress)
+	_frame_arrival(rig.global_position, brace_progress, handoff)
+	if handoff >= 1.0 and brace_progress >= 1.0:
+		_finish_arrival()
 	return true
+
+
+func _step_arrival_dialogue(dt: float) -> float:
+	_tick_speech(dt)
+	if _arrival_time >= DIALOGUE_AT and _speech_for <= 0.0 and _dialogue_step < 2:
+		var line := _dialogue_step
+		_say(line, 3.20 if line == 0 else 2.35)
+		_opening_line_at = _arrival_time
+		_opening_line_duration = _speech_for
+		if line == 1:
+			_challenge_brace_at = clampf(_opening_line_duration - 2.0, 0.0, CHALLENGE_BRACE_AT) \
+				if _opening_line_duration > 2.35 else 0.0
+	if _arrival_time < DOOR_OPEN:
+		return 0.0
+	var age := _arrival_time - _opening_line_at
+	var challenge := _dialogue_step == 2
+	var settle := challenge and age >= _challenge_brace_at - CHALLENGE_SETTLE_LEAD
+	var brace_limit := Duelist.INTRO_HANDOFF_AGE
+	if challenge and _speech_for > 0.0:
+		brace_limit = Duelist.INTRO_PLANTED_AGE if age >= _challenge_brace_at else 0.0
+	return _duelist.step_scripted_intro(dt, settle, brace_limit)
+
+
+func _arrival_handoff(brace_progress: float) -> float:
+	if _handoff_at < 0.0:
+		var brace_age := brace_progress * Duelist.INTRO_HANDOFF_AGE
+		# The brace clip starts lowering after its initial weight transfer.
+		if brace_age < HANDOFF_BRACE_START:
+			return 0.0
+		_handoff_at = _arrival_time
+		var charge_lead := Duelist.INTRO_HANDOFF_AGE - Duelist.INTRO_PLANTED_AGE
+		_handoff_duration = maxf(HANDOFF_MIN_DURATION, maxf(_speech_for + charge_lead,
+			Duelist.INTRO_HANDOFF_AGE - brace_age))
+	# Follow one time curve even while the low pose waits for the voice to finish.
+	return smoothstep(0.0, _handoff_duration, _arrival_time - _handoff_at)
+
+
+func _finish_arrival() -> void:
+	TurnEnemyAudio.stop_voice()
+	_dialogue_step = 2
+	_speech_for = 0.0
+	var rig = player.rig
+	rig.move_command = Vector3.ZERO
+	rig.facing_override = false
+	cam.yaw = _duelist_view_yaw(rig.global_position)
+	cam.pitch = -0.06
+	rig.heading = cam.yaw
+	rig.rotation.y = cam.yaw
+	rig.weapon_xf = rig.weapon_spin.global_transform
+	P.set_value("cam.mode", "first")
+	cam.set_first_person(true)
+	cam.snap(arena)
+	state = "fight"
+	state_t = 0.0
+	var hud = get_parent().get("hud")
+	hud.clear_message()
+	hud.show_cinematic_dialogue_only(false)
+	hud.show()
 
 
 func _step_egress(dt: float) -> void:
@@ -280,26 +347,77 @@ func _arrival_feet(t: float) -> Vector3:
 	return (Lift.ROOF + Lift.CABIN_STOP.lerp(Lift.ROOF_STOP, stride)) * U
 
 
-func _frame_arrival(feet_world: Vector3) -> void:
+func _frame_arrival(feet_world: Vector3, brace_progress: float, handoff: float) -> void:
 	var t := _arrival_time
 	var feet := feet_world / U
 	var across_sill := smoothstep(1.89, 3.15, t)
 	var step_out := smoothstep(1.53, 3.19, t)
-	var handoff := smoothstep(3.22, VIEW_END, t)
-	cam.yaw = lerpf(-PI * 0.5, ROOF_YAW, step_out)
-	cam.pitch = lerpf(-0.034, 0.045, step_out)
 	var side := lerpf(1.01, 0.78, across_sill)
 	var eye := (feet + Vector3(lerpf(-0.90, -1.60, step_out), lerpf(1.97, 1.84, step_out), -side)) * U
 	var target := (feet + Vector3(2.10, lerpf(1.51, 1.19, step_out), 0.14 + 0.51 * step_out)) * U
 	var follow := Transform3D(Basis.looking_at(target - eye), eye)
-	var first_view: Transform3D = cam.fp_transform()
-	if handoff >= 0.79 and not cam.first_person:
+
+	var line_age := maxf(0.0, t - _opening_line_at)
+	var line_progress := line_age / maxf(0.1, _opening_line_duration) if _dialogue_step > 0 else 0.0
+	var shot := _dialogue_shot(line_progress)
+	var reveal := smoothstep(2.85, DUELIST_REVEAL_END, t) if shot == ArrivalShot.DUELIST else 1.0
+	var shot_eye := Vector3(-4.10, 1.75, 1.95)
+	var shot_target := _duelist.ground_position() + Vector3.UP * 1.32 * U
+	var shot_fov := 50.0
+	match shot:
+		ArrivalShot.DUELIST:
+			shot_eye = shot_eye.lerp(Vector3(-3.6, 1.63, 1.42), smoothstep(0.0, REACTION_CUT, line_progress))
+		ArrivalShot.PLAYER:
+			var drift := smoothstep(REACTION_CUT, GUARD_CUT, line_progress)
+			shot_eye = feet + Vector3(2.5, 1.83, -1.43).lerp(Vector3(2.28, 1.77, -1.15), drift)
+			shot_target = feet_world + Vector3.UP * 1.58 * U
+			shot_fov = 46.0
+		ArrivalShot.GUARD:
+			var drift := smoothstep(GUARD_CUT, WIDE_CUT, line_progress)
+			var guard := (enemies[0].ground_position() as Vector3) / U
+			shot_eye = guard + Vector3(-2.60, 1.47, 3.08).lerp(Vector3(-2.05, 1.50, 2.94), drift)
+			shot_target = (guard + Vector3(0.0, 1.19, 0.0)) * U
+			shot_fov = 47.0
+		ArrivalShot.WIDE:
+			var drift := smoothstep(WIDE_CUT, 1.0, line_progress)
+			shot_eye = Vector3(-14.1, 6.0, 8.95).lerp(Vector3(-13.0, 6.38, 8.1), drift)
+			shot_target = Vector3(-2.9, 0.81, -0.1) * U
+			shot_fov = 59.0
+		ArrivalShot.CHALLENGE:
+			var drift := smoothstep(0.0, 0.44, line_progress)
+			shot_eye = Vector3(-4.05, 1.59, 0.57).lerp(Vector3(-3.40, 1.54, 0.18), drift)
+			shot_target.y = lerpf(1.30, 0.91, brace_progress) * U
+			shot_fov = 49.0
+	shot_eye *= U
+	var dialogue_view := Transform3D(Basis.looking_at(shot_target - shot_eye), shot_eye)
+
+	cam.yaw = lerp_angle(lerpf(-PI * 0.5, ROOF_YAW, step_out), _duelist_view_yaw(feet_world), handoff)
+	cam.pitch = lerpf(-0.034, -0.06, handoff)
+	var view := follow.interpolate_with(dialogue_view, reveal).interpolate_with(cam.fp_transform(), handoff)
+	# Keep the returning camera above the near shoulder until it reaches the eye.
+	view.origin += Vector3(0.0, 0.27, -0.22) * (sin(PI * handoff) * U)
+	if handoff >= 0.86 and not cam.first_person:
 		cam.set_first_person(true)
-	var view := follow.interpolate_with(first_view, handoff)
-	# Clear the near shoulder before settling at eye level.
-	view.origin += Vector3(0.0, 0.37, -0.26) * (sin(PI * handoff) * U)
 	cam.camera.global_transform = view
-	cam.camera.fov = lerpf(lerpf(61.0, 72.0, step_out), P.getf("cam.first_fov"), handoff)
+	var film_fov := lerpf(lerpf(61.0, 69.0, step_out), shot_fov, reveal)
+	cam.camera.fov = lerpf(film_fov, P.getf("cam.first_fov"), handoff)
+
+
+func _dialogue_shot(line_progress: float) -> ArrivalShot:
+	if _dialogue_step == 2:
+		return ArrivalShot.CHALLENGE
+	if line_progress < REACTION_CUT:
+		return ArrivalShot.DUELIST
+	if line_progress < GUARD_CUT:
+		return ArrivalShot.PLAYER
+	if line_progress < WIDE_CUT:
+		return ArrivalShot.GUARD
+	return ArrivalShot.WIDE
+
+
+func _duelist_view_yaw(feet: Vector3) -> float:
+	var toward := _duelist.ground_position() - feet
+	return atan2(-toward.x, -toward.z)
 
 
 func _move_lift(amount: float) -> void:
@@ -332,7 +450,7 @@ func _spawn_duelist() -> void:
 	var duelist := Duelist.new()
 	duelist.level = self
 	add_child(duelist)
-	duelist.setup_duelist(player, [], arena.bounds, Vector3(2.8, 0, -2.8) * U, 3.0)
+	duelist.setup_duelist(player, [], arena.bounds, Vector3(2.8, 0, -2.8) * U, 3.0, PI)
 	var blade := BladeTerrain.new()
 	duelist.terrain_blade_step = _constrain_duelist_blade.bind(blade)
 	duelist.terrain_blade_reset = blade.reset
@@ -371,14 +489,9 @@ func step(dt: float, ctx: Dictionary) -> void:
 	if player_can_act():
 		_step_interactions()
 	_tick_speech(dt)
-	var feet: Vector3 = player.rig.global_position
 	if player_can_act():
 		if not _duelist.alive and _dialogue_step < 4:
 			_say(3, 2.30)
-		elif feet.x > -9.0 * U and _dialogue_step == 0:
-			_say(0, 3.2)
-		elif _dialogue_step == 1 and _speech_for <= 0.0:
-			_say(1, 2.35)
 		elif _dialogue_step == 2 and _speech_for <= 0.0 and _duelist.hp <= _duelist.max_hp * 0.67:
 			_say(2, 2.40)
 	super.step(dt, ctx)

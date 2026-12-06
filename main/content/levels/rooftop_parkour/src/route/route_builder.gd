@@ -13,6 +13,8 @@ const KitLib := preload("res://rooftop_parkour/src/route/route_kit.gd")
 const MatLib := preload("res://rooftop_parkour/src/route/route_mats.gd")
 
 const U := 1.0 / 0.547
+# Both rooftop arenas bake this route. Bump the revision when its geometry changes.
+const ROUTE_GEOMETRY_REVISION := 1
 
 # A -------------------------------------------------------------------------
 const A_CX := 0.0
@@ -169,6 +171,7 @@ static func build(origin: Vector3 = Vector3.ZERO) -> Dictionary:
 	return {
 		"node": root,
 		"kind": "rooftop_parkour",
+		"route_geometry_revision": ROUTE_GEOMETRY_REVISION,
 		"name_cn": "悬流踏破云飞",
 		"hint": "从 A 楼顶跃向 B 停车坪，绕过太阳能阵列与设备，经连廊抵达 C 楼顶；锁闭的检修门后是亮着灯的走廊。",
 		"floor_y": 0.0,
@@ -208,14 +211,19 @@ static func _build_a(kit, ctx: Dictionary) -> void:
 	_platform(ctx, 0.0, (A_BASE_Z0 + A_BASE_Z1) * 0.5, A_BASE_HX, (A_BASE_Z1 - A_BASE_Z0) * 0.5, A_BASE_TOP)
 
 	# ---- V4 base façade (0..70): brutalist concrete + refractory brick + mega-ribs ----
-	_curtain(kit, "facade_office", Vector3(-A_BASE_HX, 0, A_BASE_Z1),
-		Vector3(A_BASE_HX, 0, A_BASE_Z1), 0.0, A_BASE_TOP, Vector3(0, 0, 1), 3.0, 3.5, C_CONC)
+	# The slab caps the curtains. The end walls own the shell returns at each corner.
+	var curtain_top := A_BASE_TOP - 0.58
+	var landing_face := A_BASE_Z1 - 0.12
+	_curtain(kit, "facade_office", Vector3(-A_BASE_HX, 0, landing_face),
+		Vector3(A_BASE_HX, 0, landing_face), 0.0, curtain_top, Vector3(0, 0, 1), 3.0, 3.5, C_CONC)
 	_curtain(kit, "facade_office", Vector3(A_BASE_HX, 0, A_BASE_Z0),
-		Vector3(-A_BASE_HX, 0, A_BASE_Z0), 0.0, A_BASE_TOP, Vector3(0, 0, -1), 3.0, 3.5, C_CONC)
+		Vector3(-A_BASE_HX, 0, A_BASE_Z0), 0.0, curtain_top, Vector3(0, 0, -1), 3.0, 3.5, C_CONC)
 	_curtain(kit, "facade_office", Vector3(A_BASE_HX, 0, A_BASE_Z1),
-		Vector3(A_BASE_HX, 0, A_BASE_Z0), 0.0, A_BASE_TOP, Vector3(1, 0, 0), 3.0, 3.5, C_CONC)
+		Vector3(A_BASE_HX, 0, A_BASE_Z0), 0.0, curtain_top, Vector3(1, 0, 0), 3.0, 3.5,
+		C_CONC, Vector2(0.80, 0.68), Vector2i.ZERO)
 	_curtain(kit, "facade_office", Vector3(-A_BASE_HX, 0, A_BASE_Z0),
-		Vector3(-A_BASE_HX, 0, A_BASE_Z1), 0.0, A_BASE_TOP, Vector3(-1, 0, 0), 3.0, 3.5, C_CONC)
+		Vector3(-A_BASE_HX, 0, A_BASE_Z1), 0.0, curtain_top, Vector3(-1, 0, 0), 3.0, 3.5,
+		C_CONC, Vector2(0.68, 0.80), Vector2i.ZERO)
 
 	# External Neo-Brutalist battered concrete load-bearing buttress ribs along base (none protruding into A->B gap)
 	for bi in 5:
@@ -233,9 +241,9 @@ static func _build_a(kit, ctx: Dictionary) -> void:
 	for sx: float in [-1.0, 1.0]:
 		for sz: float in [-1.0, 1.0]:
 			var pz0: float = (A_BASE_Z0 - 0.95) if sz < 0.0 else (A_BASE_Z1 - 1.90)
-			var pz1: float = (A_BASE_Z0 + 0.95) if sz < 0.0 else A_BASE_Z1
+			var pz1: float = (A_BASE_Z0 + 0.95) if sz < 0.0 else A_BASE_Z1 - 0.07
 			_fbox(kit, "concrete_dark", sx * A_BASE_HX - 0.95, sx * A_BASE_HX + 0.95,
-				0.0, A_BASE_TOP, pz0, pz1, C_CONC)
+				0.0, A_BASE_TOP - 0.04, pz0, pz1, C_CONC)
 	_band(kit, "brick_dark", -A_BASE_HX - 0.22, A_BASE_HX + 0.22, A_BASE_TOP - 4.8, A_BASE_TOP - 1.2,
 		A_BASE_Z0 - 0.22, A_BASE_Z1, C_BRICK)
 	_band(kit, "concrete_dark", -A_BASE_HX - 0.48, A_BASE_HX + 0.48, A_BASE_TOP - 1.2, A_BASE_TOP - 0.075,
@@ -247,14 +255,18 @@ static func _build_a(kit, ctx: Dictionary) -> void:
 		A_BASE_TOP, 0.9, 0.16, C_CONC, true)
 
 	# ---- V4 upper tower shell (70..80): refractory brick interlayer + concrete mega-ribs ----
-	_curtain(kit, "facade_office", Vector3(-A_TOP_HX, 0, A_CZ + A_TOP_HZ),
-		Vector3(A_TOP_HX, 0, A_CZ + A_TOP_HZ), A_BASE_TOP, A_ROOF - 2.2, Vector3(0, 0, 1), 2.9, 3.5, C_CONC)
+	var upper_landing_face := A_CZ + A_TOP_HZ - 0.05
+	_curtain(kit, "facade_office", Vector3(-A_TOP_HX, 0, upper_landing_face),
+		Vector3(A_TOP_HX, 0, upper_landing_face), A_BASE_TOP, A_ROOF - 2.2,
+		Vector3(0, 0, 1), 2.9, 3.5, C_CONC)
 	_curtain(kit, "facade_office", Vector3(A_TOP_HX, 0, A_CZ - A_TOP_HZ),
 		Vector3(-A_TOP_HX, 0, A_CZ - A_TOP_HZ), A_BASE_TOP, A_ROOF - 2.2, Vector3(0, 0, -1), 2.9, 3.5, C_CONC)
 	_curtain(kit, "facade_office", Vector3(A_TOP_HX, 0, A_CZ + A_TOP_HZ),
-		Vector3(A_TOP_HX, 0, A_CZ - A_TOP_HZ), A_BASE_TOP, A_ROOF - 2.2, Vector3(1, 0, 0), 2.9, 3.5, C_CONC)
+		Vector3(A_TOP_HX, 0, A_CZ - A_TOP_HZ), A_BASE_TOP, A_ROOF - 2.2, Vector3(1, 0, 0), 2.9, 3.5,
+		C_CONC, Vector2(0.73, 0.68), Vector2i.ZERO)
 	_curtain(kit, "facade_office", Vector3(-A_TOP_HX, 0, A_CZ - A_TOP_HZ),
-		Vector3(-A_TOP_HX, 0, A_CZ + A_TOP_HZ), A_BASE_TOP, A_ROOF - 2.2, Vector3(-1, 0, 0), 2.9, 3.5, C_CONC)
+		Vector3(-A_TOP_HX, 0, A_CZ + A_TOP_HZ), A_BASE_TOP, A_ROOF - 2.2, Vector3(-1, 0, 0), 2.9, 3.5,
+		C_CONC, Vector2(0.68, 0.73), Vector2i.ZERO)
 
 	# Dark refractory brick mechanical belt (77.6..79.4) + heavy concrete cornice lip (79.4..80.0)
 	_band(kit, "brick_dark", -A_TOP_HX - 0.18, A_TOP_HX + 0.18, A_ROOF - 2.4, A_ROOF - 0.58,
@@ -324,8 +336,8 @@ static func _build_a(kit, ctx: Dictionary) -> void:
 		_fbox(kit, "paint_white", 0.9, 3.4, A_ROOF + 0.010, A_ROOF + 0.018, z - 0.10, z + 0.10, C_PAINT_W)
 
 	# Parapets: west/east/back, and the south edge with a 9 m take-off gap (100% unchanged collision).
-	_parapet_x(kit, ctx, -A_TOP_HX + 0.22, A_ROOF_Z0 + 0.3, A_ROOF_Z1, A_ROOF, 1.05, 0.36, C_CONC, 1.0)
-	_parapet_x(kit, ctx, A_TOP_HX - 0.22, A_ROOF_Z0 + 0.3, A_ROOF_Z1, A_ROOF, 1.05, 0.36, C_CONC, -1.0)
+	_parapet_x(kit, ctx, -A_TOP_HX + 0.22, A_ROOF_Z0 + 0.3, A_ROOF_Z1, A_ROOF, 1.05, 0.36, C_CONC, 1.0, Vector2(0.10, 0.40))
+	_parapet_x(kit, ctx, A_TOP_HX - 0.22, A_ROOF_Z0 + 0.3, A_ROOF_Z1, A_ROOF, 1.05, 0.36, C_CONC, -1.0, Vector2(0.10, 0.40))
 	_parapet_z(kit, ctx, A_ROOF_Z0 + 0.22, -A_TOP_HX, A_TOP_HX, A_ROOF, 1.05, 0.36, C_CONC, 1.0)
 	_parapet_z(kit, ctx, A_ROOF_Z1 - 0.22, -A_TOP_HX, -A_JUMP_GAP, A_ROOF, 1.05, 0.36, C_CONC, -1.0)
 	_parapet_z(kit, ctx, A_ROOF_Z1 - 0.22, A_JUMP_GAP, A_TOP_HX, A_ROOF, 1.05, 0.36, C_CONC, -1.0)
@@ -733,7 +745,9 @@ static func _build_bridge(kit, ctx: Dictionary) -> void:
 			Vector3(sx * 3.6, C_TOP - 5.2, C_Z0), 0.52, 0.28, 0.055, C_METAL)
 		for i in 4:
 			var z := BR_CZ - BR_HZ + 0.5 + float(i) * 1.9
-			kit.i_beam("metal_dark", Vector3(-gx, BR_TOP - 1.15, z), Vector3(gx, BR_TOP - 1.15, z), 0.42, 0.22, 0.05, C_DARK)
+			if sx > 0.0:
+				kit.i_beam("metal_dark", Vector3(-gx, BR_TOP - 1.15, z),
+					Vector3(gx, BR_TOP - 1.15, z), 0.42, 0.22, 0.05, C_DARK)
 			kit.tube("steel_dark", Vector3(gx, BR_TOP - 0.65, z),
 				Vector3(sx * 0.8, BR_TOP - 2.35, z + 0.95), 0.085, 8, C_METAL)
 			kit.tube("steel_dark", Vector3(gx, BR_TOP - 0.65, z + 0.95),
@@ -744,10 +758,11 @@ static func _build_bridge(kit, ctx: Dictionary) -> void:
 			Vector2(2.2, 2.6), Vector2(1.1, 1.3), 24.0, Vector2(0.0, 0.0), 0.0, C_CONC)
 		kit.box("metal_dark", Vector3(0.72, BR_TOP - 24.8, 0.78),
 			Vector3(sx * 3.1, 24.0 + (BR_TOP - 24.8) * 0.5, BR_CZ), Basis.IDENTITY, C_DARK)
-		for y in [26.0, 42.0, 58.0]:
-			kit.i_beam("steel_dark", Vector3(-3.1, y, BR_CZ), Vector3(3.1, y, BR_CZ), 0.42, 0.22, 0.05, C_METAL)
-			kit.tube("steel_dark", Vector3(-3.1, y, BR_CZ), Vector3(3.1, y + 12.0, BR_CZ), 0.09, 8, C_METAL)
-			kit.tube("steel_dark", Vector3(3.1, y, BR_CZ), Vector3(-3.1, y + 12.0, BR_CZ), 0.09, 8, C_METAL)
+		if sx > 0.0:
+			for y in [26.0, 42.0, 58.0]:
+				kit.i_beam("steel_dark", Vector3(-3.1, y, BR_CZ), Vector3(3.1, y, BR_CZ), 0.42, 0.22, 0.05, C_METAL)
+				kit.tube("steel_dark", Vector3(-3.1, y, BR_CZ), Vector3(3.1, y + 12.0, BR_CZ), 0.09, 8, C_METAL)
+				kit.tube("steel_dark", Vector3(3.1, y, BR_CZ), Vector3(-3.1, y + 12.0, BR_CZ), 0.09, 8, C_METAL)
 
 		# Cantilevered flanking geothermal pipe-bridges outside |x| > 4.45 m (100% clear of walkway!)
 		var px: float = float(sx) * 4.95
@@ -771,8 +786,6 @@ static func _build_bridge(kit, ctx: Dictionary) -> void:
 		_railing(kit, ctx, Vector2(sx * (BR_HX - 0.10), BR_CZ - BR_HZ + 0.1),
 			Vector2(sx * (BR_HX - 0.10), BR_CZ + BR_HZ - 0.1), BR_TOP, 1.15,
 			Vector2(-sx, 0), true, COL_STEEL_CYAN)
-		_fbox(kit, "glass_rail", sx * (BR_HX - 0.10) - 0.025, sx * (BR_HX - 0.10) + 0.025,
-			BR_TOP + 0.12, BR_TOP + 1.05, BR_CZ - BR_HZ + 0.2, BR_CZ + BR_HZ - 0.2, Color.WHITE)
 
 	# Heavy industrial steel canopy @ BR_ROOF (80.5m) with riveted gussets & bulkhead cage lamps.
 	for sx in [-1.0, 1.0]:
@@ -854,8 +867,8 @@ static func _build_c(kit, ctx: Dictionary) -> void:
 	# Parapets: near edge opening x -4..4, sides full, river edge low curb + glass (100% unchanged collision).
 	_parapet_z(kit, ctx, C_Z0 + 0.20, -C_HX, -4.0, C_TOP, 1.05, 0.35, C_CONC_WARM, 1.0)
 	_parapet_z(kit, ctx, C_Z0 + 0.20, 4.0, C_HX, C_TOP, 1.05, 0.35, C_CONC_WARM, 1.0)
-	_parapet_x(kit, ctx, -C_HX + 0.20, C_Z0 + 0.3, C_Z1 - 0.3, C_TOP, 1.05, 0.35, C_CONC_WARM, 1.0, 0.075)
-	_parapet_x(kit, ctx, C_HX - 0.20, C_Z0 + 0.3, C_Z1 - 0.3, C_TOP, 1.05, 0.35, C_CONC_WARM, -1.0, 0.075)
+	_parapet_x(kit, ctx, -C_HX + 0.20, C_Z0 + 0.3, C_Z1 - 0.3, C_TOP, 1.05, 0.35, C_CONC_WARM, 1.0, Vector2(0.075, 0.0))
+	_parapet_x(kit, ctx, C_HX - 0.20, C_Z0 + 0.3, C_Z1 - 0.3, C_TOP, 1.05, 0.35, C_CONC_WARM, -1.0, Vector2(0.075, 0.0))
 	# River edge: 0.42 m curb all across, glass balustrade except the centre jump window x -6..6.
 	_fbox(kit, "concrete_dark", -C_HX, C_HX, C_TOP, C_TOP + 0.42, C_Z1 - 0.42, C_Z1 - 0.10, C_CONC)
 	_fbox(kit, "paint_yellow", -5.8, 5.8, C_TOP + 0.422, C_TOP + 0.432, C_Z1 - 0.42, C_Z1 - 0.12, C_PAINT_Y)
@@ -926,8 +939,8 @@ static func _build_c(kit, ctx: Dictionary) -> void:
 		_fbox(kit, "glass_warm", wx - 0.9, wx + 0.9, 73.4, 76.4, C_Z0 - 0.10, C_Z0 - 0.04, Color.WHITE)
 		_fbox(kit, "metal_dark", wx - 1.0, wx + 1.0, 73.3, 73.5, C_Z0 - 0.14, C_Z0 - 0.02, C_DARK)
 		_fbox(kit, "metal_dark", wx - 1.0, wx + 1.0, 76.4, 76.58, C_Z0 - 0.14, C_Z0 - 0.02, C_DARK)
-		_fbox(kit, "metal_dark", wx - 1.0, wx - 0.86, 73.4, 76.5, C_Z0 - 0.14, C_Z0 - 0.02, C_DARK)
-		_fbox(kit, "metal_dark", wx + 0.86, wx + 1.0, 73.4, 76.5, C_Z0 - 0.14, C_Z0 - 0.02, C_DARK)
+		_fbox(kit, "metal_dark", wx - 1.0, wx - 0.86, 73.5, 76.4, C_Z0 - 0.14, C_Z0 - 0.02, C_DARK)
+		_fbox(kit, "metal_dark", wx + 0.86, wx + 1.0, 73.5, 76.4, C_Z0 - 0.14, C_Z0 - 0.02, C_DARK)
 	_fbox(kit, "metal_dark", -4.9, 4.9, 76.55, 76.78, C_Z0 - 0.34, C_Z0 + 0.05, C_DARK)
 	# Near-face industrial sector sign (seen from the skybridge).
 	_wall_sign(kit, Vector3(0.0, 70.2, C_Z0 - 0.16), Vector2(15.0, 4.8),
@@ -1026,10 +1039,13 @@ static func _curtain(kit, mat: String, a: Vector3, b: Vector3, y0: float, y1: fl
 
 
 static func _parapet_x(kit, ctx: Dictionary, x: float, z0: float, z1: float,
-		base: float, h: float, t: float, col: Color, inward_x: float, trim_start := 0.0) -> void:
-	var cap_start := z0 + trim_start + (0.06 if trim_start > 0.0 else 0.0)
-	_fbox(kit, "concrete", x - t * 0.5, x + t * 0.5, base, base + h, z0 + trim_start, z1, col)
-	_fbox(kit, "metal_dark", x - t * 0.5 - 0.06, x + t * 0.5 + 0.06, base + h, base + h + 0.09, cap_start, z1, C_DARK)
+		base: float, h: float, t: float, col: Color, inward_x: float, trim := Vector2.ZERO) -> void:
+	# End parapets own the corners. Their metal caps extend 6 cm beyond the concrete.
+	var cap_start := z0 + trim.x + (0.06 if trim.x > 0.0 else 0.0)
+	var cap_end := z1 - trim.y - (0.06 if trim.y > 0.0 else 0.0)
+	_fbox(kit, "concrete", x - t * 0.5, x + t * 0.5, base, base + h, z0 + trim.x, z1 - trim.y, col)
+	_fbox(kit, "metal_dark", x - t * 0.5 - 0.06, x + t * 0.5 + 0.06,
+		base + h, base + h + 0.09, cap_start, cap_end, C_DARK)
 	_solid(ctx, x - t * 0.5, x + t * 0.5, base, base + h, z0, z1, false)
 	ctx.walls.append(_wall_units(x, z0, x, z1, base, base + h, Vector2(inward_x, 0.0), ctx))
 	# Exterior cast-iron stiffening ribs along outside face only (zero inward protrusion!)
@@ -1055,8 +1071,8 @@ static func _parapet_z(kit, ctx: Dictionary, z: float, x0: float, x1: float,
 
 static func _parapet_rect(kit, ctx: Dictionary, x0: float, x1: float, z0: float, z1: float,
 		base: float, h: float, t: float, col: Color, _neon: bool) -> void:
-	_parapet_x(kit, ctx, x0 + t * 0.5, z0, z1, base, h, t, col, 1.0)
-	_parapet_x(kit, ctx, x1 - t * 0.5, z0, z1, base, h, t, col, -1.0)
+	_parapet_x(kit, ctx, x0 + t * 0.5, z0, z1, base, h, t, col, 1.0, Vector2(t, t))
+	_parapet_x(kit, ctx, x1 - t * 0.5, z0, z1, base, h, t, col, -1.0, Vector2(t, t))
 	_parapet_z(kit, ctx, z0 + t * 0.5, x0, x1, base, h, t, col, 1.0)
 	_parapet_z(kit, ctx, z1 - t * 0.5, x0, x1, base, h, t, col, -1.0)
 
@@ -1393,8 +1409,9 @@ static func _b_tower_detail(kit, _ctx: Dictionary) -> void:
 		for tier_y: float in [88.0, 118.0, 154.0, 194.0]:
 			kit.i_beam("steel_dark", Vector3(B_TOWER_X0 - 0.62, tier_y, z_a),
 				Vector3(B_TOWER_X0 - 0.62, tier_y + 22.0, z_b), 0.45, 0.26, 0.055, C_METAL)
-			kit.i_beam("steel_dark", Vector3(B_TOWER_X0 - 0.62, tier_y + 22.0, z_a),
-				Vector3(B_TOWER_X0 - 0.62, tier_y, z_b), 0.45, 0.26, 0.055, C_METAL)
+			# Stagger the crossed beams in depth where their flanges meet.
+			kit.i_beam("steel_dark", Vector3(B_TOWER_X0 - 0.76, tier_y + 22.0, z_a),
+				Vector3(B_TOWER_X0 - 0.76, tier_y, z_b), 0.45, 0.26, 0.055, C_METAL)
 
 	# 3) Rows of Heavy Black-Iron Geothermal Steam Risers + Flanged Saddle Clamps + Steam Plumes!
 	for rz_base in [1845.8, 1861.2, 1877.2, 1893.2, 1908.6]:
@@ -1481,8 +1498,8 @@ static func _b_tower_south(kit, _ctx: Dictionary) -> void:
 	for tier_y in [62.0, 96.0, 132.0, 172.0, 214.0]:
 		kit.i_beam("steel_dark", Vector3(B_TOWER_X0 + 0.5, tier_y, B_NEAR - 0.68),
 			Vector3(B_TOWER_X1 - 0.5, tier_y + 26.0, B_NEAR - 0.68), 0.48, 0.28, 0.06, C_METAL)
-		kit.i_beam("steel_dark", Vector3(B_TOWER_X1 - 0.5, tier_y, B_NEAR - 0.68),
-			Vector3(B_TOWER_X0 + 0.5, tier_y + 26.0, B_NEAR - 0.68), 0.48, 0.28, 0.06, C_METAL)
+		kit.i_beam("steel_dark", Vector3(B_TOWER_X1 - 0.5, tier_y, B_NEAR - 0.82),
+			Vector3(B_TOWER_X0 + 0.5, tier_y + 26.0, B_NEAR - 0.82), 0.48, 0.28, 0.06, C_METAL)
 
 	# Twin Giant Black-Iron Geothermal Risers climbing South Face + Steam Relief Plume
 	for sx_pipe in [8.85, 21.15]:
@@ -1706,8 +1723,8 @@ static func _locked_door(kit, ctx: Dictionary) -> void:
 	_fbox(kit, "metal_dark", 13.80, 13.86, y0 + 0.14, y0 + 2.48, door_z0 + 0.20, door_z1 - 0.20, C_DARK)
 	kit.box("neon", Vector3(0.02, 2.1, 0.035), Vector3(13.79, y0 + 1.32, door_z0 + 0.26), Basis.IDENTITY, COL_STEEL_CYAN)
 	kit.box("lamp", Vector3(1.1, 0.05, 0.14), Vector3(13.1, y1 - 0.36, 1841.5), Basis.IDENTITY, COL_STEEL_CYAN)
-	_fbox(kit, "rubber", xw, xb, y0 + 0.14, y0 + 0.28, z0, z0 + 0.16, Color(0.8, 0.8, 0.8))
-	_fbox(kit, "rubber", xw, xb, y0 + 0.14, y0 + 0.28, z1 - 0.16, z1, Color(0.8, 0.8, 0.8))
+	_fbox(kit, "rubber", xw, xb, y0 + 0.14, y0 + 0.28, z0 + 0.14, z0 + 0.17, Color(0.8, 0.8, 0.8))
+	_fbox(kit, "rubber", xw, xb, y0 + 0.14, y0 + 0.28, z1 - 0.17, z1 - 0.14, Color(0.8, 0.8, 0.8))
 	_fbox(kit, "paint_yellow", xw + 0.4, xb - 0.3, y0 + 0.141, y0 + 0.146, z0 + 0.45, z1 - 0.45, C_PAINT_Y)
 	for z in [z0 + 0.75, z0 + 2.55, z1 - 0.65]:
 		kit.flanged_pipe("copper", "metal_dark", Vector3(xw + 0.1, y1 - 0.32, z), Vector3(xb - 0.25, y1 - 0.32, z), 0.065, 1.4, 8, Color.WHITE, C_DARK)

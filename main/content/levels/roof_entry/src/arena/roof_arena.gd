@@ -56,6 +56,7 @@ func _build() -> Dictionary:
 	_dress_lift_and_apron(Lift.ROOF)
 	return {"node": a.root, "name_cn": "高顶侧迎霜锷", "hint": "", "floor_y": 0.0,
 		"bounds": bounds, "walls": [], "cover": [], "solids": a.solids, "lamps": roof_lamps,
+		"route_geometry_revision": Route.ROUTE_GEOMETRY_REVISION,
 		# These source meshes already batch by material and keep their own LODs.
 		"presentation_nodes": [route_view, city_view], "stable_rooftop_lights": true,
 		"fixtures": fixtures, "fixture_buttons": true, "relay_lamp": a.light(Vector3(8.8, 1.7, 16.0), Color("7acaff"), 1.2, 8), "lift": lift,

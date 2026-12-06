@@ -54,10 +54,6 @@ const MODULE_SCENES := {
 ## 车流检查点占位：traffic agent 可用 set_checkpoint("river_wave", ...) 覆盖。
 const RIVER_CHECKPOINT_FALLBACK := Vector3(0.0, 62.0, 2016.0)
 
-## 本关性能档：3D 渲染分辨率默认降到 0.82（capture 与正常游玩一致）。
-## --perf-scale=1 用于截图验收/性能对照。
-const DEFAULT_PERF_SCALE := 0.67
-
 var phase := "roof_a"
 var checkpoint_phase := "roof_a"
 var modules := {}
@@ -222,10 +218,6 @@ func _finalize_start_level(resuming: bool) -> void:
 	if PHASES.has(boot_phase) and boot_phase != phase:
 		set_phase(boot_phase, false)
 	_maybe_skip_prewarm()
-	# session 在 add_child 之后还会调 _apply_render_options()（会把 3D scale 复位
-	# 到 1.0），所以延后一帧再写本关的性能档，保证 capture / 正常游玩都生效。
-	_apply_perf_scale.call_deferred()
-
 	if "--rooftop-god" in _cmd_flags() or "--rooftop-autotest" in _cmd_flags():
 		P.set_value("rules.god_mode", true)
 	if "--rooftop-autotest" in _cmd_flags() and not _autotest_running:
@@ -440,30 +432,6 @@ func _mark_warm(prewarmer: Node, mat: Material) -> bool:
 		return false
 	prewarmer.call("mark_material_warm", mat)
 	return true
-
-
-## 本关性能档：--perf-scale=<0.5..1.0>，默认 0.82。
-## Godot 4.7 的 3D 缩放模式用 FSR（动态分辨率升采样）；scale=1 时用 bilinear。
-## session 的 --perf-* 解析会先设一次，这里延后覆盖成关卡默认值/本关参数。
-func _apply_perf_scale() -> void:
-	if DisplayServer.get_name() == "headless":
-		return
-	var scale := DEFAULT_PERF_SCALE
-	var raw := _flag_value("perf-scale")
-	if raw != "":
-		scale = clampf(float(raw), 0.5, 1.0)
-	var vp := get_viewport()
-	if vp == null:
-		return
-	vp.scaling_3d_scale = scale
-	var is_compat := RenderingServer.get_current_rendering_method() == "gl_compatibility"
-	if scale < 0.999 and not is_compat:
-		vp.scaling_3d_mode = Viewport.SCALING_3D_MODE_FSR
-	else:
-		vp.scaling_3d_mode = Viewport.SCALING_3D_MODE_BILINEAR
-	print("[rooftop] perf-scale=%.2f (3d_scale=%.2f mode=%s)" % [
-		scale, vp.scaling_3d_scale,
-		"FSR" if vp.scaling_3d_mode == Viewport.SCALING_3D_MODE_FSR else "BILINEAR"])
 
 
 func _flag_value(key: String) -> String:

@@ -127,11 +127,8 @@ static func _build_environment(root: Node3D) -> void:
 	env.glow_intensity = 0.48
 	env.glow_bloom = 0.14
 
-	var main_loop := Engine.get_main_loop() as SceneTree
-	var turn_session: Node = main_loop.root.get_node_or_null("TurnSession") if main_loop != null and main_loop.root != null else null
-	var post_fx: bool = bool(turn_session.call("get_option", "display.post_fx", true)) if turn_session != null else true
 	env.ssr_enabled = false
-	env.ssao_enabled = post_fx
+	env.ssao_enabled = true
 	env.ssao_radius = 1.0
 	env.ssao_intensity = 1.0
 

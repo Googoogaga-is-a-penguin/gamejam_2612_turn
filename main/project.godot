@@ -7,7 +7,7 @@ config/use_custom_user_dir=true
 config/custom_user_dir_name="Godot/app_userdata/TURN"
 config/custom_user_dir_name.linux="godot/app_userdata/TURN"
 run/main_scene="res://ui/menu/menu.tscn"
-config/features=PackedStringArray("4.7", "GL Compatibility")
+config/features=PackedStringArray("4.7", "Forward Plus")
 boot_splash/show_image=false
 
 [autoload]
@@ -25,15 +25,14 @@ window/stretch/aspect="expand"
 
 [rendering]
 rendering_device/driver.windows="d3d12"
+renderer/rendering_method="forward_plus"
 renderer/rendering_method.linuxbsd="gl_compatibility"
-limits/global_shader_variables/buffer_size=65536
-renderer/rendering_method="gl_compatibility"
 renderer/rendering_method.mobile="gl_compatibility"
-occlusion_culling/use_occlusion_culling=false
+limits/global_shader_variables/buffer_size=65536
+occlusion_culling/use_occlusion_culling=true
+textures/vram_compression/import_s3tc_bptc=true
 textures/vram_compression/import_etc2_astc=true
-anti_aliasing/quality/msaa_3d=0
-lights_and_shadows/directional_shadow/size=1024
-lights_and_shadows/directional_shadow/soft_shadow_filter_quality=0
+anti_aliasing/quality/msaa_3d=1
 environment/ssao/half_size=true
 environment/ssao/quality=1
 global_illumination/voxel_gi/quality=0

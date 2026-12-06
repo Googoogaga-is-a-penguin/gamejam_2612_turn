@@ -1,6 +1,6 @@
 extends Node
 class_name TurnShaderPrewarmer
-## Non-blocking startup GLSL / Vulkan shader pipeline precompiler.
+## Non-blocking startup GLSL / Vulkan / D3D12 shader pipeline precompiler.
 ##
 ## Compiles all unique materials collected offline into
 ## res://runtime/cooked/shaders/all_materials.res in small per-frame batches
@@ -15,6 +15,8 @@ const Bundle = preload("res://core/cooked_bundle.gd")
 const RuntimeCache = preload("res://core/runtime_cache.gd")
 const SHADERS_PATH := "res://runtime/cooked/shaders/all_materials.res"
 const BATCH_PER_FRAME := 6
+const BATCH_PER_FRAME_D3D12 := 2
+const CHECKPOINT_INTERVAL := 24
 
 signal progress_changed(done: int, total: int)
 signal finished
@@ -30,6 +32,9 @@ var _quad: QuadMesh
 var _active_meshes: Array[MeshInstance3D] = []
 var _wait_frames := 0
 var _started_usec := 0
+var _batch_size := BATCH_PER_FRAME
+var _last_step_usec := 0
+var _last_checkpoint := 0
 
 
 static func material_key(mat: Material) -> String:
@@ -53,9 +58,37 @@ static func material_key(mat: Material) -> String:
 	return mat.get_class()
 
 
+static func _current_driver_lower() -> String:
+	if RenderingServer.has_method("get_current_rendering_driver_name"):
+		return String(RenderingServer.call("get_current_rendering_driver_name")).to_lower()
+	return ""
+
+
+static func is_adreno_vulkan_crash_prone() -> bool:
+	if OS.get_name() != "Windows":
+		return false
+	var drv := _current_driver_lower()
+	if drv != "vulkan":
+		return false
+	var adapter := RenderingServer.get_video_adapter_name().to_lower()
+	var vendor := RenderingServer.get_video_adapter_vendor().to_lower()
+	return "adreno" in adapter or "qualcomm" in vendor
+
+
 func start_startup_precompile() -> void:
-	if _running or _done or DisplayServer.get_name() == "headless":
+	var user_args := OS.get_cmdline_user_args()
+	if _running or _done or DisplayServer.get_name() == "headless" or "--no-shader-prewarm" in user_args:
 		_done = true
+		return
+	if is_adreno_vulkan_crash_prone():
+		push_warning(
+			"[shader_prewarm] Detected Qualcomm Adreno GPU with Vulkan on Windows; " +
+			"skipping startup shader precompile because Qualcomm's Windows Vulkan SPIR-V compiler " +
+			"(qcgpuarm64xcompilercore.dll) aborts with 'UNREACHABLE executed!' (Godot GH-116722). " +
+			"Launch with Direct3D 12 (--rendering-driver d3d12) instead."
+		)
+		_done = true
+		finished.emit()
 		return
 	RuntimeCache.init_and_validate()
 	for wk in RuntimeCache.warmed_keys().keys():
@@ -79,7 +112,11 @@ func start_startup_precompile() -> void:
 		progress_changed.emit(mats.size(), mats.size())
 		finished.emit()
 		return
+	var drv := _current_driver_lower()
+	_batch_size = BATCH_PER_FRAME_D3D12 if "d3d12" in drv else BATCH_PER_FRAME
 	_cursor = 0
+	_last_checkpoint = 0
+	_last_step_usec = 0
 	_running = true
 	_started_usec = Time.get_ticks_usec()
 	_setup_viewport()
@@ -141,6 +178,7 @@ func resume_startup() -> void:
 	if _running and not _done:
 		if _viewport != null and is_instance_valid(_viewport):
 			_viewport.render_target_update_mode = SubViewport.UPDATE_ALWAYS
+		_last_step_usec = 0
 		set_process(true)
 
 
@@ -205,6 +243,9 @@ func _process(_delta: float) -> void:
 	if not _running:
 		set_process(false)
 		return
+	var now_usec := Time.get_ticks_usec()
+	var frame_span_usec := (now_usec - _last_step_usec) if _last_step_usec > 0 else 0
+	_last_step_usec = now_usec
 	if _wait_frames > 0:
 		_wait_frames -= 1
 		return
@@ -221,7 +262,10 @@ func _process(_delta: float) -> void:
 		finished.emit()
 		return
 
-	var end := mini(_cursor + BATCH_PER_FRAME, _queue.size())
+	# Adaptive pacing: D3D12 SPIR-V -> NIR -> DXIL transpilation on cold boot can take
+	# tens of ms on big shaders; throttle to 1 shader with an extra breather frame if needed.
+	var step := 1 if frame_span_usec > 24000 else _batch_size
+	var end := mini(_cursor + step, _queue.size())
 	for i in range(_cursor, end):
 		var mat: Material = _queue[i]
 		var mi := MeshInstance3D.new()
@@ -235,5 +279,8 @@ func _process(_delta: float) -> void:
 		_warmed_keys[mk] = true
 		RuntimeCache.record_warmed_key(mk)
 	_cursor = end
-	_wait_frames = 1
+	if _cursor - _last_checkpoint >= CHECKPOINT_INTERVAL:
+		_last_checkpoint = _cursor
+		RuntimeCache.save()
+	_wait_frames = 2 if frame_span_usec > 24000 else 1
 	progress_changed.emit(_cursor, _queue.size())
