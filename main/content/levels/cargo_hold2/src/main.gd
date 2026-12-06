@@ -402,6 +402,7 @@ func restart_level() -> void:
 	level.start_level(level.index)
 	hud.hide()
 	hitstop = 0.0
+	TurnSession.request_gameplay_control()
 
 
 func next_level() -> void:

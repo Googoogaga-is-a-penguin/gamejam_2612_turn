@@ -459,6 +459,7 @@ func restart_level() -> void:
 	level.start_level(level.index)
 	hitstop = 0.0
 	replay.clear()
+	TurnSession.request_gameplay_control()
 
 
 func next_level() -> void:
