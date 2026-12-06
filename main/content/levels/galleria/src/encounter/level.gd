@@ -20,6 +20,9 @@ const STAIR_BLADE_MARGIN := 0.22
 const STAIR_EXIT := Vector3(SceneArena.STAIR_X, SceneArena.DECK_HEIGHT, SceneArena.STAIR_TOP + 3.2)
 ## 刀客上半身净空分段（旧 _duelist_body_clear 的元信息版参数）。
 const DUELIST_UPPER := {"radius": 1.18, "bottom": 1.10, "top": 4.53}
+const MEMORY_FRAGMENT_MSG := "记忆碎片: 格挡也可以反弹远程攻击,但麦克斯韦之瞳赋予你视线内的敌人几乎无限的反弹能力"
+const MEMORY_FRAGMENT_DELAY := 1.5
+const MEMORY_FRAGMENT_DURATION := 8.0
 var plunge_armed := false
 var drop_start_height := 0.0
 var was_airborne := false
@@ -27,6 +30,7 @@ var rng := RandomNumberGenerator.new()
 var player_previous := Vector3.ZERO
 var finishing_enemy: Node3D
 var _plunge_demonstrated := false
+var _memory_fragment_shown := false
 var _lab_lift := 0.0
 ## 碰撞预计算：把 walkables 的线性查找换成一次性标记，position_clear 每帧
 ## 会被寻路/移动调用上千次，这是 sentinel 寻路热点的根源。
@@ -93,6 +97,7 @@ func start_level_async(loading: Node = null) -> void:
 	if tree != null:
 		await tree.process_frame
 	_plunge_demonstrated = false
+	_memory_fragment_shown = false
 	_rebuild_collision_cache()
 	if projectiles != null:
 		projectiles.clear_all()
@@ -153,6 +158,7 @@ func start_level(_idx: int) -> void:
 		if arena.has("controls"):
 			arena["controls"].reset()
 	_plunge_demonstrated = false
+	_memory_fragment_shown = false
 	_rebuild_collision_cache()
 	if projectiles != null:
 		projectiles.clear_all()
@@ -242,6 +248,8 @@ func step(dt: float, ctx: Dictionary) -> void:
 	if state in ["fight", "clear"]:
 		for enemy in enemies:
 			enemy.step(dt, ctx)
+	if state == "fight" and not _memory_fragment_shown and not bool(arena.get("height_test", false)):
+		_step_memory_fragment()
 	if state == "clear":
 		if arena.has("lab"):
 			_step_lab_exit()
@@ -259,6 +267,21 @@ func on_enemy_died(enemy) -> void:
 	super.on_enemy_died(enemy)
 	if was_fighting and state == "clear" and arena.get("height_test", false):
 		finishing_enemy = enemy
+
+
+func _step_memory_fragment() -> void:
+	var host := get_parent()
+	var hud = host.get("hud") if host != null else null
+	if hud == null:
+		return
+	var delay := MEMORY_FRAGMENT_DELAY if hud.has_method("show_message") else 5.2
+	if state_t < delay:
+		return
+	_memory_fragment_shown = true
+	if hud.has_method("show_message"):
+		hud.show_message("NOVA", MEMORY_FRAGMENT_MSG, false, MEMORY_FRAGMENT_DURATION)
+	elif hud.has_method("show_banner"):
+		hud.show_banner("", MEMORY_FRAGMENT_MSG, MEMORY_FRAGMENT_DURATION)
 
 
 func approach_hint() -> String:
