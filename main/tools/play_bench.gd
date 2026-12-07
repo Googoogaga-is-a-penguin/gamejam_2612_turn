@@ -221,6 +221,17 @@ func _run() -> void:
 	_cam = get_tree().current_scene.get("cam")
 	# 无敌：默认开启，除非传 --no-god-mode。
 	TurnSession.set_game_param("rules.god_mode", not _args.has("no-god-mode"))
+	if _args.has("predict-always"):
+		TurnSession.set_game_param("rules.predict_always", true)
+		var cur_scene := get_tree().current_scene
+		if cur_scene != null:
+			var pred = cur_scene.get("_combat_predictor")
+			if pred == null:
+				pred = cur_scene.get("combat_predictor")
+			if pred == null:
+				pred = cur_scene.get("predictor")
+			if pred != null and pred.has_method("set_predict_always"):
+				pred.call("set_predict_always", true)
 	while str(_level.get("state")) != "fight" and str(_level.get("state")) != "":
 		await get_tree().process_frame
 	_gpu_query = _args.get("gpu-timing", "1") != "0"
@@ -581,25 +592,25 @@ func _stats() -> Dictionary:
 			break
 	return {
 		"frames": n,
-		"avg_ms": snappedf(sum / n, 3),
-		"fps_avg": snappedf(1000.0 / (sum / n), 1),
-		"p50_ms": snappedf(values[n / 2], 3),
-		"p95_ms": snappedf(values[mini(int(n * 0.95), n - 1)], 3),
-		"p99_ms": snappedf(values[mini(int(n * 0.99), n - 1)], 3),
-		"max_ms": snappedf(values[n - 1], 3),
-		"min_ms": snappedf(values[0], 3),
-		"process_p50_ms": snappedf(process_values[n / 2], 3),
-		"process_p95_ms": snappedf(process_values[mini(int(n * 0.95), n - 1)], 3),
-		"node_process_p50_ms": snappedf(proc_values[n / 2], 3),
-		"node_process_p95_ms": snappedf(proc_values[mini(int(n * 0.95), n - 1)], 3),
-		"game_process_p50_ms": snappedf(game_values[n / 2], 3),
-		"driver_process_p50_ms": snappedf(driver_values[n / 2], 3),
-		"gpu_p50_ms": snappedf(gpu_values[n / 2], 3),
-		"gpu_p95_ms": snappedf(gpu_values[mini(int(n * 0.95), n - 1)], 3),
-		"post_process_gap_p50_ms": snappedf(gap_values[n / 2], 3),
-		"post_process_gap_p95_ms": snappedf(gap_values[mini(int(n * 0.95), n - 1)], 3),
-		"render_setup_p50_ms": snappedf(setup_values[n / 2], 3),
-		"render_setup_p95_ms": snappedf(setup_values[mini(int(n * 0.95), n - 1)], 3),
+		"avg_ms": snappedf(sum / n, 0.001),
+		"fps_avg": snappedf(1000.0 / maxf(sum / n, 0.001), 0.1),
+		"p50_ms": snappedf(values[n / 2], 0.001),
+		"p95_ms": snappedf(values[mini(int(n * 0.95), n - 1)], 0.001),
+		"p99_ms": snappedf(values[mini(int(n * 0.99), n - 1)], 0.001),
+		"max_ms": snappedf(values[n - 1], 0.001),
+		"min_ms": snappedf(values[0], 0.001),
+		"process_p50_ms": snappedf(process_values[n / 2], 0.001),
+		"process_p95_ms": snappedf(process_values[mini(int(n * 0.95), n - 1)], 0.001),
+		"node_process_p50_ms": snappedf(proc_values[n / 2], 0.001),
+		"node_process_p95_ms": snappedf(proc_values[mini(int(n * 0.95), n - 1)], 0.001),
+		"game_process_p50_ms": snappedf(game_values[n / 2], 0.001),
+		"driver_process_p50_ms": snappedf(driver_values[n / 2], 0.001),
+		"gpu_p50_ms": snappedf(gpu_values[n / 2], 0.001),
+		"gpu_p95_ms": snappedf(gpu_values[mini(int(n * 0.95), n - 1)], 0.001),
+		"post_process_gap_p50_ms": snappedf(gap_values[n / 2], 0.001),
+		"post_process_gap_p95_ms": snappedf(gap_values[mini(int(n * 0.95), n - 1)], 0.001),
+		"render_setup_p50_ms": snappedf(setup_values[n / 2], 0.001),
+		"render_setup_p95_ms": snappedf(setup_values[mini(int(n * 0.95), n - 1)], 0.001),
 		"over_budget": over,
 		"worst": worst,
 	}
@@ -623,6 +634,7 @@ func _write_report(stats: Dictionary) -> void:
 		"content_scale_mode": get_window().content_scale_mode,
 		"stretch_scale_setting": ProjectSettings.get_setting("display/window/stretch/scale", -1),
 		"scaling_3d_scale": get_viewport().scaling_3d_scale,
+		"predict_always": _args.has("predict-always"),
 		"measure_s": _measure,
 		"stats": stats,
 		"snapshots": _snapshots,
