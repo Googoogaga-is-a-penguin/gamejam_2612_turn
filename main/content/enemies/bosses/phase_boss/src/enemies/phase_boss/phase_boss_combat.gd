@@ -118,6 +118,10 @@ var _intro_held := false
 var _intro_breath_time := 0.0
 var _last_player := Vector3.INF
 var _player_velocity := Vector3.ZERO
+var slot_idx: int = 0
+var rng_state: int = 0x701DC0BA
+var last_causal_action_id: int = 0
+var last_causal_kind: StringName = &""
 
 
 func _ready() -> void:
@@ -141,6 +145,11 @@ func _ready() -> void:
 	reset_at(global_position, global_rotation.y)
 
 
+func set_causal_hit(action_id: int, ckind: StringName) -> void:
+	last_causal_action_id = action_id
+	last_causal_kind = ckind
+
+
 func reset_at(at: Vector3, facing: float) -> void:
 	_actor.global_transform = Transform3D(_action_basis(facing), at)
 	phase = PhaseState.new()
@@ -162,6 +171,9 @@ func reset_at(at: Vector3, facing: float) -> void:
 	_flank_ready_at = 0.0
 	_last_player = Vector3.INF
 	_player_velocity = Vector3.ZERO
+	rng_state = SimRng.seed_for(0x701DC0BA, maxi(slot_idx, 0))
+	last_causal_action_id = 0
+	last_causal_kind = &""
 	_pose = null
 	_begin("idle", facing)
 	_apply_pose(at, 0.0)
@@ -507,7 +519,9 @@ func step(delta: float, player: Vector3, camera: Camera3D, capsule := {},
 
 
 func _start_breather(player: Vector3) -> void:
-	_rest = randf_range(0.14, 0.27) if _phased() else randf_range(0.28, 0.47)
+	rng_state = SimRng.step_state(rng_state)
+	var r := SimRng.randf_from_state(rng_state)
+	_rest = lerpf(0.14, 0.27, r) if _phased() else lerpf(0.28, 0.47, r)
 	_settle(player)
 
 

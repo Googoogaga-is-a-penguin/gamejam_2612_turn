@@ -121,6 +121,8 @@ func _post_start_level() -> void:
 			if i < zones.size():
 				_set_aa_zone_active(zones[i], false)
 		else:
+			if is_instance_valid(_hubs[i]) and _hubs[i].has_method("respawn"):
+				_hubs[i].respawn()
 			if i < zones.size():
 				_set_aa_zone_active(zones[i], true)
 	# 强制第一人称并清零震屏，避免开场 CG 期间视角错位或手持剑抖动
@@ -194,6 +196,31 @@ func _restore_waves_after_respawn() -> void:
 					e.finish_death(1.0)
 		else:
 			_wave_activated[wi] = false
+			if wi > 0:
+				for e in _wave_units[wi]:
+					if is_instance_valid(e):
+						enemies.erase(e)
+						archers.erase(e)
+						e.alive = false
+						e.visible = false
+						e.process_mode = Node.PROCESS_MODE_DISABLED
+	total_enemies = _count_countable_enemies()
+
+
+func _clear_enemies() -> void:
+	for hub in _hubs:
+		if is_instance_valid(hub):
+			hub.queue_free()
+	_hubs.clear()
+	super._clear_enemies()
+
+
+func combat_targets() -> Array:
+	return enemies + _hubs
+
+
+func current_wave_alive_count() -> int:
+	return alive_count()
 
 
 func is_in_cinematic() -> bool:
@@ -367,7 +394,6 @@ func _spawn_hub(i: int, sp: Dictionary) -> void:
 	add_child(hub)
 	hub.setup(i, sp["hub_pos"], sp["hull_anchor"], self, Callable(self, "_on_hub_destroyed"))
 	_hubs.append(hub)
-	enemies.append(hub)
 
 
 func _wave1_arc_positions() -> Array:
@@ -380,7 +406,21 @@ func _wave1_arc_positions() -> Array:
 
 func _ensure_wave_spawned(wi: int) -> void:
 	if not _wave_units[wi].is_empty():
-		return
+		var any_valid := false
+		for e in _wave_units[wi]:
+			if is_instance_valid(e):
+				any_valid = true
+				if not enemies.has(e):
+					e.respawn()
+					e.visible = true
+					e.process_mode = Node.PROCESS_MODE_INHERIT
+					enemies.append(e)
+					if String(e.get("kind")) == "archer" and not archers.has(e):
+						archers.append(e)
+		if any_valid:
+			total_enemies = _count_countable_enemies()
+			return
+		_wave_units[wi].clear()
 	if wi == 1:
 		# 第二波：原第一波阵型 —— 3 Arc Sentinel（顶点 + 左右前翼）+ 2 Wheel Sentry（后并排）
 		var w2_c := Vector3(0.0, SpaceArena.dorsal_y_at_z_m(SpaceArena.WAVE2_Z_M) + 60.0, SpaceArena.WAVE2_Z_M) * U
@@ -399,6 +439,7 @@ func _ensure_wave_spawned(wi: int) -> void:
 		for p in [w3_c + Vector3(-34.0, 14.0, 22.0) * U, w3_c + Vector3(34.0, 14.0, 22.0) * U,
 				w3_c + Vector3(-34.0, -12.0, -22.0) * U, w3_c + Vector3(34.0, -12.0, -22.0) * U]:
 			_wave_units[2].append(_spawn_wheel(p))
+	total_enemies = _count_countable_enemies()
 
 
 func _spawn_arc(pos: Vector3) -> Node:
@@ -733,7 +774,7 @@ func _update_aa_zones(ppos: Vector3, dt: float) -> void:
 				br.transform.basis = Basis(cur_q.slerp(rest_q, 1.0 - exp(-3.5 * dt)))
 
 			# 真实激光束几何命中判定：只有当可见光束实际扫到玩家身体时才致死（不可格挡）
-			if player != null and player.alive and state == "fight" and bi < muzzles.size():
+			if player != null and player.alive and not bool(player.get("cg_invuln")) and state == "fight" and bi < muzzles.size():
 				var m: Node3D = muzzles[bi]
 				if not is_instance_valid(m):
 					continue

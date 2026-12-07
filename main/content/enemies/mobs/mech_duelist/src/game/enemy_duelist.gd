@@ -4,6 +4,7 @@ extends "res://src/game/enemy_base.gd"
 const Units = preload("res://src/core/units.gd")
 const HitMath = preload("res://src/core/hitgd.gd")
 const ActorSep = preload("res://core/actor_separation.gd")
+const SimRng = preload("res://core/sim_rng.gd")
 const CombatRig = preload("res://src/enemies/duelist/duelist_combat_rig.gd")
 const Sequence = preload("res://src/enemies/duelist/duelist_sequence.gd")
 const Pace = preload("res://src/enemies/duelist/duelist_pace.gd")
@@ -70,6 +71,15 @@ var _blink_saved_ground_sampler: Callable
 var _blink_hover_vel := Vector3.ZERO
 var _deck_synced_car: Node3D = null
 var _deck_synced_xf := Transform3D.IDENTITY
+var slot_idx: int = -1
+var rng_state: int = 0x10E11571
+var last_causal_action_id: int = 0
+var last_causal_kind: StringName = &""
+
+
+func set_causal_hit(action_id: int, ckind: StringName) -> void:
+	last_causal_action_id = action_id
+	last_causal_kind = ckind
 
 
 func setup_duelist(p_player: PlayerUnit, cover: Array, bounds := AABB(), spawn := Vector3.INF,
@@ -144,6 +154,9 @@ func _on_respawn() -> void:
 	_blink_hover_vel = Vector3.ZERO
 	_deck_synced_car = null
 	_deck_synced_xf = Transform3D.IDENTITY
+	rng_state = SimRng.seed_for(0x10E11571, maxi(slot_idx, 0))
+	last_causal_action_id = 0
+	last_causal_kind = &""
 	set_meta(&"deck_blink_active", false)
 	if _blink_saved_ground_move.is_valid():
 		rig.attack_ground_move = _blink_saved_ground_move
@@ -578,6 +591,12 @@ var _cut_travel := Vector3.ZERO
 
 
 func hurt_by_blade(amount: float, normal: Vector3, knock: float, travel: Vector3, contact: Dictionary) -> void:
+	if player != null:
+		var aid := int(player.get("active_action_id"))
+		if aid > 0:
+			set_causal_hit(aid, &"slash")
+			set_meta(&"causal_action_id", aid)
+			set_meta(&"causal_kind", &"slash")
 	_blade_impulse = contact.get("force", travel if travel.slide(Vector3.UP).length_squared() > 0.001 else -normal)
 	_blade_part = contact.get("part", "")
 	_blade_side = contact.get("side", 0.0)

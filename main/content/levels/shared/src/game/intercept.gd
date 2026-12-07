@@ -3,6 +3,7 @@ class_name Intercept
 const TurnNativeBridge = preload("res://core/turn_native_bridge.gd")
 
 const ActiveParry = preload("res://core/active_parry.gd")
+const MAX_PLANB_STEPS := 32
 ## 兵器拦截规划：读威胁的轨迹 → 决定「刀该压住哪个点、刀轴朝哪」。
 ##
 ## 两类威胁共用一套输出（全部世界坐标）：
@@ -38,7 +39,7 @@ static func _player_velocity(player) -> Vector3:
 static func _enemy_host_velocity(enemy) -> Vector3:
 	if enemy == null or not is_instance_valid(enemy):
 		return Vector3.ZERO
-	if bool(enemy.get("zero_g_mode")):
+	if enemy.get("zero_g_mode") == true:
 		var zv = enemy.get("zero_g_vel")
 		if zv is Vector3:
 			return zv as Vector3
@@ -86,7 +87,7 @@ static func melee_threat(player, enemy, margin: float) -> Dictionary:
 	var v_p_raw := _player_velocity(player)
 	# 车顶/零重力战斗参考系：扣除敌方运动速度，得到玩家相对敌方预测系的真实相对速度
 	var v_e: Vector3 = _enemy_host_velocity(enemy)
-	var is_zg_enemy: bool = bool(enemy.get("zero_g_mode"))
+	var is_zg_enemy: bool = enemy.get("zero_g_mode") == true
 	var v_p := v_p_raw - v_e
 	var hp_entry: Dictionary = TurnNativeBridge.get_hit_parts_entry(player.rig) if player.rig != null else {"parts": [], "f32": PackedFloat32Array()}
 	var parts: Array = hp_entry["parts"]
@@ -96,10 +97,11 @@ static func melee_threat(player, enemy, margin: float) -> Dictionary:
 	var lo := -1.0
 	var hi := -1.0
 	var prev := e0
-	var dl := Time.get_ticks_usec() + 3000
+	var det: bool = player.get("det_mode") == true
+	var dl := 0 if det else (Time.get_ticks_usec() + 3000)
 	var pr_hit := margin + 0.6
 	for i in n + 1:
-		if Time.get_ticks_usec() > dl:
+		if not det and Time.get_ticks_usec() > dl:
 			break
 		var e: float = lerpf(e0, t_end, float(i) / float(n))
 		var dt_s := maxf(e - t_now, 0.0)
@@ -114,7 +116,7 @@ static func melee_threat(player, enemy, margin: float) -> Dictionary:
 		return {"ok": false}          # 这一刀根本够不到我 → 不用架
 	# 二分细化「第一次进入 margin」的时刻：落点才不会在帧间跳来跳去
 	for i in 4:
-		if Time.get_ticks_usec() > dl:
+		if not det and Time.get_ticks_usec() > dl:
 			break
 		var mid: float = (lo + hi) * 0.5
 		var shift_m := v_p * maxf(mid - t_now, 0.0)
@@ -130,7 +132,7 @@ static func melee_threat(player, enemy, margin: float) -> Dictionary:
 		var lo2 := e0
 		var pr_lead := lead_gap + 0.6
 		for i2 in n + 1:
-			if Time.get_ticks_usec() > dl:
+			if not det and Time.get_ticks_usec() > dl:
 				break
 			var e2: float = lerpf(e0, e_hit, float(i2) / float(n))
 			var shift2 := v_p * maxf(e2 - t_now, 0.0)
@@ -139,7 +141,7 @@ static func melee_threat(player, enemy, margin: float) -> Dictionary:
 				var l2 := lo2
 				var h2 := e2
 				for k in 4:
-					if Time.get_ticks_usec() > dl:
+					if not det and Time.get_ticks_usec() > dl:
 						break
 					var m2: float = (l2 + h2) * 0.5
 					var shift_m2 := v_p * maxf(m2 - t_now, 0.0)

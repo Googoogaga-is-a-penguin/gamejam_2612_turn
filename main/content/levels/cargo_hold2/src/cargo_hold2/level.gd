@@ -59,6 +59,52 @@ var _preloaded_nav: RefCounted
 var _preloaded_geometry: RefCounted
 
 
+static func is_countable_enemy(e) -> bool:
+	if e == null or not (e is Object) or not is_instance_valid(e):
+		return false
+	var k: Variant = e.get("kind")
+	if k != null and String(k) == "hub":
+		return false
+	var eid: Variant = e.get("enemy_id")
+	if eid != null and String(eid) == "energy_hub":
+		return false
+	return true
+
+
+func _count_countable_enemies() -> int:
+	var n := 0
+	for e in enemies:
+		if is_countable_enemy(e):
+			n += 1
+	return n
+
+
+func alive_count() -> int:
+	var n := 0
+	for e in enemies:
+		if is_countable_enemy(e) and bool(e.get("alive")):
+			n += 1
+	return n
+
+
+func current_wave_alive_count() -> int:
+	return alive_count()
+
+
+func has_pending_wave_reinforcements() -> bool:
+	return false
+
+
+func supports_wave_death_cg() -> bool:
+	return true
+
+
+func context() -> Dictionary:
+	var ctx := super.context()
+	ctx["combat_targets"] = combat_targets()
+	return ctx
+
+
 func prepare_arena_async(loading: Node = null) -> void:
 	if arena_node != null and is_instance_valid(arena_node):
 		return
@@ -158,7 +204,7 @@ func _reset_cargo_state_pre_death() -> void:
 	cam.yaw = 0
 	cam.pitch = -0.16
 	opening.begin(player, cam, arena)
-	total_enemies = enemies.size()
+	total_enemies = _count_countable_enemies()
 	_guard_tip = false
 	_route_sent = false
 	_radio_opened = false
@@ -397,8 +443,15 @@ func on_guard_contact() -> void:
 
 
 func on_enemy_died(_enemy) -> void:
-	if state != "fight":
+	if state not in ["alert", "fight"]:
 		return
+	if state == "alert" and arena.has("security"):
+		var door: Dictionary = arena["security"]
+		_move_passage(door, float(door["stroke"]))
+		var warning: OmniLight3D = door["warning"]
+		warning.light_energy = 0.26
+		var lamp: StandardMaterial3D = door["lamp"]
+		lamp.emission_energy_multiplier = 0.68
 	state = "evacuate"
 	state_t = 0.0
 	_alarm_due = 0.0

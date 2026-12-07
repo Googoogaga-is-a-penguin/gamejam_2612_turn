@@ -188,6 +188,14 @@ func alive_count() -> int:
 	return count
 
 
+func current_wave_alive_count() -> int:
+	return super.alive_count()
+
+
+func has_pending_wave_reinforcements() -> bool:
+	return not _waiting_waves.is_empty()
+
+
 func player_can_act() -> bool:
 	return state in ["fight", "street_exit"]
 

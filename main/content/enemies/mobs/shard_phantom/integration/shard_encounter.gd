@@ -3,6 +3,7 @@ extends "res://src/game/encounter_unit.gd"
 const Model = preload("res://team/shard/scripts/character.gd")
 const DeathFracture = preload("res://core/death_fracture.gd")
 const ActorSep = preload("res://core/actor_separation.gd")
+const SimRng = preload("res://core/sim_rng.gd")
 const SCALE := 1.5 / 0.547
 const U := 1.0 / 0.547
 const BODY_RADIUS := 0.72
@@ -19,6 +20,15 @@ var _rebase_pending := false
 var _death_warmed := false
 var zero_g_mode := false
 var _active_shards: Array = []
+var slot_idx: int = -1
+var rng_state: int = 0x54A4D947
+var last_causal_action_id: int = 0
+var last_causal_kind: StringName = &""
+
+
+func set_causal_hit(action_id: int, ckind: StringName) -> void:
+	last_causal_action_id = action_id
+	last_causal_kind = ckind
 
 
 func _on_respawn() -> void:
@@ -32,6 +42,9 @@ func _on_respawn() -> void:
 	_rebase_pending = false
 	_death_warmed = false
 	_active_shards.clear()
+	rng_state = SimRng.seed_for(0x54A4D947, maxi(slot_idx, 0))
+	last_causal_action_id = 0
+	last_causal_kind = &""
 	if rig != null and rig.has_method("reset_encounter"):
 		rig.reset_encounter()
 
@@ -73,6 +86,13 @@ func on_seen_block(source: Vector3) -> void:
 
 func hurt(amount: float, normal := Vector3.UP, _knock := 0.0) -> void:
 	if not _has_target and rig.is_assembled():
+		if last_causal_action_id == 0 and player != null and player.rig != null and player.rig.in_hit_window():
+			var aid_v: Variant = player.get("active_action_id")
+			var aid := int(aid_v) if aid_v != null else 0
+			if aid > 0:
+				set_causal_hit(aid, &"slash")
+				set_meta(&"causal_action_id", aid)
+				set_meta(&"causal_kind", &"slash")
 		super.hurt(amount, normal, 0.0)
 
 
@@ -322,11 +342,11 @@ func choose_dynamic_phase_target() -> Dictionary:
 	var other_positions: Array[Vector3] = []
 	if level.get("enemies") is Array:
 		for other in level.get("enemies"):
-			if other == self or other == null or not is_instance_valid(other) or not bool(other.get("alive")):
+			if other == self or other == null or not is_instance_valid(other) or other.get("alive") != true:
 				continue
 			if String(other.get("kind")) != "phase" and String(other.get("enemy_id")) != "shard_phantom":
 				continue
-			if bool(other.get("_has_target")):
+			if other.get("_has_target") == true:
 				other_positions.append(other.get("_target_pos") as Vector3)
 			else:
 				other_positions.append(other.ground_position())

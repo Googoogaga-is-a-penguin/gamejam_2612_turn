@@ -9,9 +9,12 @@ class_name Projectiles
 ## 尺度：本文件里的硬编码距离 / 速度都是**世界单位**（1 u = 0.547 m，见 src/core/units.gd）；
 ## 玩家可见的数值一律走 P.getm()（真实米）。
 
+const SimRng = preload("res://core/sim_rng.gd")
+
 var items: Array = []
 var _seq := 0
 var _ctx: Dictionary = {}
+var _fallback_rng_state: int = 0x5EED123456789ABC
 
 ## 同时存在的飞行物硬上限：任何连锁异常都不许把节点/材质 RID 吃光
 const MAX_ITEMS := 192
@@ -37,6 +40,7 @@ func _add(node: Node3D, pos: Vector3, vel: Vector3, radius: float, damage: float
 		"id": _seq, "node": node, "pos": pos, "prev": pos, "vel": vel, "radius": radius,
 		"damage": damage, "kind": kind, "owner": owner_tag, "life": 5.0, "alive": true,
 		"spent": false, "speed0": vel.length(),
+		"causal_action_id": 0, "causal_kind": &"", "deflect_tick": -1,
 	}
 	items.append(it)
 	return it
@@ -81,7 +85,7 @@ func spawn_interceptor(from: Vector3, target_it: Dictionary, speed: float) -> Di
 func step(dt: float, ctx: Dictionary) -> Array:
 	var events: Array = []
 	var player: PlayerUnit = ctx.get("player")
-	var enemies: Array = ctx.get("enemies", [])
+	var enemies: Array = ctx.get("combat_targets", ctx.get("enemies", []))
 	var cam: GameCam = ctx.get("cam")
 	var arena: Dictionary = ctx.get("arena", {})
 	var wall_segs: Array = arena.get("walls", [])
@@ -150,8 +154,18 @@ func step(dt: float, ctx: Dictionary) -> Array:
 				var r2: Dictionary = Hit.sweep_sphere_parts(prev, pos, float(it["radius"]),
 					e.hit_parts())
 				if bool(r2.get("hit", false)):
+					if e.has_method("set_causal_hit"):
+						e.set_causal_hit(int(it.get("causal_action_id", 0)), StringName(it.get("causal_kind", &"")))
+					e.set_meta(&"causal_action_id", int(it.get("causal_action_id", 0)))
+					e.set_meta(&"causal_kind", StringName(it.get("causal_kind", &"")))
 					e.hurt(float(it["damage"]), r2.get("normal", Vector3.UP))
-					events.append({"kind": "enemy_hit", "pos": pos, "it": it, "enemy": e})
+					events.append({
+						"kind": "enemy_hit", "pos": pos, "it": it, "enemy": e,
+						"causal_action_id": int(it.get("causal_action_id", 0)),
+						"causal_kind": StringName(it.get("causal_kind", &"")),
+						"projectile_id": int(it.get("id", 0)),
+						"deflect_tick": int(it.get("deflect_tick", -1)),
+					})
 					hit_any = true
 					break
 			if hit_any:
@@ -197,17 +211,26 @@ func _pairwise(events: Array) -> void:
 ## 双箭相撞：失去力量、乱飞、不再能造成伤害
 func _clash(a: Dictionary, b: Dictionary, res: Dictionary) -> void:
 	var n: Vector3 = res.get("normal", Vector3.RIGHT)
+	var use_ctx_rng := _ctx.has("rng_state")
+	var local_box := [_fallback_rng_state]
+	var rng_box: Variant = _ctx if use_ctx_rng else local_box
 	for it in [a, b]:
 		it["spent"] = true
 		var v: Vector3 = it["vel"]
 		var side := v.cross(Vector3.UP).normalized()
 		if side.length() < 0.1:
 			side = Vector3.RIGHT
-		it["vel"] = (n * randf_range(2.0, 5.0) + side * randf_range(-4.0, 4.0)
-			+ Vector3(randf_range(-2.0, 2.0), randf_range(1.0, 4.0), randf_range(-2.0, 2.0)))
+		var r_n := SimRng.randf_range_step(rng_box, 2.0, 5.0)
+		var r_s := SimRng.randf_range_step(rng_box, -4.0, 4.0)
+		var r_x := SimRng.randf_range_step(rng_box, -2.0, 2.0)
+		var r_y := SimRng.randf_range_step(rng_box, 1.0, 4.0)
+		var r_z := SimRng.randf_range_step(rng_box, -2.0, 2.0)
+		it["vel"] = n * r_n + side * r_s + Vector3(r_x, r_y, r_z)
 		it["life"] = minf(float(it["life"]), 0.9)
 		if Fx != null:
 			Fx.spark(it["pos"], n, 0.7)
+	if not use_ctx_rng:
+		_fallback_rng_state = int(local_box[0])
 
 
 func _reflect(it: Dictionary, player: PlayerUnit, events: Array) -> void:
@@ -216,6 +239,19 @@ func _reflect(it: Dictionary, player: PlayerUnit, events: Array) -> void:
 	it["vel"] = -v.normalized() * v.length() * mult
 	it["owner"] = "player"
 	it["life"] = maxf(float(it["life"]), 4.0)
+	var act_id := 0
+	var d_tick := int(_ctx.get("sim_tick", -1))
+	if player != null:
+		var aid_v: Variant = player.get("active_action_id")
+		if aid_v != null:
+			act_id = int(aid_v)
+		if d_tick < 0:
+			var st_v: Variant = player.get("sim_tick")
+			if st_v != null:
+				d_tick = int(st_v)
+	it["causal_action_id"] = act_id
+	it["causal_kind"] = &"parry"
+	it["deflect_tick"] = d_tick
 	var node: Node3D = it["node"]
 	if is_instance_valid(node) and node is MeshInstance3D:
 		var mat: StandardMaterial3D = (node as MeshInstance3D).material_override

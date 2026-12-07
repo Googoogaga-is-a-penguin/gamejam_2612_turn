@@ -9,9 +9,12 @@ class_name Projectiles
 ## 尺度：本文件里的硬编码距离 / 速度都是**世界单位**（1 u = 0.547 m，见 src/core/units.gd）；
 ## 玩家可见的数值一律走 P.getm()（真实米）。
 
+const SimRng = preload("res://core/sim_rng.gd")
+
 var items: Array = []
 var _seq := 0
 var _ctx: Dictionary = {}
+var _fallback_rng_state: int = 0x5EED123456789ABC
 
 ## 同时存在的飞行物硬上限：任何连锁异常都不许把节点/材质 RID 吃光
 const MAX_ITEMS := 192
@@ -37,6 +40,7 @@ func _add(node: Node3D, pos: Vector3, vel: Vector3, radius: float, damage: float
 		"id": _seq, "node": node, "pos": pos, "prev": pos, "vel": vel, "radius": radius,
 		"damage": damage, "kind": kind, "owner": owner_tag, "life": 5.0, "alive": true,
 		"spent": false, "speed0": vel.length(),
+		"causal_action_id": 0, "causal_kind": &"", "deflect_tick": -1,
 	}
 	items.append(it)
 	return it
@@ -82,7 +86,7 @@ func spawn_arrow(pos: Vector3, dir: Vector3, speed: float, damage: float,
 	var whistles := 0
 	if voices is Array:
 		for v in voices:
-			if v != null and bool(v.get("alive")) and String(v.get("kind")) == "arrow_whistle":
+			if v != null and v.get("alive") == true and String(v.get("kind")) == "arrow_whistle":
 				whistles += 1
 	if whistles < 6:
 		it["snd"] = Snd.loop_on("arrow_whistle", node, {"gain": 0.85, "prio": 3})
@@ -133,7 +137,7 @@ func spawn_interceptor(from: Vector3, target_it: Dictionary, speed: float,
 func step(dt: float, ctx: Dictionary) -> Array:
 	var events: Array = []
 	var player: PlayerUnit = ctx.get("player")
-	var enemies: Array = ctx.get("enemies", [])
+	var enemies: Array = ctx.get("combat_targets", ctx.get("enemies", []))
 	var cam: GameCam = ctx.get("cam")
 	var arena: Dictionary = ctx.get("arena", {})
 	var wall_segs: Array = arena.get("walls", [])
@@ -161,7 +165,7 @@ func step(dt: float, ctx: Dictionary) -> Array:
 				it["vel"] = hvel + (to_t / gap) * rsp
 		elif String(it["owner"]) == "player" and not bool(it.get("spent", false)) and it.has("refl_target"):
 			var rt = it.get("refl_target")
-			if rt != null and is_instance_valid(rt) and bool(rt.get("alive")):
+			if rt != null and is_instance_valid(rt) and rt.get("alive") == true:
 				var rpos: Vector3 = rt.center() if rt.has_method("center") else (rt as Node3D).global_position
 				var cur_p: Vector3 = it["pos"]
 				var p_carried: Vector3 = cur_p
@@ -235,8 +239,18 @@ func step(dt: float, ctx: Dictionary) -> Array:
 				var r2: Dictionary = Hit.sweep_sphere_parts(prev, pos, float(it["radius"]),
 					e.hit_parts())
 				if bool(r2.get("hit", false)):
+					if e.has_method("set_causal_hit"):
+						e.set_causal_hit(int(it.get("causal_action_id", 0)), StringName(it.get("causal_kind", &"")))
+					e.set_meta(&"causal_action_id", int(it.get("causal_action_id", 0)))
+					e.set_meta(&"causal_kind", StringName(it.get("causal_kind", &"")))
 					e.hurt(float(it["damage"]), r2.get("normal", Vector3.UP))
-					events.append({"kind": "enemy_hit", "pos": pos, "it": it, "enemy": e})
+					events.append({
+						"kind": "enemy_hit", "pos": pos, "it": it, "enemy": e,
+						"causal_action_id": int(it.get("causal_action_id", 0)),
+						"causal_kind": StringName(it.get("causal_kind", &"")),
+						"projectile_id": int(it.get("id", 0)),
+						"deflect_tick": int(it.get("deflect_tick", -1)),
+					})
 					hit_any = true
 					break
 			if hit_any:
@@ -253,7 +267,7 @@ func step(dt: float, ctx: Dictionary) -> Array:
 	for req in pending_counters:
 		var archer = req["archer"]
 		var tgt_it: Dictionary = req["target"]
-		if archer == null or not is_instance_valid(archer) or not bool(archer.get("alive")):
+		if archer == null or not is_instance_valid(archer) or archer.get("alive") != true:
 			continue
 		if not bool(tgt_it.get("alive", false)):
 			continue
@@ -299,17 +313,26 @@ func _pairwise(events: Array) -> void:
 ## 双箭相撞：失去力量、乱飞、不再能造成伤害
 func _clash(a: Dictionary, b: Dictionary, res: Dictionary) -> void:
 	var n: Vector3 = res.get("normal", Vector3.RIGHT)
+	var use_ctx_rng := _ctx.has("rng_state")
+	var local_box := [_fallback_rng_state]
+	var rng_box: Variant = _ctx if use_ctx_rng else local_box
 	for it in [a, b]:
 		it["spent"] = true
 		var v: Vector3 = it["vel"]
 		var side := v.cross(Vector3.UP).normalized()
 		if side.length() < 0.1:
 			side = Vector3.RIGHT
-		it["vel"] = (n * randf_range(2.0, 5.0) + side * randf_range(-4.0, 4.0)
-			+ Vector3(randf_range(-2.0, 2.0), randf_range(1.0, 4.0), randf_range(-2.0, 2.0)))
+		var r_n := SimRng.randf_range_step(rng_box, 2.0, 5.0)
+		var r_s := SimRng.randf_range_step(rng_box, -4.0, 4.0)
+		var r_x := SimRng.randf_range_step(rng_box, -2.0, 2.0)
+		var r_y := SimRng.randf_range_step(rng_box, 1.0, 4.0)
+		var r_z := SimRng.randf_range_step(rng_box, -2.0, 2.0)
+		it["vel"] = n * r_n + side * r_s + Vector3(r_x, r_y, r_z)
 		it["life"] = minf(float(it["life"]), 0.9)
 		if Fx != null:
 			Fx.spark(it["pos"], n, 0.7)
+	if not use_ctx_rng:
+		_fallback_rng_state = int(local_box[0])
 
 
 func _predict_intercept_dir(origin: Vector3, speed: float, target_pos: Vector3, target_vel: Vector3) -> Vector3:
@@ -349,13 +372,13 @@ func _reflect(it: Dictionary, player: PlayerUnit, events: Array, pending_counter
 	var rel_refl_speed := rel_base * mult
 	# 在对手伽利略参考系中以相对弹回速率直指对手中心，保证高速车流中弹回光束必追上移动中的哨卫
 	var target_enemy = it.get("source") if it.get("source") != null else it.get("shooter")
-	if target_enemy != null and is_instance_valid(target_enemy) and bool(target_enemy.get("alive")):
+	if target_enemy != null and is_instance_valid(target_enemy) and target_enemy.get("alive") == true:
 		var tpos: Vector3 = target_enemy.center() if target_enemy.has_method("center") else target_enemy.global_position
 		var tvel: Vector3 = target_enemy.current_velocity() if target_enemy.has_method("current_velocity") else Vector3.ZERO
 		var to_t := tpos - (it["pos"] as Vector3)
 		var refl_dir := to_t.normalized() if to_t.length_squared() > 1e-5 else (-v_rel_in.normalized() if v_rel_in.length_squared() > 1e-5 else -v.normalized())
 		it["vel"] = tvel + refl_dir * rel_refl_speed
-		if target_enemy.has_meta(&"deck") or bool(target_enemy.get("zero_g_mode")) or tvel.length_squared() > 1.0:
+		if target_enemy.has_meta(&"deck") or target_enemy.get("zero_g_mode") == true or tvel.length_squared() > 1.0:
 			it["refl_target"] = target_enemy
 			it["refl_rel_speed"] = rel_refl_speed
 	else:
@@ -365,6 +388,19 @@ func _reflect(it: Dictionary, player: PlayerUnit, events: Array, pending_counter
 	it["rel_speed0"] = rel_refl_speed
 	it["owner"] = "player"
 	it["life"] = maxf(float(it["life"]), 4.0)
+	var act_id := 0
+	var d_tick := int(_ctx.get("sim_tick", -1))
+	if player != null:
+		var aid_v: Variant = player.get("active_action_id")
+		if aid_v != null:
+			act_id = int(aid_v)
+		if d_tick < 0:
+			var st_v: Variant = player.get("sim_tick")
+			if st_v != null:
+				d_tick = int(st_v)
+	it["causal_action_id"] = act_id
+	it["causal_kind"] = &"parry"
+	it["deflect_tick"] = d_tick
 	var node: Node3D = it["node"]
 	# 弹回后换「己方」材质：基础材质是共享缓存的，绝不能直接改它的 shader 参数；
 	# 这里换成另一份共享的橙色弹回材质（每关只创建一次）。
@@ -421,7 +457,7 @@ func _reflect(it: Dictionary, player: PlayerUnit, events: Array, pending_counter
 	var cam: GameCam = _ctx.get("cam")
 	var src = it.get("source")
 	if src != null and is_instance_valid(src):
-		if bool(src.get("alive")) and src.has_method("can_counter") and src.can_counter() \
+		if src.get("alive") == true and src.has_method("can_counter") and src.can_counter() \
 				and cam != null and src.counter_in_view(cam.camera):
 			if get("defer_counters") == true:
 				pending_counters.append({"archer": src, "target": it, "muzzle": src.counter_origin()})

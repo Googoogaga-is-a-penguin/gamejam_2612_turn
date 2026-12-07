@@ -2,6 +2,7 @@ extends "res://src/game/encounter_unit.gd"
 
 const Model = preload("res://team/arc/scripts/ch/arc_sentinel.gd")
 const ActorSep = preload("res://core/actor_separation.gd")
+const SimRng = preload("res://core/sim_rng.gd")
 const SCALE := 1.0 / 0.547
 const EDGE_RADIUS := 0.24
 const HIT_FROM := 0.30
@@ -37,10 +38,14 @@ static var _wp_plan_used := 0
 var _gp_cache_pos := Vector3.INF
 var _gp_cache_yaw := INF
 var _gp_cache_pose := Vector2.ZERO
+var slot_idx: int = -1
+var rng_state: int = 0x4A4C5E17
+var last_causal_action_id: int = 0
+var last_causal_kind: StringName = &""
 
 
-static func _wp_budget_take() -> bool:
-	var frame := Engine.get_process_frames()
+static func _wp_budget_take(sim_tick: int = -1) -> bool:
+	var frame: int = sim_tick if sim_tick >= 0 else Engine.get_process_frames()
 	if frame != _wp_plan_frame:
 		_wp_plan_frame = frame
 		_wp_plan_used = 0
@@ -48,6 +53,11 @@ static func _wp_budget_take() -> bool:
 		return false
 	_wp_plan_used += 1
 	return true
+
+
+func set_causal_hit(action_id: int, ckind: StringName) -> void:
+	last_causal_action_id = action_id
+	last_causal_kind = ckind
 
 
 func _on_respawn() -> void:
@@ -60,6 +70,9 @@ func _on_respawn() -> void:
 	_guard_broken = 0.0
 	_wp_valid = false
 	_wp_age = 0.0
+	rng_state = SimRng.seed_for(0x4A4C5E17, maxi(slot_idx, 0))
+	last_causal_action_id = 0
+	last_causal_kind = &""
 	if rig != null:
 		rig.play_anim("idle", true)
 		rig.rotation = Vector3(0.0, rig.rotation.y, 0.0)
@@ -145,6 +158,12 @@ func _fit_ground_pose() -> void:
 
 
 func hurt(amount: float, normal := Vector3.UP, knock := 0.0) -> void:
+	if last_causal_action_id == 0 and player != null and player.rig != null and player.rig.in_hit_window():
+		var aid := int(player.get("active_action_id"))
+		if aid > 0:
+			set_causal_hit(aid, &"slash")
+			set_meta(&"causal_action_id", aid)
+			set_meta(&"causal_kind", &"slash")
 	if _ground_move.is_valid() and alive and amount > 0.0 and knock > 0.0:
 		_restore_ground_base()
 		var from: Vector3 = rig.global_position
@@ -263,6 +282,7 @@ func _check_melee_clear(from_p: Vector3, to_p: Vector3, dt: float) -> bool:
 func step(dt: float, ctx: Dictionary) -> void:
 	super.step(dt, ctx)
 	last_dt = dt
+	var sim_tick: int = int(ctx.get("sim_tick", -1))
 	if not alive:
 		finish_death(dt)
 		return
@@ -299,7 +319,7 @@ func step(dt: float, ctx: Dictionary) -> void:
 				# 同帧规划预算：多只哨兵在同一帧到期时（同帧出生/玩家高速移动
 				# 都会导致），错开到后续帧重算。没拿到预算时这一帧不更新路点：
 				# 有效就继续用上一条，没有就直冲玩家（chase 初值即 target）。
-				if _wp_budget_take():
+				if _wp_budget_take(sim_tick):
 					_wp_next = _waypoint.call(center_at, target)
 					_wp_from = center_at
 					_wp_goal = target
@@ -332,7 +352,7 @@ func step(dt: float, ctx: Dictionary) -> void:
 			var sep := Vector3.ZERO
 			if level != null and level.get("enemies") is Array:
 				for other in level.get("enemies"):
-					if other == self or other == null or not is_instance_valid(other) or not bool(other.get("alive")):
+					if other == self or other == null or not is_instance_valid(other) or other.get("alive") != true:
 						continue
 					if String(other.get("kind")) == "phase":
 						continue
@@ -343,7 +363,11 @@ func step(dt: float, ctx: Dictionary) -> void:
 					var d2 := away.length_squared()
 					if d2 < 2.8 * 2.8:
 						if d2 < 0.001:
-							away = Vector3.RIGHT if get_instance_id() > other.get_instance_id() else Vector3.LEFT
+							var o_slot: Variant = other.get("slot_idx")
+							if slot_idx >= 0 and o_slot != null and int(o_slot) >= 0:
+								away = Vector3.RIGHT if slot_idx > int(o_slot) else Vector3.LEFT
+							else:
+								away = Vector3.RIGHT if get_instance_id() > other.get_instance_id() else Vector3.LEFT
 							d2 = 1.0
 						var d := sqrt(d2)
 						sep += (away / d) * ((2.8 - d) / 2.8)
@@ -656,7 +680,7 @@ func _step_zero_g(dt: float) -> void:
 			var sep := Vector3.ZERO
 			if level.get("enemies") is Array:
 				for other in level.get("enemies"):
-					if other == self or other == null or not is_instance_valid(other) or not bool(other.get("alive")):
+					if other == self or other == null or not is_instance_valid(other) or other.get("alive") != true:
 						continue
 					var away: Vector3 = center_at - other.ground_position()
 					var d2 := away.length_squared()

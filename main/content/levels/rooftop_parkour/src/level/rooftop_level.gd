@@ -2465,6 +2465,20 @@ func on_enemy_died(enemy) -> void:
 		set_phase(next_p)
 
 
+func current_wave_alive_count() -> int:
+	if waves != null and is_instance_valid(waves) and waves.has_method("wave_alive"):
+		return int(waves.wave_alive())
+	return alive_count()
+
+
+func has_pending_wave_reinforcements() -> bool:
+	if waves == null or not is_instance_valid(waves):
+		return false
+	return (waves._current == "parking" and waves.has_pending_parking_units()) \
+		or (waves._current == "upper" and not waves._upper_pending_plans.is_empty()) \
+		or (waves._current == "final" and waves._final_stage < waves.FINAL_STAGE_PLANS.size())
+
+
 ## 给 waves/敌人 AI 的可选转发钩子。
 func phase_visible(enemy) -> bool:
 	var r = _wave_call("phase_visible", [enemy])
@@ -2579,6 +2593,13 @@ func _cull_world_meshes(_cam: Camera3D, planes: PackedFloat32Array) -> void:
 				mi.remove_meta(&"frustum_culled")
 
 
+func force_show_lower_body() -> void:
+	_fp_lower_hidden = false
+	for nd in _fp_lower_meshes:
+		if is_instance_valid(nd):
+			nd.visible = true
+
+
 func _cull_fp_lower_body(cam: Camera3D) -> void:
 	if player == null or player.rig == null or not is_instance_valid(player.rig):
 		return
@@ -2603,7 +2624,10 @@ func _cull_fp_lower_body(cam: Camera3D) -> void:
 			for ch in (body_n as Node3D).get_children():
 				if ch is Node3D and ch != torso_n and not _fp_lower_meshes.has(ch):
 					_fp_lower_meshes.append(ch)
-	var is_fp := P.gets("cam.mode") == "first"
+	var host := get_parent()
+	var in_cg := (host != null and host.has_method("is_cg_active") and bool(host.call("is_cg_active"))) \
+		or (self.cam != null and not bool(self.cam.first_person))
+	var is_fp := (P.gets("cam.mode") == "first") and not in_cg
 	var cam_fwd_y := -cam.global_transform.basis.z.y
 	var want_hide := is_fp and (cam_fwd_y > -0.48)
 	if want_hide != _fp_lower_hidden:

@@ -6,6 +6,7 @@ const Beam = preload("res://src/enemies/ranged/wheel_sentry_beam.gd")
 const Knockdown = preload("res://src/enemies/ranged/wheel_sentry_knockdown.gd")
 const Units = preload("res://src/core/units.gd")
 const ActorSep = preload("res://core/actor_separation.gd")
+const SimRng = preload("res://core/sim_rng.gd")
 
 enum Phase { PATROL, BRAKE, LIGHT, CHARGE, FIRING, RECOVERY }
 
@@ -67,6 +68,16 @@ var zero_g_vel := Vector3.ZERO
 var _zg_strafe_axis := Vector3.UP
 var _zg_orbit_dir := 1.0
 var space_thruster: Node3D = null
+var slot_idx: int = -1
+var rng_state: int = 0x24E15E77
+var zero_g_bob_t: float = 0.0
+var last_causal_action_id: int = 0
+var last_causal_kind: StringName = &""
+
+
+func set_causal_hit(action_id: int, ckind: StringName) -> void:
+	last_causal_action_id = action_id
+	last_causal_kind = ckind
 
 
 func setup_sentry(yaw: float, first_shot_delay := 0.95) -> void:
@@ -75,6 +86,10 @@ func setup_sentry(yaw: float, first_shot_delay := 0.95) -> void:
 	weapon_name = "哨卫光束"
 	_spawn_yaw = yaw
 	_spawn_delay = first_shot_delay
+	rng_state = SimRng.seed_for(0x24E15E77, maxi(slot_idx, 0))
+	zero_g_bob_t = 0.0
+	last_causal_action_id = 0
+	last_causal_kind = &""
 	_recorded_audio = get_node_or_null("/root/TurnEnemyAudio")
 	_fire_cd = first_shot_delay
 	max_hp = P.getf("archer.hp")
@@ -107,6 +122,10 @@ func _on_respawn() -> void:
 	_brace_amount = 0.0
 	_beam_hit = false
 	zero_g_vel = Vector3.ZERO
+	zero_g_bob_t = 0.0
+	rng_state = SimRng.seed_for(0x24E15E77, maxi(slot_idx, 0))
+	last_causal_action_id = 0
+	last_causal_kind = &""
 	_locked_turret = Transform3D.IDENTITY
 	_locked_position = Vector3.ZERO
 	_locked_wheel_yaw = 0.0
@@ -315,7 +334,8 @@ func _navigate(dt: float) -> float:
 		var steer := deg_to_rad(14.0) if approach else ORBIT_STEER
 		var pace := P.getf("sentry.speed") * (1.0 if approach else 0.62)
 		_drive(facing, -_strafe * _orbit_gear * steer, pace * _orbit_gear, dt)
-		if randf() < dt * 0.4:
+		rng_state = SimRng.step_state(rng_state)
+		if SimRng.randf_from_state(rng_state) < dt * 0.4:
 			_strafe = -_strafe
 	return distance
 
@@ -774,6 +794,12 @@ func hurt(amount: float, normal := Vector3.UP, knock := 0.0) -> void:
 func hurt_by_blade(amount: float, normal: Vector3, knock: float, travel: Vector3, contact: Dictionary) -> void:
 	if not alive or amount <= 0.0:
 		return
+	if player != null:
+		var aid := int(player.get("active_action_id"))
+		if aid > 0:
+			set_causal_hit(aid, &"slash")
+			set_meta(&"causal_action_id", aid)
+			set_meta(&"causal_kind", &"slash")
 	if amount >= hp:
 		var cut := travel.normalized()
 		var inward := -normal.normalized()
@@ -875,7 +901,9 @@ func _navigate_zero_g(dt: float) -> float:
 		radial = 1.0
 	elif dist < keep * 0.82:
 		radial = -1.15
-	var vert_bob := sin(Time.get_ticks_msec() * 0.0018 + float(get_instance_id() % 17)) * 0.35
+	zero_g_bob_t += dt
+	var slot_phase := float((slot_idx if slot_idx >= 0 else 0) % 17)
+	var vert_bob := sin(zero_g_bob_t * 1.8 + slot_phase) * 0.35
 	var desired_dir := (dir * radial + tangent * 0.85 + Vector3.UP * vert_bob).normalized()
 	# 太空远程怪机动性减半，便于玩家冲刺追上近战击破
 	var max_spd := 10.0 if dist > keep * 1.4 else 7.0
@@ -893,7 +921,8 @@ func _navigate_zero_g(dt: float) -> float:
 			rig.global_position += safe_c - cur_c
 			zero_g_vel = ActorSep.cancel_closing_velocity_3d(zero_g_vel, p_vel, safe_c, p_c)
 	rig.wheel_frame.rotation.y = rotate_toward(rig.wheel_frame.rotation.y, atan2(-dir.x, -dir.z), dt * 6.5)
-	if randf() < dt * 0.32:
+	rng_state = SimRng.step_state(rng_state)
+	if SimRng.randf_from_state(rng_state) < dt * 0.32:
 		_zg_orbit_dir = -_zg_orbit_dir
 	if space_thruster != null and is_instance_valid(space_thruster):
 		space_thruster.update_thrust(accel, dt)

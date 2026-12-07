@@ -20,6 +20,19 @@ const ActorSep = preload("res://core/actor_separation.gd")
 const PlayerBladeTerrain = preload("res://core/player_blade_terrain.gd")
 const IMPACT_SLIDE_TIME := 0.52
 const IMPACT_BRACE_TIME := 0.28
+const MAX_REACH_EVALS := 48
+const MAX_PLANB_STEPS := 32
+const MAX_OUTER_CANDIDATES := 4
+
+var det_mode: bool = false
+var input_locked: bool = false
+var cg_invuln: bool = false
+var sim_tick: int = 0
+var sim_time_s: float = 0.0
+var active_action_id: int = 0
+var active_action_kind: StringName = &""
+var on_combat_action: Callable = Callable()
+var _last_step_dt: float = 1.0 / 60.0
 
 var rig_script: Script = Rig
 var rig
@@ -229,6 +242,9 @@ func _refresh_measured_velocity(dt: float) -> void:
 
 func step(dt: float, arena: Dictionary, p_enemies: Array = []) -> void:
 	enemies = p_enemies
+	sim_tick += 1
+	sim_time_s += dt
+	_last_step_dt = dt
 	_sync_params()
 	step_blade_frame_xf = Transform3D.IDENTITY
 	step_body_frame_xf = Transform3D.IDENTITY
@@ -244,16 +260,16 @@ func step(dt: float, arena: Dictionary, p_enemies: Array = []) -> void:
 	_step_spin_drain(dt)
 	hurt_flash = maxf(0.0, hurt_flash - dt)
 	invuln = maxf(0.0, invuln - dt)
-	jump_buffer_dt = maxf(0.0, jump_buffer_dt - dt)
+	jump_buffer_dt = 0.0 if input_locked else maxf(0.0, jump_buffer_dt - dt)
 	if zero_g_mode:
 		_step_zero_g(dt, arena)
 		return
 
-	var mv := B.move_vector()
+	var mv := Vector2.ZERO if input_locked else B.move_vector()
 	var cam_yaw: float = cam.yaw if cam != null else rig.heading
 	var fwd := Vector3(-sin(cam_yaw), 0, -cos(cam_yaw))
 	var right := Vector3(cos(cam_yaw), 0, -sin(cam_yaw))
-	var dir := right * mv.x + fwd * (-mv.y)
+	var dir := Vector3.ZERO if input_locked else (right * mv.x + fwd * (-mv.y))
 
 	var impact_control := smoothstep(IMPACT_BRACE_TIME, IMPACT_SLIDE_TIME, _impact_elapsed)
 	# 单一移动速度：没有走/跑/冲刺分层，也没有持续移动自动提速。
@@ -262,8 +278,10 @@ func step(dt: float, arena: Dictionary, p_enemies: Array = []) -> void:
 	else:
 		rig.move_command = Vector3.ZERO
 
-	# 朝向：相机前方 or 移动方向
-	if P.gets("move.facing_mode") == "camera":
+	# 朝向：相机前方 or 移动方向（input_locked 时保持当前朝向不被鼠标/相机覆盖）
+	if input_locked:
+		rig.facing_override = true
+	elif P.gets("move.facing_mode") == "camera":
 		rig.facing_override = true
 		rig.facing_heading = cam_yaw
 	else:
@@ -277,7 +295,7 @@ func step(dt: float, arena: Dictionary, p_enemies: Array = []) -> void:
 		coyote_left = P.getf("jump.coyote_time")
 	else:
 		coyote_left = maxf(0.0, coyote_left - dt)
-	if B.just("jump"):
+	if not input_locked and B.just("jump"):
 		jump_buffer_dt = P.getf("jump.buffer_time")
 		if P.getb("jump.double_jump") and rig.jump_state == "AIR" and air_jumps < 1:
 			air_jumps += 1
@@ -286,13 +304,13 @@ func step(dt: float, arena: Dictionary, p_enemies: Array = []) -> void:
 			rig.jump_t = 0.0
 			Snd.play_at("jump", rig.global_position, {"gain": 0.9, "rate": 1.12, "prio": 3})
 			jump_buffer_dt = 0.0
-	if jump_buffer_dt > 0.0 and (rig.jump_state == "GROUND"
+	if not input_locked and jump_buffer_dt > 0.0 and (rig.jump_state == "GROUND"
 			or (rig.jump_state == "LANDING" and rig.jump_t <= coyote_left)):
 		rig.jump_vel = P.jump_velocity()
 		rig.request_jump()
 		Snd.play_at("jump", rig.global_position, {"gain": 0.8, "prio": 3})
 		jump_buffer_dt = 0.0
-	if B.just("dash") and _impact_elapsed >= IMPACT_BRACE_TIME:
+	if not input_locked and B.just("dash") and _impact_elapsed >= IMPACT_BRACE_TIME:
 		# Shift = 沿当前移动输入方向冲刺（含前/后/左/右）；无输入默认朝前
 		# 滞空冲刺次数受限（dash.air_max，默认 1 次），落地或重开清零
 		var airborne: bool = rig.jump_state == "AIR" or rig.jump_state == "TAKEOFF"
@@ -303,11 +321,12 @@ func step(dt: float, arena: Dictionary, p_enemies: Array = []) -> void:
 				Snd.play_at("dash", rig.global_position, {"gain": 0.8, "prio": 3})
 				if airborne:
 					air_dashes += 1
-	if B.just("parry"):
-		_begin_parry()
-	if B.just("attack_light"):
-		_attack_from_input(mv)
-	_handle_spin_input()
+	if not input_locked:
+		if B.just("parry"):
+			_begin_parry()
+		if B.just("attack_light"):
+			_attack_from_input(mv)
+		_handle_spin_input()
 
 	# 先把乘坐车体的玩家搬运到本帧车体参考系，再做弹反拦截规划与跟踪刷新，
 	# 保证 rig.global_position / heading / weapon_xf 与车顶敌人及本帧弹道完全同步。
@@ -441,12 +460,24 @@ func step(dt: float, arena: Dictionary, p_enemies: Array = []) -> void:
 	_clamp_to_arena(arena)
 
 
+func _now_ms() -> int:
+	return int(round(sim_time_s * 1000.0)) if det_mode else Time.get_ticks_msec()
+
+
+func _enemy_key(enemy_obj, erig) -> int:
+	if det_mode and enemy_obj != null:
+		var s: Variant = enemy_obj.get("slot_idx")
+		if s != null and int(s) >= 0:
+			return int(s) + 1
+	return erig.get_instance_id() if erig != null else (enemy_obj.get_instance_id() if enemy_obj != null else 0)
+
+
 ## 弹反拦截规划：找出最紧迫的威胁，把刀按规划好的路径送过去。
 ##
 ## 近战走 InterceptS.melee_threat（读敌人这一刀未来几帧的刀位姿），
 ## 远程走 InterceptS.projectile_threat（箭/刀气直线外推），两者共用同一套落点算法。
 func _plan_intercept(dt: float, enemies: Array) -> void:
-	var _plan_t0 := Time.get_ticks_usec()
+	var _plan_t0 := 0 if det_mode else Time.get_ticks_usec()
 	var lead := P.getf("parry.plan_lead")
 	var margin := P.getf("parry.intercept_margin")
 	var best := {}
@@ -457,14 +488,16 @@ func _plan_intercept(dt: float, enemies: Array) -> void:
 				continue
 			if e.has_method("sync_deck_frame"):
 				e.sync_deck_frame()
+			var e_key := _enemy_key(e, e)
 			var serial := int(e.get("swung_serial")) if e.get("swung_serial") != null else -1
-			if serial >= 0 and int(_swing_seen.get(e.get_instance_id(), -1)) != serial:
-				_swing_seen[e.get_instance_id()] = serial
+			if serial >= 0 and int(_swing_seen.get(e_key, -1)) != serial:
+				_swing_seen[e_key] = serial
 				parry_stats["swings"] += 1
-			var _t0 := Time.get_ticks_usec()
+			var _t0 := 0 if det_mode else Time.get_ticks_usec()
 			var t: Dictionary = InterceptS.melee_threat(self, e, margin)
-			parry_stats["ms_threat"] = maxf(float(parry_stats.get("ms_threat", 0.0)),
-				(Time.get_ticks_usec() - _t0) / 1000.0)
+			if not det_mode:
+				parry_stats["ms_threat"] = maxf(float(parry_stats.get("ms_threat", 0.0)),
+					(Time.get_ticks_usec() - _t0) / 1000.0)
 			parry_stats["n_threat"] = int(parry_stats.get("n_threat", 0)) + 1
 			if not bool(t.get("ok", false)):
 				continue
@@ -497,37 +530,37 @@ func _plan_intercept(dt: float, enemies: Array) -> void:
 	var body_yaw: float = rig.heading + rig.torso.rotation.y
 	var turned: float = absf(wrapf(body_yaw - _plan_body_yaw, -PI, PI))
 	# 本击签名：一刀只搜一次可达拦截点（连段里每一击窗口不同）。
-	# 用 instance id + 判定窗口做键（纯整数比较，零分配）。
+	# 用 slot_idx / instance id + 判定窗口做键（纯整数比较，零分配）。
 	var erig = null
+	var _enemy_obj = null
 	if String(best["kind"]) == "melee":
-		var enemy = best.get("enemy")
-		if enemy != null and enemy.has_method("predict_weapon_xf"):
-			erig = enemy
-		elif enemy != null and enemy.has_method("get"):
-			erig = enemy.get("rig")
+		_enemy_obj = best.get("enemy")
+		if _enemy_obj != null and _enemy_obj.has_method("predict_weapon_xf"):
+			erig = _enemy_obj
+		elif _enemy_obj != null and _enemy_obj.has_method("get"):
+			erig = _enemy_obj.get("rig")
 	var eid := 0
 	var cur_serial := -1
 	var win_from := -1.0
 	var win_to := -1.0
 	if erig != null:
-		eid = erig.get_instance_id()
-		var _enemy_obj = best.get("enemy")
+		eid = _enemy_key(_enemy_obj, erig)
 		if _enemy_obj != null and _enemy_obj.get("swung_serial") != null:
 			cur_serial = int(_enemy_obj.get("swung_serial"))
 		var _wf = erig.get("attack_hit_from")
 		var _wt = erig.get("attack_hit_to")
 		win_from = float(_wf) if _wf != null else -1.0
 		win_to = float(_wt) if _wt != null else -1.0
+	var now_ms := _now_ms()
 	# 陈旧方案归因清理：敌刀新一击/挥砍结束很久后 _last_strike 不再有效，
 	# 后续格挡应记 kind=fallback 而不是挂在过期方案上。
 	if not _last_strike.is_empty() \
 			and (eid != 0 and eid != int(_last_strike.get("eid", 0)) \
-				or (not rig.strike_active() and Time.get_ticks_msec()
-					- int(_last_strike.get("plan_ms", 0)) > 900)):
+				or (not rig.strike_active() and now_ms - int(_last_strike.get("plan_ms", 0)) > 900)):
 		_last_strike = {}
 	# 换了一击必须重新规划，哪怕接触点位置几乎没变（超过 1.5s 的旧锁自动过期，避免对象池敌人重生后同 serial 撞锁）。
 	if String(best["kind"]) == "melee" and eid != 0 and _lock_key == [eid, cur_serial, win_from, win_to] \
-			and Time.get_ticks_msec() - int(parry_stats.get("_plan_stamp", 0)) < 1500:
+			and now_ms - int(parry_stats.get("_plan_stamp", 0)) < 1500:
 		return
 	var new_strike := eid != 0 and (eid != _reach_enemy or cur_serial != _reach_serial \
 		or not is_equal_approx(win_from, _reach_from) or not is_equal_approx(win_to, _reach_to))
@@ -540,27 +573,29 @@ func _plan_intercept(dt: float, enemies: Array) -> void:
 		if eta > 0.28 and parry_timer > 0.06:
 			return
 		rig.set_strike_speed(P.getf("parry.plan_speed"))
-		var _f0 := Time.get_ticks_usec()
+		var _f0 := 0 if det_mode else Time.get_ticks_usec()
 		var strike: Dictionary = ActiveParry.find(self, best["enemy"], margin,
 			P.getf("parry.torso_turn"), P.getf("parry.plan_speed"))
-		parry_stats["ms_find"] = maxf(float(parry_stats.get("ms_find", 0.0)),
-			(Time.get_ticks_usec() - _f0) / 1000.0)
+		if not det_mode:
+			parry_stats["ms_find"] = maxf(float(parry_stats.get("ms_find", 0.0)),
+				(Time.get_ticks_usec() - _f0) / 1000.0)
 		if strike.has("contact"):
 			var cand_contact: Dictionary = strike["contact"]
 			cand_contact["t_need"] = float(strike.get("t_need", 0.0))
 			cand_contact["e_sample"] = float(strike.get("e_sample", -1.0))
-			var _p0 := Time.get_ticks_usec()
+			var _p0 := 0 if det_mode else Time.get_ticks_usec()
 			var res2: Dictionary = rig.plan_strike(cand_contact, strike["e_world"],
 				float(strike["eta"]), 0.35, 0.55, strike.get("src"),
 				strike.get("b_world", Vector3.ZERO))
-			parry_stats["ms_strike"] = maxf(float(parry_stats.get("ms_strike", 0.0)),
-				(Time.get_ticks_usec() - _p0) / 1000.0)
+			if not det_mode:
+				parry_stats["ms_strike"] = maxf(float(parry_stats.get("ms_strike", 0.0)),
+					(Time.get_ticks_usec() - _p0) / 1000.0)
 			if not res2.is_empty():
 				parry_stats["strikes"] += 1
 				_last_strike = {"P": strike.get("P", point),
 					"e": strike["e_world"], "enemy": best["enemy"],
 					"eid": eid,
-					"plan_ms": Time.get_ticks_msec(), "eta": float(strike["eta"])}
+					"plan_ms": now_ms, "eta": float(strike["eta"])}
 				var cd: float = cand_contact.get("dist", 0.0)
 				if cd > 0.0:
 					parry_stats["contact_d"] = parry_stats.get("contact_d", [])
@@ -588,7 +623,7 @@ func _plan_intercept(dt: float, enemies: Array) -> void:
 				_plan_body_yaw = body_yaw
 				_plan_vel = cur_vel
 				_plan_left = float(res2.get("dur", 0.12))
-				parry_stats["_plan_stamp"] = Time.get_ticks_msec()
+				parry_stats["_plan_stamp"] = now_ms
 				return
 			# plan_strike 自身失败（世界→局部退化）也走 fallback
 			parry_stats["fallback"] += 1
@@ -619,11 +654,12 @@ func _plan_intercept(dt: float, enemies: Array) -> void:
 		plan_normal = shot_pose["normal"]
 		plan_eta = float(shot_pose["eta"])
 		var dur_shot := clampf(plan_eta * 0.45, 0.02, 0.085)
-		var _ps := Time.get_ticks_usec()
+		var _ps := 0 if det_mode else Time.get_ticks_usec()
 		var res_shot: Dictionary = rig.plan_blade_intercept(plan_point, plan_axis, plan_normal,
 			1.0, dur_shot, P.getf("parry.plan_speed"), Vector3.ZERO, PI, true)
-		parry_stats["ms_planb"] = maxf(float(parry_stats.get("ms_planb", 0.0)),
-			(Time.get_ticks_usec() - _ps) / 1000.0)
+		if not det_mode:
+			parry_stats["ms_planb"] = maxf(float(parry_stats.get("ms_planb", 0.0)),
+				(Time.get_ticks_usec() - _ps) / 1000.0)
 		if res_shot.is_empty():
 			_plan_left = 0.0
 			return
@@ -639,25 +675,26 @@ func _plan_intercept(dt: float, enemies: Array) -> void:
 		_plan_body_basis = rig.global_basis.orthonormalized()
 		_plan_vel = cur_vel
 		_plan_left = float(res_shot.get("dur", dur_shot))
-		parry_stats["_plan_stamp"] = Time.get_ticks_msec()
+		parry_stats["_plan_stamp"] = now_ms
 		return
 	# 整条格挡路径墙钟预算：_find_reachable_intercept（8段×件×gap）+
 	# plan_blade_intercept（IK）实测可达 140ms，是格挡卡顿主犯。
-	var _r0 := Time.get_ticks_usec()
+	var _r0 := 0 if det_mode else Time.get_ticks_usec()
 	if rig.has_method("intercept_blade_segment") and eid != 0:
 		if new_strike:
 			_reach_enemy = eid
 			_reach_serial = cur_serial
 			_reach_from = win_from
 			_reach_to = win_to
-			if (Time.get_ticks_usec() - _plan_t0) / 1000.0 <= 4.2:
+			if det_mode or (Time.get_ticks_usec() - _plan_t0) / 1000.0 <= 4.2:
 				_reach_alt = _find_reachable_intercept(erig, best, P.getf("parry.torso_turn"))
 			else:
 				_reach_alt = {}
-			parry_stats["ms_reach"] = maxf(float(parry_stats.get("ms_reach", 0.0)),
-				(Time.get_ticks_usec() - _r0) / 1000.0)
-			if (Time.get_ticks_usec() - _r0) / 1000.0 > 4.0:
-				parry_stats["gate_budget_reach"] = int(parry_stats.get("gate_budget_reach", 0)) + 1
+			if not det_mode:
+				parry_stats["ms_reach"] = maxf(float(parry_stats.get("ms_reach", 0.0)),
+					(Time.get_ticks_usec() - _r0) / 1000.0)
+				if (Time.get_ticks_usec() - _r0) / 1000.0 > 4.0:
+					parry_stats["gate_budget_reach"] = int(parry_stats.get("gate_budget_reach", 0)) + 1
 		# 每次重规划都复核，缓存也要验：替换点只是「敌刀路径上有静态交点」
 		# 远远不够 —— 换到机械臂够不到的点，表现就是格挡手被放到错误位置
 		# （横斩举到头顶、上段劈垂到腰），刀明明举了却挡不住。
@@ -675,14 +712,15 @@ func _plan_intercept(dt: float, enemies: Array) -> void:
 			plan_axis = _reach_alt["axis"]
 			plan_eta = float(_reach_alt["eta"])
 	var dur2 := clampf(plan_eta * 0.65, 0.015, 0.10) if String(best["kind"]) == "melee" else clampf(plan_eta * 0.9, 0.02, 0.20)
-	var _p1 := Time.get_ticks_usec()
+	var _p1 := 0 if det_mode else Time.get_ticks_usec()
 	var prefer_ax := _lock_axis_w if not new_strike else Vector3.ZERO
 	var res: Dictionary = rig.plan_blade_intercept(plan_point, plan_axis, best["normal"],
 		P.getf("parry.torso_turn"), dur2, P.getf("parry.plan_speed"), prefer_ax)
-	parry_stats["ms_planb"] = maxf(float(parry_stats.get("ms_planb", 0.0)),
-		(Time.get_ticks_usec() - _p1) / 1000.0)
-	if (Time.get_ticks_usec() - _p1) / 1000.0 > 6.0:
-		parry_stats["gate_budget_planb"] = int(parry_stats.get("gate_budget_planb", 0)) + 1
+	if not det_mode:
+		parry_stats["ms_planb"] = maxf(float(parry_stats.get("ms_planb", 0.0)),
+			(Time.get_ticks_usec() - _p1) / 1000.0)
+		if (Time.get_ticks_usec() - _p1) / 1000.0 > 6.0:
+			parry_stats["gate_budget_planb"] = int(parry_stats.get("gate_budget_planb", 0)) + 1
 	if res.is_empty():
 		# 规划失败也要保持架着并立刻重试；否则刀停在上一帧的落点，
 		# 会眼睁睁看着敌刀从旁边擦过去（_intercept_on 已是 true）。
@@ -701,7 +739,7 @@ func _plan_intercept(dt: float, enemies: Array) -> void:
 	_plan_body_yaw = body_yaw
 	_plan_vel = cur_vel
 	_plan_left = float(res.get("dur", dur2))
-	parry_stats["_plan_stamp"] = Time.get_ticks_msec()
+	parry_stats["_plan_stamp"] = now_ms
 
 
 
@@ -712,7 +750,7 @@ func _plan_intercept(dt: float, enemies: Array) -> void:
 ## 且只保留「敌刀砍到胶囊之前」的点。返回的候选必须比原落点的预测
 ## 段距明显更好才采用，否则返回空（调用方保持原方案，零回归）。
 func _find_reachable_intercept(erig, best: Dictionary, torso_turn: float, t_start := -1.0) -> Dictionary:
-	var _outer0 := Time.get_ticks_usec()
+	var _outer0 := 0 if det_mode else Time.get_ticks_usec()
 	if erig == null or not erig.has_method("predict_weapon_xf"):
 		return {}
 	var hit_to: float = float(erig.get("attack_hit_to"))
@@ -726,8 +764,8 @@ func _find_reachable_intercept(erig, best: Dictionary, torso_turn: float, t_star
 			maxf(t_elapsed, hit_from))
 		if not strict.is_empty() or hit_from <= t_elapsed + 0.001:
 			return strict
-		# 递归两遍=预算翻倍；strict 已耗时超 1.5ms 时不再放宽重搜
-		if (Time.get_ticks_usec() - _outer0) / 1000.0 > 1.5:
+		# 递归两遍=预算翻倍；非确定性模式下 strict 已耗时超 1.5ms 时不再放宽重搜
+		if not det_mode and (Time.get_ticks_usec() - _outer0) / 1000.0 > 1.5:
 			return {}
 		# 窗内没有可达解（连段窗口极短）时才放宽到「从此刻起」。
 		t_now = t_elapsed
@@ -744,15 +782,16 @@ func _find_reachable_intercept(erig, best: Dictionary, torso_turn: float, t_star
 	# 敌刀全程刀位姿缓存 + 部件接触时刻（第一次有刀体碰到任一部件胶囊）。
 
 	const STEPS := 8
-	var dl := Time.get_ticks_usec() + 2500    # 全程 2.5ms 硬顶：防止回退搜索造成单帧卡顿
+	var det_steps := mini(STEPS, MAX_PLANB_STEPS) if det_mode else STEPS
+	var dl := 0 if det_mode else (Time.get_ticks_usec() + 2500)    # 全程 2.5ms 硬顶：防止回退搜索造成单帧卡顿
 	var e_times: Array = []
 	var e_xfs: Array = []
 	var e_segs: Array = []
 	var e_contact := hit_to
-	for i in STEPS + 1:
-		if Time.get_ticks_usec() > dl:
+	for i in det_steps + 1:
+		if not det_mode and Time.get_ticks_usec() > dl:
 			return {}
-		var e: float = lerpf(t_now, hit_to, float(i) / float(STEPS))
+		var e: float = lerpf(t_now, hit_to, float(i) / float(det_steps))
 		var xf: Transform3D = erig.predict_weapon_xf(e)
 		e_times.append(e)
 		e_xfs.append(xf)
@@ -794,11 +833,18 @@ func _find_reachable_intercept(erig, best: Dictionary, torso_turn: float, t_star
 		if p_ax0.length_squared() > 0.01:
 			base_axes.append(p_ax0.normalized())
 	base_axes.append_array([Vector3.UP, Vector3.FORWARD, Vector3.RIGHT])
+	var reach_evals := 0
+	var outer_axes_checked := 0
 	for ax0 in base_axes:
-		if Time.get_ticks_usec() > dl:
+		if not det_mode and Time.get_ticks_usec() > dl:
 			return {}
 		if ax0.length_squared() < 0.01:
 			continue
+		if det_mode:
+			if outer_axes_checked >= MAX_OUTER_CANDIDATES or reach_evals >= MAX_REACH_EVALS:
+				break
+			outer_axes_checked += 1
+			reach_evals += 1
 		if _predicted_gap(rig, base_pt, ax0, out_dir, torso_turn, e_xfs, e_segs,
 				eproxy, espan) > CLASH_GAP:
 			continue
@@ -816,6 +862,7 @@ func _find_reachable_intercept(erig, best: Dictionary, torso_turn: float, t_star
 	var cand_pts: Array = eproxy.sample_points(0.05)
 	var best_cand := {}
 	var best_cand_gap := orig_gap
+	var planb_steps := 0
 	for i in e_times.size():
 		var e: float = e_times[i]
 		if e >= e_contact:
@@ -823,7 +870,7 @@ func _find_reachable_intercept(erig, best: Dictionary, torso_turn: float, t_star
 		var xf: Transform3D = e_xfs[i]
 		# 凸体顶点抽稀采样：逐帧全枚举会卡顿；抽稀后仍能覆盖整条刀身。
 		for pi in range(0, cand_pts.size(), 8):
-			if Time.get_ticks_usec() > dl:
+			if not det_mode and Time.get_ticks_usec() > dl:
 				return best_cand
 			var pt: Vector3 = xf * (cand_pts[pi] as Vector3)
 			var chest_gap := pt.distance_to(chest)
@@ -839,6 +886,10 @@ func _find_reachable_intercept(erig, best: Dictionary, torso_turn: float, t_star
 			# 原落点够不到时才放开半径去找真正可达的交点。
 			if pt.distance_to(best["point"]) > max_shift:
 				continue
+			if det_mode:
+				if planb_steps >= MAX_PLANB_STEPS or reach_evals >= MAX_REACH_EVALS:
+					return best_cand
+				planb_steps += 1
 			# 刀尖前指 / 横切来路摆前面：这是拦预接触路径最有效的两个姿态
 			var daxes: Array = []
 			var jab: Vector3 = pt - chest
@@ -860,10 +911,14 @@ func _find_reachable_intercept(erig, best: Dictionary, torso_turn: float, t_star
 			if daxes.is_empty():
 				daxes.append(Vector3.UP)
 			for ax in daxes:
-				if Time.get_ticks_usec() > dl:
+				if not det_mode and Time.get_ticks_usec() > dl:
 					return best_cand
 				if ax.length_squared() < 0.01:
 					continue
+				if det_mode:
+					if reach_evals >= MAX_REACH_EVALS:
+						return best_cand
+					reach_evals += 1
 				var gap := _predicted_gap(rig, pt, ax, out_dir, torso_turn,
 					e_xfs, e_segs, eproxy, espan)
 				if gap < best_cand_gap:
@@ -1292,15 +1347,16 @@ func _capture_parry_contact() -> void:
 			v_w = n_dir
 	v_w = v_w.normalized()
 	var va: Vector3 = v_w.cross(a_w)
-	var t_err := (Time.get_ticks_msec() - int(_last_strike.get("plan_ms", 0))) / 1000.0 \
+	var t_err := (_now_ms() - int(_last_strike.get("plan_ms", 0))) / 1000.0 \
 		- float(_last_strike.get("eta", 0.0)) if not _last_strike.is_empty() else 99.0
 	var ab := a_w.dot(b_w)
 	# 实测刀速：连续两帧 weapon_xf 原点差分（不只是计划值）
 	var v_meas := 0.0
 	var ve_dot := 0.0
 	if _swing_prev_xf != Transform3D.IDENTITY and _swing_cur_xf != Transform3D.IDENTITY:
+		var dt_meas := _last_step_dt if det_mode else get_process_delta_time()
 		var v_vec: Vector3 = (_swing_cur_xf.origin - _swing_prev_xf.origin) \
-			/ maxf(get_process_delta_time(), 0.001)
+			/ maxf(dt_meas, 0.001)
 		v_meas = v_vec.length()
 		ve_dot = v_vec.dot(v_w)
 	var pos_err := P_w.distance_to(_last_strike.get("P", P_w))
@@ -1704,6 +1760,10 @@ func _begin_parry() -> void:
 	_lock_key.clear()
 	_plan_left = 0.0
 	_return_left = 0.0
+	active_action_id += 1
+	active_action_kind = &"parry"
+	if on_combat_action.is_valid():
+		on_combat_action.call(&"parry", &"")
 
 
 func _is_airborne_falling() -> bool:
@@ -1833,6 +1893,10 @@ func _attack(move_id: String, lunge_override := -1.0) -> void:
 		rig.play_action(move_id, lunge)
 	last_attack = move_id
 	swing_serial += 1
+	active_action_id += 1
+	active_action_kind = &"slash"
+	if on_combat_action.is_valid():
+		on_combat_action.call(&"slash", StringName(move_id))
 
 
 func is_parrying() -> bool:
@@ -1902,7 +1966,7 @@ func _resolve_enemy_bodies(start: Vector3, p_enemies: Array, is_zg := false, dt 
 		var hit_enemy: Variant = null
 		for _pass in 2:
 			for enemy in p_enemies:
-				if enemy == null or not is_instance_valid(enemy) or not bool(enemy.get("alive")):
+				if enemy == null or not is_instance_valid(enemy) or enemy.get("alive") != true:
 					continue
 				if String(enemy.get("enemy_id")) == "phase_boss":
 					continue
@@ -1929,7 +1993,7 @@ func _resolve_enemy_bodies(start: Vector3, p_enemies: Array, is_zg := false, dt 
 	var any_hit := false
 	for _pass in 2:
 		for enemy in p_enemies:
-			if enemy == null or not is_instance_valid(enemy) or not bool(enemy.get("alive")):
+			if enemy == null or not is_instance_valid(enemy) or enemy.get("alive") != true:
 				continue
 			if String(enemy.get("enemy_id")) == "phase_boss":
 				continue
@@ -1973,6 +2037,8 @@ func capsule() -> Dictionary:
 
 
 func hurt(_amount: float, _from_dir := Vector3.FORWARD, cause := "") -> void:
+	if cg_invuln:
+		return
 	if _amount > 0.0:
 		parry_stats["hits"] += 1     # 统计先于无敌：god_mode 也要知道漏了几刀
 	if not alive or P.getb("rules.god_mode"):
@@ -2005,6 +2071,12 @@ func hurt(_amount: float, _from_dir := Vector3.FORWARD, cause := "") -> void:
 func reset(pos: Transform3D) -> void:
 	blade_terrain.reset()
 	alive = true
+	input_locked = false
+	cg_invuln = false
+	sim_tick = 0
+	sim_time_s = 0.0
+	active_action_id = 0
+	active_action_kind = &""
 	hp = P.getf("rules.player_hp")
 	invuln = 0.0
 	air_jumps = 0
@@ -2075,8 +2147,8 @@ func set_zero_g(on: bool, initial_velocity := Vector3.ZERO, initial_basis := Bas
 
 
 func _step_zero_g(dt: float, _arena: Dictionary) -> void:
-	var mv := B.move_vector()
-	var b: Basis = cam.zero_g_basis.orthonormalized() if cam != null else rig.global_transform.basis.orthonormalized()
+	var mv := Vector2.ZERO if input_locked else B.move_vector()
+	var b: Basis = rig.global_transform.basis.orthonormalized() if input_locked else (cam.zero_g_basis.orthonormalized() if cam != null else rig.global_transform.basis.orthonormalized())
 	var fwd := -b.z
 	var right := b.x
 	var up := b.y
@@ -2089,8 +2161,8 @@ func _step_zero_g(dt: float, _arena: Dictionary) -> void:
 	rig.facing_override = true
 
 	# 推进器推进：Shift 冲刺（配合 WASD 方向，无输入朝前）或 Space 向上推进，共用推进器冷却
-	var want_dash := B.just("dash")
-	var want_jump := B.just("jump")
+	var want_dash := false if input_locked else B.just("dash")
+	var want_jump := false if input_locked else B.just("jump")
 	if (want_dash or want_jump) and rig._dash_cooldown <= 0.0 and not rig.is_attacking:
 		var thrust_dir := Vector3.ZERO
 		if want_jump and not B.pressed("dash"):
@@ -2114,15 +2186,16 @@ func _step_zero_g(dt: float, _arena: Dictionary) -> void:
 		if Fx != null:
 			Fx.shake(0.16)
 
-	# 攻击与弹反（WASD 依然决定左斩/右斩/回身斩/正前斩）
-	if B.just("parry"):
-		_begin_parry()
-	if B.just("attack_light"):
-		_attack_from_input(mv)
-	_handle_spin_input()
-
-	# 同步当前帧 6-DOF 机体朝向，确保 _plan_intercept 与 _refresh_shot_intercept 使用本帧基
+	# 同步当前帧 6-DOF 机体朝向，确保本帧攻击、_plan_intercept 与 on_combat_action 均使用最新基
 	rig.global_transform = Transform3D(b * Basis.from_scale(rig.scale), rig.global_position)
+
+	# 攻击与弹反（WASD 依然决定左斩/右斩/回身斩/正前斩）
+	if not input_locked:
+		if B.just("parry"):
+			_begin_parry()
+		if B.just("attack_light"):
+			_attack_from_input(mv)
+		_handle_spin_input()
 
 	# 弹反与架招状态机（复用原逻辑）
 	if _parry_committed:

@@ -9,7 +9,10 @@ const Tuning = preload("res://src/ui/tuning.gd")
 const BindsPanel = preload("res://src/ui/binds_panel.gd")
 const FoldMotion = preload("res://team/fold/src/enemies/phase_boss/phase_boss_motion.gd")
 const FoldPhase = preload("res://team/fold/src/enemies/phase_boss/phase_boss_state.gd")
+const WaveDeathCGScript = preload("res://core/wave_death_cg.gd")
+const CombatPredictorScript = preload("res://core/combat_predictor.gd")
 const MOUSE_RESUME_HINT := ""
+const SIM_DT := 1.0 / 60.0
 
 @export var phase_demo := true
 
@@ -30,6 +33,13 @@ var _last_state := ""
 var _level_hint := ""
 var _waiting_for_mouse := true
 var _no_mouse_capture := "--no-mouse-capture" in OS.get_cmdline_user_args()
+var sim_tick: int = 0
+var sim_time_s: float = 0.0
+var sim_rng_state: int = 0x70422612
+var cg_active: bool = false
+var _cg_controller = null
+var _combat_predictor = null
+var _sim_accum: float = 0.0
 
 
 func _ready() -> void:
@@ -95,6 +105,7 @@ func _ready() -> void:
 	replay.name = "Replay"
 	add_child(replay)
 	replay.setup(player, level, proj)
+	_init_wave_cg_systems()
 
 	if has_meta(&"defer_start_level"):
 		return
@@ -123,6 +134,10 @@ func run_async_init(loading: Node = null) -> void:
 
 
 func _exit_tree() -> void:
+	if _cg_controller != null and _cg_controller.has_method("abort_and_restore"):
+		_cg_controller.abort_and_restore()
+	if _combat_predictor != null and _combat_predictor.has_method("shutdown"):
+		_combat_predictor.shutdown()
 	if not _waiting_for_mouse:
 		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 
@@ -163,7 +178,8 @@ func _unhandled_input(event: InputEvent) -> void:
 		return
 	var in_cg := level != null and level.has_method("is_in_cinematic") and bool(level.call("is_in_cinematic"))
 	if event is InputEventMouseMotion and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED and not in_cg:
-		cam.look(event.relative)
+		if not is_cg_active() and (player == null or not player.input_locked):
+			cam.look(event.relative)
 	elif event is InputEventKey and event.pressed and not event.echo:
 		if event.keycode == KEY_ESCAPE:
 			_open_pause()
@@ -248,48 +264,23 @@ func _process(delta: float) -> void:
 		return
 
 	# ---------------- 模拟
-	var ctx := level.context()
-	var fold = level.enemies[0] if phase_demo and not level.enemies.is_empty() else null
-	if player.alive:
-		var from: Vector3 = player.rig.global_position
-		player.step(dt, level.arena, level.enemies)
-		if level.antenna_variant:
-			level.constrain_antenna_player(from)
-		if fold != null:
-			fold.block_player_motion(player, from)
-			if level.antenna_variant:
-				level.constrain_antenna_player(from)
-	elif fold != null:
-		player.step_impact(dt, level.arena)
-	level.step(dt, ctx)
-	if fold != null and player.alive:
-		var before_fold_push: Vector3 = player.rig.global_position
-		fold.block_player_motion(player, before_fold_push)
-		if level.antenna_variant:
-			level.constrain_antenna_player(before_fold_push)
-	if player.alive:
-		player.blade_terrain.advance_player(player.rig, dt, player.swing_serial, Snd, Fx, level.get("geometry"))
-	cam.step(dt, level.arena)
-	var p_events := Combat.player_swing(player, level.enemies, cam, level.arena.get("walls", []), replay, dt)
-	for ev in p_events:
-		_on_combat_event(ev)
-	for e in level.enemies:
-		if is_instance_valid(e) and e.alive:
-			var r := Combat.enemy_swing(e, player)
-			if bool(r.get("hit", false)):
-				Snd.play_at("hit", r.get("pos", Vector3.ZERO), {"gain": 1.1})
-				if Fx != null:
-					Fx.screen_flash(0.3, Color(0.9, 0.1, 0.1))
-				hitstop = maxf(hitstop, 0.04)
-			elif bool(r.get("parried", false)):
-				_on_melee_parry(r)
-	replay.record()
-	var proj_events := proj.step(dt, ctx)
-	for ev in proj_events:
-		_on_projectile_event(ev)
+	if is_cg_active():
+		if _cg_controller != null and _cg_controller.get("active") == true and _cg_controller.has_method("step_and_render"):
+			_cg_controller.step_and_render(delta, self)
+		else:
+			var real_dt := clampf(delta / maxf(Engine.time_scale, 0.0001), 0.0, 0.05)
+			_step_cg_frame(real_dt)
+	else:
+		_sync_predict_always()
+		_step_simulation(dt, false)
+		if _combat_predictor != null and _combat_predictor.has_method("tick") and not is_cg_active():
+			_combat_predictor.tick(self, dt)
 
 	# 死亡
-	if not player.alive and level.state != "dead" and level.state != "finished":
+	if is_cg_active():
+		if level != null and level.state == "clear":
+			level.state_t = 0.0
+	elif not player.alive and level.state != "dead" and level.state != "finished":
 		level.on_player_died()
 		hud.flash_death(player.last_cause if player.last_cause != "" else "你死了")
 		hud.show_banner("", "", 0.01)
@@ -298,7 +289,8 @@ func _process(delta: float) -> void:
 		hud.show_banner("本关通过", "下一关即将开始…", 1.4)
 	elif level.state == "finished" and _last_state != "finished":
 		hud.show_banner("全部通关", "按 R 重开本关", 6.0)
-	_last_state = level.state
+	if not is_cg_active():
+		_last_state = level.state
 
 	# ---------------- 相机 / HUD
 	hud.set_enemy_count(level.alive_count(), level.total_enemies)
@@ -424,17 +416,228 @@ func _on_projectile_event(ev: Dictionary) -> void:
 				Fx.spark(ev.get("pos", Vector3.ZERO), Vector3.UP, 1.0)
 
 
+func _init_wave_cg_systems() -> void:
+	if _cg_controller == null:
+		_cg_controller = WaveDeathCGScript.new()
+		_cg_controller.name = "WaveDeathCG"
+		add_child(_cg_controller)
+	if _cg_controller.has_method("setup"):
+		_cg_controller.setup(self)
+	if _combat_predictor == null:
+		_combat_predictor = CombatPredictorScript.new()
+		_combat_predictor.name = "CombatPredictor"
+		add_child(_combat_predictor)
+	if _combat_predictor.has_method("ensure_started"):
+		_combat_predictor.ensure_started()
+	_sync_predict_always()
+	_connect_player_action_hook()
+
+
+func _connect_player_action_hook() -> void:
+	if player != null and is_instance_valid(player):
+		player.on_combat_action = func(kind: StringName, move_id: StringName) -> void:
+			if _combat_predictor != null and _combat_predictor.has_method("on_player_action"):
+				_combat_predictor.on_player_action(level, player, kind, move_id)
+
+
+func _sync_predict_always() -> void:
+	if _combat_predictor == null or not _combat_predictor.has_method("set_predict_always"):
+		return
+	var pa := P.getb("rules.predict_always") or ("--predict-always" in OS.get_cmdline_user_args())
+	if TurnSession.has_method("is_predict_always"):
+		pa = pa or bool(TurnSession.call("is_predict_always"))
+	_combat_predictor.set_predict_always(pa)
+
+
+func _find_last_wave_target() -> Node:
+	if level == null:
+		return null
+	var list: Array = level.combat_targets() if level.has_method("combat_targets") else level.enemies
+	for e in list:
+		if e != null and is_instance_valid(e) and e.get("alive") == true:
+			var k: Variant = e.get("kind")
+			var eid: Variant = e.get("enemy_id")
+			if (k != null and str(k) == "hub") or (eid != null and str(eid) == "energy_hub"):
+				continue
+			return e as Node
+	return null
+
+
+func _player_or_proj_imminent() -> bool:
+	if player != null and player.alive:
+		if player.rig != null and player.rig.in_hit_window():
+			return true
+		if player.is_guard_up():
+			return true
+	if proj != null:
+		for it in proj.items:
+			if it is Dictionary and it.get("alive", false) == true and it.get("owner", "") == "player" and it.get("spent", false) != true:
+				return true
+	return false
+
+
+func _combat_predictor_has_inflight() -> bool:
+	if _combat_predictor == null or not _combat_predictor.has_method("get_metrics"):
+		return false
+	var m: Dictionary = _combat_predictor.get_metrics()
+	return m.get("worker_busy", false) == true or m.get("has_pending", false) == true
+
+
+func _handle_fast_kill_race(target_enemy: Node, _kill_ev: Dictionary) -> void:
+	if _combat_predictor != null and _combat_predictor.has_method("handle_fast_kill_race"):
+		_combat_predictor.handle_fast_kill_race(self, _cg_controller, target_enemy)
+
+
+func set_cg_controller(ctrl) -> void:
+	_cg_controller = ctrl
+
+
+func set_combat_predictor(pred) -> void:
+	_combat_predictor = pred
+
+
+func set_cg_active(active: bool) -> void:
+	cg_active = active
+	_sim_accum = 0.0
+	if player != null:
+		player.det_mode = active
+		if not active:
+			player.input_locked = false
+			player.cg_invuln = false
+
+
+func is_cg_active() -> bool:
+	return cg_active or (_cg_controller != null and _cg_controller.get("active") == true)
+
+
+func _reset_sim_state() -> void:
+	if _cg_controller != null and _cg_controller.has_method("abort_and_restore"):
+		_cg_controller.abort_and_restore()
+	cg_active = false
+	_sim_accum = 0.0
+	sim_tick = 0
+	sim_time_s = 0.0
+	sim_rng_state = 0x70422612
+	if player != null:
+		player.det_mode = false
+		player.input_locked = false
+		player.cg_invuln = false
+
+
+func step_cg_substep(step_dt: float = SIM_DT) -> void:
+	_step_simulation(step_dt, true)
+
+
+func _step_cg_frame(real_dt: float) -> void:
+	if _cg_controller != null and _cg_controller.has_method("advance_frame"):
+		_cg_controller.advance_frame(self, real_dt)
+		return
+	var cg_scale := Engine.time_scale
+	if _cg_controller != null and _cg_controller.has_method("get_time_scale"):
+		cg_scale = float(_cg_controller.get_time_scale())
+	_sim_accum += real_dt * cg_scale
+	var substeps := 0
+	while _sim_accum >= SIM_DT and substeps < 6:
+		_sim_accum -= SIM_DT
+		step_cg_substep(SIM_DT)
+		substeps += 1
+	if _cg_controller != null and _cg_controller.has_method("post_step_visual"):
+		_cg_controller.post_step_visual(_sim_accum / SIM_DT, real_dt)
+
+
+func _step_simulation(dt: float, is_cg_substep: bool) -> void:
+	var pre_monitored := false
+	var pre_target: Node = null
+	if not is_cg_substep and _cg_controller != null and _combat_predictor != null and not is_cg_active():
+		pre_monitored = CombatPredictorScript.should_monitor(level, player)
+		if pre_monitored:
+			pre_target = _find_last_wave_target()
+			if _combat_predictor.has_method("try_pre_step_trigger") and _combat_predictor.try_pre_step_trigger(self, _cg_controller, level, player, _player_or_proj_imminent()):
+				return
+	sim_tick += 1
+	sim_time_s += dt
+	var ctx := level.context()
+	ctx["sim_tick"] = sim_tick
+	ctx["sim_time_s"] = sim_time_s
+	ctx["rng_state"] = sim_rng_state
+	var fold = level.enemies[0] if phase_demo and not level.enemies.is_empty() else null
+	if player.alive:
+		var from: Vector3 = player.rig.global_position
+		player.step(dt, level.arena, level.enemies)
+		if level.antenna_variant:
+			level.constrain_antenna_player(from)
+		if fold != null:
+			fold.block_player_motion(player, from)
+			if level.antenna_variant:
+				level.constrain_antenna_player(from)
+	elif fold != null:
+		player.step_impact(dt, level.arena)
+	level.step(dt, ctx)
+	if fold != null and player.alive:
+		var before_fold_push: Vector3 = player.rig.global_position
+		fold.block_player_motion(player, before_fold_push)
+		if level.antenna_variant:
+			level.constrain_antenna_player(before_fold_push)
+	if player.alive:
+		player.blade_terrain.advance_player(player.rig, dt, player.swing_serial, Snd, Fx, level.get("geometry"))
+	if not is_cg_substep or _cg_controller == null:
+		cam.step(dt, level.arena)
+	var targets: Array = level.combat_targets() if level.has_method("combat_targets") else level.enemies
+	var p_events := Combat.player_swing(player, targets, cam, level.arena.get("walls", []), replay, dt)
+	var fast_kill_ev: Dictionary = {}
+	for ev in p_events:
+		if ev.get("kind", "") in ["hit", "kill"]:
+			ev["causal_action_id"] = player.active_action_id
+			ev["causal_kind"] = &"slash"
+			var hit_target: Variant = ev.get("enemy", null)
+			if is_instance_valid(hit_target):
+				if hit_target.has_method("set_causal_hit"):
+					hit_target.set_causal_hit(player.active_action_id, &"slash")
+				elif hit_target is Object:
+					hit_target.set_meta(&"causal_action_id", player.active_action_id)
+					hit_target.set_meta(&"causal_kind", &"slash")
+			if ev.get("kind", "") == "kill" and hit_target == pre_target:
+				fast_kill_ev = ev
+		_on_combat_event(ev)
+	for e in level.enemies:
+		if is_instance_valid(e) and e.alive:
+			var r := Combat.enemy_swing(e, player)
+			if r.get("hit", false) == true:
+				Snd.play_at("hit", r.get("pos", Vector3.ZERO), {"gain": 1.1})
+				if Fx != null:
+					Fx.screen_flash(0.3, Color(0.9, 0.1, 0.1))
+				hitstop = maxf(hitstop, 0.04)
+			elif r.get("parried", false) == true:
+				_on_melee_parry(r)
+	replay.record()
+	var proj_events := proj.step(dt, ctx)
+	var rng_v: Variant = ctx.get("rng_state", sim_rng_state)
+	sim_rng_state = int(rng_v) if rng_v != null else sim_rng_state
+	for ev in proj_events:
+		if ev.get("kind", "") == "enemy_hit" and ev.get("enemy", null) == pre_target:
+			fast_kill_ev = ev
+		_on_projectile_event(ev)
+	if pre_monitored and not is_cg_active() and pre_target != null and is_instance_valid(pre_target) and pre_target.get("alive") != true:
+		_handle_fast_kill_race(pre_target, fast_kill_ev)
+
+
 func restart_level() -> void:
+	_reset_sim_state()
 	level.start_level(level.index)
+	_connect_player_action_hook()
+	_sync_predict_always()
 	hitstop = 0.0
 	TurnSession.request_gameplay_control()
 
 
 func next_level() -> void:
+	_reset_sim_state()
 	if phase_demo:
 		level.start_level(0)
 	elif level.index + 1 < LevelUnit.LEVELS.size():
 		level.start_level(level.index + 1)
 	else:
 		level.start_level(0)
+	_connect_player_action_hook()
+	_sync_predict_always()
 	hitstop = 0.0

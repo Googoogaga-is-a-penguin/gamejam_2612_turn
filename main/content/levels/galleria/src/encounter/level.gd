@@ -49,6 +49,52 @@ var _preloaded_nav: RefCounted
 var _preloaded_geometry: RefCounted
 
 
+static func is_countable_enemy(e) -> bool:
+	if e == null or not (e is Object) or not is_instance_valid(e):
+		return false
+	var k: Variant = e.get("kind")
+	if k != null and String(k) == "hub":
+		return false
+	var eid: Variant = e.get("enemy_id")
+	if eid != null and String(eid) == "energy_hub":
+		return false
+	return true
+
+
+func _count_countable_enemies() -> int:
+	var n := 0
+	for e in enemies:
+		if is_countable_enemy(e):
+			n += 1
+	return n
+
+
+func alive_count() -> int:
+	var n := 0
+	for e in enemies:
+		if is_countable_enemy(e) and bool(e.get("alive")):
+			n += 1
+	return n
+
+
+func current_wave_alive_count() -> int:
+	return alive_count()
+
+
+func has_pending_wave_reinforcements() -> bool:
+	return false
+
+
+func supports_wave_death_cg() -> bool:
+	return true
+
+
+func context() -> Dictionary:
+	var ctx := super.context()
+	ctx["combat_targets"] = combat_targets()
+	return ctx
+
+
 func prepare_arena_async(loading: Node = null) -> void:
 	if arena_node != null and is_instance_valid(arena_node):
 		return
@@ -124,7 +170,7 @@ func start_level_async(loading: Node = null) -> void:
 	rng.randomize()
 	await _spawn_encounters_async()
 	await LevelDeathField.install_async(self, loading)
-	total_enemies = enemies.size()
+	total_enemies = _count_countable_enemies()
 	state = "fight"
 	state_t = 0
 	Snd.set_arena(arena)
@@ -192,7 +238,7 @@ func start_level(_idx: int) -> void:
 			if is_instance_valid(e):
 				e.respawn()
 	LevelDeathField.install(self)
-	total_enemies = enemies.size()
+	total_enemies = _count_countable_enemies()
 	state = "fight"
 	state_t = 0
 	Snd.set_arena(arena)
@@ -264,7 +310,9 @@ func on_enemy_died(enemy) -> void:
 	if arena.has("controls"):
 		arena["controls"].mark_defeat(enemies.find(enemy), enemy.ground_position())
 	var was_fighting := state == "fight"
-	super.on_enemy_died(enemy)
+	if alive_count() == 0 and state == "fight":
+		state = "clear"
+		state_t = 0.0
 	if was_fighting and state == "clear" and arena.get("height_test", false):
 		finishing_enemy = enemy
 

@@ -16,6 +16,7 @@ const TrafficPath := preload("res://rooftop_parkour/src/traffic/traffic_path.gd"
 const FlowCar := preload("res://rooftop_parkour/src/traffic/traffic_flow_car.gd")
 const VehicleFactory := preload("res://rooftop_parkour/src/vehicles/vehicle_factory.gd")
 const CityLots := preload("res://rooftop_parkour/src/city/city_lots.gd")
+const SimRng := preload("res://core/sim_rng.gd")
 
 const VEHICLE_SCENES := {
 	"truck": "res://rooftop_parkour/src/vehicles/truck/truck.tscn",
@@ -112,6 +113,7 @@ var _light_local_xfs: Array = [] # 4 precomputed local Transform3Ds per car
 var _step_tick := 0
 var _collision_count := 0
 var _main_max_accel_mps2 := 0.0
+var _flow_rng_state: int = 0x710AC412
 
 # Pre-baked 1m path lookup tables + exact curve/hairpin pinch masks.
 const _PATH_STEP_M := 1.0
@@ -1250,7 +1252,9 @@ func pick_random_car_near(route_kind: String, target_s_m: float, radius_m := 95.
 			pool = filtered
 	if pool.is_empty():
 		return closest_car_to(path.point_at(target_s_m), 600.0, rk)
-	return pool[randi() % pool.size()]
+	_flow_rng_state = SimRng.step_state(_flow_rng_state)
+	var pick_idx: int = int(SimRng.randf_from_state(_flow_rng_state) * float(pool.size())) % pool.size()
+	return pool[pick_idx]
 
 
 func _count_route(route_kind: String) -> int:
@@ -1968,7 +1972,7 @@ func _car_holds_priority(car_a: FlowCar, car_b: FlowCar) -> bool:
 			return ds < 0.0
 	if car_a.lane != car_b.lane:
 		return car_a.lane < car_b.lane
-	return car_a.get_instance_id() < car_b.get_instance_id()
+	return car_a.flow_index < car_b.flow_index
 
 
 func _ensure_fut_pose(j: int, feeder_len: float, loop_len: float) -> void:
@@ -3701,6 +3705,78 @@ func get_flow_stats() -> Dictionary:
 
 func get_cars() -> Array:
 	return cars
+
+
+func get_path_tables() -> Dictionary:
+	return {
+		"feeder_path": _feeder_path,
+		"loop_path": _loop_path,
+		"f_pos": _f_pos,
+		"f_tan": _f_tan,
+		"f_len": _f_len,
+		"l_pos": _l_pos,
+		"l_tan": _l_tan,
+		"l_len": _l_len,
+		"loop_handoff_s": _loop_handoff_s,
+	}
+
+
+func get_nearby_flow_cars(center_w: Vector3, radius_m := 80.0, extra_center_w := Vector3.INF) -> Array:
+	var out: Array = []
+	if not _built:
+		return out
+	var c0_m := center_w * INV_U
+	var has_c1 := extra_center_w.is_finite() and extra_center_w != Vector3.INF
+	var c1_m := extra_center_w * INV_U if has_c1 else Vector3.ZERO
+	var r2_m := radius_m * radius_m
+	var n_cars := _cars_t.size()
+	for ci in n_cars:
+		var py := _car_py[ci]
+		if py < -1e8:
+			continue
+		var px := _car_px[ci]
+		var pz := _car_pz[ci]
+		var dx0 := px - c0_m.x
+		var dy0 := py - c0_m.y
+		var dz0 := pz - c0_m.z
+		var near := (dx0 * dx0 + dy0 * dy0 + dz0 * dz0) <= r2_m
+		if not near and has_c1:
+			var dx1 := px - c1_m.x
+			var dy1 := py - c1_m.y
+			var dz1 := pz - c1_m.z
+			near = (dx1 * dx1 + dy1 * dy1 + dz1 * dz1) <= r2_m
+		if not near:
+			continue
+		var car: Object = _cars_t[ci]
+		var is_lp := _car_is_loop[ci] != 0
+		var fx2 := _car_rzx[ci]
+		var fz2 := _car_rzz[ci]
+		var b_xf := Basis(Vector3(-fz2, 0.0, fx2), Vector3(0.0, 1.0, 0.0), Vector3(-fx2, 0.0, -fz2))
+		var orig_w := Vector3(px * U, py * U, pz * U)
+		var curr_xf := Transform3D(b_xf, orig_w)
+		var spd := _car_spd[ci]
+		var dir_v := _car_dir[ci]
+		var vel_w := Vector3(fx2, 0.0, fz2) * (spd * dir_v * U)
+		out.append({
+			"car_ref": car,
+			"instance_id": car.get_instance_id(),
+			"flow_index": ci,
+			"lane_idx": _car_lane[ci],
+			"is_loop": is_lp,
+			"s": _car_s[ci],
+			"speed": spd,
+			"desired_speed": _car_des_spd[ci],
+			"lateral_m": _car_lat[ci] + _car_lane_off[ci],
+			"y_off": _car_yoff[ci],
+			"dir": dir_v,
+			"bob_phase": _car_bob_ph[ci],
+			"deck_half_m": car.deck_half_m,
+			"deck_height_m": car.deck_height_m,
+			"curr_transform": car.curr_transform if not car.curr_transform.is_equal_approx(Transform3D.IDENTITY) else curr_xf,
+			"prev_transform": car.prev_transform if not car.prev_transform.is_equal_approx(Transform3D.IDENTITY) else curr_xf,
+			"world_velocity": car.world_velocity if car.world_velocity.length_squared() > 1e-4 else vel_w,
+		})
+	return out
 
 
 func set_active(on: bool) -> void:

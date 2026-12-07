@@ -37,6 +37,26 @@ var total_enemies := 0
 var on_level_changed: Callable = Callable()
 
 
+static func is_countable_enemy(e) -> bool:
+	if e == null or not (e is Object) or not is_instance_valid(e):
+		return false
+	var k: Variant = e.get("kind")
+	if k != null and String(k) == "hub":
+		return false
+	var eid: Variant = e.get("enemy_id")
+	if eid != null and String(eid) == "energy_hub":
+		return false
+	return true
+
+
+func _count_countable_enemies() -> int:
+	var n := 0
+	for e in enemies:
+		if is_countable_enemy(e):
+			n += 1
+	return n
+
+
 func setup(p_player: PlayerUnit, p_proj: Projectiles, p_cam: GameCam, arena_builder: Script) -> void:
 	player = p_player
 	projectiles = p_proj
@@ -82,7 +102,7 @@ func start_level() -> void:
 	if cam != null:
 		cam.snap(arena)
 	LevelDeath.install(self)
-	total_enemies = enemies.size()
+	total_enemies = _count_countable_enemies()
 	state = "intro"
 	state_t = 0.0
 	Snd.set_arena(arena)
@@ -130,7 +150,7 @@ func start_level_async(loading: Node = null) -> void:
 	if tree != null:
 		await tree.process_frame
 	await LevelDeath.install_async(self, loading)
-	total_enemies = enemies.size()
+	total_enemies = _count_countable_enemies()
 	state = "intro"
 	state_t = 0.0
 	Snd.set_arena(arena)
@@ -237,11 +257,7 @@ func _setup_shadows() -> void:
 
 
 func on_enemy_died(_e) -> void:
-	var alive_count := 0
-	for e in enemies:
-		if e.alive:
-			alive_count += 1
-	if alive_count == 0 and state == "fight":
+	if alive_count() == 0 and state == "fight":
 		state = "clear"
 		state_t = 0.0
 
@@ -249,14 +265,31 @@ func on_enemy_died(_e) -> void:
 func alive_count() -> int:
 	var n := 0
 	for e in enemies:
-		if e.alive:
+		if is_countable_enemy(e) and bool(e.get("alive")):
 			n += 1
 	return n
 
 
+func combat_targets() -> Array:
+	return enemies
+
+
+func current_wave_alive_count() -> int:
+	return alive_count()
+
+
+func has_pending_wave_reinforcements() -> bool:
+	return false
+
+
+func supports_wave_death_cg() -> bool:
+	return true
+
+
 func context() -> Dictionary:
 	return {"player": player, "ray": player, "cam": cam, "arena": arena,
-		"enemies": enemies, "archers": archers, "projectiles": projectiles}
+		"enemies": enemies, "combat_targets": combat_targets(),
+		"archers": archers, "projectiles": projectiles}
 
 
 # ------------------------------------------------------------------ 导航
@@ -373,7 +406,7 @@ func build_markers() -> Array:
 		return out
 	var vp_size: Vector2 = cam.camera.get_viewport().get_visible_rect().size
 	for e in enemies:
-		if not is_instance_valid(e) or not e.alive:
+		if not is_countable_enemy(e) or not bool(e.get("alive")):
 			continue
 		var c: Vector3 = e.center()
 		var d: float = cam.camera.global_position.distance_to(c)

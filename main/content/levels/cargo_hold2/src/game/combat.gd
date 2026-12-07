@@ -12,50 +12,55 @@ class_name Combat
 
 ## 玩家一次挥砍的结算。每次攻击对同一敌人只生效一次（用 swing_serial 去重）。
 static func player_swing(player: PlayerUnit, enemies: Array, cam: GameCam, wall_segs: Array,
-		replay, dt: float) -> Array:
+		replay, dt: float, observer: Camera3D = null) -> Array:
 	var events: Array = []
 	var rig = player.rig
 	if rig == null or not rig.in_hit_window():
 		return events
 	var serial: int = player.swing_serial
+	var sight := observer if observer != null else (cam.camera if cam != null else null)
 	for e in enemies:
-		if e == null or not e.alive:
+		if e == null or not is_instance_valid(e) or not bool(e.get("alive")):
 			continue
-		if e.last_hit_serial == serial:
+		var hit_serial: Variant = e.get("last_hit_serial")
+		if hit_serial != null and int(hit_serial) == serial:
 			continue
-		if rig.global_position.distance_squared_to(e.center()) > 9.0 * 9.0:
+		var broad_r: float = e.hit_reach() if e.has_method("hit_reach") else (9.0 + (float(e.mark_radius()) if e.has_method("mark_radius") else 1.65))
+		if rig.global_position.distance_squared_to(e.center()) > broad_r * broad_r:
 			continue
 		var res: Dictionary = Hit.sweep_blade_parts(rig.weapon_prev_xf, rig.weapon_xf, rig.blade_proxy,
 			e.hit_parts())
 		if not bool(res.get("hit", false)) or not player.blade_terrain.allows_hit(rig, res):
 			continue
-		e.last_hit_serial = serial
+		e.set("last_hit_serial", serial)
 		var point: Vector3 = res.get("point", rig.global_position)
 		var normal: Vector3 = res.get("normal", Vector3.UP)
 		# —— 视野格挡：只要它在你画面里，这一刀就 100% 被挡
-		var seen: bool = cam != null and (e.is_in_view(cam.camera) if e.has_method("is_in_view")
-			else Vision.is_visible(cam.camera, e.center(), e.mark_radius()))
-		if seen and P.getb("rules.vision_occlusion") and cam != null:
-			var ca := Vector2(cam.camera.global_position.x, cam.camera.global_position.z)
-			var ec: Vector3 = e.center()
-			if Vision.los_blocked_2d(ca, Vector2(ec.x, ec.z), wall_segs):
-				seen = false
-		if e.blocks_when_seen() and seen:
-			if e.has_method("on_seen_block"):
-				e.on_seen_block(rig.global_position)
-			elif e.has_method("on_attack_blocked"):
-				e.on_attack_blocked()
-			events.append({"kind": "block", "pos": point, "normal": normal, "enemy": e, "damage": 0.0})
-			continue
+		if e.has_method("blocks_when_seen") and e.blocks_when_seen():
+			var seen: bool = sight != null and (e.is_in_view(sight) if e.has_method("is_in_view")
+				else Vision.is_visible(sight, e.center(), float(e.mark_radius()) if e.has_method("mark_radius") else 1.65))
+			if seen and P.getb("rules.vision_occlusion") and sight != null:
+				var ca := Vector2(sight.global_position.x, sight.global_position.z)
+				var ec: Vector3 = e.center()
+				if Vision.los_blocked_2d(ca, Vector2(ec.x, ec.z), wall_segs):
+					seen = false
+			if seen:
+				if e.has_method("on_seen_block"):
+					e.on_seen_block(rig.global_position)
+				elif e.has_method("on_attack_blocked"):
+					e.on_attack_blocked()
+				events.append({"kind": "block", "pos": point, "normal": normal, "enemy": e, "damage": 0.0})
+				continue
 		var dmg: float = P.getf("attack.%s.damage" % player.last_attack)
 		var knock: float = P.getf("attack.%s.knockback" % player.last_attack)
 		var travel: Vector3 = res.get("travel", Vector3.ZERO)
 		var entry := {}
 		if e.has_method("hurt_by_blade"):
-			if dmg >= e.hp:
+			var ehp: Variant = e.get("hp")
+			if ehp != null and dmg >= float(ehp):
 				var lvl_ref: Variant = e.get("level")
 				var use_death_field := lvl_ref is Node and (lvl_ref as Node).get_meta(&"death_field", null) != null
-				if not use_death_field:
+				if not use_death_field and replay != null and replay.has_method("blade_samples"):
 					entry = Hit.blade_entry(replay.blade_samples(rig, dt), res, rig.blade_proxy)
 				if entry.is_empty():
 					var cut := travel.normalized()
@@ -65,7 +70,7 @@ static func player_swing(player: PlayerUnit, enemies: Array, cam: GameCam, wall_
 			e.hurt_by_blade(dmg, normal, knock, travel, res)
 		else:
 			e.hurt(dmg, normal, knock)
-		var event := {"kind": "kill" if not e.alive else "hit", "pos": point, "normal": normal,
+		var event := {"kind": "kill" if not bool(e.get("alive")) else "hit", "pos": point, "normal": normal,
 			"enemy": e, "damage": dmg, "contact": res.get("blade_point", point),
 			"contact_fraction": res.get("t", 1.0), "travel": travel}
 		event.merge(entry, true)

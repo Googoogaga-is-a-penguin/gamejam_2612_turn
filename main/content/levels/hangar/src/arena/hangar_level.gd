@@ -206,6 +206,10 @@ func on_finale_cg_finished() -> void:
 	state_t = 0.0
 
 
+func supports_wave_death_cg() -> bool:
+	return false
+
+
 func step(dt: float, ctx: Dictionary) -> void:
 	super.step(dt, ctx)
 	_animate_drones(dt)

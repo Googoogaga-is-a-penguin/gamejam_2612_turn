@@ -117,6 +117,7 @@ var _phase := "roof_a"
 var _step_dt := 1.0 / 60.0
 var _ext_flow_buf: Array = []
 var _first_frame := true
+var _external_step := false
 
 var _routes := {}
 var _cars: Array = []
@@ -747,8 +748,51 @@ func _vehicle_scene(kind: String) -> PackedScene:
 
 
 # ================================================================== per frame
+func set_external_step(enabled: bool) -> void:
+	_external_step = enabled
+	if enabled:
+		_drain_all_async_plans()
+
+
+func is_external_step() -> bool:
+	return _external_step
+
+
+func _det_car_slot(car: Node) -> int:
+	if car == null:
+		return 0
+	if car == _player_car:
+		return 0
+	if car == _target_car:
+		return 1
+	var ei := _escorts.find(car)
+	if ei >= 0:
+		return 2 + ei
+	var ci := _convoy.find(car)
+	if ci >= 0:
+		return 100 + ci
+	var ni := _non_flow_cars.find(car)
+	if ni >= 0:
+		return 200 + ni
+	var ai := _cars.find(car)
+	if ai >= 0:
+		return 300 + ai
+	return 0 if _external_step else int(car.get_instance_id())
+
+
+func external_step(dt: float) -> void:
+	if paused or not _built or dt <= 0.0:
+		return
+	_drain_all_async_plans()
+	_in_sync_advance = true
+	var t0 := Time.get_ticks_usec()
+	_step(dt)
+	_last_update_ms = float(Time.get_ticks_usec() - t0) / 1000.0
+	_in_sync_advance = false
+
+
 func _process(dt: float) -> void:
-	if paused or not _built:
+	if paused or not _built or _external_step:
 		return
 	dt = minf(dt, 0.05) * (P.getf("rules.time_scale") if P != null else 1.0)
 	var t0 := Time.get_ticks_usec()
@@ -2401,7 +2445,8 @@ func _step_aerial_car(car: Node3D, wp_m: Vector3, goal_vel_m: Vector3, goal_fwd:
 	car.set_meta("pilot_vel_m", vel_m)
 	# Strictly pitch/roll-level deck (pitch = 0, bank = 0) so standing players never glitch.
 	var basis := Basis.looking_at(steer_fwd, Vector3.UP)
-	var bob_off := 0.0 if (holding_dock or car == _target_car) else sin(_convoy_time * 1.5 + float(car.get_instance_id() % 97)) * 0.010
+	var bob_key: int = _det_car_slot(car) if _external_step else int(car.get_instance_id())
+	var bob_off := 0.0 if (holding_dock or car == _target_car) else sin(_convoy_time * 1.5 + float(bob_key % 97)) * 0.010
 	var prev_bob := float(car.get_meta("bob_off", 0.0))
 	car.set_meta("bob_off", bob_off)
 	var final_m_pos := next_m + Vector3(0.0, bob_off - prev_bob, 0.0)
@@ -2517,7 +2562,7 @@ func _step_pursuer_car(car: Node3D, comp: Dictionary, pcar: Node3D, avoid_list: 
 					return
 
 	# 4. Decide whether a 3D A* replan is needed (staggered per-car checks + conflict debounce + frame budget!).
-	var cid_bits := int(car.get_instance_id()) & 15
+	var cid_bits := (_det_car_slot(car) if _external_step else int(car.get_instance_id())) & 15
 	var cid_stagger := float(cid_bits) * 0.013
 	var eff_replan_iv := REPLAN_INTERVAL_S + cid_stagger * 1.4
 	var eff_chk_iv := 0.10 + cid_stagger * 0.5
@@ -2689,7 +2734,7 @@ func _step_pursuer_car(car: Node3D, comp: Dictionary, pcar: Node3D, avoid_list: 
 		state["replan_req"] = true
 		need_replan = false
 	if need_replan:
-		var _t_plan_us0 := Time.get_ticks_usec()
+		var _t_plan_us0 := 0 if _external_step else Time.get_ticks_usec()
 		_astar_calls_this_frame += 1
 		var plan_mid := (car_pos + pcar_pos) * 0.5
 		var plan_r := clampf(car_pos.distance_to(pcar_pos) * 0.5 + 72.0, 95.0, 210.0)
@@ -2808,7 +2853,7 @@ func _step_pursuer_car(car: Node3D, comp: Dictionary, pcar: Node3D, avoid_list: 
 				var rec_wp: Vector3 = rec_wps[1] if rec_wps.size() >= 2 else (paf2["pos"] + Vector3(0.0, 14.0, 0.0))
 				var rec_dir: Vector3 = (rec_wp - car_pos)
 				var rec_fwd: Vector3 = Vector3(rec_dir.x, 0.0, rec_dir.z).normalized() if Vector2(rec_dir.x, rec_dir.z).length_squared() > 1e-4 else (paf2["fwd"] as Vector3)
-				_frame_plan_budget_us -= (Time.get_ticks_usec() - _t_plan_us0)
+				_frame_plan_budget_us -= (2000 if _external_step else (Time.get_ticks_usec() - _t_plan_us0))
 				_frame_heavy_plans += 1
 				_step_aerial_car(car, rec_wp, paf2["vel"], rec_fwd, dt, false, rec_wps.size() <= 2, pcar_pos)
 				return
@@ -2817,12 +2862,12 @@ func _step_pursuer_car(car: Node3D, comp: Dictionary, pcar: Node3D, avoid_list: 
 				_begin_stationary_hold(car, pcar, static_boxes, int(comp.get("size", 0)))
 				_hold_docked_relative(car, dt)
 				return
-			_frame_plan_budget_us -= (Time.get_ticks_usec() - _t_plan_us0)
+			_frame_plan_budget_us -= (2000 if _external_step else (Time.get_ticks_usec() - _t_plan_us0))
 			_frame_heavy_plans += 1
 			# Confirmation tick: smoothly match anchor velocity instead of oscillating into walls.
 			_step_aerial_car(car, car_pos, paf2["vel"], paf2["fwd"], dt, true)
 			return
-		_frame_plan_budget_us -= (Time.get_ticks_usec() - _t_plan_us0)
+		_frame_plan_budget_us -= (2000 if _external_step else (Time.get_ticks_usec() - _t_plan_us0))
 		_frame_heavy_plans += 1
 
 	# 6. Follow smoothed anchor-relative 3D waypoint polyline.
@@ -3086,7 +3131,7 @@ func _refresh_alive_enemy_decks() -> void:
 		if not (arr is Array):
 			continue
 		for e in arr:
-			if e == null or not is_instance_valid(e) or not bool(e.get("alive")):
+			if e == null or not is_instance_valid(e) or e.get("alive") != true:
 				continue
 			var deck_car = e.get_meta(&"deck") if e.has_meta(&"deck") else (e.get_meta(&"home_deck") if e.has_meta(&"home_deck") else null)
 			if deck_car != null and is_instance_valid(deck_car):
@@ -3106,7 +3151,7 @@ func _escort_has_living_enemies(car: Node3D) -> bool:
 			var we = waves.get_all_wave_enemies()
 			if we is Array:
 				for e in we:
-					if e == null or not is_instance_valid(e) or not bool(e.get("alive")):
+					if e == null or not is_instance_valid(e) or e.get("alive") != true:
 						continue
 					var dc = e.get_meta(&"deck") if e.has_meta(&"deck") else (e.get_meta(&"home_deck") if e.has_meta(&"home_deck") else null)
 					if dc == car:
@@ -3115,7 +3160,7 @@ func _escort_has_living_enemies(car: Node3D) -> bool:
 			var arr = level.get(key)
 			if arr is Array:
 				for e in arr:
-					if e == null or not is_instance_valid(e) or not bool(e.get("alive")):
+					if e == null or not is_instance_valid(e) or e.get("alive") != true:
 						continue
 					var dc = e.get_meta(&"deck") if e.has_meta(&"deck") else (e.get_meta(&"home_deck") if e.has_meta(&"home_deck") else null)
 					if dc == car:
@@ -3845,7 +3890,7 @@ func _target_avoid_car_boxes(pos_m: Vector3, radius_m: float) -> Array:
 func _plan_target_leg_3d(start_m: Vector3, raw_goal_m: Vector3, include_cars := true, max_climb_m := 140.0, extra_margin_m := 0.0) -> Array:
 	if _target_car == null or not is_instance_valid(_target_car):
 		return [start_m, raw_goal_m]
-	var _t_leg0 := Time.get_ticks_usec()
+	var _t_leg0 := 0 if _external_step else Time.get_ticks_usec()
 	var car_half := _car_half_m(_target_car)
 	var plan_half := car_half + Vector2(extra_margin_m, extra_margin_m) if extra_margin_m > 0.0 else car_half
 	var car_h := _car_height_m(_target_car)
@@ -3876,21 +3921,21 @@ func _plan_target_leg_3d(start_m: Vector3, raw_goal_m: Vector3, include_cars := 
 					and Planner3D.is_segment_clear_cars(cand0, goal_m, Vector3.RIGHT, Vector3.BACK, plan_half.x, plan_half.y, car_h, car_boxes):
 				return [start_m, cand0, goal_m]
 	var planner := _get_planner()
-	var t_plan0 := Time.get_ticks_usec()
+	var t_plan0 := 0 if _external_step else Time.get_ticks_usec()
 	var res: Dictionary = planner.plan_path_world(start_m, goal_m, plan_half, car_h, static_boxes, car_boxes, 900, max_climb_m, 45.0, 9000)
 	if bool(res.get("reachable", false)):
 		var ww_m: Array = res.get("waypoints_world", [])
 		if ww_m.size() >= 2:
-			_frame_plan_budget_us -= (Time.get_ticks_usec() - _t_leg0)
+			_frame_plan_budget_us -= (2000 if _external_step else (Time.get_ticks_usec() - _t_leg0))
 			_frame_heavy_plans += 1
 			return ww_m
 	if not car_boxes.is_empty():
 		_target_nav_car_plan_fail_t = _time
 	# Single consolidated static-only fallback with expanded vertical band.
 	if not car_boxes.is_empty() or extra_margin_m > 0.0:
-		var rem_u := maxi(3500, 14000 - (Time.get_ticks_usec() - t_plan0))
+		var rem_u := 8000 if _external_step else maxi(3500, 14000 - (Time.get_ticks_usec() - t_plan0))
 		res = planner.plan_path_world(start_m, goal_m, car_half, car_h, static_boxes, [], 1100, maxf(max_climb_m, 280.0), 60.0, mini(8000, rem_u))
-		_frame_plan_budget_us -= (Time.get_ticks_usec() - _t_leg0)
+		_frame_plan_budget_us -= (2000 if _external_step else (Time.get_ticks_usec() - _t_leg0))
 		_frame_heavy_plans += 1
 		if bool(res.get("reachable", false)):
 			var ww1: Array = res.get("waypoints_world", [])
@@ -5968,7 +6013,7 @@ func _update_ride_group() -> void:
 		group = "target"
 	if group != _ride_group:
 		_ride_group = group
-		_frame_switch_frame = Engine.get_process_frames()
+		_frame_switch_frame = _step_serial
 	# If the high-loop request was deferred, fire it once the convoy is up there.
 	if _target_high_pending and _convoy_on_loop and _target_state == "lane":
 		_target_high_pending = false
@@ -5996,7 +6041,7 @@ func get_frame_curr() -> Transform3D:
 func get_frame_delta() -> Transform3D:
 	if not _engaged:
 		return Transform3D.IDENTITY
-	if _frame_switch_frame == Engine.get_process_frames():
+	if _frame_switch_frame == _step_serial:
 		return Transform3D.IDENTITY
 	return get_frame_curr() * get_frame_prev().affine_inverse()
 
@@ -6539,6 +6584,63 @@ func get_escorts() -> Array:
 
 func get_all_cars() -> Array:
 	return _cars.duplicate()
+
+
+func get_active_non_flow_cars() -> Array:
+	var out: Array = []
+	var seen := {}
+	for arr in [_non_flow_cars, _escorts, _target_wave]:
+		for c in arr:
+			if c != null and is_instance_valid(c) and c.visible:
+				var cid: int = c.get_instance_id()
+				if not seen.has(cid):
+					seen[cid] = true
+					out.append(c)
+	if _target_car != null and is_instance_valid(_target_car) and _target_car.visible:
+		var tcid: int = _target_car.get_instance_id()
+		if not seen.has(tcid):
+			seen[tcid] = true
+			out.append(_target_car)
+	return out
+
+
+func get_flow() -> Node3D:
+	return _flow
+
+
+func get_route_paths() -> Dictionary:
+	return _routes.duplicate()
+
+
+func get_snapshot_cars(center_w: Vector3, radius_m := 80.0, extra_center_w := Vector3.INF) -> Dictionary:
+	var t_cars: Array = []
+	for c in get_active_non_flow_cars():
+		if t_cars.size() >= 12:
+			break
+		var cxf: Transform3D = c.curr_transform if "curr_transform" in c else c.global_transform
+		var pxf: Transform3D = c.prev_transform if "prev_transform" in c else cxf
+		t_cars.append({
+			"car_ref": c,
+			"instance_id": c.get_instance_id(),
+			"car_id": String(c.car_id) if "car_id" in c else c.name,
+			"group": String(c.group) if "group" in c else "convoy",
+			"route_kind": "target" if c == _target_car else "convoy",
+			"speed": float(c.cruise_speed_mps) if "cruise_speed_mps" in c else 0.0,
+			"curr_transform": cxf,
+			"prev_transform": pxf,
+			"world_velocity": c.world_velocity if "world_velocity" in c else Vector3.ZERO,
+			"step_delta": c.step_delta if "step_delta" in c else Vector3.ZERO,
+			"yaw_delta": float(c.yaw_delta) if "yaw_delta" in c else 0.0,
+			"deck_half_m": c.deck_half_m if "deck_half_m" in c else Vector2(4.3, 7.5),
+			"deck_height_m": float(c.deck_height_m) if "deck_height_m" in c else 4.6,
+			"hull_half_m": c.hull_half_m if "hull_half_m" in c else Vector2(4.3, 7.5),
+			"is_target": bool(c.is_target) if "is_target" in c else (c == _target_car),
+			"boarding": bool(c.boarding) if "boarding" in c else false,
+		})
+	var f_cars: Array = []
+	if _flow != null and _flow.has_method("get_nearby_flow_cars"):
+		f_cars = _flow.get_nearby_flow_cars(center_w, radius_m, extra_center_w)
+	return {"traffic_cars": t_cars, "flow_cars": f_cars}
 
 
 func get_main_car() -> Node3D:

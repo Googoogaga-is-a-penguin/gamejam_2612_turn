@@ -1401,6 +1401,14 @@ func parking_active() -> bool:
 	return _parking_active
 
 
+func has_pending_parking_units() -> bool:
+	for i in range(maxi(0, _parking_cursor), _parking_specs.size()):
+		var spec = _parking_specs[i]
+		if spec is Dictionary and String(spec.get("kind", "")) in ["arc", "phantom"]:
+			return true
+	return false
+
+
 func wave_alive(wave_name := "") -> int:
 	var name := String(wave_name) if String(wave_name) != "" else _current
 	var n := 0

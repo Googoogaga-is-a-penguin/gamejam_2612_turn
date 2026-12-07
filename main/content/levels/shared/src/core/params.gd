@@ -21,7 +21,7 @@ signal bulk_changed()
 const Units = preload("res://src/core/units.gd")
 const SAVE_PATH := "user://actdemo_params.json"
 ## 这些是「调试开关」，不写进存档（否则下次启动会带着无敌/慢动作）
-const NO_SAVE := ["rules.god_mode", "rules.time_scale"]
+const NO_SAVE := ["rules.god_mode", "rules.time_scale", "rules.predict_always"]
 ## 长度量纲的单位：这些参数的 default/min/max/step 存的是米
 const LEN_UNITS := ["m", "m/s", "m/s²"]
 
@@ -253,6 +253,7 @@ func _build_defs() -> void:
 	_f("rules.time_scale", G, "全局时间倍率", 1.0, 0.05, 2.0, 0.05, "×")
 	_b("rules.god_mode", G, "无敌调试", false)
 	_b("rules.enemy_lod", G, "远处敌人降频动画", true)
+	_b("rules.predict_always", G, "始终开启死亡预测", false, "每 100ms 无条件运行 2s 确定性推演（性能压测用）")
 
 
 # ------------------------------------------------------------------ access
