@@ -218,7 +218,7 @@ func _finalize_arena_setup(reuse: bool, landing: Dictionary = {}) -> void:
 	player.reset(landing.get("feet", arena["player_spawn"]))
 	player.rig.arena_bounds = Vector2.ZERO
 	if cam != null:
-		cam.first_height_offset = FOLD_EYE_RISE if phase_demo and landing.is_empty() else 0.0
+		cam.first_height_offset = FOLD_EYE_RISE if phase_demo and not antenna_variant else 0.0
 		cam.snap(arena)
 	if reuse:
 		for e in enemies:

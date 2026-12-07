@@ -968,7 +968,7 @@ func _antenna_landing_snapshot(scene: Node, level: Node) -> Dictionary:
 	car_pose.origin -= deck
 	var look_settings := {}
 	for key in ["cam.distance", "cam.height", "cam.focus_height", "cam.fov", "cam.first_fov", "cam.first_height"]:
-		look_settings[key] = _services.get("p").getf(key)
+		look_settings[key] = _services.get("p").getm(key)
 	return {
 		"feet": Transform3D(Basis(Vector3.UP, rig.heading), rig.global_position - deck),
 		"camera": camera_pose, "yaw": view.yaw, "pitch": view.pitch, "first": view.first_person,
