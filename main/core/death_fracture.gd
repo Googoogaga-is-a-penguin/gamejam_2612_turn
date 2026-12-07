@@ -82,10 +82,13 @@ static func prepare(enemy: Node, rig: Node3D) -> Dictionary:
 	var sig := _rig_signature(rig)
 	if enemy != null and is_instance_valid(enemy) and enemy.has_meta(&"death_template"):
 		var ct: Variant = enemy.get_meta(&"death_template")
-		if ct is Dictionary and (String((ct as Dictionary).get("sig", "")) == sig or bool(enemy.get_meta(&"enemy_mesh_batched", false))) and _nodes_valid(ct as Dictionary, rig):
+		var sig_v: Variant = (ct as Dictionary).get("sig", "")
+		var batched_v: Variant = enemy.get_meta(&"enemy_mesh_batched", false)
+		if ct is Dictionary and ((sig_v != null and str(sig_v) == sig) or batched_v == true) and _nodes_valid(ct as Dictionary, rig):
 			_stat_binds += 1
 			return ct as Dictionary
-	var key := "%s|%s" % [String(enemy.get("enemy_id")), sig]
+	var eid_v: Variant = enemy.get("enemy_id") if enemy != null and is_instance_valid(enemy) else null
+	var key := "%s|%s" % [str(eid_v) if eid_v != null else "", sig]
 	var t: Dictionary = _templates.get(key, {})
 	if not t.is_empty():
 		var cloned := _clone_for_bind(t)
@@ -220,17 +223,30 @@ static func _is_fx(mi: MeshInstance3D, rig: Node3D) -> bool:
 			if n.contains(tag):
 				return true
 		cur = cur.get_parent()
+	var mat_ov := mi.material_override
+	if mat_ov is ShaderMaterial and (mat_ov as ShaderMaterial).shader != null:
+		var sp := (mat_ov as ShaderMaterial).shader.resource_path.to_lower()
+		for stag in ["plume", "thruster", "streak", "charge_orb", "soft_shadow", "ground_glow", "assembly_ring", "shuriken"]:
+			if sp.contains(stag):
+				return true
 	return false
 
 
 static func _build_template(rig: Node3D, sig := "") -> Dictionary:
 	# ---- 部位收集：直接持有有效 MeshInstance3D 的 Node3D（骨架走 BoneAttachment）----
+	# shard_phantom 的 module_field.mods 单独走 mod 碎片通道，不混入普通部位（防止 fracture_part_roots 折叠进 rig 根）。
+	var mod_field: Variant = rig.get("field")
+	var has_mod_field: bool = mod_field != null and is_instance_valid(mod_field) and mod_field.get("mods") is Array
 	var owners := {}
 	var stack: Array = [rig]
 	while not stack.is_empty():
 		var n = stack.pop_back()
+		if has_mod_field and n == mod_field:
+			continue
 		for c in (n as Node).get_children():
 			if c is Node3D:
+				if has_mod_field and c == mod_field:
+					continue
 				stack.append(c)
 		var own: Array = []
 		for c in (n as Node).get_children():
@@ -654,6 +670,7 @@ static func _add_cap(vd: Dictionary, axis: int, lo: float, hi: float,
 	var has_col := not cc.is_empty()
 	var mm: Array = vd["mats"]
 	var slice_tol := maxf((hi - lo) * 0.35, 0.04)
+	var cell_thick := maxf(hi - lo, 0.02)
 	var cuts: Array = []
 	if cap_lo:
 		cuts.append([lo, 1.0])
@@ -667,19 +684,43 @@ static func _add_cap(vd: Dictionary, axis: int, lo: float, hi: float,
 		var min2 := INF
 		var max2 := -INF
 		var near := 0
+		var near_p1 := PackedFloat32Array()
+		var near_p2 := PackedFloat32Array()
 		for p in v:
 			if absf(p[axis] - d) <= slice_tol:
-				min1 = minf(min1, p[ax1])
-				max1 = maxf(max1, p[ax1])
-				min2 = minf(min2, p[ax2])
-				max2 = maxf(max2, p[ax2])
+				var c1 := p[ax1]
+				var c2 := p[ax2]
+				min1 = minf(min1, c1)
+				max1 = maxf(max1, c1)
+				min2 = minf(min2, c2)
+				max2 = maxf(max2, c2)
+				near_p1.append(c1)
+				near_p2.append(c2)
 				near += 1
-		if near < 3:
+		if near < 6:
 			continue
 		var s1_span := max1 - min1
 		var s2_span := max2 - min2
 		if s1_span < 0.02 or s2_span < 0.02:
 			continue
+		# Guard against stretched/bridging flat planks across disconnected rods or limbs:
+		# skip extreme aspect-ratio strips, oversized caps, or hollow/split cross-sections.
+		var max_span := maxf(s1_span, s2_span)
+		var min_span := minf(s1_span, s2_span)
+		if max_span > 0.45 or max_span / maxf(min_span, 1e-4) > 3.2:
+			continue
+		if max_span > cell_thick * 2.5:
+			var mid1 := (min1 + max1) * 0.5
+			var mid2 := (min2 + max2) * 0.5
+			var band1 := s1_span * 0.18
+			var band2 := s2_span * 0.18
+			var has_center := false
+			for ni in near_p1.size():
+				if absf(near_p1[ni] - mid1) <= band1 and absf(near_p2[ni] - mid2) <= band2:
+					has_center = true
+					break
+			if not has_center:
+				continue
 		var inset1 := s1_span * 0.12
 		var inset2 := s2_span * 0.12
 		var a1 := min1 + inset1
@@ -796,8 +837,8 @@ static func kill(field: Node3D, enemy: Node, rig: Node3D, info: Dictionary) -> D
 	var rng := _rng
 	var bodies := []
 	var whole_map := {}                 # part_idx -> 整块/最大碎片 body
-	var is_boss := String(enemy.get("enemy_id")) == "phase_boss" \
-		or String(enemy.get("kind")) == "boss"
+	var is_boss: bool = enemy != null and is_instance_valid(enemy) and (enemy.get("enemy_id") == "phase_boss" \
+		or enemy.get("kind") == "boss")
 	var chunk_budget := 42 if is_boss else 28
 	var chunk_spent := 0
 	var out_basis := axis_dir.cross(Vector3.UP)
@@ -872,6 +913,9 @@ static func kill(field: Node3D, enemy: Node, rig: Node3D, info: Dictionary) -> D
 		joints += 1
 
 	# 冲量：致命一击明显击飞 + 碎块与浮游甲片高初速向外炸散。
+	var splash_boost := maxf(float(info.get("splash_boost", 1.0)), 0.1)
+	var zero_g := bool(info.get("zero_g_mode", false))
+	var base_vel: Vector3 = info.get("base_velocity", Vector3.ZERO)
 	var push_vel := axis_dir * TRAVEL_PUSH
 	for body: RigidBody3D in bodies:
 		var d := body.global_position - contact
@@ -896,11 +940,13 @@ static func kill(field: Node3D, enemy: Node, rig: Node3D, info: Dictionary) -> D
 		var scatter := (dir * rng.randf_range(0.65, 1.15) \
 			+ out_basis * rng.randf_range(-0.75, 0.75) \
 			+ Vector3.UP * rng.randf_range(0.35, CHUNK_LIFT)).normalized()
-		body.linear_velocity = push_vel * drive + scatter * speed + Vector3.UP * up_pop
+		var up_scale := 0.35 if zero_g else splash_boost
+		var push_scale := drive * lerpf(1.0, splash_boost, 0.45)
+		body.linear_velocity = base_vel + push_vel * push_scale + scatter * (speed * splash_boost) + Vector3.UP * (up_pop * up_scale)
 		body.angular_velocity = Vector3(rng.randf_range(-SPIN_MAX, SPIN_MAX),
-			rng.randf_range(-SPIN_MAX, SPIN_MAX), rng.randf_range(-SPIN_MAX, SPIN_MAX))
+			rng.randf_range(-SPIN_MAX, SPIN_MAX), rng.randf_range(-SPIN_MAX, SPIN_MAX)) * lerpf(1.0, splash_boost, 0.5)
 		if bool(body.get_meta(&"weapon", false)):
-			body.linear_velocity += push_vel * 1.4 + Vector3.UP * 2.8
+			body.linear_velocity += push_vel * 1.4 + Vector3.UP * (2.8 * (0.4 if zero_g else 1.0))
 	return {"bodies": bodies.size(), "chunks": chunk_spent, "joints": joints,
 		"list": bodies, "joint_list": joint_list,
 		"prep_ms": t_prep,

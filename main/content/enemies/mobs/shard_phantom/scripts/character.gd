@@ -150,6 +150,19 @@ func body_in_view(camera: Camera3D) -> bool:
 	return BodyVision.body_in_view(camera, _ensure_body_vision(), self)
 
 
+func fracture_part_roots() -> Array[Node3D]:
+	var anchors: Array[Node3D] = []
+	if rig == null:
+		return anchors
+	for key in ["Pelvis", "Spine", "Chest", "Head",
+			"Shoulder_L", "Elbow_L", "Shoulder_R", "Elbow_R",
+			"Hip_L", "Knee_L", "Ankle_L", "Hip_R", "Knee_R", "Ankle_R"]:
+		var joint: Node3D = rig.joints.get(key)
+		if joint != null:
+			anchors.append(joint)
+	return anchors
+
+
 func _build_body_colliders() -> Dictionary:
 	var anchors: Array = rig.joints.values()
 	# Los módulos no son hijos del joint (los pone ModuleField en world space

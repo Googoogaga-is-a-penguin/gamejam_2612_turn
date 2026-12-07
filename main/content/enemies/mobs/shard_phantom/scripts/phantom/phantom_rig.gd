@@ -364,6 +364,7 @@ func _add_hover(parent: Node3D, pos: Vector3, dir: Vector3, w: float, length: fl
 		hover_mat.set_shader_parameter("flame_color", Color(1.0, 0.14, 0.02))
 		hover_mat.set_shader_parameter("intensity", 3.8)
 	var plume := MeshInstance3D.new()
+	plume.name = "HoverPlume"
 	plume.mesh = mesh
 	plume.material_override = hover_mat
 	plume.transform = Transform3D(Basis.looking_at(d, Vector3.UP) * Basis().scaled(Vector3(w, w, length)), pos)
@@ -392,6 +393,7 @@ func _add_vent(parent: Node3D, pos: Vector3, dir: Vector3, w: float, seed_v: flo
 		mesh: Mesh, mat: Material) -> void:
 	var b := Basis.looking_at(dir.normalized(), Vector3.UP)
 	var mi := MeshInstance3D.new()
+	mi.name = "VentPlume"
 	mi.mesh = mesh
 	mi.material_override = mat
 	mi.top_level = false
