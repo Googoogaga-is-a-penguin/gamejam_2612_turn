@@ -131,7 +131,7 @@ func _build_shell() -> void:
 		[-32.2, "第一任总执政官", "ARCHIVE // PORTRAIT-01", "res://assets/portraits/first_consul.jpg"],
 		[-19.2, "首席架构师", "ARCHIVE // PORTRAIT-02", "res://assets/portraits/chief_architect.jpg"],
 		[19.2, "最高执政官", "ARCHIVE // PORTRAIT-03", "res://assets/portraits/supreme_consul.png"],
-		[32.2, "核心系统总工 · 待绘影像", "ARCHIVE // PORTRAIT-04", ""],
+		[32.2, "总工程师", "开发处决慢动作失败被撤职", "res://assets/portraits/core_engineer.png"],
 	]
 	for p in portraits:
 		_portrait_frame(Vector3(float(p[0]), 14.5, 31.88), PI, String(p[1]), String(p[2]),
