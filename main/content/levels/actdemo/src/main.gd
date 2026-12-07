@@ -176,7 +176,18 @@ func _process(delta: float) -> void:
 		if B.just("pause"):
 			_open_pause()
 		if B.just("restart"):
-			restart_level()
+			if level != null and level.state == "dead":
+				restart_level()
+			elif player != null and player.alive and level != null and level.state not in ["dead", "clear", "finished"]:
+				if not P.getb("rules.god_mode"):
+					player.invuln = 0.0
+					player.hp = 0.0
+				player.hurt(99999.0, Vector3.ZERO, "死于高维力量介入失控混乱死")
+				if not player.alive and level.state != "dead" and level.state != "finished":
+					level.on_player_died()
+					hud.flash_death(player.last_cause if player.last_cause != "" else "你死了")
+					hud.show_banner("", "", 0.01)
+					_last_state = level.state
 		if B.just("hud_toggle"):
 			hud.set_hud_visible(not hud.visible)
 

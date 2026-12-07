@@ -23,13 +23,8 @@ const DUELIST_UPPER := {"radius": 1.18, "bottom": 1.10, "top": 4.53}
 const MEMORY_FRAGMENT_MSG := "记忆碎片: 格挡也可以反弹远程攻击,但麦克斯韦之瞳赋予你视线内的敌人几乎无限的反弹能力"
 const MEMORY_FRAGMENT_DELAY := 1.5
 const MEMORY_FRAGMENT_DURATION := 8.0
-var plunge_armed := false
-var drop_start_height := 0.0
-var was_airborne := false
 var rng := RandomNumberGenerator.new()
 var player_previous := Vector3.ZERO
-var finishing_enemy: Node3D
-var _plunge_demonstrated := false
 var _memory_fragment_shown := false
 var _lab_lift := 0.0
 ## 碰撞预计算：把 walkables 的线性查找换成一次性标记，position_clear 每帧
@@ -123,7 +118,6 @@ func start_level_async(loading: Node = null) -> void:
 		start_level(0)
 		return
 	var tree := get_tree()
-	finishing_enemy = null
 	index = 0
 	if _preloaded_ready:
 		arena = _preloaded_arena
@@ -142,15 +136,12 @@ func start_level_async(loading: Node = null) -> void:
 		preload("res://src/encounter/neon_gi.gd").install(arena_node, false)
 	if tree != null:
 		await tree.process_frame
-	_plunge_demonstrated = false
 	_memory_fragment_shown = false
 	_rebuild_collision_cache()
 	if projectiles != null:
 		projectiles.clear_all()
 	player.rig.ground_height = arena["player_spawn"].origin.y
 	player.reset(arena["player_spawn"])
-	plunge_armed = false
-	drop_start_height = player.rig.global_position.y
 	if nav == null:
 		nav = NavField.build(arena, SceneArena.nav_spec(arena))
 		geometry = LevelGeometry.build(arena)
@@ -186,7 +177,6 @@ func _spawn_encounters_async() -> void:
 			await tree.process_frame
 
 func start_level(_idx: int) -> void:
-	finishing_enemy = null
 	index = 0
 	var first_start := arena_node == null
 	if first_start:
@@ -203,15 +193,12 @@ func start_level(_idx: int) -> void:
 		_set_lab_lift(0.0)
 		if arena.has("controls"):
 			arena["controls"].reset()
-	_plunge_demonstrated = false
 	_memory_fragment_shown = false
 	_rebuild_collision_cache()
 	if projectiles != null:
 		projectiles.clear_all()
 	player.rig.ground_height = arena["player_spawn"].origin.y
 	player.reset(arena["player_spawn"])
-	plunge_armed = false
-	drop_start_height = player.rig.global_position.y
 	if nav == null:
 		nav = NavField.build(arena, SceneArena.nav_spec(arena))
 		nav.phys_clear = _nav_phys_clear
@@ -300,7 +287,7 @@ func step(dt: float, ctx: Dictionary) -> void:
 		if arena.has("lab"):
 			_step_lab_exit()
 		else:
-			var clear_time := 1.60 if is_instance_valid(finishing_enemy) else 1.4
+			var clear_time := 1.4
 			if state_t > clear_time:
 				state = "finished"
 	elif state == "dead" and state_t > P.getf("rules.death_delay"):
@@ -309,12 +296,9 @@ func step(dt: float, ctx: Dictionary) -> void:
 func on_enemy_died(enemy) -> void:
 	if arena.has("controls"):
 		arena["controls"].mark_defeat(enemies.find(enemy), enemy.ground_position())
-	var was_fighting := state == "fight"
 	if alive_count() == 0 and state == "fight":
 		state = "clear"
 		state_t = 0.0
-	if was_fighting and state == "clear" and arena.get("height_test", false):
-		finishing_enemy = enemy
 
 
 func _step_memory_fragment() -> void:
@@ -333,12 +317,6 @@ func _step_memory_fragment() -> void:
 
 
 func approach_hint() -> String:
-	if not arena.has("lab") or _plunge_demonstrated or state != "fight" or not player.alive:
-		return ""
-	var at: Vector3 = player.rig.global_position
-	if (at.y >= 4.0 and at.y <= SceneArena.DECK_HEIGHT + 5.0 and absf(at.x) < 5.2
-			and at.z >= 12.0 and at.z <= 22.0):
-		return "跃下后按 %s 坠击" % B.event_text("attack_light")
 	return ""
 
 
@@ -421,20 +399,6 @@ func constrain_player() -> void:
 		rig.jump_t = 0.0
 		rig.vertical_velocity = 0.0
 	rig.ground_height = floor_y
-	if plunge_armed and was_airborne and rig.jump_state == "LANDING":
-		land_plunge(resolved)
-	for enemy in enemies:
-		if not enemy.alive or absf(resolved.y-enemy.ground_position().y)>3 \
-				or enemy.hit_parts().is_empty():
-			continue
-		var offset: Vector3 = resolved-enemy.ground_position()
-		offset.y = 0
-		if offset.length()<2.6:
-			if offset.length_squared()<0.001:
-				offset = Vector3.FORWARD
-			var separation: Vector3 = enemy.ground_position()+offset.normalized()*2.6
-			separation.y = resolved.y
-			resolved = resolve_motion(resolved,separation)
 	rig.weapon_xf.origin += resolved-rig.global_position
 	rig.global_position = resolved
 	player_previous = resolved
@@ -814,34 +778,7 @@ func _wheel_stair_pose(at: Vector3, yaw: float, radius: float) -> float:
 func prepare_player() -> void:
 	var rig = player.rig
 	var pos: Vector3 = rig.global_position
-	was_airborne = rig.jump_state == "AIR"
-	if rig.jump_state == "GROUND":
-		drop_start_height = pos.y
 	rig.ground_height = floor_at(pos,pos.y+0.45)
-	if arena.get("vertical",false) and rig.jump_state == "AIR" and drop_start_height>=6.0 and pos.y-rig.ground_height>1.0 and B.just("attack_light") and not plunge_armed:
-		arm_plunge()
-
-func arm_plunge() -> void:
-	if player.blade_terrain.recovering:
-		return
-	plunge_armed = true
-	player.rig.vertical_velocity = minf(player.rig.vertical_velocity,-18.0)
-	player.rig.play_action("plunge", 0.0)
-	player.last_attack = "heavy"
-	player.swing_serial += 1
-	Fx.beam(player.rig.global_position+Vector3(0,4,0),player.rig.global_position,0.15,Color("79dbe7"))
-
-func land_plunge(pos: Vector3) -> void:
-	plunge_armed = false
-	if drop_start_height-pos.y < 3.0:
-		return
-	_plunge_demonstrated = true
-	Fx.impact_ring(pos+Vector3(0,0.12,0),7.0,1.5)
-	Fx.shake(0.65)
-	Snd.play_at("hit",pos,{"gain":1.1})
-	for enemy in enemies:
-		if enemy.alive and enemy.ground_position().distance_to(pos)<7.0 and melee_clear(pos+Vector3(0,1.5,0),enemy.center()):
-			enemy.hurt(90.0,enemy.rig.global_position-pos,1.2)
 
 func separate_enemies() -> void:
 	for enemy in enemies:

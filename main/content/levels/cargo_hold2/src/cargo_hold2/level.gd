@@ -845,15 +845,6 @@ func constrain_player() -> void:
 		"step_up": 0.5, "clamp_y": Vector2(float(arena["floor_y"]), 1e9),
 	}
 	var resolved: Vector3 = MoveSolver.solve(player_previous, rig.global_position, spec)
-	if state == "fight" and enemies[0].alive:
-		var enemy_at: Vector3 = enemies[0].ground_position()
-		var offset := (resolved - enemy_at) * Vector3(1, 0, 1)
-		if absf(resolved.y - enemy_at.y) < 3.0 and offset.length_squared() < 2.6 * 2.6:
-			if offset.length_squared() < 0.001:
-				offset = Vector3.FORWARD
-			var separation := enemy_at + offset.normalized() * 2.6
-			separation.y = resolved.y
-			resolved = MoveSolver.solve(resolved, separation, spec)
 	if resolved.y < rig.global_position.y - CONTACT_EPS and rig.vertical_velocity > 0.0:
 		rig.vertical_velocity = 0.0
 	rig.ground_height = maxf(MoveSolver.floor_at(resolved, arena["camera_solids"], PLAYER_RADIUS),

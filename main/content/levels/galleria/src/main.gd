@@ -5,7 +5,6 @@ extends Node3D
 
 const GameHudScene = preload("res://src/game/hud.gd")
 const ReplayScene = preload("res://src/game/replay.gd")
-const FinishingShot = preload("res://src/game/finishing_shot.gd")
 const Tuning = preload("res://src/ui/tuning.gd")
 const BindsPanel = preload("res://src/ui/binds_panel.gd")
 const WaveDeathCGScript = preload("res://core/wave_death_cg.gd")
@@ -21,8 +20,6 @@ var tuning
 var binds
 
 var hitstop := 0.0
-var _finish := FinishingShot.new()
-var _finish_hud_visible := true
 var replay
 var _cam_mode_before := ""
 var _block_banner_cd := 0.0
@@ -194,7 +191,18 @@ func _process(delta: float) -> void:
 		if B.just("pause"):
 			_open_pause()
 		if B.just("restart"):
-			restart_level()
+			if level != null and level.state == "dead":
+				restart_level()
+			elif player != null and player.alive and level != null and level.state not in ["dead", "clear", "finished"]:
+				if not P.getb("rules.god_mode"):
+					player.invuln = 0.0
+					player.hp = 0.0
+				player.hurt(99999.0, Vector3.ZERO, "死于高维力量介入失控混乱死")
+				if not player.alive and level.state != "dead" and level.state != "finished":
+					level.on_player_died()
+					hud.flash_death(player.last_cause if player.last_cause != "" else "你死了")
+					hud.show_banner("", "", 0.01)
+					_last_state = level.state
 		if B.just("hud_toggle"):
 			hud.set_hud_visible(not hud.visible)
 
@@ -205,7 +213,7 @@ func _process(delta: float) -> void:
 	Snd.sync_params()
 	if B.just("audio_test"):
 		Snd.test_surround()
-	if B.just("replay_toggle") and not _finish.active:
+	if B.just("replay_toggle"):
 		if replay.active:
 			replay.stop()
 			P.set_value("cam.mode", _cam_mode_before)
@@ -216,15 +224,11 @@ func _process(delta: float) -> void:
 			hud.set_state("回放中")
 
 	var dt := minf(delta, 0.05) * P.getf("rules.time_scale")
-	if _finish.active:
-		dt = _advance_finishing_shot(minf(delta, 0.05))
-		if is_zero_approx(dt):
-			return
 	if Fx != null:
-		Fx.time_scale = _finish.rate() if _finish.active else 1.0
+		Fx.time_scale = 1.0
 	if hitstop > 0.0:
 		hitstop = maxf(0.0, hitstop - delta)
-		if P.getb("rules.hitstop") and not _finish.active:
+		if P.getb("rules.hitstop"):
 			dt *= 0.06
 			if Fx != null:
 				Fx.time_scale = 0.06
@@ -251,8 +255,7 @@ func _process(delta: float) -> void:
 			_step_cg_frame(real_dt)
 	else:
 		_sync_predict_always()
-		if _step_simulation(dt, false):
-			return
+		_step_simulation(dt, false)
 		if _combat_predictor != null and _combat_predictor.has_method("tick") and not is_cg_active():
 			_combat_predictor.tick(self, dt)
 
@@ -274,8 +277,6 @@ func _process(delta: float) -> void:
 		_last_state = level.state
 
 	# ---------------- 相机 / HUD
-	if _finish.active:
-		_finish.frame(cam.camera, Fx.shake_amount)
 	hud.set_enemy_count(level.alive_count(), level.total_enemies)
 	hud.set_first_person(cam.first_person)
 	hud.set_markers(level.build_markers())
@@ -299,41 +300,6 @@ func _process(delta: float) -> void:
 	var approach: String = level.approach_hint()
 	if not approach.is_empty():
 		hud.set_state(approach)
-
-
-func _advance_finishing_shot(delta: float) -> float:
-	var simulation_dt := _finish.advance(delta, replay)
-	var rate := _finish.rate()
-	if _finish.windup_now:
-		Snd.play_at("swing_heavy", _finish.point, {"gain": 1.05, "rate": 0.78})
-	if _finish.impact_now:
-		if _finish.target.has_method("show_fatal_damage"):
-			_finish.target.show_fatal_damage(_finish.point)
-		Snd.play_at("clang", _finish.point, {"gain": 1.05, "rate": 0.84, "prio": 4})
-		Snd.play_at("hit", _finish.point, {"gain": 1.78, "rate": 0.76, "prio": 4})
-		Fx.critical_strike(_finish.point, _finish.impact_force)
-		Fx.screen_flash(0.085, Color(0.66, 0.88, 1.0))
-	if _finish.early_reaction_dt > 0.0:
-		_finish.target.advance_fatal_reaction(_finish.early_reaction_dt, rate)
-	if _finish.complete():
-		_end_finishing_shot()
-	elif is_zero_approx(simulation_dt):
-		Fx.time_scale = rate
-		var rig = player.rig
-		var drawing_arc := _finish.age > _finish.hit_at * 0.28
-		rig.blade_trail.tick(delta * rate, drawing_arc)
-		if drawing_arc:
-			rig.blade_trail.add_sample(rig.blade_base.global_position, rig.blade_tip.global_position, Color(0.55, 0.83, 1.0))
-		_finish.frame(cam.camera, 0.0)
-	return simulation_dt
-
-
-func _end_finishing_shot() -> void:
-	if _finish.active:
-		_finish.active = false
-		hud.set_hud_visible(_finish_hud_visible)
-		player.rig.set_first_person_view(cam.first_person)
-		cam.snap(level.arena)
 
 
 func _on_combat_event(ev: Dictionary, record_event := true) -> void:
@@ -541,7 +507,7 @@ func _step_cg_frame(real_dt: float) -> void:
 		_cg_controller.post_step_visual(_sim_accum / SIM_DT, real_dt)
 
 
-func _step_simulation(dt: float, is_cg_substep: bool) -> bool:
+func _step_simulation(dt: float, is_cg_substep: bool) -> void:
 	var pre_monitored := false
 	var pre_target: Node = null
 	if not is_cg_substep and _cg_controller != null and _combat_predictor != null and not is_cg_active():
@@ -549,7 +515,7 @@ func _step_simulation(dt: float, is_cg_substep: bool) -> bool:
 		if pre_monitored:
 			pre_target = _find_last_wave_target()
 			if _combat_predictor.has_method("try_pre_step_trigger") and _combat_predictor.try_pre_step_trigger(self, _cg_controller, level, player, _player_or_proj_imminent()):
-				return false
+				return
 	sim_tick += 1
 	sim_time_s += dt
 	var ctx := level.context()
@@ -568,7 +534,6 @@ func _step_simulation(dt: float, is_cg_substep: bool) -> bool:
 	var terrain_clear: Callable = level.terrain_blade_clear
 	var targets: Array = level.combat_targets() if level.has_method("combat_targets") else level.enemies
 	var p_events := Combat.player_swing(player, targets, cam, level.arena.get("walls", []), replay, dt)
-	var final_hit := {}
 	var fast_kill_ev: Dictionary = {}
 	var last_killed_target: Node = null
 	for ev in p_events:
@@ -585,11 +550,7 @@ func _step_simulation(dt: float, is_cg_substep: bool) -> bool:
 			if ev.get("kind", "") == "kill" and hit_target is Node and is_instance_valid(hit_target):
 				last_killed_target = hit_target as Node
 				fast_kill_ev = ev
-		if ev["kind"] == "kill" and ev["enemy"] == level.finishing_enemy:
-			final_hit = ev
-			replay.note_event("kill", ev["pos"])
-		else:
-			_on_combat_event(ev)
+		_on_combat_event(ev)
 	for e in level.enemies:
 		if is_instance_valid(e) and e.alive and level.melee_clear(e.center(), player.rig.global_position + Vector3(0, 2.3, 0)):
 			var r := Combat.enemy_swing(e, player, terrain_clear if e.kind == "duelist" else Callable())
@@ -601,34 +562,16 @@ func _step_simulation(dt: float, is_cg_substep: bool) -> bool:
 			elif r.get("parried", false) == true:
 				_on_melee_parry(r)
 	replay.record(dt)
-	if not final_hit.is_empty():
-		var df_script = load("res://core/death_field.gd")
-		var use_wave_cg: bool = (df_script != null and df_script.find(level) != null) \
-			or (level.has_method("supports_wave_death_cg") and level.call("supports_wave_death_cg") == true)
-		if use_wave_cg:
-			_on_combat_event(final_hit, false)
-		elif not is_cg_substep and _finish.begin(final_hit, player, level, replay):
-			proj.clear_all()
-			hitstop = 0.0
-			_finish_hud_visible = hud.visible
-			hud.set_hud_visible(false)
-			player.rig.set_first_person_view(false)
-			player.rig.blade_trail.clear()
-			_advance_finishing_shot(0.0)
-			return true
-		else:
-			_on_combat_event(final_hit, false)
-	if not is_instance_valid(level.finishing_enemy) or (level.has_method("supports_wave_death_cg") and level.call("supports_wave_death_cg") == true):
-		var proj_events := proj.step(dt, ctx)
-		var rng_v: Variant = ctx.get("rng_state", sim_rng_state)
-		sim_rng_state = int(rng_v) if rng_v != null else sim_rng_state
-		for ev in proj_events:
-			if ev.get("kind", "") == "enemy_hit":
-				var pe: Variant = ev.get("enemy", null)
-				if pe is Node and is_instance_valid(pe) and pe.get("alive") != true:
-					last_killed_target = pe as Node
-					fast_kill_ev = ev
-			_on_projectile_event(ev)
+	var proj_events := proj.step(dt, ctx)
+	var rng_v: Variant = ctx.get("rng_state", sim_rng_state)
+	sim_rng_state = int(rng_v) if rng_v != null else sim_rng_state
+	for ev in proj_events:
+		if ev.get("kind", "") == "enemy_hit":
+			var pe: Variant = ev.get("enemy", null)
+			if pe is Node and is_instance_valid(pe) and pe.get("alive") != true:
+				last_killed_target = pe as Node
+				fast_kill_ev = ev
+		_on_projectile_event(ev)
 	var wave_cleared_now := pre_monitored and not is_cg_active() \
 		and level.has_method("current_wave_alive_count") and int(level.call("current_wave_alive_count")) == 0 \
 		and not (level.has_method("has_pending_wave_reinforcements") and bool(level.call("has_pending_wave_reinforcements")))
@@ -636,12 +579,10 @@ func _step_simulation(dt: float, is_cg_substep: bool) -> bool:
 		var race_target: Node = last_killed_target if (last_killed_target != null and is_instance_valid(last_killed_target)) else pre_target
 		if race_target != null and is_instance_valid(race_target):
 			_handle_fast_kill_race(race_target, fast_kill_ev)
-	return false
 
 
 func restart_level() -> void:
 	_reset_sim_state()
-	_end_finishing_shot()
 	level.start_level(level.index)
 	_connect_player_action_hook()
 	_sync_predict_always()
