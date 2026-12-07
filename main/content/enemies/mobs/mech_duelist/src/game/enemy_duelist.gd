@@ -5,6 +5,7 @@ const Units = preload("res://src/core/units.gd")
 const HitMath = preload("res://src/core/hitgd.gd")
 const ActorSep = preload("res://core/actor_separation.gd")
 const SimRng = preload("res://core/sim_rng.gd")
+const SimEnemyCore = preload("res://core/sim_enemy_core.gd")
 const CombatRig = preload("res://src/enemies/duelist/duelist_combat_rig.gd")
 const Sequence = preload("res://src/enemies/duelist/duelist_sequence.gd")
 const Pace = preload("res://src/enemies/duelist/duelist_pace.gd")
@@ -75,6 +76,8 @@ var slot_idx: int = -1
 var rng_state: int = 0x10E11571
 var last_causal_action_id: int = 0
 var last_causal_kind: StringName = &""
+var _sim_state: Dictionary = {}
+var _sim_env: Dictionary = {}
 
 
 func set_causal_hit(action_id: int, ckind: StringName) -> void:
@@ -316,8 +319,8 @@ func sync_deck_frame() -> Transform3D:
 
 func step(dt: float, ctx: Dictionary) -> void:
 	_used_ground_motion = false
-	_guard_broken = maxf(0.0, _guard_broken - dt)
 	if not alive:
+		_guard_broken = maxf(0.0, _guard_broken - dt)
 		if _blink_state != "idle":
 			_abort_blink_cleanup(false)
 		if _knockdown != null:
@@ -325,6 +328,7 @@ func step(dt: float, ctx: Dictionary) -> void:
 		return
 	player = ctx.get("player")
 	if not player.alive:
+		_guard_broken = maxf(0.0, _guard_broken - dt)
 		if _blink_state != "idle":
 			_abort_blink_cleanup(true)
 		sequence.sync_audio(true)
@@ -332,6 +336,7 @@ func step(dt: float, ctx: Dictionary) -> void:
 	if zero_g_mode:
 		_step_zero_g(dt)
 		return
+	_guard_broken = maxf(0.0, _guard_broken - dt)
 	if has_meta(&"deck"):
 		var frame_xf := Transform3D.IDENTITY
 		var yd := 0.0
@@ -581,8 +586,7 @@ func _step_normal(dt: float) -> void:
 
 func hurt(amount: float, normal := Vector3.UP, _knock := 0.0) -> void:
 	# Valid off-screen hits can weaken the opening, but cannot cancel the two cuts by killing the duelist.
-	if max_hp > 1.0 and (phase == Phase.SETTLING or phase == Phase.OPENING):
-		amount = minf(amount, maxf(0.0, hp - 1.0))
+	amount = SimEnemyCore.duelist_clamp_opening_damage(hp, max_hp, int(phase), amount)
 	super.hurt(amount, normal, 0.0)
 
 
@@ -753,106 +757,74 @@ func _focus() -> Vector3:
 func _step_zero_g(dt: float) -> void:
 	_player_floor = player.rig.global_position
 	sequence.show()
-	var center_at: Vector3 = rig.global_position
-	var target: Vector3 = player.rig.global_position
-	var to_p := target - center_at
-	var dist := to_p.length()
-	var dir3 := to_p / maxf(dist, 0.001)
-	var accel := Vector3.ZERO
-
-	# 第一下无蓄力高速冲刺
-	if not _zg_opening_done:
-		if dist <= 135.0:
-			if _zg_opening_t <= 0.0:
-				_zg_dash_dir = dir3
-				Snd.play_at("swing_heavy", center(), {"gain": 0.72, "rate": 0.78})
-			_zg_opening_t += dt
-			var pvel: Vector3 = player.zero_g_velocity if player.get("zero_g_velocity") != null else Vector3.ZERO
-			var lead_dir := ((target + pvel * clampf(dist / 98.0, 0.0, 0.45)) - center_at).normalized()
-			var dash_vel := lead_dir * 98.0
-			accel = (dash_vel - zero_g_vel).limit_length(250.0)
-			zero_g_vel += accel * dt
-			var prev_c := center()
-			rig.global_position += zero_g_vel * dt
-			var cur_c := center()
-			var p_c := target + Vector3.UP * 1.85
-			var min_sep_3d := ActorSep.PLAYER_RADIUS + body_radius() + 0.1
-			var safe_c := ActorSep.slide_around_3d(prev_c, cur_c, p_c, min_sep_3d)
-			if not safe_c.is_equal_approx(cur_c):
-				rig.global_position += safe_c - cur_c
-				zero_g_vel = ActorSep.cancel_closing_velocity_3d(zero_g_vel, pvel, safe_c, p_c)
-			rig.rotation.y = rotate_toward(rig.rotation.y, atan2(-dir3.x, -dir3.z), dt * 12.0)
-			var open_close := maxf(0.0, (zero_g_vel - pvel).dot(dir3))
-			var open_trigger := 4.4 + clampf(open_close * 0.30, 0.0, 15.0)
-			if dist <= open_trigger or _zg_opening_t >= 1.15:
-				_zg_opening_done = true
-				phase = Phase.MELEE
-				_normal_strike = 0
-				swung_serial += 1
-				sequence.begin_normal(_focus(), _normal_strike)
-		else:
-			accel = -zero_g_vel * 2.0
-			zero_g_vel += accel * dt
-			var prev_c_idle := center()
-			rig.global_position += zero_g_vel * dt
-			var cur_c_idle := center()
-			var p_c_idle := target + Vector3.UP * 1.85
-			var pvel_idle: Vector3 = player.zero_g_velocity if player.get("zero_g_velocity") != null else Vector3.ZERO
-			var safe_c_idle := ActorSep.slide_around_3d(prev_c_idle, cur_c_idle, p_c_idle, ActorSep.PLAYER_RADIUS + body_radius() + 0.1)
-			if not safe_c_idle.is_equal_approx(cur_c_idle):
-				rig.global_position += safe_c_idle - cur_c_idle
-				zero_g_vel = ActorSep.cancel_closing_velocity_3d(zero_g_vel, pvel_idle, safe_c_idle, p_c_idle)
-		if space_thruster != null and is_instance_valid(space_thruster):
-			space_thruster.update_thrust(accel, dt)
-		sequence.advance_guard(dt, _focus())
-		return
-
-	# 进入传统近战挥刀：按相对接近速度提前起手，前摇期间精准飞抵主角身前使挥斩恰好命中
-	var pvel2: Vector3 = player.zero_g_velocity if player.get("zero_g_velocity") != null else Vector3.ZERO
-	var min_sep_melee := ActorSep.PLAYER_RADIUS + body_radius() + 0.1
-	var p_c2 := target + Vector3.UP * 1.85
-	if not sequence.normal_pose.is_empty():
-		var saved_pos: Vector3 = rig.global_position
-		var prev_c2 := center()
+	var saved_pos: Vector3 = rig.global_position
+	var center_off: Vector3 = center() - saved_pos
+	var in_normal := _zg_opening_done and not sequence.normal_pose.is_empty()
+	if in_normal:
 		_step_normal(dt)
-		var windup_end: float = float(sequence.normal_move.WINDUP_END) if sequence.normal_move != null else 0.30
-		var rem_w := windup_end - float(sequence.normal_time)
-		var want_v := pvel2
-		if rem_w > 0.02:
-			var strike_spot := target + pvel2 * rem_w - dir3 * 3.1
-			want_v = ((strike_spot - saved_pos) / rem_w).limit_length(82.0)
+
+	var pvel: Vector3 = player.zero_g_velocity if player.get("zero_g_velocity") != null else Vector3.ZERO
+	var cur_move_name := "pursuit_sweep" if sequence.normal_move == PursuitSweep else "double_cut"
+	var cur_windup: float = float(sequence.normal_move.WINDUP_END) if sequence.normal_move != null else 0.30
+
+	_sim_state["pos"] = saved_pos
+	_sim_state["vel"] = zero_g_vel
+	_sim_state["yaw"] = rig.rotation.y
+	_sim_state["zero_g_mode"] = true
+	_sim_state["zero_g_vel"] = zero_g_vel
+	_sim_state["guard_broken"] = _guard_broken
+	_sim_state["phase"] = int(phase)
+	_sim_state["zg_opening_done"] = _zg_opening_done
+	_sim_state["zg_opening_t"] = _zg_opening_t
+	_sim_state["zg_dash_dir"] = _zg_dash_dir
+	_sim_state["duel_normal_active"] = in_normal
+	_sim_state["duel_normal_move"] = cur_move_name
+	_sim_state["duel_normal_time"] = float(sequence.normal_time)
+	_sim_state["duel_normal_windup"] = cur_windup
+	_sim_state["duel_normal_rate"] = float(sequence.normal_attack_rate)
+	_sim_state["duel_normal_ext"] = float(sequence.normal_windup_extension)
+	_sim_state["normal_strike"] = _normal_strike
+	_sim_state["swung_serial"] = swung_serial
+	_sim_state["clip"] = "slash" if in_normal else ""
+	_sim_state["clip_time"] = float(sequence.normal_time) if in_normal else 0.0
+
+	_sim_env["player_alive"] = player.alive
+	_sim_env["player_pos"] = player.rig.global_position
+	_sim_env["player_vel"] = pvel
+	_sim_env["body_radius"] = body_radius()
+	_sim_env["body_height"] = body_height()
+	_sim_env["center_offset"] = center_off
+	_sim_env["advance_clip"] = false
+
+	var ev := SimEnemyCore.step_mech_duelist(_sim_state, _sim_env, dt)
+
+	_guard_broken = float(_sim_state["guard_broken"])
+	phase = int(_sim_state["phase"]) as Phase
+	_zg_opening_done = bool(_sim_state["zg_opening_done"])
+	_zg_opening_t = float(_sim_state["zg_opening_t"])
+	_zg_dash_dir = _sim_state["zg_dash_dir"] as Vector3
+	zero_g_vel = _sim_state["zero_g_vel"] as Vector3
+	swung_serial = int(_sim_state["swung_serial"])
+	rig.global_position = _sim_state["pos"] as Vector3
+	rig.rotation.y = float(_sim_state["yaw"])
+
+	if ev.has("sfx"):
+		for s_it in ev["sfx"]:
+			var sd: Dictionary = s_it as Dictionary
+			var opts := {"gain": float(sd.get("gain", 1.0))}
+			if sd.has("rate"):
+				opts["rate"] = float(sd["rate"])
+			Snd.play_at(String(sd["cue"]), sd["pos"] as Vector3, opts)
+	if ev.has("begin_normal"):
+		var bn: Dictionary = ev["begin_normal"] as Dictionary
+		var s_idx := int(bn.get("strike_idx", 0))
+		sequence.begin_normal(_focus(), s_idx)
+		if bool(bn.get("advance_strike", false)):
+			_normal_strike = (s_idx + 1) % maxi(1, sequence.normal_move.STRIKES.size())
 		else:
-			want_v = pvel2 + dir3 * clampf((dist - 2.9) * 4.5, -6.0, 10.0)
-		accel = (want_v - zero_g_vel).limit_length(210.0)
-		zero_g_vel += accel * dt
-		rig.global_position = saved_pos + zero_g_vel * dt
-		var cur_c2 := center()
-		var safe_c2 := ActorSep.slide_around_3d(prev_c2, cur_c2, p_c2, min_sep_melee)
-		if not safe_c2.is_equal_approx(cur_c2):
-			rig.global_position += safe_c2 - cur_c2
-			zero_g_vel = ActorSep.cancel_closing_velocity_3d(zero_g_vel, pvel2, safe_c2, p_c2)
-		rig.rotation.y = rotate_toward(rig.rotation.y, atan2(-dir3.x, -dir3.z), dt * 10.0)
-	else:
-		var lead_dir2 := ((target + pvel2 * clampf(dist / 84.0, 0.0, 0.50)) - center_at).normalized()
-		var max_spd := 84.0 if dist > 14.0 else 64.0
-		var desired_vel := lead_dir2 * max_spd
-		accel = (desired_vel - zero_g_vel).limit_length(175.0)
-		zero_g_vel += accel * dt
-		var prev_c3 := center()
-		rig.global_position += zero_g_vel * dt
-		var cur_c3 := center()
-		var safe_c3 := ActorSep.slide_around_3d(prev_c3, cur_c3, p_c2, min_sep_melee)
-		if not safe_c3.is_equal_approx(cur_c3):
-			rig.global_position += safe_c3 - cur_c3
-			zero_g_vel = ActorSep.cancel_closing_velocity_3d(zero_g_vel, pvel2, safe_c3, p_c2)
-		rig.rotation.y = rotate_toward(rig.rotation.y, atan2(-dir3.x, -dir3.z), dt * 10.0)
-		var rel_close2 := maxf(0.0, (zero_g_vel - pvel2).dot(dir3))
-		var melee_trigger := 4.4 + clampf(rel_close2 * 0.30, 0.0, 14.0)
-		if dist <= melee_trigger:
-			swung_serial += 1
-			sequence.begin_normal(_focus(), _normal_strike)
-			_normal_strike = (_normal_strike + 1) % maxi(1, sequence.normal_move.STRIKES.size())
+			_normal_strike = s_idx
 	sequence.advance_guard(dt, _focus())
+	var accel: Vector3 = ev.get("zero_g_accel", Vector3.ZERO) as Vector3
 	if space_thruster != null and is_instance_valid(space_thruster):
 		space_thruster.update_thrust(accel, dt)
 

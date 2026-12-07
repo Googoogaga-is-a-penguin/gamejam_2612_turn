@@ -3,6 +3,7 @@ extends "res://src/game/encounter_unit.gd"
 const Model = preload("res://team/arc/scripts/ch/arc_sentinel.gd")
 const ActorSep = preload("res://core/actor_separation.gd")
 const SimRng = preload("res://core/sim_rng.gd")
+const SimEnemyCore = preload("res://core/sim_enemy_core.gd")
 const SCALE := 1.0 / 0.547
 const EDGE_RADIUS := 0.24
 const HIT_FROM := 0.30
@@ -99,6 +100,11 @@ var attack_hit_to: float:
 		return rig.anim_duration() * HIT_TO
 
 var _blade_length := 0.0
+var _sim_state: Dictionary = {}
+var _sim_env: Dictionary = {}
+var _sim_peers: Array = []
+var _sim_params: Dictionary = {}
+var _sim_cw: Dictionary = {}
 
 
 func _ready() -> void:
@@ -123,6 +129,10 @@ func _ready() -> void:
 		0.0, _blade_length)
 	for clip in ATTACK_CLIPS:
 		_ensure_blade_cache(clip)
+	if rig.anim != null:
+		for cname in ["attack1", "attack2", "block"]:
+			var d_c: float = rig.anim.duration(cname)
+			_sim_cw[cname] = {"duration": d_c, "hit_from": d_c * HIT_FROM, "hit_to": d_c * HIT_TO}
 
 
 func use_ground_routes(move: Callable, support: Callable, waypoint: Callable) -> void:
@@ -279,6 +289,27 @@ func _check_melee_clear(from_p: Vector3, to_p: Vector3, dt: float) -> bool:
 	return _melee_clear_cached
 
 
+func _choose_attack_cur() -> String:
+	return _choose_attack(player)
+
+
+func _pack_arc_peers() -> void:
+	_sim_peers.clear()
+	if level == null or not (level.get("enemies") is Array):
+		return
+	for other in level.get("enemies"):
+		if other == self or other == null or not is_instance_valid(other) or other.get("alive") != true:
+			continue
+		var o_slot_v: Variant = other.get("slot_idx")
+		_sim_peers.append({
+			"id": other.get_instance_id(),
+			"slot_idx": int(o_slot_v) if o_slot_v != null else -1,
+			"kind": String(other.get("kind")),
+			"alive": true,
+			"pos": other.ground_position(),
+		})
+
+
 func step(dt: float, ctx: Dictionary) -> void:
 	super.step(dt, ctx)
 	last_dt = dt
@@ -286,110 +317,90 @@ func step(dt: float, ctx: Dictionary) -> void:
 	if not alive:
 		finish_death(dt)
 		return
-	_guard_broken = maxf(0.0, _guard_broken - dt)
-	_cooldown = maxf(0.0, _cooldown - dt)
 	if zero_g_mode:
 		_step_zero_g(dt)
 		return
-	var pace := 0.0
 	_restore_ground_base()
-	var grounded := _settle_on_ground(dt)
-	var clip: String = rig.current_anim
-	if grounded and player != null and player.alive and level.state == "fight" and clip in ["idle", "run"]:
-		var center_at: Vector3 = rig.global_position
-		var target: Vector3 = player.rig.global_position
-		var offset := (target - center_at).slide(Vector3.UP)
-		var distance := offset.length()
-		var my_car: Variant = get_meta(&"deck") if has_meta(&"deck") else (get_meta(&"host_car") if has_meta(&"host_car") else null)
-		var on_deck: bool = my_car != null and is_instance_valid(my_car)
-		var p_car: Variant = player.get("riding_car") if "riding_car" in player else null
-		var same_car: bool = on_deck and p_car != null and is_instance_valid(p_car) and p_car == my_car
-		var same_level := not _ground_move.is_valid() or absf(target.y - center_at.y) <= STRIKE_HEIGHT
-		var clear: bool = same_level and _check_melee_clear(center(), target + Vector3.UP * 1.4, dt)
-		var chase := target
-		if on_deck:
-			_wp_valid = false
-		elif _waypoint.is_valid() and (not clear or distance > 3.25):
-			# 路径规划按 0.12s / 位移 0.6m 复用，行为与逐帧重算一致。
-			_wp_age -= dt
-			if not _wp_valid or _wp_age <= 0.0 \
-					or center_at.distance_squared_to(_wp_from) > 0.36 \
-					or target.distance_squared_to(_wp_goal) > 0.36 \
-					or center_at.distance_squared_to(_wp_next) < 0.16:
-				# 同帧规划预算：多只哨兵在同一帧到期时（同帧出生/玩家高速移动
-				# 都会导致），错开到后续帧重算。没拿到预算时这一帧不更新路点：
-				# 有效就继续用上一条，没有就直冲玩家（chase 初值即 target）。
-				if _wp_budget_take(sim_tick):
-					_wp_next = _waypoint.call(center_at, target)
-					_wp_from = center_at
-					_wp_goal = target
-					_wp_age = 0.22
-					_wp_valid = true
-				else:
-					_wp_age = 0.0
-			if _wp_valid:
-				chase = _wp_next
-		else:
-			_wp_valid = false
-		if on_deck and not same_car and distance > 4.5:
-			var home_local: Vector3 = get_meta(&"spawn_local") if has_meta(&"spawn_local") else Vector3.ZERO
-			var home_w: Vector3 = (my_car as Node3D).to_global(home_local)
-			var to_home := (home_w - center_at).slide(Vector3.UP)
-			var face_dir := to_home if to_home.length_squared() > 0.42 else offset
-			var local_face := (global_transform.basis.orthonormalized().inverse() * face_dir).slide(Vector3.UP)
-			var desired_idle: float = atan2(local_face.x, local_face.z) if local_face.length_squared() > 0.0001 else rig.rotation.y
-			rig.rotation.y = rotate_toward(rig.rotation.y, desired_idle, dt * 6.0)
-			if to_home.length() > 0.65 and dt > 0.0:
-				pace = _move_toward(center_at, home_w, to_home, dt)
-				var home_clip := "run" if pace > 0.04 else "idle"
-				if clip != home_clip:
-					rig.play_anim(home_clip)
-			elif clip != "idle":
-				rig.play_anim("idle")
-		else:
-			var heading := (chase - center_at).slide(Vector3.UP)
-			# 多怪防堆叠/互卡：软排斥周围活体非虚化敌人
-			var sep := Vector3.ZERO
-			if level != null and level.get("enemies") is Array:
-				for other in level.get("enemies"):
-					if other == self or other == null or not is_instance_valid(other) or other.get("alive") != true:
-						continue
-					if String(other.get("kind")) == "phase":
-						continue
-					var op: Vector3 = other.ground_position()
-					if absf(op.y - center_at.y) > 2.4:
-						continue
-					var away := (center_at - op).slide(Vector3.UP)
-					var d2 := away.length_squared()
-					if d2 < 2.8 * 2.8:
-						if d2 < 0.001:
-							var o_slot: Variant = other.get("slot_idx")
-							if slot_idx >= 0 and o_slot != null and int(o_slot) >= 0:
-								away = Vector3.RIGHT if slot_idx > int(o_slot) else Vector3.LEFT
-							else:
-								away = Vector3.RIGHT if get_instance_id() > other.get_instance_id() else Vector3.LEFT
-							d2 = 1.0
-						var d := sqrt(d2)
-						sep += (away / d) * ((2.8 - d) / 2.8)
-			if sep.length_squared() > 0.001 and heading.length_squared() > 0.01:
-				heading = (heading.normalized() + sep * 0.85).normalized() * heading.length()
-			var local_h := (global_transform.basis.orthonormalized().inverse() * heading).slide(Vector3.UP)
-			var desired: float = atan2(local_h.x, local_h.z) if local_h.length_squared() > 0.0001 else rig.rotation.y
-			rig.rotation.y = rotate_toward(rig.rotation.y, desired, dt * 6.0)
-			if distance <= 3.25 and clear and _cooldown <= 0.0:
-				_attack += 1
-				swung_serial += 1
-				rig.play_anim(_choose_attack(player))
-				_cooldown = rig.anim_duration() + 0.43
-				_consumed = false
-				Snd.play_at("swing_light", center(), {"gain": 0.44})
-			elif (distance > 2.65 or not same_level) and dt > 0.0:
-				pace = _move_toward(center_at, target, heading, dt)
-				var movement_clip := "run" if pace > 0.04 else "idle"
-				if clip != movement_clip:
-					rig.play_anim(movement_clip)
-			elif clip != "idle":
-				rig.play_anim("idle")
+	_pack_arc_peers()
+	var my_car: Variant = get_meta(&"deck") if has_meta(&"deck") else (get_meta(&"host_car") if has_meta(&"host_car") else null)
+	var on_deck: bool = my_car != null and is_instance_valid(my_car)
+	var p_car: Variant = player.get("riding_car") if (player != null and "riding_car" in player) else null
+	var same_car: bool = on_deck and p_car != null and is_instance_valid(p_car) and p_car == my_car
+	var home_w: Vector3 = rig.global_position
+	if on_deck and not same_car:
+		var home_local: Vector3 = get_meta(&"spawn_local") if has_meta(&"spawn_local") else Vector3.ZERO
+		home_w = (my_car as Node3D).to_global(home_local)
+	_sim_params["mob.speed"] = P.getf("mob.speed")
+	_sim_params["jump.gravity"] = P.getf("jump.gravity")
+	_sim_state["id"] = get_instance_id()
+	_sim_state["slot_idx"] = slot_idx
+	_sim_state["pos"] = rig.global_position
+	_sim_state["vel"] = Vector3.ZERO
+	_sim_state["yaw"] = rig.rotation.y
+	_sim_state["zero_g_mode"] = false
+	_sim_state["guard_broken"] = _guard_broken
+	_sim_state["attack_cd"] = _cooldown
+	_sim_state["attack_count"] = _attack
+	_sim_state["swung_serial"] = swung_serial
+	_sim_state["attack_hit_swing"] = _consumed
+	_sim_state["clip"] = rig.current_anim
+	_sim_state["clip_time"] = rig.anim_time()
+	_sim_state["attack_hit_from"] = attack_hit_from
+	_sim_state["attack_hit_to"] = attack_hit_to
+	_sim_state["fall_speed"] = _fall_speed
+	_sim_state["wp_next"] = _wp_next
+	_sim_state["wp_from"] = _wp_from
+	_sim_state["wp_goal"] = _wp_goal
+	_sim_state["wp_age"] = _wp_age
+	_sim_state["wp_valid"] = _wp_valid
+
+	_sim_env["player_alive"] = player != null and player.alive
+	_sim_env["player_pos"] = player.rig.global_position if (player != null and player.rig != null) else Vector3.ZERO
+	_sim_env["player_vel"] = Vector3.ZERO
+	_sim_env["level_state"] = String(level.state) if level != null else "fight"
+	_sim_env["params"] = _sim_params
+	_sim_env["other_enemies"] = _sim_peers
+	_sim_env["contact_windows"] = _sim_cw
+	_sim_env["body_radius"] = body_radius()
+	_sim_env["body_height"] = body_height()
+	_sim_env["center_offset"] = center() - rig.global_position
+	_sim_env["on_deck"] = on_deck
+	_sim_env["same_car"] = same_car
+	_sim_env["deck_home_world"] = home_w
+	_sim_env["parent_basis"] = global_transform.basis
+	_sim_env["ground_move"] = _ground_move
+	_sim_env["support_floor"] = _support_floor
+	_sim_env["waypoint"] = _waypoint
+	_sim_env["wp_budget_cb"] = _wp_budget_take.bind(sim_tick)
+	_sim_env["melee_clear"] = Callable(self, "_check_melee_clear")
+	_sim_env["choose_attack_cb"] = Callable(self, "_choose_attack_cur")
+	_sim_env["advance_clip"] = false
+	_sim_env["has_bounds"] = false
+
+	var ev := SimEnemyCore.step_arc_sentinel(_sim_state, _sim_env, dt)
+
+	_guard_broken = float(_sim_state["guard_broken"])
+	_cooldown = float(_sim_state["attack_cd"])
+	_attack = int(_sim_state["attack_count"])
+	swung_serial = int(_sim_state["swung_serial"])
+	_consumed = bool(_sim_state["attack_hit_swing"])
+	_fall_speed = float(_sim_state["fall_speed"])
+	_wp_next = _sim_state["wp_next"] as Vector3
+	_wp_from = _sim_state["wp_from"] as Vector3
+	_wp_goal = _sim_state["wp_goal"] as Vector3
+	_wp_age = float(_sim_state["wp_age"])
+	_wp_valid = bool(_sim_state["wp_valid"])
+	rig.global_position = _sim_state["pos"] as Vector3
+	rig.rotation.y = float(_sim_state["yaw"])
+
+	if ev.has("play_anim"):
+		rig.play_anim(String(ev["play_anim"]), bool(ev.get("play_anim_force", false)))
+	if ev.has("sfx"):
+		for s_it in ev["sfx"]:
+			Snd.play_at(String(s_it["cue"]), s_it["pos"] as Vector3, {"gain": float(s_it.get("gain", 1.0))})
+
+	var pace: float = float(ev.get("pace", 0.0))
+	var grounded: bool = bool(ev.get("grounded", true))
 	rig.set_track_speed(pace / SCALE, pace / SCALE)
 	_blade_prev = _blade_now
 	if has_meta(&"deck") or has_meta(&"host_car"):
@@ -400,12 +411,6 @@ func step(dt: float, ctx: Dictionary) -> void:
 			if not pxf.is_equal_approx(cxf):
 				_blade_prev = (cxf * pxf.affine_inverse()) * _blade_prev
 	if grounded:
-		if player != null and player.alive and player.rig != null:
-			var cur_gp: Vector3 = rig.global_position
-			var sep_gp := ActorSep.constrain_enemy_from_player_xz(cur_gp, cur_gp, body_height(),
-				player.rig.global_position, ActorSep.PLAYER_RADIUS + body_radius(), _ground_move)
-			if not sep_gp.is_equal_approx(cur_gp):
-				rig.global_position = sep_gp
 		_fit_ground_pose()
 	rig._process(dt)
 	_blade_now = _blade()
@@ -665,80 +670,54 @@ func hud_alert(target: PlayerUnit) -> bool:
 
 
 func _step_zero_g(dt: float) -> void:
-	var clip: String = rig.current_anim
-	var accel := Vector3.ZERO
-	if player != null and player.alive and level != null and level.state == "fight":
-		var center_at: Vector3 = rig.global_position
-		var target: Vector3 = player.rig.global_position
-		var to_p := target - center_at
-		var dist := to_p.length()
-		var dir3 := to_p / maxf(dist, 0.001)
-		var desired_yaw := atan2(dir3.x, dir3.z)
-		rig.rotation.y = rotate_toward(rig.rotation.y, desired_yaw, dt * 8.5)
-		if clip in ["idle", "run"]:
-			# 3D 软排斥避免多机重叠
-			var sep := Vector3.ZERO
-			if level.get("enemies") is Array:
-				for other in level.get("enemies"):
-					if other == self or other == null or not is_instance_valid(other) or other.get("alive") != true:
-						continue
-					var away: Vector3 = center_at - other.ground_position()
-					var d2 := away.length_squared()
-					if d2 < 4.5 * 4.5 and d2 > 0.0001:
-						var d := sqrt(d2)
-						sep += (away / d) * ((4.5 - d) / 4.5)
-			var pvel: Vector3 = player.zero_g_velocity if player.get("zero_g_velocity") != null else Vector3.ZERO
-			var rel_close := maxf(0.0, (zero_g_vel - pvel).dot(dir3))
-			# 按接近速度提前起手挥刀，使前摇结束、判定窗开启时恰好抵达主角身前命中（限制过早远距起手）
-			var windup_lead := clampf(rel_close * 0.28, 0.0, 8.5)
-			var swing_trigger_dist := 3.6 + windup_lead
-			if dist <= swing_trigger_dist and _cooldown <= 0.0:
-				_attack += 1
-				swung_serial += 1
-				rig.play_anim(_choose_attack(player))
-				_cooldown = rig.anim_duration() + 0.36
-				_consumed = false
-				Snd.play_at("swing_light", center(), {"gain": 0.44})
-			else:
-				var lead_t := clampf(dist / 78.0, 0.0, 0.55)
-				var intercept := (target + pvel * lead_t) - center_at
-				var idir := intercept.normalized() if intercept.length_squared() > 0.001 else dir3
-				var max_spd := 70.0 if dist > 16.0 else 36.0
-				var desired_dir := (idir + sep * 0.65).normalized()
-				var desired_vel := desired_dir * max_spd
-				var max_acc := 155.0
-				accel = (desired_vel - zero_g_vel).limit_length(max_acc)
-				zero_g_vel += accel * dt
-				if clip != "run":
-					rig.play_anim("run")
-		else:
-			# 挥刀前摇期间强反推刹停至主角身前斩击位，命中窗内随主角速度贴身滞空，杜绝高速穿模过冲
-			var pvel_s: Vector3 = player.zero_g_velocity if player.get("zero_g_velocity") != null else Vector3.ZERO
-			var rem_windup := attack_hit_from - attack_elapsed
-			var want_vel := pvel_s
-			if clip in ATTACK_CLIPS and rem_windup > 0.02:
-				var strike_spot := target + pvel_s * rem_windup - dir3 * 2.25
-				var rel_want := ((strike_spot - center_at) / rem_windup - pvel_s).limit_length(36.0)
-				want_vel = pvel_s + rel_want
-			else:
-				want_vel = pvel_s + dir3 * clampf((dist - 2.15) * 6.0, -8.0, 8.0)
-			accel = (want_vel - zero_g_vel).limit_length(320.0)
-			zero_g_vel += accel * dt
-			# 贴近主角 2.2u 以内时强制消除继续向主角穿透的相对速度，防止穿身而过导致无法格挡
-			if dist < 2.2:
-				var rel_v := zero_g_vel - pvel_s
-				var close_v := rel_v.dot(dir3)
-				if close_v > 0.0:
-					zero_g_vel -= dir3 * close_v
-		var prev_c := center()
-		rig.global_position += zero_g_vel * dt
-		var cur_c := center()
-		var p_c := target + Vector3.UP * 1.85
-		var p_vel_now: Vector3 = player.zero_g_velocity if player.get("zero_g_velocity") != null else Vector3.ZERO
-		var safe_c := ActorSep.slide_around_3d(prev_c, cur_c, p_c, ActorSep.PLAYER_RADIUS + body_radius() + 0.1)
-		if not safe_c.is_equal_approx(cur_c):
-			rig.global_position += safe_c - cur_c
-			zero_g_vel = ActorSep.cancel_closing_velocity_3d(zero_g_vel, p_vel_now, safe_c, p_c)
+	_pack_arc_peers()
+	var pvel: Vector3 = player.zero_g_velocity if (player != null and player.get("zero_g_velocity") != null) else Vector3.ZERO
+	_sim_state["id"] = get_instance_id()
+	_sim_state["slot_idx"] = slot_idx
+	_sim_state["pos"] = rig.global_position
+	_sim_state["vel"] = zero_g_vel
+	_sim_state["yaw"] = rig.rotation.y
+	_sim_state["zero_g_mode"] = true
+	_sim_state["zero_g_vel"] = zero_g_vel
+	_sim_state["guard_broken"] = _guard_broken
+	_sim_state["attack_cd"] = _cooldown
+	_sim_state["attack_count"] = _attack
+	_sim_state["swung_serial"] = swung_serial
+	_sim_state["attack_hit_swing"] = _consumed
+	_sim_state["clip"] = rig.current_anim
+	_sim_state["clip_time"] = rig.anim_time()
+	_sim_state["attack_hit_from"] = attack_hit_from
+	_sim_state["attack_hit_to"] = attack_hit_to
+
+	_sim_env["player_alive"] = player != null and player.alive
+	_sim_env["player_pos"] = player.rig.global_position if (player != null and player.rig != null) else Vector3.ZERO
+	_sim_env["player_vel"] = pvel
+	_sim_env["level_state"] = String(level.state) if level != null else "fight"
+	_sim_env["other_enemies"] = _sim_peers
+	_sim_env["contact_windows"] = _sim_cw
+	_sim_env["body_radius"] = body_radius()
+	_sim_env["body_height"] = body_height()
+	_sim_env["center_offset"] = center() - rig.global_position
+	_sim_env["choose_attack_cb"] = Callable(self, "_choose_attack_cur")
+	_sim_env["advance_clip"] = false
+
+	var ev := SimEnemyCore.step_arc_sentinel(_sim_state, _sim_env, dt)
+
+	_guard_broken = float(_sim_state["guard_broken"])
+	_cooldown = float(_sim_state["attack_cd"])
+	_attack = int(_sim_state["attack_count"])
+	swung_serial = int(_sim_state["swung_serial"])
+	_consumed = bool(_sim_state["attack_hit_swing"])
+	zero_g_vel = _sim_state["zero_g_vel"] as Vector3
+	rig.global_position = _sim_state["pos"] as Vector3
+	rig.rotation.y = float(_sim_state["yaw"])
+
+	if ev.has("play_anim"):
+		rig.play_anim(String(ev["play_anim"]), bool(ev.get("play_anim_force", false)))
+	if ev.has("sfx"):
+		for s_it in ev["sfx"]:
+			Snd.play_at(String(s_it["cue"]), s_it["pos"] as Vector3, {"gain": float(s_it.get("gain", 1.0))})
+	var accel: Vector3 = ev.get("zero_g_accel", Vector3.ZERO) as Vector3
 	if space_thruster != null and is_instance_valid(space_thruster):
 		space_thruster.update_thrust(accel, dt)
 	rig.set_track_speed(0.0, 0.0)

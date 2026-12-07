@@ -7,6 +7,7 @@ const Knockdown = preload("res://src/enemies/ranged/wheel_sentry_knockdown.gd")
 const Units = preload("res://src/core/units.gd")
 const ActorSep = preload("res://core/actor_separation.gd")
 const SimRng = preload("res://core/sim_rng.gd")
+const SimEnemyCore = preload("res://core/sim_enemy_core.gd")
 
 enum Phase { PATROL, BRAKE, LIGHT, CHARGE, FIRING, RECOVERY }
 
@@ -50,6 +51,7 @@ var _ground_lift := 0.0
 var _wheel_speed := 0.0
 var _brace_amount := 0.0
 var _beam_hit := false
+var _beam_hull_spark_cd := 0.0
 var _charge_sound := 0
 var _recorded_audio: Node
 var _charge_player: AudioStreamPlayer3D
@@ -73,6 +75,9 @@ var rng_state: int = 0x24E15E77
 var zero_g_bob_t: float = 0.0
 var last_causal_action_id: int = 0
 var last_causal_kind: StringName = &""
+var _sim_state: Dictionary = {}
+var _sim_env: Dictionary = {}
+var _sim_params: Dictionary = {}
 
 
 func set_causal_hit(action_id: int, ckind: StringName) -> void:
@@ -245,6 +250,20 @@ func status_text() -> String:
 	return ""
 
 
+func _player_velocity_for_sim() -> Vector3:
+	if player == null:
+		return Vector3.ZERO
+	if player.has_method("current_velocity"):
+		var cv: Variant = player.current_velocity()
+		if cv is Vector3:
+			return cv as Vector3
+	var drifting: Variant = player.get("zero_g_mode")
+	var velocity: Variant = player.get("zero_g_velocity") if drifting is bool and drifting else null
+	if velocity is not Vector3:
+		velocity = player.get("measured_velocity")
+	return velocity if velocity is Vector3 else player.rig.move_command
+
+
 func step(dt: float, ctx: Dictionary) -> void:
 	player = ctx.get("player")
 	projectiles = ctx.get("projectiles")
@@ -254,40 +273,272 @@ func step(dt: float, ctx: Dictionary) -> void:
 		return
 	if player == null or dt <= 0.0:
 		return
-	_guard_broken = maxf(0.0, _guard_broken - dt)
-	_fire_cd = maxf(0.0, _fire_cd - dt)
-	_steer_delay = maxf(0.0, _steer_delay - dt)
-	phase_age += dt
-	match phase:
-		Phase.PATROL:
-			_patrol(dt)
-		Phase.BRAKE:
-			_brake(dt)
-		Phase.LIGHT:
-			if player.alive:
-				if zero_g_mode:
-					_navigate_zero_g(dt)
-				else:
-					_navigate(dt)
-			_charge_light(dt)
-		Phase.CHARGE:
-			_charge_beam(dt)
-		Phase.FIRING:
-			_fire_beam(dt)
-		Phase.RECOVERY:
-			var pose := 1.0 - smoothstep(0.0, RECOVER_DURATION, phase_age)
-			rig.set_deployment(pose)
-			rig.set_attack_charge(0.0, true)
-			if player.alive and pose <= 0.68:
-				var target := _target_point()
-				var flat: Vector3 = (target - rig.global_position).slide(Vector3.UP)
-				_aim_at(target, 1.0 - exp(-7.0 * dt))
-				if _wants_retreat(flat):
-					_back_away(_target_yaw(flat), dt)
-				elif not is_zero_approx(_wheel_speed):
-					_drive(_target_yaw(flat), 0.0, 0.0, dt)
-			if phase_age >= RECOVER_DURATION:
-				_enter(Phase.PATROL)
+
+	var base_pos: Vector3 = rig.global_position if zero_g_mode else (rig.global_position - Vector3.UP * _ground_lift)
+	var prev_locked_pos := _locked_position
+	var on_deck := has_meta(&"deck")
+	if on_deck and (phase == Phase.CHARGE or phase == Phase.FIRING):
+		_hold_beam_pose()
+		base_pos = rig.global_position - Vector3.UP * _ground_lift
+
+	_sim_params["archer.keep_dist"] = P.getf("archer.keep_dist")
+	_sim_params["archer.aggro_range"] = P.getf("archer.aggro_range")
+	_sim_params["archer.telegraph"] = P.getf("archer.telegraph")
+	_sim_params["archer.fire_interval"] = P.getf("archer.fire_interval")
+	_sim_params["archer.arrow_speed"] = P.getf("archer.arrow_speed")
+	_sim_params["archer.arrow_damage"] = P.getf("archer.arrow_damage")
+	_sim_params["sentry.speed"] = P.getf("sentry.speed")
+	_sim_params["sentry.retreat_speed"] = P.getf("sentry.retreat_speed")
+
+	_sim_state["pos"] = base_pos
+	_sim_state["vel"] = zero_g_vel if zero_g_mode else Vector3.ZERO
+	_sim_state["yaw"] = float(rig.wheel_frame.rotation.y)
+	_sim_state["turret_yaw"] = float(rig.turret.rotation.y)
+	_sim_state["turret_pitch"] = float(rig.turret.rotation.x)
+	_sim_state["deployment"] = float(rig.deployment)
+	_sim_state["phase"] = int(phase)
+	_sim_state["phase_age"] = phase_age
+	_sim_state["fire_cd"] = _fire_cd
+	_sim_state["guard_broken"] = _guard_broken
+	_sim_state["light_count"] = _light_count
+	_sim_state["light_duration"] = _light_duration
+	_sim_state["strafe"] = _strafe
+	_sim_state["orbit_gear"] = _orbit_gear
+	_sim_state["retreating"] = _retreating
+	_sim_state["steer_delay"] = _steer_delay
+	_sim_state["escape_yaw"] = _escape_yaw
+	_sim_state["wheel_speed"] = _wheel_speed
+	_sim_state["brace_amount"] = _brace_amount
+	_sim_state["beam_hit"] = _beam_hit
+	_sim_state["beam_hull_spark_cd"] = _beam_hull_spark_cd
+	_sim_state["has_beam"] = beam != null and is_instance_valid(beam)
+	if beam != null and is_instance_valid(beam):
+		_sim_state["beam_start"] = beam.start
+		_sim_state["beam_dir"] = beam.direction
+		_sim_state["beam_obstruction"] = beam.obstruction_distance
+	else:
+		_sim_state["beam_start"] = base_pos
+		_sim_state["beam_dir"] = -rig.turret.global_basis.z.normalized()
+		_sim_state["beam_obstruction"] = INF
+	_sim_state["locked_pos"] = _locked_position
+	_sim_state["locked_wheel_yaw"] = _locked_wheel_yaw
+	_sim_state["locked_turret_yaw"] = float(rig.turret.rotation.y)
+	_sim_state["locked_turret_pitch"] = float(rig.turret.rotation.x)
+	_sim_state["zero_g_mode"] = zero_g_mode
+	_sim_state["zero_g_vel"] = zero_g_vel
+	_sim_state["zero_g_bob_t"] = zero_g_bob_t
+	_sim_state["zg_orbit_dir"] = _zg_orbit_dir
+	_sim_state["zg_strafe_axis"] = _zg_strafe_axis
+	_sim_state["slot_idx"] = slot_idx
+	_sim_state["rng_state"] = rng_state
+
+	var p_up := Vector3.UP
+	if zero_g_mode and player.rig != null:
+		var bu: Vector3 = player.rig.global_basis.y
+		if bu.length_squared() > 0.001:
+			p_up = bu.normalized()
+	var pvel_sim := _player_velocity_for_sim()
+	var p_hvel: Vector3 = player.rig._vel_h if (player.rig != null and "_vel_h" in player.rig) else pvel_sim
+
+	_sim_env["player_alive"] = player.alive
+	_sim_env["player_pos"] = player.rig.global_position if player.rig != null else Vector3.ZERO
+	_sim_env["player_vel"] = pvel_sim
+	_sim_env["player_horiz_vel"] = p_hvel
+	_sim_env["player_up"] = p_up
+	_sim_env["level_state"] = String(level.state) if level != null else "fight"
+	_sim_env["params"] = _sim_params
+	_sim_env["arena"] = arena
+	_sim_env["level_geometry"] = level.get("geometry") if level != null else null
+	_sim_env["on_deck"] = on_deck
+	_sim_env["deck_vel"] = _deck_velocity()
+	_sim_env["rig_basis"] = rig.global_basis
+	_sim_env["shot_origin_local"] = rig.shot_origin.position
+	_sim_env["body_radius"] = body_radius()
+	_sim_env["body_height"] = body_height()
+	_sim_env["center_offset"] = center() - rig.global_position
+	_sim_env["scale_factor"] = scale_factor
+	_sim_env["ground_move"] = _ground_roll
+	_sim_env["clamp_pos"] = Callable(level, "clamp_enemy_position") if (level != null and level.has_method("clamp_enemy_position")) else Callable()
+	_sim_env["has_bounds"] = false
+
+	var ev := SimEnemyCore.step_wheel_sentry(_sim_state, _sim_env, dt)
+
+	# Sync state back from SimEnemyCore
+	var prev_phase := phase
+	phase = int(_sim_state["phase"]) as Phase
+	phase_age = float(_sim_state["phase_age"])
+	_fire_cd = float(_sim_state["fire_cd"])
+	_guard_broken = float(_sim_state["guard_broken"])
+	_light_count = int(_sim_state["light_count"])
+	_light_duration = float(_sim_state["light_duration"])
+	_strafe = float(_sim_state["strafe"])
+	_orbit_gear = float(_sim_state["orbit_gear"])
+	_retreating = bool(_sim_state["retreating"])
+	_steer_delay = float(_sim_state["steer_delay"])
+	_escape_yaw = float(_sim_state["escape_yaw"])
+	_wheel_speed = float(_sim_state["wheel_speed"])
+	_brace_amount = float(_sim_state["brace_amount"])
+	_beam_hit = bool(_sim_state["beam_hit"])
+	_beam_hull_spark_cd = float(_sim_state["beam_hull_spark_cd"])
+	zero_g_vel = _sim_state["zero_g_vel"] as Vector3
+	zero_g_bob_t = float(_sim_state["zero_g_bob_t"])
+	_zg_orbit_dir = float(_sim_state["zg_orbit_dir"])
+	rng_state = int(_sim_state["rng_state"])
+
+	var new_pos: Vector3 = _sim_state["pos"] as Vector3
+	var new_wyaw: float = float(_sim_state["yaw"])
+	var new_tyaw: float = float(_sim_state["turret_yaw"])
+	var new_tpitch: float = float(_sim_state["turret_pitch"])
+
+	if zero_g_mode:
+		rig.global_position = new_pos
+		rig.wheel_frame.rotation.y = new_wyaw
+		if prev_phase == Phase.CHARGE and (phase == Phase.CHARGE or phase == Phase.FIRING):
+			var d_lock: Vector3 = (_sim_state["locked_pos"] as Vector3) - prev_locked_pos
+			_locked_position = _sim_state["locked_pos"] as Vector3
+			_locked_turret.origin += d_lock
+	elif phase != Phase.CHARGE and phase != Phase.FIRING:
+		rig.wheel_frame.rotation.y = new_wyaw
+		_fit_ground_pose(new_pos, new_wyaw)
+		if ev.has("wheel_roll_delta"):
+			var wdelta := float(ev["wheel_roll_delta"])
+			if not is_zero_approx(wdelta):
+				rig.wheel.rotation.x = wrapf(rig.wheel.rotation.x - wdelta / rig.WHEEL_RADIUS, -PI, PI)
+
+	if ev.has("deployment"):
+		rig.set_deployment(float(ev["deployment"]))
+	rig.set_aim(new_tyaw, new_tpitch)
+
+	if ev.has("zero_g_accel") and space_thruster != null and is_instance_valid(space_thruster):
+		space_thruster.update_thrust(ev["zero_g_accel"] as Vector3, dt)
+
+	# Apply charge sound events
+	if ev.has("charge_sound"):
+		var cs: Dictionary = ev["charge_sound"] as Dictionary
+		if String(cs.get("action", "")) == "stop":
+			stop_charge_sound()
+		else:
+			_update_charge_sound(float(cs.get("progress", 0.0)), bool(cs.get("heavy", false)))
+
+	# Apply projectile bolt spawns
+	if ev.has("spawn_bolts") and projectiles != null:
+		for b_it in ev["spawn_bolts"]:
+			var bd: Dictionary = b_it as Dictionary
+			_spawn_light_bolt_from_event(bd)
+
+	# Apply beam lifecycle & VFX events
+	var did_hold_pose := false
+	if ev.has("beam_events"):
+		for be_v in ev["beam_events"]:
+			var be: Dictionary = be_v as Dictionary
+			var btype := String(be.get("type", ""))
+			match btype:
+				"begin":
+					if not zero_g_mode:
+						rig.set_deployment(1.0)
+					_locked_turret = rig.turret.global_transform
+					_locked_position = rig.global_position
+					_locked_wheel_yaw = rig.wheel_frame.rotation.y
+					_locked_local_pos = rig.position
+					_locked_turret_local = rig.turret.transform
+					var b_start := fire_origin()
+					var b_dir: Vector3 = -rig.turret.global_basis.z.normalized()
+					beam = Beam.new()
+					add_child(beam)
+					beam.configure(b_start, b_dir, BEAM_RADIUS, arena)
+					_beam_hit = false
+					_beam_hull_spark_cd = 0.0
+				"update_aim":
+					if beam != null and is_instance_valid(beam):
+						beam.update_aim(be["start"] as Vector3, be["dir"] as Vector3, arena)
+				"show_warning":
+					_hold_beam_pose()
+					did_hold_pose = true
+					if beam != null and is_instance_valid(beam):
+						beam.show_warning(float(be["progress"]))
+				"fire_start":
+					if beam != null and is_instance_valid(beam):
+						var fdir: Vector3 = beam.direction
+						Fx.spark(beam.start, fdir, 1.85)
+						Fx.impact_ring(rig.global_position, 2.0, 1.7)
+						Fx.shake(1.42)
+				"show_fire":
+					if not did_hold_pose:
+						_hold_beam_pose()
+						did_hold_pose = true
+					if beam != null and is_instance_valid(beam):
+						beam.show_fire(float(be["age"]), float(be["dur"]))
+				"hull_spark":
+					if beam != null and is_instance_valid(beam):
+						Fx.spark(beam.end, -beam.direction, 1.05)
+				"clear":
+					_clear_beam()
+
+	if ev.has("attack_charge"):
+		rig.set_attack_charge(float(ev["attack_charge"]), bool(ev.get("attack_charge_heavy", false)))
+
+	if ev.has("sfx"):
+		for s_it in ev["sfx"]:
+			var sd: Dictionary = s_it as Dictionary
+			var opts := {"gain": float(sd.get("gain", 1.0))}
+			if sd.has("rate"):
+				opts["rate"] = float(sd["rate"])
+			if sd.has("prio"):
+				opts["prio"] = int(sd["prio"])
+			_play_sound(String(sd["cue"]), String(sd.get("fallback", sd["cue"])), sd["pos"] as Vector3, opts)
+
+	if bool(ev.get("beam_check_hit", false)):
+		_check_beam_player_hit()
+
+
+func _spawn_light_bolt_from_event(bd: Dictionary) -> void:
+	var origin := fire_origin()
+	var speed := float(bd.get("speed", _light_bolt_speed()))
+	var direction: Vector3 = -rig.turret.global_basis.z.normalized()
+	var aim_target: Vector3 = bd.get("aim_target", Vector3.INF) as Vector3
+	if aim_target.is_finite() and (aim_target - origin).length_squared() > 0.01:
+		direction = (aim_target - origin).normalized()
+	var shot: Dictionary = projectiles.spawn_arrow(origin, direction, speed,
+		float(bd.get("damage", P.getf("archer.arrow_damage"))), "enemy", Color("b27dff"), true)
+	shot["rel_speed0"] = speed
+	shot["defer_step"] = true
+	var car_vel: Vector3 = bd.get("car_vel", _deck_velocity()) as Vector3
+	if car_vel.length_squared() > 0.01:
+		shot["vel"] = (shot["vel"] as Vector3) + car_vel
+		shot["speed0"] = (shot["vel"] as Vector3).length()
+	shot["source"] = self
+	var fly_snd := int(shot.get("snd", 0))
+	if fly_snd != 0:
+		Snd.set_gain(fly_snd, 1.15)
+	Fx.sentry_bolt_flash(origin, direction)
+	Fx.shake(0.24)
+	_play_sound("laser_small", "laser", origin, {"gain": 1.25, "rate": 1.15, "prio": 3})
+
+
+func _check_beam_player_hit() -> void:
+	if _beam_hit or not player.alive or player.invuln > 0.0 or beam == null or not is_instance_valid(beam):
+		return
+	var from: Vector3 = beam.start
+	var direction: Vector3 = beam.direction
+	var limit: float = beam.obstruction_distance
+	if limit <= 0.0:
+		return
+	var end_at: Vector3 = beam.end
+	var parts: Array = player.rig.hit_parts() if player.rig != null and player.rig.has_method("hit_parts") else []
+	if not is_finite(limit):
+		var reach := 0.0
+		for p: Dictionary in parts:
+			reach = maxf(reach, maxf((p["a"] - from).dot(direction), (p["b"] - from).dot(direction)))
+		end_at = from + direction * reach
+	var impact := Hit.sweep_sphere_parts(from, end_at, beam.radius, parts)
+	if not impact.get("hit", false):
+		return
+	var contact: Vector3 = impact["point"]
+	var distance := (contact - from).dot(direction)
+	if distance < 0.0 or distance > limit:
+		return
+	_beam_hit = true
+	player.hurt(P.getf("archer.arrow_damage"), impact.get("normal", Vector3.UP), "死于 MX-02 的约束光束")
 
 
 func _patrol(dt: float) -> void:
@@ -300,7 +551,7 @@ func _patrol(dt: float) -> void:
 		return
 	if level != null and level.state != "fight":
 		return
-	# 零重力太空关：12 发短激光（3 发/秒）后发射 1 次缓慢跟踪长激光；其他关卡保持原逻辑
+	# 零重力太空关：12 发短激光（3 发/秒）后发射 1 次锁定方向长激光；其他关卡保持原逻辑
 	var lights_quota := 12 if zero_g_mode else LIGHTS_PER_BEAM
 	var beam_due := _light_count >= lights_quota and _fire_cd <= 0.0
 	var pressured := (not zero_g_mode) and _retreating and _light_count > 0 and distance <= PRESSURED_BEAM_DISTANCE
@@ -614,6 +865,7 @@ func _begin_beam() -> void:
 	add_child(beam)
 	beam.configure(start, direction, BEAM_RADIUS, arena)
 	_beam_hit = false
+	_beam_hull_spark_cd = 0.0
 	_enter(Phase.CHARGE)
 	_update_charge_sound(0.0, true)
 
@@ -626,9 +878,7 @@ func _charge_beam(dt: float) -> void:
 		_locked_position += step_d
 		_locked_turret.origin += step_d
 		if beam != null and is_instance_valid(beam):
-			beam.global_position += step_d
-			beam.start += step_d
-			beam.end += step_d
+			beam.update_aim(beam.start + step_d, beam.direction, arena)
 		if space_thruster != null and is_instance_valid(space_thruster):
 			space_thruster.update_thrust(brake_acc, dt)
 	if not player.alive:
@@ -662,21 +912,12 @@ func _fire_beam(dt: float) -> void:
 		_recover(BEAM_COOLDOWN)
 		return
 	_hold_beam_pose()
-	if zero_g_mode and dt > 0.0 and player.alive and is_instance_valid(beam):
-		# 太空关长激光发射期间朝着玩家以很慢的角速度持续转向跟踪
-		var beam_start: Vector3 = beam.start
-		var want_dir: Vector3 = (_target_point() - beam_start).normalized()
-		var cur_dir: Vector3 = (beam.direction as Vector3).normalized()
-		var ang: float = cur_dir.angle_to(want_dir)
-		if ang > 0.0005:
-			var max_step: float = 0.24 * dt
-			var frac: float = clampf(max_step / ang, 0.0, 1.0)
-			var axis: Vector3 = cur_dir.cross(want_dir)
-			var next_dir: Vector3 = cur_dir.rotated(axis.normalized(), ang * frac).normalized() if axis.length_squared() > 1e-6 else want_dir
-			_aim_at(beam_start + next_dir * 40.0, 1.0)
-			_locked_turret = rig.turret.global_transform
-			beam.update_aim(fire_origin(), next_dir, arena)
 	beam.show_fire(phase_age, beam_dur)
+	if zero_g_mode and dt > 0.0 and is_instance_valid(beam) and is_finite(beam.obstruction_distance) and beam.obstruction_distance > 0.05:
+		_beam_hull_spark_cd -= dt
+		if _beam_hull_spark_cd <= 0.0:
+			_beam_hull_spark_cd = 0.085
+			Fx.spark(beam.end, -beam.direction, 1.05)
 	rig.set_attack_charge(1.0 - phase_age / beam_dur, true)
 	if _beam_hit or not player.alive or player.invuln > 0.0:
 		return
@@ -930,27 +1171,7 @@ func _navigate_zero_g(dt: float) -> float:
 
 
 func _solve_intercept_time(origin: Vector3, target_pos: Vector3, rel_vel: Vector3, bullet_speed: float, max_t := 8.0) -> float:
-	var d := target_pos - origin
-	var a := rel_vel.dot(rel_vel) - bullet_speed * bullet_speed
-	var b := 2.0 * d.dot(rel_vel)
-	var c := d.dot(d)
-	var best_t := -1.0
-	if absf(a) < 1e-4:
-		if absf(b) > 1e-4:
-			var t0_lin := -c / b
-			if t0_lin > 0.001 and t0_lin <= max_t:
-				best_t = t0_lin
-	else:
-		var disc := b * b - 4.0 * a * c
-		if disc >= 0.0:
-			var sq := sqrt(disc)
-			var t1 := (-b - sq) / (2.0 * a)
-			var t2 := (-b + sq) / (2.0 * a)
-			if t1 > 0.001 and t1 <= max_t:
-				best_t = t1
-			if t2 > 0.001 and t2 <= max_t and (best_t < 0.0 or t2 < best_t):
-				best_t = t2
-	return best_t
+	return SimEnemyCore.solve_intercept_time(origin, target_pos, rel_vel, bullet_speed, max_t)
 
 
 ## 迭代法精确求解弹道交点（耦合炮口旋转偏移与目标匀速直线运动，全关卡通用）：
@@ -960,35 +1181,7 @@ func _predict_player_intercept(origin: Vector3, bullet_speed: float, _frame_dt :
 	var t0 := _target_point()
 	if player == null or bullet_speed <= 0.1:
 		return t0
-	var pvel := Vector3.ZERO
-	if player.has_method("current_velocity"):
-		var cv: Variant = player.current_velocity()
-		if cv is Vector3:
-			pvel = cv as Vector3
-	else:
-		var drifting: Variant = player.get("zero_g_mode")
-		var velocity: Variant = player.get("zero_g_velocity") if drifting is bool and drifting else null
-		if velocity is not Vector3:
-			velocity = player.get("measured_velocity")
-		pvel = velocity if velocity is Vector3 else player.rig.move_command
-	var car_vel := _deck_velocity()
-	var rel_vel := pvel - car_vel
-	if rel_vel.length_squared() < 1e-5:
-		return t0
-	var muzzle := origin
-	var t := clampf(muzzle.distance_to(t0) / bullet_speed, 0.0, 4.0)
-	var predicted := t0
-	var max_p := _max_gun_pitch()
-	for _iter in 4:
-		var t_sol := _solve_intercept_time(muzzle, t0, rel_vel, bullet_speed, 8.0)
-		var t_next := t_sol if t_sol >= 0.0 else clampf(muzzle.distance_to(t0) / bullet_speed, 0.0, 2.0)
-		predicted = t0 + rel_vel * t_next
-		var aim := _gun_angles(predicted)
-		var pitch := clampf(aim.x, -max_p, max_p)
-		var local_axes := Basis.from_euler(Vector3(pitch, aim.y, 0.0))
-		muzzle = rig.to_global(Vector3.UP * rig.gun_height(pitch) + local_axes * rig.shot_origin.position)
-		if absf(t_next - t) < 0.0002:
-			t = t_next
-			break
-		t = t_next
-	return t0 + rel_vel * t
+	var rel_vel := _player_velocity_for_sim() - _deck_velocity()
+	return SimEnemyCore.predict_wheel_intercept(rig.global_position, rig.global_basis,
+		float(rig.turret.rotation.y), float(rig.deployment), _max_gun_pitch(),
+		origin, t0, rel_vel, bullet_speed, rig.shot_origin.position)
