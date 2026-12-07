@@ -173,13 +173,8 @@ func _advance_attack(dt: float) -> void:
 
 
 func _clip_time(elapsed: float) -> float:
-	if elapsed < attack_hit_from:
-		return lerpf(0.0, _authored_strike.x, elapsed / maxf(attack_hit_from, 0.001))
-	if elapsed < attack_hit_to:
-		var progress := inverse_lerp(attack_hit_from, attack_hit_to, elapsed)
-		return lerpf(_authored_strike.x, _authored_strike.y, progress)
-	var recovery := clampf(inverse_lerp(attack_hit_to, _attack_total, elapsed), 0.0, 1.0)
-	return lerpf(_authored_strike.y, float(_attack["duration"]), recovery)
+	return SimKinMath.eval_clip_time(elapsed, attack_hit_from, attack_hit_to, _attack_total,
+		_authored_strike.x, _authored_strike.y, float(_attack["duration"]))
 
 
 func _lunge_at(t: float) -> float:

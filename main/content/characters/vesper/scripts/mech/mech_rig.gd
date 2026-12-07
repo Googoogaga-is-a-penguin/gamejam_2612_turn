@@ -21,6 +21,7 @@ extends Node3D
 
 const MK = preload("res://scripts/mech/mesh_kit.gd")
 const BodyColliders = preload("res://core/body_colliders.gd")
+const SimKinMath = preload("res://core/vesper_kinematics_math.gd")
 const MAT = preload("res://scripts/mech/materials.gd")
 const BB = preload("res://scripts/mech/body_builder.gd")
 const Trail = preload("res://scripts/mech/blade_trail.gd")
@@ -748,60 +749,7 @@ func _evaluate_keys(t: float) -> Dictionary:
 	if _attack.is_empty():
 		return BASE_POSE.duplicate()
 	var keys: Array = _attack.get("keys", [])
-	if keys.is_empty():
-		return BASE_POSE.duplicate()
-	var seg := 0
-	for i in keys.size() - 1:
-		if t <= float(keys[i + 1]["t"]):
-			seg = i
-			break
-	var a: Dictionary = keys[seg]
-	var b: Dictionary = keys[seg + 1]
-	var span: float = maxf(float(b["t"]) - float(a["t"]), 0.0001)
-	var u: float = clampf((t - float(a["t"])) / span, 0.0, 1.0)
-	var pa: Dictionary = BASE_POSE.duplicate()
-	var pb: Dictionary = BASE_POSE.duplicate()
-	pa.merge(a.get("p", {}), true)
-	pb.merge(b.get("p", {}), true)
-	var out := {}
-	for ch in BASE_POSE.keys():
-		var va := float(pa[ch])
-		var vb := float(pb[ch])
-		var m0 := _key_tangent(keys, seg, ch)
-		var m1 := _key_tangent(keys, seg + 1, ch)
-		var u2 := u * u
-		var u3 := u2 * u
-		var h00 := 2.0 * u3 - 3.0 * u2 + 1.0
-		var h10 := u3 - 2.0 * u2 + u
-		var h01 := -2.0 * u3 + 3.0 * u2
-		var h11 := u3 - u2
-		out[ch] = h00 * va + h10 * (m0 * span) + h01 * vb + h11 * (m1 * span)
-	return out
-
-
-## Fritsch-Carlson limited slope at key `i` for one pose channel (per clip second).
-func _key_tangent(keys: Array, i: int, ch: String) -> float:
-	var n := keys.size()
-	if i <= 0 or i >= n - 1:
-		return 0.0
-	var vm := _key_value(keys, i - 1, ch)
-	var vi := _key_value(keys, i, ch)
-	var vp := _key_value(keys, i + 1, ch)
-	var tm := float(keys[i - 1]["t"])
-	var ti := float(keys[i]["t"])
-	var tp := float(keys[i + 1]["t"])
-	var dm := (vi - vm) / maxf(ti - tm, 0.0001)
-	var dp := (vp - vi) / maxf(tp - ti, 0.0001)
-	if dm * dp <= 0.0:
-		return 0.0
-	var lim := 3.0 * minf(absf(dm), absf(dp))
-	return clampf(0.5 * (dm + dp), -lim, lim)
-
-
-func _key_value(keys: Array, i: int, ch: String) -> float:
-	var d: Dictionary = BASE_POSE.duplicate()
-	d.merge(keys[i].get("p", {}), true)
-	return float(d.get(ch, 0.0))
+	return SimKinMath.eval_pchip_keys(keys, t, BASE_POSE)
 
 
 func preview_weapon_pose(override: Dictionary) -> void:
@@ -1385,16 +1333,7 @@ func _spin_progress(u: float) -> float:
 
 
 func _eval_curve(curve: Array, t: float) -> float:
-	if curve.is_empty():
-		return 0.0
-	if t <= float(curve[0][0]):
-		return float(curve[0][1])
-	for i in curve.size() - 1:
-		if t >= float(curve[i][0]) and t <= float(curve[i + 1][0]):
-			var u: float = (t - float(curve[i][0])) / maxf(float(curve[i + 1][0]) - float(curve[i][0]), 0.0001)
-			u = u * u * (3.0 - 2.0 * u)
-			return lerpf(float(curve[i][1]), float(curve[i + 1][1]), u)
-	return float(curve[curve.size() - 1][1])
+	return SimKinMath.eval_lunge_curve(curve, t)
 
 
 func face_target(pos: Vector3) -> void:
