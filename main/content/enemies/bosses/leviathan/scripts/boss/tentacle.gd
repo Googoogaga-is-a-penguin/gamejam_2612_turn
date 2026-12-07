@@ -50,7 +50,6 @@ var ball_mmi: MultiMeshInstance3D
 var ring_mmi: MultiMeshInstance3D
 var ring_mat: StandardMaterial3D
 var tip_ring: MeshInstance3D
-var foot_mi: MeshInstance3D
 var foot_shadow: MeshInstance3D
 
 var role := "idle"              # idle / support / attack / retract
@@ -242,18 +241,7 @@ func setup(index: int, dir_body: Vector3, seed_value: float) -> void:
 	cut_ember.visible = false
 	root.add_child(cut_ember)
 
-	# planted-foot contact: a hot ring + a soft contact shadow on the floor
-	foot_mi = MeshInstance3D.new()
-	foot_mi.mesh = MK.ring(0.55, 0.78, 0.035, 32, 0.01)
-	var fm := StandardMaterial3D.new()
-	fm.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	fm.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	fm.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
-	fm.albedo_color = Color(1.0, 0.34, 0.06, 0.75)
-	fm.disable_receive_shadows = true
-	foot_mi.material_override = fm
-	foot_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	root.add_child(foot_mi)
+	# planted-foot contact: a soft contact shadow on the floor
 	foot_shadow = MeshInstance3D.new()
 	var fq := QuadMesh.new()
 	fq.size = Vector2(1, 1)
@@ -1444,11 +1432,8 @@ func build_mesh() -> void:
 	mi.visible = alive
 	tip_ring.visible = alive
 	var planted_now: bool = alive and role == "support" and planted and foot_valid
-	foot_mi.visible = planted_now
 	foot_shadow.visible = planted_now
 	if planted_now:
-		foot_mi.position = Vector3(foot.x, 0.075, foot.z)
-		foot_mi.scale = Vector3.ONE * 0.95
 		foot_shadow.position = Vector3(foot.x, 0.050, foot.z)
 		foot_shadow.scale = Vector3.ONE * 1.55
 	if not alive:
