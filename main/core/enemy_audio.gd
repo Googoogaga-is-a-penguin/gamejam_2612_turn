@@ -270,7 +270,7 @@ func _ensure_voice_player() -> AudioStreamPlayer:
 
 func play_ui(cue: String, gain := 0.6) -> void:
 	var master := float(TurnSession.get_option("audio.master", 1.0))
-	var foreground := float(TurnSession.get_option("audio.fg_volume", 0.9))
+	var foreground := float(TurnSession.get_option("audio.fg_volume", 1.0))
 	if master * foreground <= 0.001:
 		return
 	var sample := _cached_stream(AUDIO_ROOT + "common/", cue, false)

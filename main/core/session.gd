@@ -29,6 +29,7 @@ const LEVEL_MUSIC := {
 ## Full-track mean volume (dBFS, measured via ffmpeg volumedetect) for each music cue.
 ## Unified to the 7-track average (-14.07 dBFS) so every track plays at consistent average loudness.
 const MUSIC_TARGET_MEAN_DB := -14.07
+const MUSIC_BASE_GAIN := 0.38 * 1.5 # 1.5x BGM loudness: (Master=100, Music=100) matches old (Master=150, Music=100)
 const MUSIC_MEAN_DB := {
 	"calm_combat": -15.4,
 	"cargo_opening": -12.7,
@@ -910,9 +911,9 @@ func _update_music(delta: float) -> void:
 	if not _music.playing:
 		return
 	var master := clampf(float(get_option("audio.master", 1.0)), 0.0, 1.5)
-	var music_vol := clampf(float(get_option("audio.music_volume", 0.6)), 0.0, 1.0)
+	var music_vol := clampf(float(get_option("audio.music_volume", 1.0)), 0.0, 1.0)
 	var duck := 0.30 if TurnEnemyAudio.is_voice_playing() else 1.0
-	var target := 0.38 * master * music_vol * _music_norm_gain(_music_cue) * duck
+	var target := MUSIC_BASE_GAIN * master * music_vol * _music_norm_gain(_music_cue) * duck
 	_music_gain = lerpf(_music_gain, target, 1.0 - exp(-delta * (20.0 if target < _music_gain else 4.0)))
 	_music.volume_db = linear_to_db(maxf(0.0001, _music_gain)) if master * music_vol > 0.0 else -80.0
 

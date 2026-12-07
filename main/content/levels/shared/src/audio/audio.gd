@@ -178,8 +178,8 @@ var muted := false
 ## 常量是"默认混音比例"，滑杆是玩家自己的 0..1 倍率。
 const FG_MIX := 1.45
 const BG_MIX := 0.52
-var fg_volume := 0.9
-var bg_volume := 0.6
+var fg_volume := 1.0
+var bg_volume := 0.5
 
 var last_mix_usec := 0
 var last_peak := 0.0
