@@ -2598,6 +2598,8 @@ func force_show_lower_body() -> void:
 	for nd in _fp_lower_meshes:
 		if is_instance_valid(nd):
 			nd.visible = true
+			if nd.has_meta(&"turn_fp_hidden"):
+				nd.remove_meta(&"turn_fp_hidden")
 
 
 func _cull_fp_lower_body(cam: Camera3D) -> void:
@@ -2635,6 +2637,10 @@ func _cull_fp_lower_body(cam: Camera3D) -> void:
 		for nd in _fp_lower_meshes:
 			if is_instance_valid(nd):
 				nd.visible = not want_hide
+				if want_hide:
+					nd.set_meta(&"turn_fp_hidden", true)
+				elif nd.has_meta(&"turn_fp_hidden"):
+					nd.remove_meta(&"turn_fp_hidden")
 
 
 func _batch_vesper_exact_leaves(rig_root: Node) -> void:
@@ -2642,7 +2648,7 @@ func _batch_vesper_exact_leaves(rig_root: Node) -> void:
 		return
 	rig_root.set_meta(&"vesper_leaf_batched", true)
 	var protect := {}
-	for key in ["head_green_dot", "reactor_ring", "contact_shadow", "weapon_root", "weapon_spin", "blade_base", "blade_tip", "hair"]:
+	for key in ["head_green_dot", "reactor_ring", "contact_shadow", "weapon_root", "weapon_spin", "blade_base", "blade_tip", "hair", "_fp_neck_cap"]:
 		var v = rig_root.get(key)
 		if v is Object and is_instance_valid(v):
 			protect[(v as Object).get_instance_id()] = true

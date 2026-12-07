@@ -68,6 +68,7 @@ var _hr_ready := false
 
 # ================================================================== setup
 func setup(head: Node3D, opts := {}) -> void:
+	process_priority = 150
 	_head = head
 	_wind = opts.get("wind", _wind)
 	_init_head_radius_table()
@@ -589,6 +590,11 @@ func _basis_from_y(dir: Vector3) -> Basis:
 
 
 # ================================================================== runtime
+func _process(_delta: float) -> void:
+	if _configured and is_instance_valid(_head) and is_instance_valid(_skeleton) and _head.is_inside_tree():
+		_align_skeleton()
+
+
 func _align_skeleton() -> void:
 	if _head == null or _skeleton == null:
 		return

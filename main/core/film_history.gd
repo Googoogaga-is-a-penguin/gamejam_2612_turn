@@ -190,7 +190,7 @@ func record(time: float) -> void:
 		var flag := int(vis)
 		if node == neck_cap:
 			flag = 3
-		elif not vis and has_fp_hidden and fp_hidden_ids.has(node.get_instance_id()):
+		elif not vis and ((has_fp_hidden and fp_hidden_ids.has(node.get_instance_id())) or bool(node.get_meta(&"turn_fp_hidden", false))):
 			flag = 2
 		var value := _get_visual_value_fast(node, track.vis_kind)
 		_sample(track, time, pose, flag, value)
@@ -322,6 +322,9 @@ func end_playback() -> void:
 			node.visible = track.saved_visible
 			_set_visual_value(node, track.saved_value)
 
+	if is_instance_valid(_player) and _player.has_method("sync_replay_pose"):
+		_player.call("sync_replay_pose")
+
 	for instance in _occluders:
 		if is_instance_valid(instance) and instance.is_inside_tree():
 			instance.occluder = _occluders[instance]
@@ -379,6 +382,8 @@ func apply(time: float, first_person: bool) -> void:
 		var flag := int(keys[at + 13])
 		_set_visible(node, flag == 1 or (flag == 2 and not first_person) or (flag == 3 and first_person))
 		_set_visual_value(node, keys[at + 14])
+	if is_instance_valid(_player) and _player.has_method("sync_replay_pose"):
+		_player.call("sync_replay_pose")
 
 
 func _keys_at(track: Track, time: float) -> PackedFloat32Array:
