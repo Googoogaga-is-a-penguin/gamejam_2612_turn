@@ -20,7 +20,6 @@ const ActorSep = preload("res://core/actor_separation.gd")
 const PlayerBladeTerrain = preload("res://core/player_blade_terrain.gd")
 const SimPlayerCore = preload("res://core/sim_player_core.gd")
 const IMPACT_SLIDE_TIME := 0.52
-const IMPACT_BRACE_TIME := 0.28
 const MAX_REACH_EVALS := 48
 const MAX_PLANB_STEPS := 32
 const MAX_OUTER_CANDIDATES := 4
@@ -272,10 +271,9 @@ func step(dt: float, arena: Dictionary, p_enemies: Array = []) -> void:
 	var right := Vector3(cos(cam_yaw), 0, -sin(cam_yaw))
 	var dir := Vector3.ZERO if input_locked else (right * mv.x + fwd * (-mv.y))
 
-	var impact_control := smoothstep(IMPACT_BRACE_TIME, IMPACT_SLIDE_TIME, _impact_elapsed)
 	# 单一移动速度：没有走/跑/冲刺分层，也没有持续移动自动提速。
 	if dir.length() > 0.15:
-		rig.move_command = dir.normalized() * P.getf("move.speed") * impact_control
+		rig.move_command = dir.normalized() * P.getf("move.speed")
 	else:
 		rig.move_command = Vector3.ZERO
 
@@ -311,7 +309,7 @@ func step(dt: float, arena: Dictionary, p_enemies: Array = []) -> void:
 		rig.request_jump()
 		Snd.play_at("jump", rig.global_position, {"gain": 0.8, "prio": 3})
 		jump_buffer_dt = 0.0
-	if not input_locked and B.just("dash") and _impact_elapsed >= IMPACT_BRACE_TIME:
+	if not input_locked and B.just("dash"):
 		# Shift = 沿当前移动输入方向冲刺（含前/后/左/右）；无输入默认朝前
 		# 滞空冲刺次数受限（dash.air_max，默认 1 次），落地或重开清零
 		var airborne: bool = rig.jump_state == "AIR" or rig.jump_state == "TAKEOFF"
@@ -1241,8 +1239,6 @@ func launch_impact(push_dir: Vector3, distance_meters: float) -> void:
 	_impact_slide = push_dir.slide(Vector3.UP).normalized() * Units.to_units(distance_meters)
 	_impact_elapsed = 0.0
 	block_push = Vector3.ZERO
-	rig.speed = 0.0
-	rig.dash_time = 0.0
 
 
 func step_impact(dt: float, arena: Dictionary) -> void:
