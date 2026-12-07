@@ -2,8 +2,8 @@ extends RefCounted
 ## Scene transforms are sampled once and replayed without running gameplay.
 ## Older keys spill to a temporary file, so recording can span a whole level.
 
-const SAMPLE_RATE := 24.0
-const CHUNK := 96
+const SAMPLE_RATE := 60.0
+const CHUNK := 240
 const STRIDE := 15 # time, 12 transform components, visibility, visual scalar
 
 class Track:
@@ -79,8 +79,13 @@ func dispose() -> void:
 
 func _on_node_added(node: Node) -> void:
 	if not _playing and node is Node3D and not node is OccluderInstance3D and not node is SkeletonModifier3D \
-			and _is_level_node(node):
+			and not _is_cg_helper_node(node) and _is_level_node(node):
 		_pending.append(node)
+
+
+func _is_cg_helper_node(node: Node) -> bool:
+	var nm := node.name
+	return nm == &"WaveCGCam" or nm == &"FilmHistoricalGeometry"
 
 
 func _is_level_node(node: Node3D) -> bool:
@@ -91,6 +96,8 @@ func _is_level_node(node: Node3D) -> bool:
 
 
 func _register_tree(node: Node) -> void:
+	if _is_cg_helper_node(node):
+		return
 	if node is Node3D and not node is OccluderInstance3D and not node is SkeletonModifier3D:
 		_register_node(node)
 	for child in node.get_children():
@@ -140,7 +147,7 @@ func _register_node(node: Node3D) -> Track:
 
 
 func record(time: float) -> void:
-	if _file == null:
+	if _file == null or _playing:
 		return
 	duration = time
 	if is_instance_valid(_traffic):
@@ -233,16 +240,45 @@ func _read_chunk(offset: int) -> PackedFloat32Array:
 	return _file.get_buffer(packed_size).decompress(raw_size, FileAccess.COMPRESSION_FASTLZ).to_float32_array()
 
 
+func is_playing() -> bool:
+	return _playing
+
+
+func get_duration() -> float:
+	return duration
+
+
+func has_range(start_time: float, end_time: float) -> bool:
+	return _file != null and duration > 0.0 and end_time > start_time + 0.001 \
+		and start_time >= -0.001 and duration >= start_time + 0.005
+
+
+func flush_sample(time: float) -> void:
+	if _file == null or _playing:
+		return
+	if time > duration + 0.0005:
+		record(time)
+
+
+func apply_traffic_at_time(time: float, camera: Camera3D) -> void:
+	if not is_instance_valid(_traffic) or _traffic_frames.is_empty() or camera == null:
+		return
+	var idx := clampi(int(roundf(time * SAMPLE_RATE)), 0, _traffic_frames.size() - 1)
+	show_traffic_frame(idx, camera)
+
+
 func show_traffic_frame(index: int, camera: Camera3D) -> void:
 	if not is_instance_valid(_traffic):
 		return
 	if index != _traffic_frame_index:
 		_traffic_frame_index = index
-		_traffic_frame = _read_chunk(_traffic_frames[index]) if index >= 0 and _traffic_frames[index] >= 0 else PackedFloat32Array()
+		_traffic_frame = _read_chunk(_traffic_frames[index]) if index >= 0 and index < _traffic_frames.size() and _traffic_frames[index] >= 0 else PackedFloat32Array()
 	_traffic.call("film_render_flow", camera, _traffic_frame)
 
 
 func begin_playback(parent: Node) -> void:
+	if _playing or _file == null or not is_instance_valid(_scene):
+		return
 	_playing = true
 	# A seek can show and hide many streamed chunks together. Suspend their
 	# occluders while the replay changes chunk visibility.
@@ -266,6 +302,8 @@ func begin_playback(parent: Node) -> void:
 
 
 func end_playback() -> void:
+	if not _playing:
+		return
 	if is_instance_valid(_ghost_root):
 		_ghost_root.queue_free()
 		_ghost_root = null
@@ -332,7 +370,7 @@ func apply(time: float, first_person: bool) -> void:
 		if lo + 1 < n:
 			var next := at + STRIDE
 			var gap := keys[next] - keys[at]
-			if gap > 0.0 and gap <= 2.1 / SAMPLE_RATE:
+			if gap > 0.0 and gap <= maxf(2.5 / SAMPLE_RATE, 0.12):
 				pose = pose.interpolate_with(_unpack(keys, next), clampf((time - keys[at]) / gap, 0.0, 1.0))
 		if track.bone >= 0:
 			(node as Skeleton3D).set_bone_pose(track.bone, pose)

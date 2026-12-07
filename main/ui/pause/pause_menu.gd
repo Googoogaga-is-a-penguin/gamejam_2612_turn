@@ -270,9 +270,10 @@ func _settings() -> void:
 			_slider("镜头震动", "cam.shake_scale", 0.0, 4.0, 0.05, 100.0)
 		Section.AUDIO:
 			_slider("总音量", "audio.master", 0.0, 1.5, 0.01, 100.0, 1.0)
+			_slider("背景音乐", "audio.music_volume", 0.0, 1.0, 0.01, 100.0, 0.6)
 			_slider("前景音量 · 动作 / 车辆", "audio.fg_volume", 0.0, 1.0, 0.01, 100.0, 0.9)
 			_slider("背景音量 · 环境 / 底噪", "audio.bg_volume", 0.0, 1.0, 0.01, 100.0, 0.6)
-			_body.add_child(_label("前景 = 脚步 / 挥剑 / 命中 / 警笛 / 履带；背景 = 雨声 / 引擎 / 氛围底噪。两者独立调节。",
+			_body.add_child(_label("背景音乐独立调节；前景 = 脚步 / 挥剑 / 命中 / 警笛 / 履带；背景 = 雨声 / 引擎 / 氛围底噪。",
 				16, MUTED))
 			_toggle("空间音效", bool(_option("audio.spatial", true)), "audio.spatial")
 		Section.CONTROLS:
@@ -518,7 +519,7 @@ func _add_action(parent: Container, title: String, callback: Callable) -> Button
 
 
 func _option(key: String, fallback: Variant) -> Variant:
-	if key.begins_with("display."):
+	if key.begins_with("display.") or key == "audio.music_volume":
 		return TurnSession.get_option(key, fallback)
 	if params != null:
 		return params.getb(key) if fallback is bool else params.getf(key)

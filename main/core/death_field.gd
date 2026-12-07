@@ -49,6 +49,13 @@ var _shader_warm_frames := 0
 var _shader_warm_mats := {}
 static var _finale_shader: Shader = null
 
+var use_wave_death_cg: bool = false
+var _next_finale_token: int = 1
+var _finale_kills: Dictionary = {}
+var _pending_enemy_to_token: Dictionary = {}
+var _recent_enemy_bodies: Dictionary = {}
+var _car_deck_proxies: Dictionary = {}
+
 
 ## ================================================================ 安装
 static func install(level: Node) -> Node3D:
@@ -151,6 +158,10 @@ func _reset_begin() -> void:
 		_end_finale()
 	_finale_done = false
 	_kill_ms = -1
+	_finale_kills.clear()
+	_pending_enemy_to_token.clear()
+	_recent_enemy_bodies.clear()
+	_clear_car_deck_proxies()
 	_level = get_parent()
 	if _statics == null:
 		_statics = Node3D.new()
@@ -319,14 +330,53 @@ func enemy_died(enemy: Node, info := {}) -> Dictionary:
 		travel = _kill_dir(enemy, e_center)
 	info["contact"] = contact
 	info["travel"] = travel
+	var eid := enemy.get_instance_id()
+	var pending_token := int(_pending_enemy_to_token.get(eid, 0))
+	var pending_rec: Dictionary = _finale_kills.get(pending_token, {}) if pending_token > 0 else {}
+	if not pending_rec.is_empty():
+		if not info.has("splash_boost"):
+			info["splash_boost"] = float(pending_rec.get("splash_boost", 1.35))
+		if not info.has("zero_g_mode"):
+			info["zero_g_mode"] = bool(pending_rec.get("zero_g_mode", false))
+		if not info.has("base_velocity"):
+			info["base_velocity"] = pending_rec.get("base_velocity", Vector3.ZERO)
+	elif not info.has("zero_g_mode") and _is_enemy_zero_g(enemy):
+		info["zero_g_mode"] = true
+	if not info.has("base_velocity"):
+		var tcar: Variant = _detect_target_car(enemy)
+		var bvel := _detect_base_velocity(enemy, tcar)
+		if bvel != Vector3.ZERO:
+			info["base_velocity"] = bvel
+	var is_zero_g := bool(info.get("zero_g_mode", _is_enemy_zero_g(enemy)))
 	var t0 := Time.get_ticks_usec()
 	_freeze(enemy, rig)
 	var res := Fracture.kill(self, enemy, rig, info)
 	res["freeze_ms"] = 0.0
 	var now_s := _sim_t
-	for b: RigidBody3D in res.get("list", []):
+	var spawned_list: Array = res.get("list", [])
+	for b: RigidBody3D in spawned_list:
 		b.set_meta(&"born_t", now_s)
+		b.set_meta(&"zero_g", is_zero_g)
+		if is_zero_g:
+			b.gravity_scale = 0.0
+			b.linear_damp = 0.65
+			b.angular_damp = 0.65
+		else:
+			b.gravity_scale = Fracture.GRAVITY_SCALE
+			b.linear_damp = 0.25
+			b.angular_damp = 0.65
 		_live.append(b)
+	_recent_enemy_bodies[eid] = {
+		"bodies": spawned_list.duplicate(),
+		"contact": contact,
+		"travel": travel,
+		"boosted": float(info.get("splash_boost", 1.0)) > 1.01,
+		"zero_g": is_zero_g,
+	}
+	if not pending_rec.is_empty():
+		pending_rec["bodies"] = spawned_list.duplicate()
+		pending_rec["boost_applied"] = true
+		_pending_enemy_to_token.erase(eid)
 	for j in res.get("joint_list", []):
 		var ja := _path_body(j.node_a)
 		var jb := _path_body(j.node_b)
@@ -339,8 +389,10 @@ func enemy_died(enemy: Node, info := {}) -> Dictionary:
 	_pusher_last_enemy_count = -1
 	_enforce_cap()
 	res["ms"] = (Time.get_ticks_usec() - t0) / 1000.0
-	res["enemy"] = String(enemy.get("enemy_id"))
-	_report[String(enemy.get("enemy_id"))] = res
+	var eid_raw: Variant = enemy.get("enemy_id")
+	var eid_str := str(eid_raw) if eid_raw != null else ""
+	res["enemy"] = eid_str
+	_report[eid_str] = res
 	_arm_finale(e_center)
 	return res
 
@@ -417,6 +469,7 @@ func _recycle_fallen_debris(now_s: float) -> void:
 	var ppos := _player_world_pos()
 	var has_p := ppos.y < 1e9
 	var abyss_y := floor_y - 25.0
+	var level_zg := _is_level_zero_g()
 	var recycled := {}
 	for li in range(_live.size() - 1, -1, -1):
 		var b: RigidBody3D = _live[li]
@@ -425,9 +478,10 @@ func _recycle_fallen_debris(now_s: float) -> void:
 			continue
 		var bp := b.global_position
 		var age := now_s - float(b.get_meta(&"born_t", now_s))
-		var sunk_void: bool = bp.y < abyss_y
-		var fallen_far: bool = (age > 1.6 and b.linear_velocity.y < -8.0 and has_p and (ppos.y - bp.y) > 25.0)
-		var lost_far: bool = (age > 2.0 and has_p and bp.distance_squared_to(ppos) > 32400.0 and b.linear_velocity.y < -2.0)
+		var b_zg := level_zg or bool(b.get_meta(&"zero_g", false))
+		var sunk_void: bool = (not b_zg) and bp.y < abyss_y
+		var fallen_far: bool = (not b_zg) and (age > 1.6 and b.linear_velocity.y < -8.0 and has_p and (ppos.y - bp.y) > 25.0)
+		var lost_far: bool = (not b_zg) and (age > 2.0 and has_p and bp.distance_squared_to(ppos) > 32400.0 and b.linear_velocity.y < -2.0)
 		if sunk_void or fallen_far or lost_far:
 			_live.remove_at(li)
 			recycled[b.get_instance_id()] = true
@@ -620,6 +674,10 @@ func take_whole(p: Dictionary, xf: Transform3D, rel := Basis.IDENTITY) -> RigidB
 		mi_s.transform = rt
 	body.linear_velocity = Vector3.ZERO
 	body.angular_velocity = Vector3.ZERO
+	body.gravity_scale = Fracture.GRAVITY_SCALE
+	body.linear_damp = 0.25
+	body.angular_damp = 0.65
+	body.set_meta(&"zero_g", false)
 	body.sleeping = false
 	body.freeze = false
 	_debris.add_child(body)
@@ -686,6 +744,10 @@ func take_chunk(mesh: Mesh, aabb0: AABB, xf: Transform3D, rel := Basis.IDENTITY)
 	body.transform = xf
 	body.linear_velocity = Vector3.ZERO
 	body.angular_velocity = Vector3.ZERO
+	body.gravity_scale = Fracture.GRAVITY_SCALE
+	body.linear_damp = 0.25
+	body.angular_damp = 0.65
+	body.set_meta(&"zero_g", false)
 	body.sleeping = false
 	body.freeze = false
 	body.mass = maxf(aabb.size.x * aabb.size.y * aabb.size.z * 0.14, 0.04)
@@ -743,6 +805,10 @@ func _checkin(body: RigidBody3D) -> void:
 	body.collision_mask = WORLD_LAYER if is_small else (WORLD_LAYER | PUSHER_LAYER)
 	body.linear_velocity = Vector3.ZERO
 	body.angular_velocity = Vector3.ZERO
+	body.gravity_scale = Fracture.GRAVITY_SCALE
+	body.linear_damp = 0.25
+	body.angular_damp = 0.65
+	body.set_meta(&"zero_g", false)
 	match String(body.get_meta(&"pool_kind", "")):
 		"whole":
 			var key := int(body.get_meta(&"pool_key"))
@@ -761,10 +827,10 @@ func _sync_pushers(rebuild := false) -> void:
 		return
 	var want := {}
 	var player: Node = _level.get("player")
-	if player != null and is_instance_valid(player) and bool(player.get("alive")):
+	if player != null and is_instance_valid(player) and player.get("alive") == true:
 		want[player] = true
 	for e in _level.get("enemies") if _level.get("enemies") is Array else []:
-		if e != null and is_instance_valid(e) and bool(e.get("alive")) \
+		if e != null and is_instance_valid(e) and e.get("alive") == true \
 				and e.get("rig") != null:
 			want[e] = true
 	for k in _pusher_map.keys():
@@ -898,6 +964,7 @@ func prof_dump() -> String:
 func _physics_process(dt: float) -> void:
 	var _t0 := Time.get_ticks_usec()
 	_sim_t += dt
+	_sync_car_deck_proxies()
 	_pusher_sync_tick += 1
 	var e_arr = _level.get("enemies") if _level != null else null
 	var e_cnt := (e_arr as Array).size() if e_arr is Array else 0
@@ -965,7 +1032,7 @@ func _process(_dt: float) -> void:
 		for e in _frozen.keys().duplicate():
 			if not is_instance_valid(e):
 				_frozen.erase(e)
-			elif bool(e.get("alive")):
+			elif e.get("alive") == true:
 				_unfreeze(e)
 				_frozen.erase(e)
 	# F7：视图被重建时重新登记 provider。
@@ -1097,6 +1164,10 @@ func report() -> Dictionary:
 
 
 func _exit_tree() -> void:
+	_clear_car_deck_proxies()
+	_finale_kills.clear()
+	_pending_enemy_to_token.clear()
+	_recent_enemy_bodies.clear()
 	# 池化节点在树外挂着（_checkin remove_child 但没 free）：退场统一释放，
 	# 否则退出时按对象泄漏报。
 	for b in _pool_chunks:
@@ -1167,22 +1238,290 @@ func _params() -> Node:
 	return _params_node
 
 
+func _uses_wave_death_cg() -> bool:
+	if use_wave_death_cg:
+		return true
+	if _level != null and is_instance_valid(_level):
+		if _level.has_method("supports_wave_death_cg") and bool(_level.call("supports_wave_death_cg")):
+			return true
+	return false
+
+
+func _is_level_zero_g() -> bool:
+	if _level == null or not is_instance_valid(_level):
+		return false
+	var pl: Variant = _level.get("player")
+	if pl != null and is_instance_valid(pl) and pl.get("zero_g_mode") == true:
+		return true
+	var cm: Variant = _level.get("cam")
+	if cm != null and is_instance_valid(cm) and cm.get("zero_g_mode") == true:
+		return true
+	return false
+
+
+func _is_enemy_zero_g(enemy: Node) -> bool:
+	if enemy != null and is_instance_valid(enemy) and enemy.get("zero_g_mode") == true:
+		return true
+	return _is_level_zero_g()
+
+
+func _detect_target_car(enemy: Node) -> Variant:
+	if enemy != null and is_instance_valid(enemy) and enemy.has_meta(&"deck"):
+		var d: Variant = enemy.get_meta(&"deck", null)
+		if d != null and is_instance_valid(d):
+			return d
+	return null
+
+
+func _detect_base_velocity(enemy: Node, target_car: Variant) -> Vector3:
+	if target_car != null and is_instance_valid(target_car) and "world_velocity" in target_car:
+		return target_car.world_velocity
+	if enemy != null and is_instance_valid(enemy):
+		if enemy.has_meta(&"deck") or enemy.get("zero_g_mode") == true:
+			if enemy.has_method("current_velocity"):
+				return enemy.current_velocity()
+	return Vector3.ZERO
+
+
+func _detect_settle_floor_y(enemy: Node, target_car: Variant) -> float:
+	if target_car != null and is_instance_valid(target_car):
+		if "curr_transform" in target_car:
+			return (target_car.curr_transform as Transform3D).origin.y
+		if target_car is Node3D:
+			return (target_car as Node3D).global_position.y
+	if enemy != null and is_instance_valid(enemy):
+		if enemy.has_method("ground_position"):
+			return (enemy.ground_position() as Vector3).y
+		var erig: Variant = enemy.get("rig")
+		if erig is Node3D and is_instance_valid(erig):
+			return (erig as Node3D).global_position.y
+	if _level != null and is_instance_valid(_level):
+		var ar: Variant = _level.get("arena")
+		if ar is Dictionary:
+			return float((ar as Dictionary).get("floor_y", 0.0))
+	return 0.0
+
+
+func _ensure_car_deck_proxy(target_car: Variant) -> void:
+	if target_car == null or not is_instance_valid(target_car) or not (target_car is Node3D):
+		return
+	if _statics == null or not is_instance_valid(_statics):
+		return
+	var cid: int = (target_car as Object).get_instance_id()
+	if _car_deck_proxies.has(cid) and is_instance_valid(_car_deck_proxies[cid]["body"]):
+		return
+	var half_x := 4.3
+	var half_z := 7.5
+	var dh: Variant = target_car.get("deck_half")
+	if dh is Vector2 and (dh as Vector2).x > 0.1 and (dh as Vector2).y > 0.1:
+		half_x = (dh as Vector2).x
+		half_z = (dh as Vector2).y
+	var slab := AnimatableBody3D.new()
+	slab.name = "FinaleCarDeck"
+	slab.collision_layer = WORLD_LAYER
+	slab.collision_mask = 0
+	slab.sync_to_physics = true
+	slab.top_level = true
+	var cs := CollisionShape3D.new()
+	var box := BoxShape3D.new()
+	box.size = Vector3(half_x * 2.0, 0.6, half_z * 2.0)
+	cs.shape = box
+	cs.position = Vector3(0.0, -0.3, 0.0)
+	slab.add_child(cs)
+	var cxf: Transform3D = target_car.curr_transform if "curr_transform" in target_car else (target_car as Node3D).global_transform
+	_statics.add_child(slab)
+	slab.global_transform = cxf
+	_car_deck_proxies[cid] = {"car": target_car, "body": slab}
+
+
+func _sync_car_deck_proxies() -> void:
+	if _car_deck_proxies.is_empty():
+		return
+	for cid in _car_deck_proxies.keys():
+		var rec: Dictionary = _car_deck_proxies[cid]
+		var car: Variant = rec.get("car")
+		var body: Variant = rec.get("body")
+		if car == null or not is_instance_valid(car) or body == null or not is_instance_valid(body):
+			if body != null and is_instance_valid(body):
+				(body as Node).queue_free()
+			_car_deck_proxies.erase(cid)
+			continue
+		var cxf: Transform3D = car.curr_transform if "curr_transform" in car else (car as Node3D).global_transform
+		(body as Node3D).global_transform = cxf
+
+
+func _clear_car_deck_proxies() -> void:
+	for cid in _car_deck_proxies.keys():
+		var rec: Dictionary = _car_deck_proxies[cid]
+		var body: Variant = rec.get("body")
+		if body != null and is_instance_valid(body):
+			(body as Node).queue_free()
+	_car_deck_proxies.clear()
+
+
+func _release_car_deck_proxy_if_unused(target_car: Variant) -> void:
+	if target_car == null or not is_instance_valid(target_car):
+		return
+	var cid: int = (target_car as Object).get_instance_id()
+	if not _car_deck_proxies.has(cid):
+		return
+	for t in _finale_kills.keys():
+		var rec: Dictionary = _finale_kills[t]
+		if rec.get("target_car") == target_car:
+			return
+	var proxy: Dictionary = _car_deck_proxies[cid]
+	var body: Variant = proxy.get("body")
+	if body != null and is_instance_valid(body):
+		(body as Node).queue_free()
+	_car_deck_proxies.erase(cid)
+
+
+## Register a wave-clear finale kill (pre-death or immediately post-death).
+## Returns an integer token for are_debris_settled(token, elapsed_1x_s).
+func register_finale_kill(enemy: Variant, opts := {}) -> int:
+	var token := _next_finale_token
+	_next_finale_token += 1
+	var enemy_node: Node = enemy as Node if enemy is Node else null
+	var zg_v: Variant = opts.get("zero_g_mode", null)
+	var zero_g: bool = bool(zg_v) if zg_v != null else _is_enemy_zero_g(enemy_node)
+	var target_car: Variant = opts.get("target_car", null)
+	if target_car == null:
+		target_car = _detect_target_car(enemy_node)
+	var floor_v: Variant = opts.get("settle_floor_y", null)
+	var settle_floor_y: float = float(floor_v) if floor_v != null else _detect_settle_floor_y(enemy_node, target_car)
+	var boost_v: Variant = opts.get("splash_boost", null)
+	var splash_boost: float = maxf(float(boost_v) if boost_v != null else 1.35, 0.1)
+	var bvel_v: Variant = opts.get("base_velocity", null)
+	var base_velocity: Vector3 = bvel_v as Vector3 if bvel_v is Vector3 else _detect_base_velocity(enemy_node, target_car)
+	var rec := {
+		"enemy_id": enemy_node.get_instance_id() if is_instance_valid(enemy_node) else 0,
+		"zero_g_mode": zero_g,
+		"target_car": target_car,
+		"settle_floor_y": settle_floor_y,
+		"splash_boost": splash_boost,
+		"base_velocity": base_velocity,
+		"bodies": [],
+		"boost_applied": false,
+	}
+	if opts.has("bodies") and opts["bodies"] is Array:
+		var custom_bodies: Array = (opts["bodies"] as Array).duplicate()
+		rec["bodies"] = custom_bodies
+		rec["boost_applied"] = true
+		for b in custom_bodies:
+			if b is RigidBody3D and is_instance_valid(b):
+				var rb := b as RigidBody3D
+				rb.set_meta(&"zero_g", zero_g)
+				if zero_g:
+					rb.gravity_scale = 0.0
+					rb.linear_damp = 0.65
+					rb.angular_damp = 0.65
+	elif is_instance_valid(enemy_node):
+		var eid := enemy_node.get_instance_id()
+		if _recent_enemy_bodies.has(eid):
+			var recent: Dictionary = _recent_enemy_bodies[eid]
+			var bodies: Array = (recent.get("bodies", []) as Array).duplicate()
+			rec["bodies"] = bodies
+			var already_boosted := bool(recent.get("boosted", false))
+			var contact: Vector3 = recent.get("contact", enemy_node.global_position if enemy_node is Node3D else Vector3.ZERO)
+			for b in bodies:
+				if not (b is RigidBody3D) or not is_instance_valid(b):
+					continue
+				var rb := b as RigidBody3D
+				rb.set_meta(&"zero_g", zero_g)
+				if zero_g:
+					rb.gravity_scale = 0.0
+					rb.linear_damp = 0.65
+					rb.angular_damp = 0.65
+				if not already_boosted and splash_boost > 1.01:
+					var rel_v := rb.linear_velocity - base_velocity
+					var radial := (rb.global_position - contact)
+					if radial.length_squared() > 0.002:
+						rel_v = rel_v * lerpf(1.0, splash_boost, 0.5) + radial.normalized() * (3.2 * (splash_boost - 1.0))
+					else:
+						rel_v *= splash_boost
+					rb.linear_velocity = base_velocity + rel_v
+			rec["boost_applied"] = true
+		else:
+			_pending_enemy_to_token[eid] = token
+	_finale_kills[token] = rec
+	if not zero_g and target_car != null and is_instance_valid(target_car):
+		_ensure_car_deck_proxy(target_car)
+	return token
+
+
+func are_debris_settled(token: int, elapsed_1x_s: float) -> bool:
+	if not _finale_kills.has(token):
+		return elapsed_1x_s >= 0.35
+	var rec: Dictionary = _finale_kills[token]
+	var zero_g := bool(rec.get("zero_g_mode", false))
+	var target_car: Variant = rec.get("target_car", null)
+	var has_car := target_car != null and is_instance_valid(target_car)
+	var settle_floor_y := float(rec.get("settle_floor_y", 0.0))
+	if zero_g:
+		if elapsed_1x_s >= 1.2:
+			_finale_kills.erase(token)
+			return true
+	elif has_car:
+		if elapsed_1x_s >= 2.2:
+			_finale_kills.erase(token)
+			_release_car_deck_proxy_if_unused(target_car)
+			return true
+	else:
+		if elapsed_1x_s >= 2.5:
+			_finale_kills.erase(token)
+			return true
+	if elapsed_1x_s < 0.35:
+		return false
+	var ref_vel := Vector3.ZERO
+	if has_car:
+		if "world_velocity" in target_car:
+			ref_vel = target_car.world_velocity
+		if "curr_transform" in target_car:
+			settle_floor_y = (target_car.curr_transform as Transform3D).origin.y
+		elif target_car is Node3D:
+			settle_floor_y = (target_car as Node3D).global_position.y
+	var bodies: Array = rec.get("bodies", [])
+	for b in bodies:
+		if not (b is RigidBody3D) or not is_instance_valid(b):
+			continue
+		var rb := b as RigidBody3D
+		if rb.freeze or rb.sleeping:
+			continue
+		if not zero_g and rb.global_position.y < settle_floor_y - 3.0:
+			continue
+		if zero_g:
+			if rb.linear_velocity.length_squared() >= 0.55:
+				return false
+		elif has_car:
+			var rel_vel := rb.linear_velocity - ref_vel
+			if rel_vel.length_squared() >= 0.35:
+				return false
+		else:
+			if rb.linear_velocity.length_squared() >= 0.25:
+				return false
+	_finale_kills.erase(token)
+	if has_car:
+		_release_car_deck_proxy_if_unused(target_car)
+	return true
+
+
 func _arm_finale(at: Vector3) -> void:
-	if _finale_done or _finale > 0.0:
+	if _uses_wave_death_cg() or _finale_done or _finale > 0.0:
 		return
 	_kill_pos = at
 	_kill_ms = Time.get_ticks_msec()
 
 
 func _poll_finale() -> void:
-	if _finale_done or _kill_ms < 0:
+	if _uses_wave_death_cg() or _finale_done or _kill_ms < 0:
 		return
 	if Time.get_ticks_msec() - _kill_ms > int(FINALE_KILL_WINDOW * 1000.0):
 		_kill_ms = -1
 		return
 	if _level == null or not is_instance_valid(_level):
 		return
-	if not (String(_level.get("state")) in FINALE_STATES):
+	var st_v: Variant = _level.get("state")
+	if st_v == null or not (str(st_v) in FINALE_STATES):
 		return
 	_finale_done = true
 	_kill_ms = -1
@@ -1190,6 +1529,8 @@ func _poll_finale() -> void:
 
 
 func _begin_finale(at: Vector3) -> void:
+	if _uses_wave_death_cg():
+		return
 	_finale = FINALE_LEN
 	_finale_pos = at
 	# 慢放必须走 Engine.time_scale：碎块、粒子是物理/引擎侧推进的，

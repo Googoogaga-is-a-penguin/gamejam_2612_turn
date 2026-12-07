@@ -26,6 +26,18 @@ const LEVEL_MUSIC := {
 	"space_hull": "calm_combat",
 	"hangar": "leviathan_boss",
 }
+## Full-track mean volume (dBFS, measured via ffmpeg volumedetect) for each music cue.
+## Unified to the 7-track average (-14.07 dBFS) so every track plays at consistent average loudness.
+const MUSIC_TARGET_MEAN_DB := -14.07
+const MUSIC_MEAN_DB := {
+	"calm_combat": -15.4,
+	"cargo_opening": -12.7,
+	"ending": -17.6,
+	"fold_boss": -12.9,
+	"intense_combat": -14.2,
+	"leviathan_boss": -13.0,
+	"menu_space": -12.7,
+}
 
 const AUTHORED_SCREEN_EFFECTS := &"turn_authored_screen_effects"
 # x is the general scale; y preserves the parkour level's lower baseline.
@@ -74,6 +86,8 @@ var _debug_filled := 0
 var _debug_gpu_ms := 0.0
 var _debug_gpu_tick := 0
 var _god_mode := false
+var _predict_always := false
+var _registered_wave_cg: Variant = null
 var _god_mode_badge: Label
 const DEBUG_SAMPLES := 240
 ## GPU 时间查询是同步型（驱动要等管线回读），每帧调会把 10–100ms 的
@@ -117,6 +131,7 @@ func _ready() -> void:
 
 
 func _exit_tree() -> void:
+	skip_cinematic()
 	_music.stop()
 	_music.stream = null
 	RuntimeCache.flush()
@@ -291,7 +306,7 @@ func _update_debug_hud(delta: float) -> void:
 			for e in level.get("enemies"):
 				if is_instance_valid(e):
 					total += 1
-					if bool(e.get("alive")):
+					if e.get("alive") == true:
 						alive += 1
 			if total > 0:
 				enemies = " · 敌 %d/%d" % [alive, total]
@@ -411,6 +426,58 @@ func was_cg_just_skipped() -> bool:
 	return Engine.get_process_frames() <= _cg_skip_frame + 1
 
 
+func register_wave_cg(cg: Variant) -> void:
+	_registered_wave_cg = cg
+
+
+func unregister_wave_cg(cg: Variant) -> void:
+	if _registered_wave_cg == cg:
+		_registered_wave_cg = null
+
+
+func set_predict_always(enabled: bool) -> void:
+	_predict_always = enabled
+	set_game_param("rules.predict_always", enabled)
+
+
+func is_predict_always() -> bool:
+	if "--predict-always" in level_arguments() or "--predict-always" in OS.get_cmdline_user_args():
+		return true
+	if _services != null:
+		var p: Variant = _services.get("p")
+		if p != null and p.has_method("getb"):
+			return bool(p.call("getb", "rules.predict_always"))
+	return _predict_always
+
+
+func _is_wave_cg_active(scene: Node) -> bool:
+	if _registered_wave_cg != null and is_instance_valid(_registered_wave_cg) and _registered_wave_cg.get("active") == true:
+		return true
+	if scene == null or not is_instance_valid(scene):
+		return false
+	if scene.has_method("is_cg_active") and scene.call("is_cg_active") == true:
+		return true
+	var ctrl: Variant = scene.get("_cg_controller")
+	return ctrl != null and is_instance_valid(ctrl) and ctrl.get("active") == true
+
+
+func skip_cinematic() -> void:
+	var tree := get_tree()
+	var current: Node = tree.current_scene if tree != null else null
+	if _registered_wave_cg != null and is_instance_valid(_registered_wave_cg) and _registered_wave_cg.has_method("abort_and_restore"):
+		_registered_wave_cg.call("abort_and_restore")
+	if is_instance_valid(current):
+		var ctrl: Variant = current.get("_cg_controller")
+		if ctrl != null and is_instance_valid(ctrl) and ctrl != _registered_wave_cg and ctrl.has_method("abort_and_restore"):
+			ctrl.call("abort_and_restore")
+		if current.has_method("set_cg_active"):
+			current.call("set_cg_active", false)
+		var lvl: Variant = current.get("level")
+		if lvl != null and is_instance_valid(lvl) and lvl.has_method("is_in_cinematic") and bool(lvl.call("is_in_cinematic")):
+			if lvl.has_method("skip_cinematic"):
+				lvl.call("skip_cinematic")
+
+
 func _active_cg_level() -> Node:
 	if _changing or _active < 0 or _pause_menu != null or get_tree().paused:
 		return null
@@ -423,6 +490,17 @@ func _active_cg_level() -> Node:
 	if level != null and is_instance_valid(level) and level.has_method("is_in_cinematic") and bool(level.call("is_in_cinematic")):
 		return level
 	return null
+
+
+func _any_cg_active() -> bool:
+	if _changing or _active < 0 or _pause_menu != null or get_tree().paused:
+		return false
+	var current := get_tree().current_scene
+	if not is_instance_valid(current):
+		return false
+	if current.has_method("_menus_open") and bool(current.call("_menus_open")):
+		return false
+	return _active_cg_level() != null or _is_wave_cg_active(current)
 
 
 func _refresh_god_mode_badge() -> void:
@@ -473,8 +551,8 @@ func _input(event: InputEvent) -> void:
 			get_viewport().set_input_as_handled()
 			_film.close()
 		return
-	var cg_level := _active_cg_level()
-	if cg_level != null and not _is_session_hotkey(key, event):
+	var cg_active_now := _any_cg_active()
+	if cg_active_now and not _is_session_hotkey(key, event):
 		var has_mod := (event is InputEventWithModifiers) and (
 			(event as InputEventWithModifiers).alt_pressed
 			or (event as InputEventWithModifiers).ctrl_pressed
@@ -489,9 +567,8 @@ func _input(event: InputEvent) -> void:
 				_cg_skip_frame = Engine.get_process_frames()
 				if _cg_skip_prompt != null:
 					_cg_skip_prompt.hide_immediate()
-				if cg_level.has_method("skip_cinematic"):
-					_cg_control_pending = true
-					cg_level.call("skip_cinematic")
+				_cg_control_pending = true
+				skip_cinematic()
 				return
 			elif not has_mod and _cg_skip_prompt != null:
 				_cg_skip_prompt.poke()
@@ -579,7 +656,8 @@ func _open_pause(from_focus_loss := false) -> void:
 	overlay.name = "PauseMenu"
 	overlay.level_title = String(entry[0])
 	overlay.level_hint = Catalog.play_hint(_active)
-	overlay.battle_active = int(level.get("total_enemies")) > 0 and level.get("state") in ["fight", "clear"]
+	var te_v: Variant = level.get("total_enemies")
+	overlay.battle_active = (int(te_v) if te_v != null else 0) > 0 and level.get("state") in ["fight", "clear"]
 	overlay.params = _services.get("p")
 	overlay.binds = _services.get("b")
 	overlay.resume_requested.connect(func() -> void: _resume_level.call_deferred())
@@ -616,6 +694,7 @@ func _restart_paused_level() -> void:
 	if _pause_menu == null or _changing:
 		return
 	TurnEnemyAudio.stop_voice()
+	skip_cinematic()
 	if _cg_skip_prompt != null:
 		_cg_skip_prompt.hide_immediate()
 	var current := get_tree().current_scene
@@ -778,6 +857,9 @@ func _apply_level_options() -> void:
 		if _options.has_section_key("game", key):
 			parameters.set_value(key, _options.get_value("game", key))
 	parameters.set_value("rules.god_mode", _god_mode)
+	var predict_cli := "--predict-always" in level_arguments() or "--predict-always" in OS.get_cmdline_user_args()
+	_predict_always = _predict_always or predict_cli
+	parameters.set_value("rules.predict_always", _predict_always)
 	parameters.changed.connect(_on_level_param_changed)
 	_refresh_god_mode_badge()
 	_god_mode_badge.visible = _god_mode
@@ -788,6 +870,8 @@ func _on_level_param_changed(key: String, _value: Variant) -> void:
 		_god_mode = _services.get("p").getb("rules.god_mode")
 		_refresh_god_mode_badge()
 		_god_mode_badge.visible = _god_mode and _active >= 0
+	if key == "rules.predict_always" or key == "*":
+		_predict_always = _services.get("p").getb("rules.predict_always")
 
 
 func play_music(cue: String) -> void:
@@ -816,24 +900,30 @@ func _on_music_finished() -> void:
 		play_music("menu_space")
 
 
+func _music_norm_gain(cue: String) -> float:
+	if not MUSIC_MEAN_DB.has(cue):
+		return 1.0
+	return db_to_linear(MUSIC_TARGET_MEAN_DB - float(MUSIC_MEAN_DB[cue]))
+
+
 func _update_music(delta: float) -> void:
 	if not _music.playing:
 		return
-	var master := clampf(float(get_option("audio.master", 1.0)), 0.0, 1.0)
-	var background := clampf(float(get_option("audio.bg_volume", 0.6)), 0.0, 1.0)
+	var master := clampf(float(get_option("audio.master", 1.0)), 0.0, 1.5)
+	var music_vol := clampf(float(get_option("audio.music_volume", 0.6)), 0.0, 1.0)
 	var duck := 0.30 if TurnEnemyAudio.is_voice_playing() else 1.0
-	var target := 0.38 * master * background * duck
+	var target := 0.38 * master * music_vol * _music_norm_gain(_music_cue) * duck
 	_music_gain = lerpf(_music_gain, target, 1.0 - exp(-delta * (20.0 if target < _music_gain else 4.0)))
-	_music.volume_db = linear_to_db(maxf(0.0001, _music_gain)) if master * background > 0.0 else -80.0
+	_music.volume_db = linear_to_db(maxf(0.0001, _music_gain)) if master * music_vol > 0.0 else -80.0
 
 
 func _process(delta: float) -> void:
 	_update_music(delta)
 	_update_debug_hud(delta)
-	var cg_level := _active_cg_level()
+	var cg_active_now := _any_cg_active()
 	if _cg_skip_prompt != null:
-		_cg_skip_prompt.set_cg_active(cg_level != null)
-	if cg_level != null:
+		_cg_skip_prompt.set_cg_active(cg_active_now)
+	if cg_active_now:
 		_cg_control_pending = true
 	if _changing or _active < 0 or get_tree().paused:
 		return
@@ -844,7 +934,7 @@ func _process(delta: float) -> void:
 	if level != null and level.get("state") == "finished":
 		advance_level()
 		return
-	if _cg_control_pending and cg_level == null and _pause_menu == null \
+	if _cg_control_pending and not cg_active_now and _pause_menu == null \
 			and not current.call("_menus_open") and get_window().has_focus():
 		_cg_control_pending = false
 		current.call("_capture_mouse")
@@ -883,7 +973,7 @@ func _antenna_landing_snapshot(scene: Node, level: Node) -> Dictionary:
 		"camera": camera_pose, "yaw": view.yaw, "pitch": view.pitch, "first": view.first_person,
 		"fov": view.camera.fov, "near": view.camera.near, "look_settings": look_settings,
 		"car": car_pose, "car_kind": car.vehicle_kind, "car_scale": car.combat_scale,
-		"car_departed": String(traffic.get("_target_state")) == "departing",
+		"car_departed": traffic.get("_target_state") == "departing",
 		"weather": weather.landing_weather() if is_instance_valid(weather) else {},
 	}
 
@@ -962,6 +1052,7 @@ func _switch(index: int, extra_arguments := PackedStringArray()) -> void:
 	_close_pause()
 	_film.clear_recording()
 	TurnEnemyAudio.stop_voice()
+	skip_cinematic()
 	if _cg_skip_prompt != null:
 		_cg_skip_prompt.hide_immediate()
 	tree.current_scene = null
