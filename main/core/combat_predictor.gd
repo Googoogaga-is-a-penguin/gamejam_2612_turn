@@ -22,6 +22,8 @@ var _sem: Semaphore = Semaphore.new()
 var _running: bool = false
 var _stop: bool = false
 var _worker_busy: bool = false
+var _cancel_inflight: bool = false
+var _pending_priority: bool = false
 
 # Latest-only coalescing slot + inflight/output buffers
 var _pending_slot: SnapScript = null
@@ -73,14 +75,24 @@ func ensure_started() -> void:
 		_running = true
 	_mutex.unlock()
 	if not already:
+		_sim_world.set_cancel_callback(_is_inflight_cancelled)
 		_thread = Thread.new()
 		_thread.start(_worker_loop)
+
+
+func _is_inflight_cancelled() -> bool:
+	_mutex.lock()
+	var c := _cancel_inflight or _stop
+	_mutex.unlock()
+	return c
 
 
 func shutdown() -> void:
 	_mutex.lock()
 	var was_running := _running
 	_stop = true
+	_cancel_inflight = true
+	_pending_priority = false
 	_pending_slot = null
 	_inflight_slot = null
 	_mutex.unlock()
@@ -170,7 +182,9 @@ func _get_params_node() -> Object:
 	return _cached_p
 
 
-## Exact M3/M4 wave-death CG & prediction eligibility gate.
+## Exact M3/M4 wave-death CG & always-on lookahead eligibility gate.
+## Runs throughout active combat (current_wave_alive_count >= 1) whenever no pending
+## wave reinforcements exist, triggering CG on any predicted wave clear (1->0, 2->0, N->0).
 static func should_monitor(level: Object, player: Object) -> bool:
 	if player == null or level == null:
 		return false
@@ -187,7 +201,7 @@ static func should_monitor(level: Object, player: Object) -> bool:
 	if st != "fight" and st != "fight_wait" and st != "street_exit" and st != "alert":
 		return false
 	if level.has_method("current_wave_alive_count"):
-		if SimKin._i(level.call("current_wave_alive_count"), -1) != 1:
+		if SimKin._i(level.call("current_wave_alive_count"), -1) < 1:
 			return false
 	else:
 		return false
@@ -486,6 +500,7 @@ func _submit_snapshot_priority(snap: SnapScript, now_usec: int) -> void:
 	if not _worker_busy:
 		_inflight_slot = snap
 		_pending_slot = null
+		_pending_priority = false
 		_worker_busy = true
 		_last_dispatch_usec = now_usec
 		_dispatches += 1
@@ -494,6 +509,8 @@ func _submit_snapshot_priority(snap: SnapScript, now_usec: int) -> void:
 		if _pending_slot != null:
 			_coalesced += 1
 		_pending_slot = snap
+		_pending_priority = true
+		_cancel_inflight = true
 	_mutex.unlock()
 	if should_wake:
 		_sem.post()
@@ -617,10 +634,13 @@ func try_pre_step_trigger(main_scene: Object, cg_ctrl: Variant, level: Object, p
 	var proj_aid := _find_active_player_proj_action_id(main_scene if main_scene != null else level)
 	var has_player_proj := proj_aid != 0
 	var in_active_window := is_atk or is_grd or is_parry or has_player_proj
+	var cur_swing_serial := SimKin._i(player.get("swing_serial"), -1) if player != null else -1
+	var unpredicted_atk := is_atk and cur_swing_serial >= 0 and cur_swing_serial != _last_pred_atk_serial
 	var cam_turned := in_active_window and _did_cam_move_during_action(main_scene, player)
+	var needs_priority_pred := cam_turned or unpredicted_atk
 
 	var effective_imminent := imminent
-	if not effective_imminent and cam_turned and is_atk and prig is Object:
+	if not effective_imminent and needs_priority_pred and is_atk and prig is Object:
 		var ae := SimKin._f((prig as Object).get("attack_elapsed"), -1.0)
 		var hf_v: Variant = (prig as Object).get("attack_hit_from")
 		if hf_v == null:
@@ -629,7 +649,7 @@ func try_pre_step_trigger(main_scene: Object, cg_ctrl: Variant, level: Object, p
 		if ae >= 0.0 and hf >= 0.0 and ae + 0.02 >= hf:
 			effective_imminent = true
 
-	if cam_turned:
+	if needs_priority_pred:
 		var now_usec := Time.get_ticks_usec()
 		var ak := &"slash" if is_atk else &"parry"
 		var mk := StringName(SimKin._s(player.get("last_attack"), "")) if is_atk else &""
@@ -640,8 +660,8 @@ func try_pre_step_trigger(main_scene: Object, cg_ctrl: Variant, level: Object, p
 		_record_pred_cam_pose(main_scene, player)
 		_submit_snapshot_priority(turn_snap, Time.get_ticks_usec())
 
-	if effective_imminent and (has_pending_or_inflight() or cam_turned):
-		var fast_res: Dictionary = await_inflight_result(20)
+	if effective_imminent and (has_pending_or_inflight() or needs_priority_pred):
+		var fast_res: Dictionary = await_inflight_result(55 if needs_priority_pred else 28)
 		if not _is_result_stale(main_scene, fast_res) \
 				and SimKin._s(fast_res.get("outcome"), "") == "target_killed" \
 				and SimKin._i(fast_res.get("trigger_action_id"), 0) != 0:
@@ -652,7 +672,7 @@ func try_pre_step_trigger(main_scene: Object, cg_ctrl: Variant, level: Object, p
 				_consumed_result_seq = _result_seq
 				_mutex.unlock()
 				return true
-	elif not cam_turned and not has_pending_or_inflight():
+	elif not needs_priority_pred and not has_pending_or_inflight():
 		var ready_res: Dictionary = {}
 		var ready_seq := 0
 		_mutex.lock()
@@ -676,7 +696,7 @@ func try_pre_step_trigger(main_scene: Object, cg_ctrl: Variant, level: Object, p
 func handle_fast_kill_race(main_scene: Object, cg_ctrl: Variant, target_enemy: Node) -> void:
 	if cg_ctrl == null or not (cg_ctrl is Object) or not (cg_ctrl as Object).has_method("on_prediction_ready"):
 		return
-	var res: Dictionary = await_inflight_result(24)
+	var res: Dictionary = await_inflight_result(90)
 	if not _is_result_stale(main_scene, res) \
 			and SimKin._s(res.get("outcome"), "") == "target_killed" \
 			and SimKin._i(res.get("trigger_action_id"), 0) != 0:
@@ -691,32 +711,50 @@ func handle_fast_kill_race(main_scene: Object, cg_ctrl: Variant, target_enemy: N
 func _worker_loop() -> void:
 	while true:
 		_sem.wait()
-		_mutex.lock()
-		if _stop:
-			_mutex.unlock()
-			return
-		var snap := _inflight_slot
-		_inflight_slot = null
-		_mutex.unlock()
-
-		if snap == null:
+		while true:
 			_mutex.lock()
+			if _stop:
+				_worker_busy = false
+				_mutex.unlock()
+				return
+			var snap := _inflight_slot
+			_inflight_slot = null
+			if snap == null and _pending_slot != null:
+				snap = _pending_slot
+				_pending_slot = null
+				_pending_priority = false
+				_worker_busy = true
+				_dispatches += 1
+			if snap == null:
+				_worker_busy = false
+				_mutex.unlock()
+				break
+			_cancel_inflight = false
+			_mutex.unlock()
+
+			var t0 := Time.get_ticks_usec()
+			var res: Dictionary = _sim_world.simulate_2s(snap)
+			var t1 := Time.get_ticks_usec()
+			var rollout_ms := float(t1 - t0) * 0.001
+			var was_cancelled := SimKin._s(res.get("outcome"), "") == "cancelled"
+
+			_mutex.lock()
+			if not was_cancelled:
+				_latest_result = res
+				_result_seq += 1
+				_completed += 1
+				_last_rollout_ms = rollout_ms
+			if _pending_slot != null and not _stop and (_pending_priority or (t1 - _last_dispatch_usec) >= MIN_INTERVAL_USEC):
+				_inflight_slot = _pending_slot
+				_pending_slot = null
+				_pending_priority = false
+				_last_dispatch_usec = t1
+				_dispatches += 1
+				_mutex.unlock()
+				continue
 			_worker_busy = false
 			_mutex.unlock()
-			continue
-
-		var t0 := Time.get_ticks_usec()
-		var res: Dictionary = _sim_world.simulate_2s(snap)
-		var t1 := Time.get_ticks_usec()
-		var rollout_ms := float(t1 - t0) * 0.001
-
-		_mutex.lock()
-		_latest_result = res
-		_result_seq += 1
-		_completed += 1
-		_last_rollout_ms = rollout_ms
-		_worker_busy = false
-		_mutex.unlock()
+			break
 
 
 ## Find recorded pre-action snapshot/pose for a given player combat action_id.

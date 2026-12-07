@@ -1,5 +1,6 @@
 extends RefCounted
 class_name Combat
+const SimCombatCore = preload("res://core/sim_combat_core.gd")
 ## 伤害结算：刀用「真实网格体积」做扫掠判定 ——
 ##   玩家这一刀 vs 敌人按关节拆出的多个判定件（hit_parts：躯干/头/四肢）；
 ##   敌人这一刀 vs 玩家机体胶囊。
@@ -37,23 +38,35 @@ static func player_swing(player: PlayerUnit, enemies: Array, cam: GameCam, wall_
 		e.set("last_hit_serial", serial)
 		var point: Vector3 = res.get("point", rig.global_position)
 		var normal: Vector3 = res.get("normal", Vector3.UP)
-		# —— 视野格挡：只要它在你画面里，这一刀就 100% 被挡
-		if e.has_method("blocks_when_seen") and e.blocks_when_seen():
-			var seen: bool = sight != null and (e.is_in_view(sight) if e.has_method("is_in_view")
+		# —— 视野格挡：统一走 SimCombatCore 判定（与超前模拟共用同一套规则）
+		var can_block: bool = e.has_method("blocks_when_seen") and e.blocks_when_seen()
+		var seen := false
+		if can_block:
+			seen = sight != null and (e.is_in_view(sight) if e.has_method("is_in_view")
 				else Vision.is_visible(sight, e.center(), float(e.mark_radius()) if e.has_method("mark_radius") else 1.65))
 			if seen and P.getb("rules.vision_occlusion") and sight != null:
 				var ca := Vector2(sight.global_position.x, sight.global_position.z)
 				var ec: Vector3 = e.center()
 				if Vision.los_blocked_2d(ca, Vector2(ec.x, ec.z), wall_segs):
 					seen = false
-			if seen:
-				if e.has_method("on_seen_block"):
-					e.on_seen_block(rig.global_position)
-				elif e.has_method("on_attack_blocked"):
-					e.on_attack_blocked()
-				events.append({"kind": "block", "pos": point, "normal": normal, "enemy": e, "damage": 0.0})
-				continue
-		var dmg: float = P.getf("attack.%s.damage" % player.last_attack)
+		var base_dmg: float = P.getf("attack.%s.damage" % player.last_attack)
+		var ehp_v: Variant = e.get("hp")
+		var emax_v: Variant = e.get("max_hp")
+		var verdict := SimCombatCore.evaluate_player_hit_on_target(
+			can_block, seen, base_dmg,
+			String(e.get("enemy_id")) if e.get("enemy_id") != null else "",
+			String(e.get("kind")) if e.get("kind") != null else "",
+			float(ehp_v) if ehp_v != null else 1.0,
+			float(emax_v) if emax_v != null else (float(ehp_v) if ehp_v != null else 1.0),
+			int(e.get("phase")) if e.get("phase") != null else 0)
+		if String(verdict["kind"]) == "block":
+			if e.has_method("on_seen_block"):
+				e.on_seen_block(rig.global_position)
+			elif e.has_method("on_attack_blocked"):
+				e.on_attack_blocked()
+			events.append({"kind": "block", "pos": point, "normal": normal, "enemy": e, "damage": 0.0})
+			continue
+		var dmg: float = base_dmg
 		var knock: float = P.getf("attack.%s.knockback" % player.last_attack)
 		var travel: Vector3 = res.get("travel", Vector3.ZERO)
 		var entry := {}

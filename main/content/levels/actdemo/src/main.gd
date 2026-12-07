@@ -492,6 +492,7 @@ func _step_simulation(dt: float, is_cg_substep: bool) -> void:
 	var targets: Array = level.combat_targets() if level.has_method("combat_targets") else level.enemies
 	var p_events := Combat.player_swing(player, targets, cam, level.arena.get("walls", []), replay, dt)
 	var fast_kill_ev: Dictionary = {}
+	var last_killed_target: Node = null
 	for ev in p_events:
 		if ev.get("kind", "") in ["hit", "kill"]:
 			ev["causal_action_id"] = player.active_action_id
@@ -503,7 +504,8 @@ func _step_simulation(dt: float, is_cg_substep: bool) -> void:
 				elif hit_target is Object:
 					hit_target.set_meta(&"causal_action_id", player.active_action_id)
 					hit_target.set_meta(&"causal_kind", &"slash")
-			if ev.get("kind", "") == "kill" and hit_target == pre_target:
+			if ev.get("kind", "") == "kill" and hit_target is Node and is_instance_valid(hit_target):
+				last_killed_target = hit_target as Node
 				fast_kill_ev = ev
 		_on_combat_event(ev)
 	for e in level.enemies:
@@ -521,11 +523,19 @@ func _step_simulation(dt: float, is_cg_substep: bool) -> void:
 	var rng_v: Variant = ctx.get("rng_state", sim_rng_state)
 	sim_rng_state = int(rng_v) if rng_v != null else sim_rng_state
 	for ev in proj_events:
-		if ev.get("kind", "") == "enemy_hit" and ev.get("enemy", null) == pre_target:
-			fast_kill_ev = ev
+		if ev.get("kind", "") == "enemy_hit":
+			var pe: Variant = ev.get("enemy", null)
+			if pe is Node and is_instance_valid(pe) and pe.get("alive") != true:
+				last_killed_target = pe as Node
+				fast_kill_ev = ev
 		_on_projectile_event(ev)
-	if pre_monitored and not is_cg_active() and pre_target != null and is_instance_valid(pre_target) and pre_target.get("alive") != true:
-		_handle_fast_kill_race(pre_target, fast_kill_ev)
+	var wave_cleared_now := pre_monitored and not is_cg_active() \
+		and level.has_method("current_wave_alive_count") and int(level.call("current_wave_alive_count")) == 0 \
+		and not (level.has_method("has_pending_wave_reinforcements") and bool(level.call("has_pending_wave_reinforcements")))
+	if wave_cleared_now:
+		var race_target: Node = last_killed_target if (last_killed_target != null and is_instance_valid(last_killed_target)) else pre_target
+		if race_target != null and is_instance_valid(race_target):
+			_handle_fast_kill_race(race_target, fast_kill_ev)
 
 
 func restart_level() -> void:

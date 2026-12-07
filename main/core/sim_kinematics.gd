@@ -9,6 +9,9 @@ extends RefCounted
 const BladeProxyScript = preload("res://core/blade_proxy.gd")
 const HitMath = preload("res://core/body_colliders.gd")
 const VesperMath = preload("res://core/vesper_kinematics_math.gd")
+const BodyVisionRef = preload("res://core/body_vision.gd")
+const DeathFractureRef = preload("res://core/death_fracture.gd")
+const SimVisionCore = preload("res://core/sim_vision_core.gd")
 
 const PLAYER_RADIUS := 0.78
 const PLAYER_HEIGHT := 3.74
@@ -46,6 +49,7 @@ class RigKinematicsDesc extends RefCounted:
 	var front_clip_names: Array[String] = []
 	var blade_proxy: RefCounted = null
 	var local_parts: Array = []
+	var exact_mesh_parts: Array = []
 
 
 class EnemyKinematicsDesc extends RefCounted:
@@ -53,6 +57,7 @@ class EnemyKinematicsDesc extends RefCounted:
 	var enemy_id: String = ""
 	var kind: String = ""
 	var scale_factor: float = 1.0
+	var rig_scale: Vector3 = Vector3.ONE
 	var body_radius: float = 0.96
 	var body_height: float = 3.21
 	var blade_span: Vector2 = Vector2(0.0, 2.0)
@@ -62,6 +67,8 @@ class EnemyKinematicsDesc extends RefCounted:
 	var vision_center_local: Vector3 = Vector3(0.0, 1.6, 0.0)
 	var vision_radius: float = 1.6
 	var local_parts: Array = []
+	var visual_pod_pieces: Array = []
+	var exact_mesh_parts: Array = []
 	var attack_samples: Dictionary = {}
 	var contact_windows: Dictionary = {}
 
@@ -263,6 +270,10 @@ static func extract_rig_desc(rig: Object) -> RigKinematicsDesc:
 
 	# Snapshot capsule colliders in actor-local space (or torso-local).
 	desc.local_parts = _extract_local_parts_from_rig(rig)
+	if rig is Node3D:
+		var rn_mesh := rig as Node3D
+		if rn_mesh.is_inside_tree():
+			desc.exact_mesh_parts = DeathFractureRef.extract_pod_mesh_parts(rn_mesh.get_parent(), rn_mesh, true)
 
 	_cache_mutex.lock()
 	_rig_cache[key] = desc
@@ -347,6 +358,9 @@ static func extract_enemy_desc(enemy: Object) -> EnemyKinematicsDesc:
 
 	var pos_node: Node3D = rig as Node3D if rig is Node3D else (enemy as Node3D if enemy is Node3D else null)
 	if pos_node != null:
+		var ps_v := pos_node.scale
+		if ps_v.length_squared() > 1e-4:
+			desc.rig_scale = ps_v
 		var raw_xf := pos_node.global_transform if pos_node.is_inside_tree() else pos_node.transform
 		var en_xf := Transform3D(raw_xf.basis.orthonormalized(), raw_xf.origin)
 		var inv_en := en_xf.affine_inverse()
@@ -362,6 +376,11 @@ static func extract_enemy_desc(enemy: Object) -> EnemyKinematicsDesc:
 				var mr := _f(enemy.call("mark_radius"), 0.0)
 				if mr > 0.1:
 					desc.vision_radius = mr
+		# Extract exact visual mesh pieces (SimVisionCore) & exact fracture mesh triangles (SimProjectileCore)
+		if pos_node.is_inside_tree():
+			desc.visual_pod_pieces = BodyVisionRef.get_rig_pod_pieces(pos_node)
+			if enemy is Node:
+				desc.exact_mesh_parts = DeathFractureRef.extract_pod_mesh_parts(enemy as Node, pos_node, false)
 
 		if rig != null:
 			if rig is Object and (rig as Object).has_method("blade_span"):
@@ -1059,40 +1078,29 @@ static func _sphere_in_frustum_exact(center: Vector3, radius: float, cam_inv_xf:
 	return false
 
 
-## POD enemy visibility check (frustum + exact corner clamp + optional 2D wall LOS gated on vision_occlusion).
+## POD enemy visibility check: uses exact SimVisionCore triangle frustum clipping
+## (100% single-source parity with live BodyVision.body_in_view for ALL enemy types)
+## with sphere+capsule fallback only for headless mock enemies lacking visual meshes.
 static func is_enemy_seen_pod(desc: EnemyKinematicsDesc, enemy_pos: Vector3, enemy_yaw: float,
 		cam_pos: Vector3, cam_frustum: PackedFloat32Array, walls_f32: PackedFloat32Array,
 		native_inst: RefCounted = null, vision_occlusion: bool = false,
 		cam_inv_xf: Transform3D = Transform3D.IDENTITY, cam_proj: Vector4 = Vector4.ZERO) -> bool:
 	var exf := Transform3D(Basis(Vector3.UP, enemy_yaw), enemy_pos)
 	var center := exf * desc.vision_center_local
+	if not desc.visual_pod_pieces.is_empty() and cam_frustum.size() >= 24:
+		var scaled_exf := Transform3D(Basis(Vector3.UP, enemy_yaw).scaled(desc.rig_scale), enemy_pos)
+		var frustum_planes := SimVisionCore.planes_from_f32(cam_frustum)
+		var seen_exact := SimVisionCore.pieces_in_frustum_pod(scaled_exf, desc.visual_pod_pieces, frustum_planes)
+		if not seen_exact:
+			return false
+		if vision_occlusion and los_blocked_2d_pod(cam_pos.x, cam_pos.z, center.x, center.z, walls_f32, native_inst):
+			return false
+		return true
 	if not sphere_in_frustum_planes(center, desc.vision_radius, cam_frustum):
 		return false
 	var has_exact := cam_proj.x > 0.0 and cam_proj.y > 0.0 and cam_proj.w > cam_proj.z
 	if has_exact and not _sphere_in_frustum_exact(center, desc.vision_radius, cam_inv_xf, cam_proj):
 		return false
-	# Tight body-capsule frustum check matching BodyVision partial-overlap clipping across full capsule span
-	if not desc.local_parts.is_empty() and (has_exact or cam_frustum.size() >= 24):
-		var any_part_in := false
-		for lp_v in desc.local_parts:
-			var lp := lp_v as Dictionary
-			var wa := exf * _v3(lp.get("a"), Vector3.ZERO)
-			var wb := exf * _v3(lp.get("b"), Vector3.UP)
-			var pr := _f(lp.get("r"), 0.35) * 0.65
-			var mid := (wa + wb) * 0.5
-			if has_exact:
-				if _sphere_in_frustum_exact(mid, pr, cam_inv_xf, cam_proj) \
-						or _sphere_in_frustum_exact(wa, pr, cam_inv_xf, cam_proj) \
-						or _sphere_in_frustum_exact(wb, pr, cam_inv_xf, cam_proj):
-					any_part_in = true
-					break
-			elif sphere_in_frustum_planes(mid, pr, cam_frustum) \
-					or sphere_in_frustum_planes(wa, pr, cam_frustum) \
-					or sphere_in_frustum_planes(wb, pr, cam_frustum):
-				any_part_in = true
-				break
-		if not any_part_in:
-			return false
 	if vision_occlusion and los_blocked_2d_pod(cam_pos.x, cam_pos.z, center.x, center.z, walls_f32, native_inst):
 		return false
 	return true

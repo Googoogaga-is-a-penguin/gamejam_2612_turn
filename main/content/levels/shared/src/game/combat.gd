@@ -12,6 +12,7 @@ const TurnNativeBridge = preload("res://core/turn_native_bridge.gd")
 
 
 const BladeProxyS = preload("res://core/blade_proxy.gd")
+const SimCombatCore = preload("res://core/sim_combat_core.gd")
 
 
 static func _seg_hits_aabb_fast(a: Vector3, b: Vector3, pad: float, box: AABB) -> bool:
@@ -77,27 +78,7 @@ static func _seg_seg_dist_sq(p0: Vector3, p1: Vector3, q0: Vector3, q1: Vector3)
 
 static func _blades_near_swept(prev_a: Transform3D, cur_a: Transform3D, span_a: Vector2,
 		prev_b: Transform3D, cur_b: Transform3D, span_b: Vector2, max_d: float) -> bool:
-	var a00 := prev_a * Vector3(0.0, span_a.x, 0.0)
-	var a01 := prev_a * Vector3(0.0, span_a.y, 0.0)
-	var a10 := cur_a * Vector3(0.0, span_a.x, 0.0)
-	var a11 := cur_a * Vector3(0.0, span_a.y, 0.0)
-	var b00 := prev_b * Vector3(0.0, span_b.x, 0.0)
-	var b01 := prev_b * Vector3(0.0, span_b.y, 0.0)
-	var b10 := cur_b * Vector3(0.0, span_b.x, 0.0)
-	var b11 := cur_b * Vector3(0.0, span_b.y, 0.0)
-	var tn := TurnNativeBridge.inst()
-	if tn != null:
-		return bool(tn.blades_near_swept(a00, a01, a10, a11, b00, b01, b10, b11, max_d))
-	var max_d2 := max_d * max_d
-	if _seg_seg_dist_sq(a10, a11, b10, b11) <= max_d2:
-		return true
-	if _seg_seg_dist_sq(a00, a01, b00, b01) <= max_d2:
-		return true
-	if _seg_seg_dist_sq(a00, a01, b10, b11) <= max_d2:
-		return true
-	if _seg_seg_dist_sq(a10, a11, b00, b01) <= max_d2:
-		return true
-	return false
+	return SimCombatCore.blades_near_swept(prev_a, cur_a, span_a, prev_b, cur_b, span_b, max_d, TurnNativeBridge.inst())
 
 
 ## 玩家一次挥砍的结算。每次攻击对同一敌人只生效一次（用 swing_serial 去重）。
@@ -125,23 +106,35 @@ static func player_swing(player: PlayerUnit, enemies: Array, cam: GameCam, wall_
 		e.set("last_hit_serial", serial)
 		var point: Vector3 = res.get("point", rig.global_position)
 		var normal: Vector3 = res.get("normal", Vector3.UP)
-		# —— 视野格挡：只要它在你画面里，这一刀就 100% 被挡
-		if e.has_method("blocks_when_seen") and e.blocks_when_seen():
-			var seen: bool = sight != null and (e.is_in_view(sight) if e.has_method("is_in_view")
+		# —— 视野格挡：统一走 SimCombatCore 判定（与超前模拟共用同一套规则）
+		var can_block: bool = e.has_method("blocks_when_seen") and e.blocks_when_seen()
+		var seen := false
+		if can_block:
+			seen = sight != null and (e.is_in_view(sight) if e.has_method("is_in_view")
 				else Vision.is_visible(sight, e.center(), float(e.mark_radius()) if e.has_method("mark_radius") else 1.65))
 			if seen and P.getb("rules.vision_occlusion") and sight != null:
 				var ca := Vector2(sight.global_position.x, sight.global_position.z)
 				var ec: Vector3 = e.center()
 				if Vision.los_blocked_2d(ca, Vector2(ec.x, ec.z), wall_segs):
 					seen = false
-			if seen:
-				if e.has_method("on_seen_block"):
-					e.on_seen_block(rig.global_position)
-				elif e.has_method("on_attack_blocked"):
-					e.on_attack_blocked()
-				events.append({"kind": "block", "pos": point, "normal": normal, "enemy": e, "damage": 0.0})
-				continue
-		var dmg: float = P.getf("attack.%s.damage" % player.last_attack)
+		var base_dmg: float = P.getf("attack.%s.damage" % player.last_attack)
+		var ehp_v: Variant = e.get("hp")
+		var emax_v: Variant = e.get("max_hp")
+		var verdict := SimCombatCore.evaluate_player_hit_on_target(
+			can_block, seen, base_dmg,
+			String(e.get("enemy_id")) if e.get("enemy_id") != null else "",
+			String(e.get("kind")) if e.get("kind") != null else "",
+			float(ehp_v) if ehp_v != null else 1.0,
+			float(emax_v) if emax_v != null else (float(ehp_v) if ehp_v != null else 1.0),
+			int(e.get("phase")) if e.get("phase") != null else 0)
+		if String(verdict["kind"]) == "block":
+			if e.has_method("on_seen_block"):
+				e.on_seen_block(rig.global_position)
+			elif e.has_method("on_attack_blocked"):
+				e.on_attack_blocked()
+			events.append({"kind": "block", "pos": point, "normal": normal, "enemy": e, "damage": 0.0})
+			continue
+		var dmg: float = base_dmg
 		var knock: float = P.getf("attack.%s.knockback" % player.last_attack)
 		var travel: Vector3 = res.get("travel", Vector3.ZERO)
 		var entry := {}

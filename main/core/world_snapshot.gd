@@ -194,12 +194,16 @@ static func _capture_active_params(last_attack: String) -> Dictionary:
 		"mob.recovery": SimKin._f(pn.call("getf", "mob.recovery"), 0.55),
 		"archer.speed": SimKin._f(pn.call("getf", "archer.speed"), 2.41 * U),
 		"archer.keep_dist": SimKin._f(pn.call("getf", "archer.keep_dist"), 10.9 * U),
+		"archer.aggro_range": SimKin._f(pn.call("getf", "archer.aggro_range"), 32.8 * U),
 		"archer.fire_interval": SimKin._f(pn.call("getf", "archer.fire_interval"), 2.4),
 		"archer.telegraph": SimKin._f(pn.call("getf", "archer.telegraph"), 0.55),
 		"archer.arrow_speed": SimKin._f(pn.call("getf", "archer.arrow_speed"), 16.4 * U),
 		"archer.arrow_damage": SimKin._f(pn.call("getf", "archer.arrow_damage"), 1.0),
 		"archer.parry_counter": SimKin._b(pn.call("getb", "archer.parry_counter"), true),
 		"archer.counter_speed": SimKin._f(pn.call("getf", "archer.counter_speed"), 18.6 * U),
+		"sentry.speed": SimKin._f(pn.call("getf", "sentry.speed"), 7.0 * U),
+		"sentry.retreat_speed": SimKin._f(pn.call("getf", "sentry.retreat_speed"), 6.0 * U),
+		"jump.gravity": SimKin._f(pn.call("getf", "jump.gravity"), 24.0),
 		"parry.auto_aim": SimKin._b(pn.call("getb", "parry.auto_aim"), true),
 		"parry.melee_block": SimKin._b(pn.call("getb", "parry.melee_block"), true),
 		"parry.reflect_speed": SimKin._f(pn.call("getf", "parry.reflect_speed"), 1.5),
@@ -511,9 +515,18 @@ static func capture(scene_or_level: Object, player_obj: Object, action_kind: Str
 
 	var p_swing_serial := int(snap.player.get("swing_id", -1))
 	var p_is_atk := SimKin._b((snap.player.get("rig_state", {}) as Dictionary).get("is_attacking"), false)
-	var capture_live_seen := action_kind != &"" and alive_list.size() == 1 and cam_matches_live and cam3d != null
+	var max_cap_enemies := 8
+	var cap_n := mini(alive_list.size(), max_cap_enemies)
+	var wave_alive_cnt := alive_list.size()
+	if level_obj != null and level_obj.has_method("current_wave_alive_count"):
+		var cw_v := SimKin._i(level_obj.call("current_wave_alive_count"), -1)
+		if cw_v >= 0:
+			wave_alive_cnt = cw_v
+	snap.meta["wave_alive_count"] = wave_alive_cnt
+	snap.meta["all_wave_enemies_captured"] = (cap_n >= wave_alive_cnt and cap_n > 0)
+	var capture_live_seen := action_kind != &"" and cap_n <= 2 and cam_matches_live and cam3d != null
 	var enemy_id_to_idx: Dictionary = {}
-	for i in mini(alive_list.size(), 4):
+	for i in cap_n:
 		var eobj: Object = alive_list[i]["obj"]
 		var edesc := SimKin.extract_enemy_desc(eobj)
 		var desc_idx := snap.enemy_descs.size()
@@ -713,6 +726,16 @@ static func _clone_level_geometry(src: RefCounted) -> RefCounted:
 	var oi_v: Variant = src.get("_oriented_indices")
 	if oi_v is Dictionary:
 		dst.set("_oriented_indices", (oi_v as Dictionary).duplicate())
+	var ht_v: Variant = src.get("hull_tris")
+	if ht_v is PackedVector3Array and not (ht_v as PackedVector3Array).is_empty():
+		dst.set("hull_tris", (ht_v as PackedVector3Array).duplicate())
+	var hb_v: Variant = src.get("hull_boxes")
+	if hb_v is Array and not (hb_v as Array).is_empty():
+		dst.set("hull_boxes", (hb_v as Array).duplicate())
+	var ha_v: Variant = src.get("hull_aabb")
+	if ha_v is AABB:
+		dst.set("hull_aabb", ha_v)
+	dst.set("_has_hull", bool(src.get("_has_hull")))
 	return dst
 
 
@@ -1020,6 +1043,19 @@ static func _capture_enemy(e: Object, desc_idx: int, platforms: Array, level_obj
 			"is_phase": kind_s == "phase" or eid_s == "shard_phantom",
 			"is_wheel": kind_s == "archer" or eid_s == "wheel_sentry",
 			"is_duelist": kind_s == "duelist" or eid_s == "mech_duelist",
+			"has_atk_cnt": &"_attack" in e,
+			"has_sw_ser": &"swung_serial" in e,
+			"has_fspd": &"_fall_speed" in e,
+			"has_wspd": &"_wheel_speed" in e,
+			"has_brace": &"_brace_amount" in e,
+			"has_stdel": &"_steer_delay" in e,
+			"has_escy": &"_escape_yaw" in e,
+			"has_lpos": &"_locked_position" in e,
+			"has_lwy": &"_locked_wheel_yaw" in e,
+			"has_zgsa": &"_zg_strafe_axis" in e,
+			"has_bhsc": &"_beam_hull_spark_cd" in e,
+			"r_has_turret": r_obj is Object and &"turret" in (r_obj as Object),
+			"r_has_dep": r_obj is Object and &"_deployment" in (r_obj as Object),
 		}
 		if r_obj is Object:
 			var ro := r_obj as Object
@@ -1189,16 +1225,33 @@ static func _capture_enemy(e: Object, desc_idx: int, platforms: Array, level_obj
 	var zg_mode_v := SimKin._b(e.get("zero_g_mode"), false) if emap["has_zg"] else false
 	var beam_dir_v := Vector3.FORWARD
 	var beam_start_v := pos
+	var beam_obs_v := INF
 	var has_beam_v := false
-	if emap["is_wheel"] and (phase_v == 3 or phase_v == 4) and emap["has_beam"]:
-		var bm: Variant = e.get("beam")
-		if bm is Object and is_instance_valid(bm):
-			has_beam_v = true
-			beam_start_v = SimKin._v3((bm as Object).get("start"), pos)
-			beam_dir_v = SimKin._v3((bm as Object).get("direction"), Vector3.FORWARD)
+	var turret_yaw_v := yaw
+	var turret_pitch_v := 0.0
+	var deployment_v := 0.0
+	if emap["is_wheel"]:
+		if emap["r_has_turret"] and rig is Object:
+			var tur_v: Variant = (rig as Object).get("turret")
+			if tur_v is Node3D:
+				turret_yaw_v = (tur_v as Node3D).rotation.y
+				turret_pitch_v = (tur_v as Node3D).rotation.x
+		if emap["r_has_dep"] and rig is Object:
+			deployment_v = SimKin._f((rig as Object).get("_deployment"), 0.0)
+		if (phase_v == 3 or phase_v == 4) and emap["has_beam"]:
+			var bm: Variant = e.get("beam")
+			if bm is Object and is_instance_valid(bm):
+				has_beam_v = true
+				beam_start_v = SimKin._v3((bm as Object).get("start"), pos)
+				beam_dir_v = SimKin._v3((bm as Object).get("direction"), Vector3.FORWARD)
+				beam_obs_v = SimKin._f((bm as Object).get("obstruction_distance"), INF)
 	var duel_normal_active := false
 	var duel_normal_time := 0.0
 	var duel_normal_windup := 0.30
+	var duel_normal_move := ""
+	var duel_normal_rate := 2.0
+	var duel_normal_ext := 0.30
+	var duel_normal_strike := 0
 	if emap["is_duelist"] and emap["has_seq"]:
 		var seq_o: Variant = e.get("sequence")
 		if seq_o is Object:
@@ -1206,9 +1259,13 @@ static func _capture_enemy(e: Object, desc_idx: int, platforms: Array, level_obj
 			if np_v is Dictionary and not (np_v as Dictionary).is_empty():
 				duel_normal_active = true
 				duel_normal_time = SimKin._f((seq_o as Object).get("normal_time"), 0.0)
+				duel_normal_strike = SimKin._i((seq_o as Object).get("_normal_strike"), 0)
 				var nm_v: Variant = (seq_o as Object).get("normal_move")
 				if nm_v != null and nm_v is Object:
 					duel_normal_windup = SimKin._f(SimKin._read_const_or_prop(nm_v as Object, &"WINDUP_END"), 0.30)
+					duel_normal_move = SimKin._s(SimKin._read_const_or_prop(nm_v as Object, &"MOVE_NAME"), "")
+					duel_normal_rate = SimKin._f(SimKin._read_const_or_prop(nm_v as Object, &"RATE"), 2.0)
+					duel_normal_ext = SimKin._f(SimKin._read_const_or_prop(nm_v as Object, &"EXTENSION"), 0.30)
 	var has_seen_cap := false
 	var seen_cap := false
 	if live_cam3d != null and emap["has_inview"] and emap["blocks_vis_type"]:
@@ -1239,11 +1296,32 @@ static func _capture_enemy(e: Object, desc_idx: int, platforms: Array, level_obj
 		"has_beam": has_beam_v,
 		"beam_start": beam_start_v,
 		"beam_dir": beam_dir_v,
+		"beam_obstruction": beam_obs_v,
+		"turret_yaw": turret_yaw_v,
+		"turret_pitch": turret_pitch_v,
+		"deployment": deployment_v,
+		"wheel_speed": SimKin._f(e.get("_wheel_speed"), 0.0) if emap["has_wspd"] else 0.0,
+		"brace_amount": SimKin._f(e.get("_brace_amount"), 0.0) if emap["has_brace"] else 0.0,
+		"steer_delay": SimKin._f(e.get("_steer_delay"), 0.0) if emap["has_stdel"] else 0.0,
+		"escape_yaw": SimKin._f(e.get("_escape_yaw"), yaw) if emap["has_escy"] else yaw,
+		"locked_pos": SimKin._v3(e.get("_locked_position"), pos) if emap["has_lpos"] else pos,
+		"locked_wheel_yaw": SimKin._f(e.get("_locked_wheel_yaw"), yaw) if emap["has_lwy"] else yaw,
+		"locked_turret_yaw": turret_yaw_v,
+		"locked_turret_pitch": turret_pitch_v,
+		"zg_strafe_axis": SimKin._v3(e.get("_zg_strafe_axis"), Vector3.UP) if emap["has_zgsa"] else Vector3.UP,
+		"beam_hull_spark_cd": SimKin._f(e.get("_beam_hull_spark_cd"), 0.0) if emap["has_bhsc"] else 0.0,
+		"attack_count": SimKin._i(e.get("_attack"), 0) if emap["has_atk_cnt"] else 0,
+		"swung_serial": SimKin._i(e.get("swung_serial"), 0) if emap["has_sw_ser"] else 0,
+		"fall_speed": SimKin._f(e.get("_fall_speed"), 0.0) if emap["has_fspd"] else 0.0,
 		"zg_opening_done": SimKin._b(e.get("_zg_opening_done"), false) if emap["has_zgo"] else false,
 		"zg_opening_t": SimKin._f(e.get("_zg_opening_t"), 0.0) if emap["has_zgot"] else 0.0,
 		"duel_normal_active": duel_normal_active,
 		"duel_normal_time": duel_normal_time,
 		"duel_normal_windup": duel_normal_windup,
+		"duel_normal_move": duel_normal_move,
+		"duel_normal_rate": duel_normal_rate,
+		"duel_normal_ext": duel_normal_ext,
+		"normal_strike": duel_normal_strike,
 		"last_hit_serial": SimKin._i(e.get("last_hit_serial"), -1) if emap["has_lhs"] else -1,
 		"blocks_vis_type": bool(emap["blocks_vis_type"]),
 		"has_seen_capture": has_seen_cap,
@@ -1374,6 +1452,8 @@ static func _capture_projectiles(proj_mgr: Object, player_pos: Vector3, enemy_id
 			"refl_rel_speed": SimKin._f(it.get("refl_rel_speed"), rspd0),
 			"refl_target_idx": refl_idx,
 			"beam_bolt": SimKin._b(it.get("beam_bolt"), false),
+			"shuriken": SimKin._b(it.get("shuriken"), false),
+			"defer_step": SimKin._b(it.get("defer_step"), false),
 			"interceptor": SimKin._b(it.get("interceptor"), false),
 			"target_proj_id": target_proj_id,
 			"host_vel": SimKin._v3(it.get("host_vel"), Vector3.ZERO),

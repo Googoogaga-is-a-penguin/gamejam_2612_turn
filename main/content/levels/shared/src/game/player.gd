@@ -18,6 +18,7 @@ const InterceptS = preload("res://src/game/intercept.gd")
 const ActiveParry = preload("res://core/active_parry.gd")
 const ActorSep = preload("res://core/actor_separation.gd")
 const PlayerBladeTerrain = preload("res://core/player_blade_terrain.gd")
+const SimPlayerCore = preload("res://core/sim_player_core.gd")
 const IMPACT_SLIDE_TIME := 0.52
 const IMPACT_BRACE_TIME := 0.28
 const MAX_REACH_EVALS := 48
@@ -342,16 +343,12 @@ func step(dt: float, arena: Dictionary, p_enemies: Array = []) -> void:
 		rig.guard = 0.0
 		if _intercept_kind == "shot":
 			_refresh_shot_intercept(dt)
-		var still_running := false
-		if rig.strike_active():
-			still_running = not rig._swing_path.done
-		elif rig.blade_path_active():
-			if not rig._blade_path.done:
-				still_running = true
-			else:
-				if _parry_hold > 0.0:
-					_parry_hold = maxf(0.0, _parry_hold - dt)
-				still_running = _parry_hold > 0.0
+		var pwin := SimPlayerCore.step_parry_committed_window(
+			rig.strike_active(), rig._swing_path.done if rig.strike_active() else true,
+			rig.blade_path_active(), rig._blade_path.done if rig.blade_path_active() else true,
+			_parry_hold, dt)
+		_parry_hold = float(pwin["parry_hold"])
+		var still_running := bool(pwin["still_running"])
 		if not still_running:
 			_intercept_on = false
 			_intercept_kind = ""
@@ -2164,22 +2161,9 @@ func _step_zero_g(dt: float, _arena: Dictionary) -> void:
 	var want_dash := false if input_locked else B.just("dash")
 	var want_jump := false if input_locked else B.just("jump")
 	if (want_dash or want_jump) and rig._dash_cooldown <= 0.0 and not rig.is_attacking:
-		var thrust_dir := Vector3.ZERO
-		if want_jump and not B.pressed("dash"):
-			thrust_dir = up
-			if mv.length() > 0.15:
-				thrust_dir += (right * mv.x + fwd * (-mv.y)) * 0.45
-		else:
-			thrust_dir = right * mv.x + fwd * (-mv.y)
-			if B.pressed("jump"):
-				thrust_dir += up
-			if thrust_dir.length_squared() < 0.01:
-				thrust_dir = fwd
-		thrust_dir = thrust_dir.normalized()
-		# 无阻力匀速直线运动：推进器叠加/重定向惯性速度
-		zero_g_velocity = zero_g_velocity * 0.35 + thrust_dir * zero_g_boost_speed
-		if zero_g_velocity.length() > zero_g_max_speed:
-			zero_g_velocity = zero_g_velocity.normalized() * zero_g_max_speed
+		zero_g_velocity = SimPlayerCore.step_zero_g_thrust(
+			zero_g_velocity, b, mv, want_dash, want_jump,
+			B.pressed("dash"), B.pressed("jump"), zero_g_boost_speed, zero_g_max_speed)
 		rig.dash_time = rig.dash_duration
 		rig._dash_cooldown = rig.dash_cd
 		Snd.play_at("dash", rig.global_position, {"gain": 0.9, "rate": 0.72, "prio": 3})
@@ -2202,16 +2186,12 @@ func _step_zero_g(dt: float, _arena: Dictionary) -> void:
 		rig.guard = 0.0
 		if _intercept_kind == "shot":
 			_refresh_shot_intercept(dt)
-		var still_running := false
-		if rig.strike_active():
-			still_running = not rig._swing_path.done
-		elif rig.blade_path_active():
-			if not rig._blade_path.done:
-				still_running = true
-			else:
-				if _parry_hold > 0.0:
-					_parry_hold = maxf(0.0, _parry_hold - dt)
-				still_running = _parry_hold > 0.0
+		var pwin := SimPlayerCore.step_parry_committed_window(
+			rig.strike_active(), rig._swing_path.done if rig.strike_active() else true,
+			rig.blade_path_active(), rig._blade_path.done if rig.blade_path_active() else true,
+			_parry_hold, dt)
+		_parry_hold = float(pwin["parry_hold"])
+		var still_running := bool(pwin["still_running"])
 		if not still_running:
 			_intercept_on = false
 			_intercept_kind = ""
@@ -2255,12 +2235,9 @@ func _step_zero_g(dt: float, _arena: Dictionary) -> void:
 	rig.dash_time = maxf(0.0, saved_dash_t - dt)
 	rig._dash_cooldown = maxf(0.0, saved_dash_cd - dt)
 
-	var new_pos: Vector3 = saved_pos + zero_g_velocity * dt
-	if block_push.length_squared() > 0.0001:
-		new_pos += block_push * dt
-		block_push *= exp(-7.0 * dt)
-		if block_push.length() < 0.05:
-			block_push = Vector3.ZERO
+	var zg_res := SimPlayerCore.step_zero_g_motion(saved_pos, zero_g_velocity, block_push, dt)
+	var new_pos: Vector3 = zg_res["pos"]
+	block_push = zg_res["block_push"]
 	rig.global_transform = Transform3D(b * Basis.from_scale(rig.scale), new_pos)
 	_resolve_enemy_bodies(saved_pos, enemies, true)
 	step_blade_frame_xf = Transform3D.IDENTITY
