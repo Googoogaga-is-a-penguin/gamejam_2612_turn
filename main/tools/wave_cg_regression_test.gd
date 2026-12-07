@@ -203,6 +203,7 @@ func _run() -> void:
 	var cg1p: Node = sc1p.get("_cg_controller")
 	_session().set_game_param("rules.god_mode", false)
 	_session().set_game_param("parry.auto_aim", true)
+	_session().set_game_param("archer.parry_counter", false)
 	var wh1p := _isolate_enemy(lv1p, "kind", "archer")
 	wh1p.hp = 1.0
 	var wpos1p := Vector3(-40.2, 0.0, -30.7)

@@ -209,7 +209,7 @@ func _run() -> void:
 
 	var alive_multi := int(lv_gal.call("current_wave_alive_count")) if lv_gal.has_method("current_wave_alive_count") else int(lv_gal.call("alive_count"))
 	var mon_multi := bool(PredictorScript.call("should_monitor", lv_gal, pl_gal)) if PredictorScript.has_method("should_monitor") else bool(pred_gal.call("should_monitor", lv_gal, pl_gal))
-	_note(alive_multi >= 2 and not mon_multi, "gate_blocks_multi_enemy",
+	_note(alive_multi >= 2 and mon_multi, "always_on_monitors_multi_enemy",
 		"alive=%d should_monitor=%s" % [alive_multi, str(mon_multi)])
 
 	# Test pending-reinforcements gate on rooftop_parkour (level 6)
@@ -537,6 +537,13 @@ func _run() -> void:
 		if ww_ex is Array:
 			(ww_ex as Array).clear()
 		if ex_tgt != null:
+			if extra_lv == "cargo_hold_02":
+				# Move patrolling enemy off container edge into open central aisle so flanking placement isn't shoved 2.6m away by crate collision
+				var open_c := Vector3(0.0, 0.0, 2.0)
+				ex_tgt.global_position = open_c
+				if ex_tgt.get("rig") != null:
+					ex_tgt.rig.position = Vector3.ZERO
+					ex_tgt.rig.global_position = open_c
 			OS.delay_msec(110)
 			await process_frame
 			_place_flanking_strike(lv_ex, pl_ex, cm_ex, ex_tgt, 1.35, 100.0)
@@ -745,14 +752,14 @@ func _run() -> void:
 		await process_frame
 		await process_frame
 		var seen_np_t := bool(wheel_np.call("is_in_view", cm_np.camera)) if wheel_np.has_method("is_in_view") else false
+		OS.delay_msec(110)
+		await process_frame
 		var chest_np := ppos_np + Vector3(0.0, 2.2, 0.0)
-		var spawn_np := chest_np + Vector3(0.0, 0.0, -4.5)
+		var spawn_np := chest_np + Vector3(0.0, 0.0, -5.2)
 		var it_np: Dictionary = pr_np.call("spawn_arrow", spawn_np, (chest_np - spawn_np).normalized(), 26.0, 1.0, "enemy")
 		it_np["shooter"] = wheel_np
-		OS.delay_msec(110)
 		var tick_np_t := int(sc_np.get("sim_tick"))
 		pl_np.call("_begin_parry")
-		await process_frame
 		await process_frame
 		var cg_np_pre := bool(cg_np.get("active")) if cg_np != null else false
 		# Turn camera 135 deg away so WheelSentry leaves view and stops countering reflected bolt!
@@ -787,6 +794,149 @@ func _run() -> void:
 			"seen_t=%s cg_pre=%s cg=%s br=%s dead=%s pred=%s t0=%d caus=%d pb=%d trig=%d rew=%d" % [
 				str(seen_np_t), str(cg_np_pre), str(saw_cg_np), np_branch, str(not bool(wheel_np.get("alive"))),
 				String(np_res.get("outcome", "")), tick_np_t, np_caus_tick, np_pb_tick, np_trig_tick, np_rew_ticks])
+
+	# 10. Single-source unification regressions:
+	# 10A. space_hull Wave 0 68-deg edge angle (old 64-75 deg hurtbox-bloat blind zone) -> SimVisionCore exact parity & CG
+	var ctx_w0e := await _open_wait(Catalog.index_for_id("space_hull"))
+	var lv_w0e: Node = ctx_w0e["level"]
+	var pl_w0e: Node = ctx_w0e["player"]
+	var cm_w0e: Node = ctx_w0e["cam"]
+	var sc_w0e: Node = ctx_w0e["scene"]
+	var cg_w0e := _get_wave_cg(sc_w0e)
+	var pred_w0e := _get_predictor(sc_w0e)
+	_session().set_game_param("rules.god_mode", true)
+	_session().set_game_param("rules.one_hit_kill", false)
+	_session().set_game_param("mob.block_when_visible", true)
+	var w0_units: Array = lv_w0e.get("_wave_units")[0] if (lv_w0e != null and lv_w0e.get("_wave_units") is Array and not (lv_w0e.get("_wave_units") as Array).is_empty()) else []
+	if w0_units.size() >= 2:
+		# Kill 1st Wave-0 ArcSentinel; test 2nd at 68 deg off camera forward (outside visual mesh, inside old inflated capsule)
+		var arc0: Node = w0_units[0]
+		var arc1: Node = w0_units[1]
+		arc0.alive = false
+		if arc0.has_method("finish_death"):
+			arc0.call("finish_death", 1.0)
+		arc1.hp = 1.0
+		# Stay near Wave 0's bow spawn so Wave 1's Z trigger does not fire!
+		var epos_e: Vector3 = arc1.rig.global_position if arc1.get("rig") != null else arc1.global_position
+		epos_e.y = maxf(epos_e.y, 120.0)
+		arc1.global_position = epos_e
+		if arc1.get("rig") != null:
+			arc1.rig.global_position = epos_e
+		if "zero_g_vel" in arc1:
+			arc1.zero_g_vel = Vector3.ZERO
+		# Place player at -X so enemy is at +X; camera faces +22 deg from +Z (68 deg off +X) so slash_right (+X_rig) lands squarely!
+		var ppos_e := epos_e + Vector3(-1.85, 0.0, 0.0)
+		_teleport_player(lv_w0e, pl_w0e, ppos_e)
+		pl_w0e.zero_g_velocity = Vector3.ZERO
+		var edge_yaw := deg_to_rad(-22.0) # -Z rotated -22 deg around Y -> 68 deg away from +X
+		var edge_b := Basis(Vector3.UP, edge_yaw).orthonormalized()
+		if cm_w0e != null:
+			cm_w0e.zero_g_basis = edge_b
+			cm_w0e.yaw = edge_yaw
+			cm_w0e.pitch = 0.0
+		if "zero_g_rot" in pl_w0e:
+			pl_w0e.zero_g_rot = edge_b
+		pl_w0e.rig.global_transform = Transform3D(edge_b * Basis.from_scale(pl_w0e.rig.scale), pl_w0e.rig.global_position)
+		pl_w0e.rig.heading = edge_yaw
+		await process_frame
+		await process_frame
+		var live_seen_e := bool(arc1.call("is_in_view", cm_w0e.camera)) if (cm_w0e != null and arc1.has_method("is_in_view")) else true
+		OS.delay_msec(110)
+		pl_w0e.call("_attack", "slash_right")
+		var res_w0e := await _wait_cg_completion(cg_w0e, arc1, pl_w0e, 360)
+		var pr_w0e: Dictionary = pred_w0e.call("get_latest_result") if pred_w0e != null else {}
+		_note(not live_seen_e and bool(res_w0e["saw_cg"]) and bool(res_w0e["enemy_dead"]) and String(pr_w0e.get("outcome", "")) == "target_killed",
+			"space_hull_wave0_edge_angle_exact_vision_cg",
+			"live_seen=%s cg=%s dead=%s pred=%s" % [str(live_seen_e), str(res_w0e["saw_cg"]), str(res_w0e["enemy_dead"]), String(pr_w0e.get("outcome", ""))])
+
+	# 10B. space_hull Wave 0 single-swing double-kill (2 -> 0 in one spin) triggers CG via always-on lookahead
+	var ctx_dk := await _open_wait(Catalog.index_for_id("space_hull"))
+	var lv_dk: Node = ctx_dk["level"]
+	var pl_dk: Node = ctx_dk["player"]
+	var cm_dk: Node = ctx_dk["cam"]
+	var sc_dk: Node = ctx_dk["scene"]
+	var cg_dk := _get_wave_cg(sc_dk)
+	var pred_dk := _get_predictor(sc_dk)
+	_session().set_game_param("rules.god_mode", true)
+	_session().set_game_param("rules.one_hit_kill", false)
+	_session().set_game_param("mob.block_when_visible", true)
+	var w0_dk: Array = lv_dk.get("_wave_units")[0] if (lv_dk != null and lv_dk.get("_wave_units") is Array and not (lv_dk.get("_wave_units") as Array).is_empty()) else []
+	if w0_dk.size() >= 2:
+		var a0: Node = w0_dk[0]
+		var a1: Node = w0_dk[1]
+		a0.hp = 1.0
+		a1.hp = 1.0
+		# Stay near Wave 0's bow spawn so Wave 1's Z trigger does not fire!
+		var p_dk: Vector3 = a0.rig.global_position if a0.get("rig") != null else a0.global_position
+		p_dk.y = maxf(p_dk.y, 120.0)
+		# Place BOTH Wave-0 enemies behind the player (+Z) within spin reach, camera looking -Z (both unseen)
+		var p_a0 := p_dk + Vector3(-0.6, 0.0, 1.8)
+		var p_a1 := p_dk + Vector3(0.6, 0.0, 2.2)
+		a0.global_position = p_a0
+		if a0.get("rig") != null:
+			a0.rig.global_position = p_a0
+		if "zero_g_vel" in a0:
+			a0.zero_g_vel = Vector3.ZERO
+		a1.global_position = p_a1
+		if a1.get("rig") != null:
+			a1.rig.global_position = p_a1
+		if "zero_g_vel" in a1:
+			a1.zero_g_vel = Vector3.ZERO
+		_teleport_player(lv_dk, pl_dk, p_dk)
+		pl_dk.zero_g_velocity = Vector3.ZERO
+		if cm_dk != null:
+			cm_dk.zero_g_basis = Basis.IDENTITY
+			cm_dk.yaw = 0.0
+			cm_dk.pitch = 0.0
+		if "zero_g_rot" in pl_dk:
+			pl_dk.zero_g_rot = Basis.IDENTITY
+		pl_dk.rig.global_transform = Transform3D(Basis.from_scale(pl_dk.rig.scale), pl_dk.rig.global_position)
+		pl_dk.rig.heading = 0.0
+		await process_frame
+		await process_frame
+		var alive_before_dk := int(lv_dk.call("current_wave_alive_count"))
+		OS.delay_msec(110)
+		pl_dk.call("_attack", "spin")
+		var res_dk := await _wait_cg_completion(cg_dk, a1, pl_dk, 360)
+		var alive_after_dk := int(lv_dk.call("current_wave_alive_count"))
+		var pr_dk: Dictionary = pred_dk.call("get_latest_result") if pred_dk != null else {}
+		_note(alive_before_dk == 2 and alive_after_dk == 0 and bool(res_dk["saw_cg"]) and String(pr_dk.get("outcome", "")) == "target_killed",
+			"space_hull_wave0_double_kill_same_swing_cg",
+			"before=%d after=%d cg=%s pred=%s" % [alive_before_dk, alive_after_dk, str(res_dk["saw_cg"]), String(pr_dk.get("outcome", ""))])
+
+	# 10C. Unconditional AABB broadphase -> exact mesh fine ranged hit parity (normal non-CG gameplay)
+	var DeathFracScript: Script = load("res://core/death_fracture.gd")
+	var SimProjScript: Script = load("res://core/sim_projectile_core.gd")
+	var ctx_em := await _open_wait(Catalog.index_for_id("galleria"))
+	var lv_em: Node = ctx_em["level"]
+	var pl_em: Node = ctx_em["player"]
+	var ws_em := _isolate_enemy(lv_em, "kind", "archer")
+	if ws_em != null and DeathFracScript != null and SimProjScript != null:
+		var pod_parts: Array = DeathFracScript.call("extract_pod_mesh_parts", ws_em, ws_em.rig, false)
+		var rig_xf: Transform3D = ws_em.rig.global_transform
+		var world_aabb: AABB = SimProjScript.call("compute_world_aabb_pod", rig_xf, pod_parts)
+		var c_ws: Vector3 = world_aabb.get_center()
+		# Centerline ray MUST hit both live sweep_exact_mesh & POD check_ranged_hit_exact_pod
+		var r_a := c_ws + Vector3(0.0, 0.0, 4.0)
+		var r_b := c_ws + Vector3(0.0, 0.0, -4.0)
+		var live_hit: Dictionary = DeathFracScript.call("sweep_exact_mesh", ws_em, r_a, r_b, 0.06, false)
+		var pod_hit: Dictionary = SimProjScript.call("check_ranged_hit_exact_pod", r_a, r_b, 0.06, false, world_aabb, rig_xf, pod_parts, [])
+		# Corner ray inside AABB but missing actual WheelSentry mesh MUST miss in both live & POD!
+		var corner_off := Vector3(world_aabb.size.x * 0.47, world_aabb.size.y * 0.47, 0.0)
+		var m_a := c_ws + corner_off + Vector3(0.0, 0.0, 4.0)
+		var m_b := c_ws + corner_off + Vector3(0.0, 0.0, -4.0)
+		var live_miss: Dictionary = DeathFracScript.call("sweep_exact_mesh", ws_em, m_a, m_b, 0.06, false)
+		var pod_miss: Dictionary = SimProjScript.call("check_ranged_hit_exact_pod", m_a, m_b, 0.06, false, world_aabb, rig_xf, pod_parts, [])
+		# Player (Vesper) FP-hidden body meshes MUST also be extracted with ignore_visibility=true
+		var pl_parts: Array = DeathFracScript.call("extract_pod_mesh_parts", pl_em, pl_em.rig, true)
+		var em_ok := not pod_parts.is_empty() and not pl_parts.is_empty() \
+			and bool(live_hit.get("has_mesh", false)) and bool(live_hit.get("hit", false)) and bool(pod_hit.get("hit", false)) \
+			and (not bool(live_miss.get("hit", true))) and (not bool(pod_miss.get("hit", true)))
+		_note(em_ok, "exact_mesh_ranged_hit_live_pod_parity",
+			"ws_parts=%d pl_parts=%d hit=%s/%s miss=%s/%s" % [
+				pod_parts.size(), pl_parts.size(),
+				str(live_hit.get("hit")), str(pod_hit.get("hit")),
+				str(live_miss.get("hit")), str(pod_miss.get("hit"))])
 
 	print("==== prediction_parity_test: %s (%d fails) ====" % ["PASS" if _fails == 0 else "FAIL", _fails])
 	quit(0 if _fails == 0 else 1)
