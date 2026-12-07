@@ -4,7 +4,8 @@ extends CanvasLayer
 ## Act 1: W/A/S/D movement cluster, Spacebar jump, Shift dash, Mouse look.
 ##        Each symbol illuminates individually on player input.
 ## Act 2: Shown 1.0s after all Act 1 symbols have illuminated:
-##        LMB Attack, RMB Block/Parry, E Spin Slash (no Q heavy slash).
+##        LMB / W+LMB Forward Slash, A+LMB Left Slash, S+LMB Back Slash,
+##        D+LMB Right Slash, RMB Block/Parry, E Spin Slash (no Q heavy slash).
 ##        Emits `act2_completed` 1.0s after all Act 2 symbols illuminate to open the door.
 
 signal act1_completed
@@ -57,6 +58,9 @@ var _act1 := {
 }
 var _act2 := {
 	"lmb": false,
+	"slash_left": false,
+	"slash_right": false,
+	"slash_back": false,
 	"rmb": false,
 	"e": false,
 }
@@ -69,11 +73,17 @@ var _held := {
 	"shift": false,
 	"look": false,
 	"lmb": false,
+	"slash_left": false,
+	"slash_right": false,
+	"slash_back": false,
 	"rmb": false,
 	"e": false,
 }
 var _look_hold_t := 0.0
 var _last_sig := 0
+var _prev_attack_down := false
+var _attack_edge_handled := false
+var _active_attack_slot := ""
 
 
 func _ready() -> void:
@@ -97,6 +107,9 @@ func reset() -> void:
 	_mouse_accum = 0.0
 	_look_hold_t = 0.0
 	_has_prev_cam = false
+	_prev_attack_down = false
+	_attack_edge_handled = false
+	_active_attack_slot = ""
 	for k in _act1:
 		_act1[k] = false
 	for k in _act2:
@@ -127,6 +140,9 @@ func skip_and_complete() -> void:
 		_held[k] = false
 	_wait_timer = 0.0
 	_fade = 0.0
+	_prev_attack_down = false
+	_attack_edge_handled = false
+	_active_attack_slot = ""
 	_phase = Phase.COMPLETED
 	hide()
 	if _canvas != null:
@@ -182,12 +198,14 @@ func _input(event: InputEvent) -> void:
 				if _mouse_accum >= MOUSE_LOOK_THRESHOLD_PX:
 					_act1["look"] = true
 	elif _phase == Phase.ACT2 or _phase == Phase.ACT2_WAIT:
-		if event is InputEventMouseButton and (event as InputEventMouseButton).pressed:
-			var btn := (event as InputEventMouseButton).button_index
-			if btn == MOUSE_BUTTON_LEFT:
-				_act2["lmb"] = true
-			elif btn == MOUSE_BUTTON_RIGHT:
-				_act2["rmb"] = true
+		if _event_just_pressed(event, "attack_light", 0, MOUSE_BUTTON_LEFT):
+			_classify_act2_attack()
+			_prev_attack_down = true
+			_attack_edge_handled = true
+		if _event_just_pressed(event, "parry", 0, MOUSE_BUTTON_RIGHT):
+			_act2["rmb"] = true
+		if _event_just_pressed(event, "attack_spin", KEY_E, 0):
+			_act2["e"] = true
 
 
 func _process(delta: float) -> void:
@@ -267,17 +285,77 @@ func _poll_act1() -> void:
 
 
 func _poll_act2() -> void:
-	_held["lmb"] = _action_held("attack_light", 0, MOUSE_BUTTON_LEFT)
+	var attack_down := _action_held("attack_light", 0, MOUSE_BUTTON_LEFT)
+	if attack_down and not _prev_attack_down and not _attack_edge_handled:
+		_classify_act2_attack()
+	_prev_attack_down = attack_down
+	if not attack_down:
+		_attack_edge_handled = false
+		_active_attack_slot = ""
+	for k in ["lmb", "slash_left", "slash_right", "slash_back"]:
+		_held[k] = attack_down and _active_attack_slot == k
+
 	_held["rmb"] = _action_held("parry", 0, MOUSE_BUTTON_RIGHT)
 	_held["e"] = _action_held("attack_spin", KEY_E)
-	for k in ["lmb", "rmb", "e"]:
-		if _held[k]:
-			_act2[k] = true
+	if _held["rmb"]:
+		_act2["rmb"] = true
+	if _held["e"]:
+		_act2["e"] = true
+
+
+func _classify_act2_attack() -> void:
+	var left_held := _action_pressed("move_left", KEY_A)
+	var right_held := _action_pressed("move_right", KEY_D)
+	var fwd_held := _action_pressed("move_forward", KEY_W)
+	var back_held := _action_pressed("move_back", KEY_S)
+	var mv_x := (1.0 if right_held else 0.0) - (1.0 if left_held else 0.0)
+	var mv_y := (1.0 if back_held else 0.0) - (1.0 if fwd_held else 0.0)
+	var slot := "lmb"
+	if absf(mv_x) > 0.5 and absf(mv_x) >= absf(mv_y):
+		slot = "slash_left" if mv_x < 0.0 else "slash_right"
+	elif mv_y > 0.5:
+		slot = "slash_back"
+	_act2[slot] = true
+	_active_attack_slot = slot
+	_held[slot] = true
+
+
+func _action_pressed(action: String, fallback_key: int = 0, fallback_mouse: int = 0) -> bool:
+	if InputMap.has_action(action):
+		if Input.is_action_pressed(action):
+			return true
+		if not InputMap.action_get_events(action).is_empty():
+			return false
+	if fallback_key != 0 and Input.is_key_pressed(fallback_key):
+		return true
+	if fallback_mouse != 0 and Input.is_mouse_button_pressed(fallback_mouse):
+		return true
+	return false
+
+
+func _event_just_pressed(event: InputEvent, action: String, fallback_key: int = 0, fallback_mouse: int = 0) -> bool:
+	if event == null:
+		return false
+	if InputMap.has_action(action):
+		if event.is_action_pressed(action):
+			return true
+		if not InputMap.action_get_events(action).is_empty():
+			return false
+	if fallback_mouse != 0 and event is InputEventMouseButton:
+		var mb := event as InputEventMouseButton
+		return mb.pressed and mb.button_index == fallback_mouse
+	if fallback_key != 0 and event is InputEventKey:
+		var kb := event as InputEventKey
+		return kb.pressed and not kb.echo and (kb.keycode == fallback_key or kb.physical_keycode == fallback_key)
+	return false
 
 
 func _action_held(action: String, fallback_key: int = 0, fallback_mouse: int = 0) -> bool:
-	if InputMap.has_action(action) and (Input.is_action_pressed(action) or Input.is_action_just_pressed(action)):
-		return true
+	if InputMap.has_action(action):
+		if Input.is_action_pressed(action) or Input.is_action_just_pressed(action):
+			return true
+		if not InputMap.action_get_events(action).is_empty():
+			return false
 	if fallback_key != 0 and Input.is_key_pressed(fallback_key):
 		return true
 	if fallback_mouse != 0 and Input.is_mouse_button_pressed(fallback_mouse):
@@ -377,38 +455,90 @@ func _draw_act1(vp: Vector2, s: float, alpha: float) -> void:
 
 
 func _draw_act2(vp: Vector2, s: float, alpha: float) -> void:
-	var panel_w := 560.0 * s
-	var panel_h := 162.0 * s
+	var panel_w := 920.0 * s
+	var panel_h := 172.0 * s
 	var cx := vp.x * 0.5
 	var bottom_y := vp.y - 40.0 * s
 	var panel := Rect2(cx - panel_w * 0.5, bottom_y - panel_h, panel_w, panel_h)
 	_draw_backdrop(panel, "◈ 训练协议 · 02 // 武器与弹反", alpha, s)
 
-	var content_y := panel.position.y + 38.0 * s
+	var content_y := panel.position.y + 40.0 * s
+	var icon_y := content_y + 38.0 * s
+	var caption_y := panel.end.y - 18.0 * s
+	var step_x := 146.0 * s
 	var col_x := [
-		cx - 170.0 * s,
-		cx,
-		cx + 170.0 * s,
+		cx - 2.5 * step_x,
+		cx - 1.5 * step_x,
+		cx - 0.5 * step_x,
+		cx + 0.5 * step_x,
+		cx + 1.5 * step_x,
+		cx + 2.5 * step_x,
 	]
 
-	# 1) LMB Attack
-	_draw_mouse_icon(Vector2(col_x[0], content_y + 36.0 * s), s, "lmb", bool(_act2["lmb"]), bool(_held["lmb"]), alpha)
-	_draw_caption(col_x[0], panel.end.y - 16.0 * s, "左键 · 攻击", bool(_act2["lmb"]), alpha, s)
+	var lmb_key := _short_key("attack_light", "左键")
+	var left_key := _short_key("move_left", "A")
+	var back_key := _short_key("move_back", "S")
+	var right_key := _short_key("move_right", "D")
+	var rmb_key := _short_key("parry", "右键")
+	var spin_key := _short_key("attack_spin", "E")
+	var cap_fs := maxi(11, roundi(13.0 * s))
 
-	# 2) RMB Block/Parry
-	_draw_mouse_icon(Vector2(col_x[1], content_y + 36.0 * s), s, "rmb", bool(_act2["rmb"]), bool(_held["rmb"]), alpha)
-	_draw_caption(col_x[1], panel.end.y - 16.0 * s, "右键 · 格挡 / 弹反", bool(_act2["rmb"]), alpha, s)
+	# 1) LMB / W+LMB Forward Slash
+	_draw_mouse_icon(Vector2(col_x[0], icon_y), s, "lmb", bool(_act2["lmb"]), bool(_held["lmb"]), alpha)
+	_draw_caption(col_x[0], caption_y, "%s · 前斩" % lmb_key, bool(_act2["lmb"]), alpha, s, cap_fs)
 
-	# 3) E Spin Slash
+	# 2) A + LMB Left Slash
+	_draw_slash_combo_icon(Vector2(col_x[1], icon_y), s, left_key, bool(_act2["slash_left"]), bool(_held["slash_left"]), alpha)
+	_draw_caption(col_x[1], caption_y, "%s+%s · 向左斩" % [left_key, lmb_key], bool(_act2["slash_left"]), alpha, s, cap_fs)
+
+	# 3) S + LMB Back Slash
+	_draw_slash_combo_icon(Vector2(col_x[2], icon_y), s, back_key, bool(_act2["slash_back"]), bool(_held["slash_back"]), alpha)
+	_draw_caption(col_x[2], caption_y, "%s+%s · 向后斩" % [back_key, lmb_key], bool(_act2["slash_back"]), alpha, s, cap_fs)
+
+	# 4) D + LMB Right Slash
+	_draw_slash_combo_icon(Vector2(col_x[3], icon_y), s, right_key, bool(_act2["slash_right"]), bool(_held["slash_right"]), alpha)
+	_draw_caption(col_x[3], caption_y, "%s+%s · 向右斩" % [right_key, lmb_key], bool(_act2["slash_right"]), alpha, s, cap_fs)
+
+	# 5) RMB Block/Parry
+	_draw_mouse_icon(Vector2(col_x[4], icon_y), s, "rmb", bool(_act2["rmb"]), bool(_held["rmb"]), alpha)
+	_draw_caption(col_x[4], caption_y, "%s · 格挡 / 弹反" % rmb_key, bool(_act2["rmb"]), alpha, s, cap_fs)
+
+	# 6) E Spin Slash
 	var e_size := Vector2(54.0, 48.0) * s
-	var e_rect := Rect2(Vector2(col_x[2], content_y + 36.0 * s) - e_size * 0.5, e_size)
-	_draw_keycap(e_rect, _short_key("attack_spin", "E"), bool(_act2["e"]), bool(_held["e"]), "", alpha, s)
-	_draw_caption(col_x[2], panel.end.y - 16.0 * s, "E · 回旋斩", bool(_act2["e"]), alpha, s)
+	var e_rect := Rect2(Vector2(col_x[5], icon_y) - e_size * 0.5, e_size)
+	_draw_keycap(e_rect, spin_key, bool(_act2["e"]), bool(_held["e"]), "", alpha, s)
+	_draw_caption(col_x[5], caption_y, "%s · 回旋斩" % spin_key, bool(_act2["e"]), alpha, s, cap_fs)
 
 
 func _short_key(action: String, fallback: String) -> String:
 	var text := _binding_caption(action, fallback)
+	match text:
+		"鼠标左键":
+			return "左键"
+		"鼠标右键":
+			return "右键"
+		"鼠标中键":
+			return "中键"
 	return text if text.length() <= 6 else fallback
+
+
+func _draw_slash_combo_icon(center: Vector2, s: float, key_text: String, lit: bool, held: bool, alpha: float) -> void:
+	var key_size := Vector2(38.0, 38.0) * s
+	var gap := 16.0 * s
+	var mouse_scale := 0.78
+	var mouse_w := 42.0 * s * mouse_scale
+	var total_w := key_size.x + gap + mouse_w
+	var left_x := center.x - total_w * 0.5
+
+	var key_rect := Rect2(Vector2(left_x, center.y - key_size.y * 0.5 - 1.5 * s), key_size)
+	_draw_keycap(key_rect, key_text, lit, held, "", alpha, s)
+
+	var plus_x := left_x + key_size.x + gap * 0.5
+	var plus_col := Color(C_LIT_INK if lit else C_IDLE_INK, (0.94 if lit else 0.78) * alpha)
+	_draw_centered_str("+", Vector2(plus_x, center.y + 4.5 * s), maxi(11, roundi(14.0 * s)), plus_col)
+
+	var mouse_center := Vector2(left_x + key_size.x + gap + mouse_w * 0.5, center.y)
+	_draw_mouse_icon(mouse_center, s, "lmb", lit, held, alpha, mouse_scale)
 
 
 func _draw_backdrop(rect: Rect2, title: String, alpha: float, s: float) -> void:
@@ -516,9 +646,10 @@ func _draw_keycap(rect: Rect2, text: String, lit: bool, held: bool, glyph: Strin
 		_draw_centered_str(text, Vector2(center.x, center.y + 5.0 * s), fs, ink)
 
 
-func _draw_mouse_icon(center: Vector2, s: float, mode: String, lit: bool, held: bool, alpha: float) -> void:
-	var w := 42.0 * s
-	var h := 62.0 * s
+func _draw_mouse_icon(center: Vector2, s: float, mode: String, lit: bool, held: bool, alpha: float, icon_scale: float = 1.0) -> void:
+	var ms := s * icon_scale
+	var w := 42.0 * ms
+	var h := 62.0 * ms
 	var hw := w * 0.5
 	var hh := h * 0.5
 	var body := PackedVector2Array([
@@ -540,7 +671,7 @@ func _draw_mouse_icon(center: Vector2, s: float, mode: String, lit: bool, held: 
 	ink.a *= alpha
 
 	if lit:
-		_canvas.draw_circle(center, 34.0 * s, Color(C_LIT_GLOW, C_LIT_GLOW.a * alpha))
+		_canvas.draw_circle(center, 34.0 * ms, Color(C_LIT_GLOW, C_LIT_GLOW.a * alpha))
 
 	_canvas.draw_colored_polygon(body, fill)
 
@@ -548,50 +679,50 @@ func _draw_mouse_icon(center: Vector2, s: float, mode: String, lit: bool, held: 
 	var split_dy := -hh * 0.12
 	var lmb_poly := PackedVector2Array([
 		center + Vector2(-hw * 0.62, -hh),
-		center + Vector2(-1.5 * s, -hh),
-		center + Vector2(-1.5 * s, split_dy),
+		center + Vector2(-1.5 * ms, -hh),
+		center + Vector2(-1.5 * ms, split_dy),
 		center + Vector2(-hw, split_dy),
 		center + Vector2(-hw, -hh * 0.55),
 	])
 	var rmb_poly := PackedVector2Array([
-		center + Vector2(1.5 * s, -hh),
+		center + Vector2(1.5 * ms, -hh),
 		center + Vector2(hw * 0.62, -hh),
 		center + Vector2(hw, -hh * 0.55),
 		center + Vector2(hw, split_dy),
-		center + Vector2(1.5 * s, split_dy),
+		center + Vector2(1.5 * ms, split_dy),
 	])
 
 	if mode == "lmb":
 		var btn_col := Color(rim, (0.82 if lit else 0.45) * alpha)
 		_canvas.draw_colored_polygon(lmb_poly, btn_col)
 		# Click ripple arc at top-left
-		var arc_r := (11.0 + sin(_pulse_t * 5.0) * 1.5) * s
-		_canvas.draw_arc(center + Vector2(-hw * 0.68, -hh * 0.78), arc_r, PI * 0.85, PI * 1.55, 8, Color(rim, 0.85 * alpha), 1.5 * s, true)
+		var arc_r := (11.0 + sin(_pulse_t * 5.0) * 1.5) * ms
+		_canvas.draw_arc(center + Vector2(-hw * 0.68, -hh * 0.78), arc_r, PI * 0.85, PI * 1.55, 8, Color(rim, 0.85 * alpha), 1.5 * ms, true)
 	elif mode == "rmb":
 		var btn_col := Color(rim if lit else Style.ACCENT_ALT, (0.82 if lit else 0.45) * alpha)
 		_canvas.draw_colored_polygon(rmb_poly, btn_col)
 		# Click ripple arc at top-right
-		var arc_r := (11.0 + sin(_pulse_t * 5.0) * 1.5) * s
-		_canvas.draw_arc(center + Vector2(hw * 0.68, -hh * 0.78), arc_r, -PI * 0.55, PI * 0.15, 8, Color(rim if lit else Style.ACCENT_ALT, 0.85 * alpha), 1.5 * s, true)
+		var arc_r := (11.0 + sin(_pulse_t * 5.0) * 1.5) * ms
+		_canvas.draw_arc(center + Vector2(hw * 0.68, -hh * 0.78), arc_r, -PI * 0.55, PI * 0.15, 8, Color(rim if lit else Style.ACCENT_ALT, 0.85 * alpha), 1.5 * ms, true)
 	elif mode == "look":
 		# 4-way movement chevrons around mouse
 		var chev_col := Color(rim if lit else ink, (0.95 if lit else 0.62) * alpha)
-		var off_x := hw + 9.0 * s
-		var off_y := hh + 7.0 * s
-		_draw_chevron(center + Vector2(-off_x, 0.0), Vector2.LEFT, 4.5 * s, chev_col)
-		_draw_chevron(center + Vector2(off_x, 0.0), Vector2.RIGHT, 4.5 * s, chev_col)
-		_draw_chevron(center + Vector2(0.0, -off_y), Vector2.UP, 4.0 * s, chev_col)
-		_draw_chevron(center + Vector2(0.0, off_y), Vector2.DOWN, 4.0 * s, chev_col)
+		var off_x := hw + 9.0 * ms
+		var off_y := hh + 7.0 * ms
+		_draw_chevron(center + Vector2(-off_x, 0.0), Vector2.LEFT, 4.5 * ms, chev_col)
+		_draw_chevron(center + Vector2(off_x, 0.0), Vector2.RIGHT, 4.5 * ms, chev_col)
+		_draw_chevron(center + Vector2(0.0, -off_y), Vector2.UP, 4.0 * ms, chev_col)
+		_draw_chevron(center + Vector2(0.0, off_y), Vector2.DOWN, 4.0 * ms, chev_col)
 		# Optical sensor glow inside palm area
-		_canvas.draw_circle(center + Vector2(0.0, hh * 0.36), 4.0 * s, Color(rim if lit else Style.FOCUS, (0.85 if lit else 0.35) * alpha))
+		_canvas.draw_circle(center + Vector2(0.0, hh * 0.36), 4.0 * ms, Color(rim if lit else Style.FOCUS, (0.85 if lit else 0.35) * alpha))
 
 	# Outer outline + button dividers + scroll wheel
 	_canvas.draw_polyline(body + PackedVector2Array([body[0]]), rim, 1.6 if lit else 1.2, true)
-	_canvas.draw_line(center + Vector2(-hw, split_dy), center + Vector2(hw, split_dy), Color(rim, 0.65 * alpha), 1.1 * s, true)
-	_canvas.draw_line(center + Vector2(0.0, -hh), center + Vector2(0.0, split_dy), Color(rim, 0.65 * alpha), 1.1 * s, true)
-	var wheel := Rect2(center + Vector2(-3.0 * s, -hh * 0.75), Vector2(6.0 * s, 14.0 * s))
+	_canvas.draw_line(center + Vector2(-hw, split_dy), center + Vector2(hw, split_dy), Color(rim, 0.65 * alpha), 1.1 * ms, true)
+	_canvas.draw_line(center + Vector2(0.0, -hh), center + Vector2(0.0, split_dy), Color(rim, 0.65 * alpha), 1.1 * ms, true)
+	var wheel := Rect2(center + Vector2(-3.0 * ms, -hh * 0.75), Vector2(6.0 * ms, 14.0 * ms))
 	_canvas.draw_rect(wheel, Color(Style.INK, 0.65 * alpha))
-	_canvas.draw_rect(wheel, rim, false, 1.1 * s)
+	_canvas.draw_rect(wheel, rim, false, 1.1 * ms)
 
 
 func _draw_chevron(tip: Vector2, dir: Vector2, sz: float, col: Color) -> void:
@@ -604,9 +735,10 @@ func _draw_chevron(tip: Vector2, dir: Vector2, sz: float, col: Color) -> void:
 	_canvas.draw_polyline(pts, col, 1.6, true)
 
 
-func _draw_caption(cx: float, baseline: float, text: String, lit: bool, alpha: float, s: float) -> void:
+func _draw_caption(cx: float, baseline: float, text: String, lit: bool, alpha: float, s: float, fs_override: int = 0) -> void:
 	var col := Color(C_LIT_INK if lit else Style.MUTED, (0.95 if lit else 0.80) * alpha)
-	_draw_centered_str(text, Vector2(cx, baseline), maxi(12, roundi(14.0 * s)), col)
+	var fs := fs_override if fs_override > 0 else maxi(12, roundi(14.0 * s))
+	_draw_centered_str(text, Vector2(cx, baseline), fs, col)
 
 
 func _draw_centered_str(text: String, center_baseline: Vector2, fs: int, col: Color) -> void:
