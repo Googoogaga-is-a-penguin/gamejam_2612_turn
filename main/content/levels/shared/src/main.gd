@@ -571,6 +571,8 @@ func _step_simulation(dt: float, is_cg_substep: bool) -> void:
 	level.step(dt, ctx)
 	if not is_cg_substep or _cg_controller == null:
 		cam.step(dt, level.arena)
+	elif _cg_controller.has_method("sync_sim_vision_camera"):
+		_cg_controller.call("sync_sim_vision_camera")
 	var targets: Array = level.combat_targets() if level.has_method("combat_targets") else level.enemies
 	var p_events := Combat.player_swing(player, targets, cam, level.arena.get("walls", []), replay, dt)
 	var fast_kill_ev: Dictionary = {}

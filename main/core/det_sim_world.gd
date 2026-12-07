@@ -336,6 +336,7 @@ func step_2s(snapshot: SnapScript) -> Dictionary:
 		var e0_pos := Vector3.ZERO
 		var e0_vel := Vector3.ZERO
 		var e0_hp := 0.0
+		var e0_id := 0
 		var rep_idx := clampi(int(kill_info.get("last_killed_idx", 0)), 0, maxi(enemies.size() - 1, 0))
 		if not enemies.is_empty():
 			for ei_c in enemies.size():
@@ -347,6 +348,7 @@ func step_2s(snapshot: SnapScript) -> Dictionary:
 			e0_pos = e_rep["pos"]
 			e0_vel = e_rep["vel"]
 			e0_hp = float(e_rep["hp"])
+			e0_id = int(e_rep.get("id", 0))
 
 		_tick_states.append({
 			"tick": tick_idx,
@@ -361,6 +363,7 @@ func step_2s(snapshot: SnapScript) -> Dictionary:
 			"enemy_pos": e0_pos,
 			"enemy_vel": e0_vel,
 			"enemy_hp": e0_hp,
+			"enemy_id": e0_id,
 			"enemy_alive": target_alive,
 			"projectiles_alive": projs.size(),
 			"rng_state": int(rng_box[0]),
@@ -398,7 +401,13 @@ func step_2s(snapshot: SnapScript) -> Dictionary:
 				c_aid = trigger_action_id
 			var c_kind: StringName = SimKin._sn(e_dead.get("last_causal_kind"), &"")
 			var kcause := "projectile_parry" if (c_kind == &"parry" or SimKin._s(kill_info.get("kill_cause"), "") == "projectile_parry") else "melee_slash"
+			var killed_ids := PackedInt64Array()
+			for ek_i in enemies.size():
+				var k_eid := int((enemies[ek_i] as Dictionary).get("id", 0))
+				if k_eid != 0:
+					killed_ids.append(k_eid)
 			return {
+				"killed_enemy_ids": killed_ids,
 				"outcome": "target_killed",
 				"trigger_action_id": trigger_action_id,
 				"causal_action_id": c_aid,

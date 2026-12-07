@@ -904,6 +904,57 @@ func _run() -> void:
 			"space_hull_wave0_double_kill_same_swing_cg",
 			"before=%d after=%d cg=%s pred=%s" % [alive_before_dk, alive_after_dk, str(res_dk["saw_cg"]), String(pr_dk.get("outcome", ""))])
 
+	# 10D. Staggered multi-kill: second enemy is reached several ticks after the first while the
+	# player drifts through the spin. Both must die (no seen-block on the 2nd, CG targets the LAST kill).
+	var ctx_sk := await _open_wait(Catalog.index_for_id("space_hull"))
+	var lv_sk: Node = ctx_sk["level"]
+	var pl_sk: Node = ctx_sk["player"]
+	var cm_sk: Node = ctx_sk["cam"]
+	var sc_sk: Node = ctx_sk["scene"]
+	var cg_sk := _get_wave_cg(sc_sk)
+	var pred_sk := _get_predictor(sc_sk)
+	_session().set_game_param("rules.god_mode", true)
+	_session().set_game_param("rules.one_hit_kill", false)
+	_session().set_game_param("mob.block_when_visible", true)
+	var w0_sk: Array = lv_sk.get("_wave_units")[0] if (lv_sk != null and lv_sk.get("_wave_units") is Array and not (lv_sk.get("_wave_units") as Array).is_empty()) else []
+	if w0_sk.size() >= 2:
+		var s0: Node = w0_sk[0]
+		var s1: Node = w0_sk[1]
+		s0.hp = 1.0
+		s1.hp = 1.0
+		var p_sk: Vector3 = s0.rig.global_position if s0.get("rig") != null else s0.global_position
+		p_sk.y = maxf(p_sk.y, 120.0)
+		var q0 := p_sk + Vector3(-0.6, 0.0, 1.6)
+		var q1 := p_sk + Vector3(0.7, 0.0, 2.9)
+		for pair in [[s0, q0], [s1, q1]]:
+			var sn: Node = pair[0]
+			sn.global_position = pair[1]
+			if sn.get("rig") != null:
+				sn.rig.global_position = pair[1]
+			if "zero_g_vel" in sn:
+				sn.zero_g_vel = Vector3.ZERO
+		_teleport_player(lv_sk, pl_sk, p_sk)
+		pl_sk.zero_g_velocity = Vector3(0.0, 0.0, 5.0)
+		if cm_sk != null:
+			cm_sk.zero_g_basis = Basis.IDENTITY
+			cm_sk.yaw = 0.0
+			cm_sk.pitch = 0.0
+		if "zero_g_rot" in pl_sk:
+			pl_sk.zero_g_rot = Basis.IDENTITY
+		pl_sk.rig.global_transform = Transform3D(Basis.from_scale(pl_sk.rig.scale), pl_sk.rig.global_position)
+		pl_sk.rig.heading = 0.0
+		await process_frame
+		await process_frame
+		var alive_before_sk := int(lv_sk.call("current_wave_alive_count"))
+		OS.delay_msec(110)
+		pl_sk.call("_attack", "spin")
+		var res_sk := await _wait_cg_completion(cg_sk, s1, pl_sk, 360)
+		var alive_after_sk := int(lv_sk.call("current_wave_alive_count"))
+		var pr_sk: Dictionary = pred_sk.call("get_latest_result") if pred_sk != null else {}
+		_note(alive_before_sk == 2 and alive_after_sk == 0 and not bool(s0.get("alive")) and not bool(s1.get("alive")) and bool(res_sk["saw_cg"]) and not bool(cg_sk.get("active")),
+			"space_hull_staggered_multi_kill_all_die_cg",
+			"before=%d after=%d s0=%s s1=%s cg=%s pred=%s" % [alive_before_sk, alive_after_sk, str(s0.get("alive")), str(s1.get("alive")), str(res_sk["saw_cg"]), String(pr_sk.get("outcome", ""))])
+
 	# 10C. Unconditional AABB broadphase -> exact mesh fine ranged hit parity (normal non-CG gameplay)
 	var DeathFracScript: Script = load("res://core/death_fracture.gd")
 	var SimProjScript: Script = load("res://core/sim_projectile_core.gd")

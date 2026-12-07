@@ -194,7 +194,15 @@ var _traffic_external_set: bool = false
 # Visual slow-mo pose snapshots: slot 0 = prev tick, slot 1 = curr tick
 var _pose_valid := [false, false]
 var _player_pose_xfs := [[], []]   # Array of [Node3D, Transform3D]
-var _enemy_pose_xfs := [[], []]
+var _enemy_pose_xfs := [{}, {}]    # Dictionary: enemy instance id -> Array of [Node3D, Transform3D]
+
+# Multi-kill wave clear: every countable enemy of this wave + simulated vision camera
+var _wave_enemies: Array = []
+var _extra_debris_tokens: Array = []
+var _sim_cam_init_ppos: Vector3 = Vector3.ZERO
+var _sim_cam_init_xf: Transform3D = Transform3D.IDENTITY
+var _sim_cam_init_fov: float = 70.0
+var _has_sim_cam_init: bool = false
 var _car_pose_xfs := [[], []]      # Array of [Node3D, Transform3D]
 var _proj_pose_xfs := [{}, {}]     # Dictionary: proj_key -> [Node3D, Transform3D]
 
@@ -274,30 +282,136 @@ func on_prediction_ready(result: Dictionary, predictor: Object = null, main_node
 	return start(m, target_enemy, result, causal_rec)
 
 
+func _is_hub_node(en: Node) -> bool:
+	var k: Variant = en.get("kind")
+	var eid: Variant = en.get("enemy_id")
+	return (k != null and str(k) == "hub") or (eid != null and str(eid) == "energy_hub")
+
+
+## All countable (non-hub) enemies of the level, de-duplicated, from combat_targets() and enemies.
+func _collect_countable_enemies(level_node: Node) -> Array:
+	var out: Array = []
+	var seen := {}
+	var lists: Array = []
+	if level_node != null and is_instance_valid(level_node):
+		if level_node.has_method("combat_targets"):
+			var ct: Variant = level_node.call("combat_targets")
+			if ct is Array:
+				lists.append(ct)
+		var en_v: Variant = level_node.get("enemies")
+		if en_v is Array:
+			lists.append(en_v)
+	for lst in lists:
+		for e in (lst as Array):
+			if not (e is Node) or not is_instance_valid(e):
+				continue
+			var en := e as Node
+			if _is_hub_node(en):
+				continue
+			var iid := en.get_instance_id()
+			if seen.has(iid):
+				continue
+			seen[iid] = true
+			out.append(en)
+	return out
+
+
 func _resolve_target_from_prediction(level_node: Node, result: Dictionary) -> Node:
 	var explicit: Variant = result.get("target_enemy", null)
 	if explicit is Node and is_instance_valid(explicit):
 		return explicit as Node
-	var list: Array = []
-	if level_node.has_method("combat_targets"):
-		var ct: Variant = level_node.call("combat_targets")
-		if ct is Array:
-			list = ct as Array
-	elif level_node.get("enemies") is Array:
-		list = level_node.get("enemies") as Array
+	var list: Array = _collect_countable_enemies(level_node)
+	var tgt_id_v: Variant = result.get("target_enemy_id", 0)
+	var tgt_id := int(tgt_id_v) if tgt_id_v != null else 0
+	var tgt_slot_v: Variant = result.get("target_slot_idx", -1)
+	var tgt_slot := int(tgt_slot_v) if tgt_slot_v != null else -1
+	if tgt_id != 0:
+		for e in list:
+			if (e as Node).get_instance_id() == tgt_id:
+				return e as Node
+	if tgt_slot >= 0:
+		for e in list:
+			var sv: Variant = (e as Node).get("slot_idx")
+			if sv != null and int(sv) == tgt_slot:
+				return e as Node
 	var dead_fallback: Node = null
 	for e in list:
-		if not (e is Node) or not is_instance_valid(e):
-			continue
 		var en := e as Node
-		var k: Variant = en.get("kind")
-		var eid: Variant = en.get("enemy_id")
-		if (k != null and str(k) == "hub") or (eid != null and str(eid) == "energy_hub"):
-			continue
 		if en.get("alive") == true:
 			return en
 		dead_fallback = en
 	return dead_fallback
+
+
+## Enemies that take part in this wave-clear: every predicted-killed enemy plus all still-alive ones.
+func _resolve_wave_enemies(level_node: Node, result: Dictionary) -> Array:
+	var out: Array = []
+	var seen := {}
+	var ids_v: Variant = result.get("killed_enemy_ids", null)
+	var ids: Array = []
+	if ids_v is PackedInt64Array:
+		for i in (ids_v as PackedInt64Array):
+			ids.append(int(i))
+	elif ids_v is Array:
+		for i in (ids_v as Array):
+			ids.append(int(i))
+	for e in _collect_countable_enemies(level_node):
+		var en := e as Node
+		var iid := en.get_instance_id()
+		if seen.has(iid):
+			continue
+		if ids.has(iid) or en.get("alive") == true:
+			seen[iid] = true
+			out.append(en)
+	if _target_enemy != null and is_instance_valid(_target_enemy) and not seen.has(_target_enemy.get_instance_id()):
+		out.append(_target_enemy)
+	return out
+
+
+func _any_wave_enemy_alive() -> bool:
+	if _wave_enemies.is_empty():
+		return is_instance_valid(_target_enemy) and _target_enemy.get("alive") == true
+	for e in _wave_enemies:
+		if is_instance_valid(e) and (e as Node).get("alive") == true:
+			return true
+	return false
+
+
+## If the tracked target died first, follow whichever wave enemy is still alive (the real last kill).
+func _refresh_active_target() -> void:
+	if is_instance_valid(_target_enemy) and _target_enemy.get("alive") == true:
+		return
+	for i in range(_wave_enemies.size() - 1, -1, -1):
+		var e: Variant = _wave_enemies[i]
+		if is_instance_valid(e) and (e as Node).get("alive") == true:
+			_target_enemy = e as Node
+			return
+
+
+func _is_melee_swing_still_hitting() -> bool:
+	if _player == null or not is_instance_valid(_player):
+		return false
+	var prig: Variant = _player.get("rig")
+	return prig != null and is_instance_valid(prig) and prig.has_method("in_hit_window") and bool(prig.call("in_hit_window"))
+
+
+## Keep the live gameplay camera (used by Combat.player_swing seen-block checks) on the same
+## first-person eye pose the lookahead simulation assumes: initial pose translated with the player.
+func sync_sim_vision_camera() -> void:
+	if not _has_sim_cam_init or _game_cam == null or not is_instance_valid(_game_cam):
+		return
+	var gcam: Variant = _game_cam.get("camera")
+	if not (gcam is Camera3D) or not is_instance_valid(gcam):
+		return
+	var dp := Vector3.ZERO
+	if _player != null and is_instance_valid(_player):
+		var prig: Variant = _player.get("rig")
+		if prig is Node3D and is_instance_valid(prig):
+			dp = (prig as Node3D).global_position - _sim_cam_init_ppos
+	var xf := _sim_cam_init_xf
+	xf.origin += dp
+	(gcam as Camera3D).global_transform = xf
+	(gcam as Camera3D).fov = _sim_cam_init_fov
 
 
 func _reconcile_live_safely(predictor: Object, level_node: Node, player_node: Node, target_enemy: Node, result: Dictionary, target_tick: int) -> void:
@@ -330,7 +444,10 @@ func _reconcile_live_safely(predictor: Object, level_node: Node, player_node: No
 		var pn := prig as Node3D
 		if p_pos != Vector3.ZERO and pn.global_position.distance_squared_to(p_pos) <= 4.0:
 			pn.global_position = p_pos
-	if is_instance_valid(target_enemy) and target_enemy.get("alive") == true:
+	var rec_eid_v: Variant = best.get("enemy_id", 0)
+	var rec_eid := int(rec_eid_v) if rec_eid_v != null else 0
+	var eid_ok := rec_eid == 0 or (is_instance_valid(target_enemy) and rec_eid == target_enemy.get_instance_id())
+	if eid_ok and is_instance_valid(target_enemy) and target_enemy.get("alive") == true:
 		var erig: Variant = target_enemy.get("rig")
 		var e_pos: Vector3 = best.get("enemy_pos", Vector3.ZERO)
 		if erig is Node3D and is_instance_valid(erig) and e_pos != Vector3.ZERO:
@@ -360,6 +477,10 @@ func start(main_node: Node, target_enemy: Node, pred_result: Dictionary, causal_
 		return false
 
 	_pred = pred_result.duplicate(false)
+	_wave_enemies = _resolve_wave_enemies(_level, pred_result)
+	_extra_debris_tokens.clear()
+	_enemy_pose_xfs[0].clear()
+	_enemy_pose_xfs[1].clear()
 	_causal_record = causal_record
 	var trig_v: Variant = _pred.get("trigger_action_id", 0)
 	_trigger_action_id = int(trig_v) if trig_v != null else 0
@@ -427,7 +548,9 @@ func start(main_node: Node, target_enemy: Node, pred_result: Dictionary, causal_
 	if _level != null and is_instance_valid(_level) and _level.has_method("force_show_lower_body"):
 		_level.call("force_show_lower_body")
 	if _game_cam != null and is_instance_valid(_game_cam):
+		_capture_sim_vision_camera()
 		_game_cam.set("first_person", false)
+		sync_sim_vision_camera()
 	if _player.has_method("_sync_fp_shadows"):
 		_player.call("_sync_fp_shadows")
 
@@ -511,6 +634,31 @@ func start(main_node: Node, target_enemy: Node, pred_result: Dictionary, causal_
 	return true
 
 
+func _capture_sim_vision_camera() -> void:
+	_has_sim_cam_init = false
+	if _game_cam == null or not is_instance_valid(_game_cam):
+		return
+	var gcam: Variant = _game_cam.get("camera")
+	if not (gcam is Camera3D) or not is_instance_valid(gcam):
+		return
+	var cam3d := gcam as Camera3D
+	var prig: Variant = _player.get("rig") if _player != null and is_instance_valid(_player) else null
+	_sim_cam_init_ppos = (prig as Node3D).global_position if (prig is Node3D and is_instance_valid(prig)) else Vector3.ZERO
+	if _saved_cam_first_person and _game_cam.has_method("fp_transform"):
+		var fp_v: Variant = _game_cam.call("fp_transform")
+		_sim_cam_init_xf = fp_v as Transform3D if fp_v is Transform3D else cam3d.global_transform
+		_sim_cam_init_fov = cam3d.fov
+		var params := _params()
+		if params != null:
+			var ff_v: Variant = params.call("getf", "cam.first_fov")
+			if ff_v != null and float(ff_v) > 1.0:
+				_sim_cam_init_fov = float(ff_v)
+	else:
+		_sim_cam_init_xf = cam3d.global_transform
+		_sim_cam_init_fov = cam3d.fov
+	_has_sim_cam_init = true
+
+
 func _enter_melee_initial(now_tick: int) -> void:
 	_setup_melee_orbit()
 	_melee_cur_ang_off = 0.0
@@ -521,12 +669,12 @@ func _enter_melee_initial(now_tick: int) -> void:
 	_melee_impact_rad_mul = 0.54
 	_melee_impact_fov = 46.0
 	_melee_impact_height = 0.94 * U
-	var enemy_alive: bool = is_instance_valid(_target_enemy) and _target_enemy.get("alive") == true
+	var enemy_alive: bool = _any_wave_enemy_alive()
 	if rewind_active and playback_start_tick < _kill_tick:
 		# Late prediction (t+k): rewind from original slash start t in PRE_IMPACT!
 		phase = &"PRE_IMPACT"
 		cg_time_scale = MELEE_PRE_TS_START
-	elif now_tick >= _kill_tick or not enemy_alive:
+	elif not enemy_alive or (now_tick >= _kill_tick and not _is_melee_swing_still_hitting()):
 		_begin_melee_impact_shatter()
 	else:
 		phase = &"PRE_IMPACT"
@@ -921,6 +1069,9 @@ func _restore_internal(aborted: bool) -> void:
 	_car_pose_xfs[1].clear()
 	_proj_pose_xfs[0].clear()
 	_proj_pose_xfs[1].clear()
+	_wave_enemies.clear()
+	_extra_debris_tokens.clear()
+	_has_sim_cam_init = false
 	_has_saved_state = false
 	if was_active:
 		cg_finished.emit(aborted)
@@ -1004,6 +1155,7 @@ func _step_internal(real_dt: float, main_node: Node) -> void:
 				break
 		_capture_visual_pose(0)
 		_sim_accum -= SIM_DT
+		sync_sim_vision_camera()
 		if _main != null and is_instance_valid(_main) and _main.has_method("step_cg_substep"):
 			_main.call("step_cg_substep", SIM_DT)
 		_capture_visual_pose(1)
@@ -1158,10 +1310,12 @@ func _parry_pre_impact_eta() -> float:
 
 func _evaluate_sim_transitions() -> void:
 	var now_tick := _get_sim_tick()
-	var enemy_alive: bool = is_instance_valid(_target_enemy) and _target_enemy.get("alive") == true
+	_refresh_active_target()
+	var enemy_alive: bool = _any_wave_enemy_alive()
 	if branch == &"melee":
 		if phase == &"PRE_IMPACT":
-			if not enemy_alive or now_tick >= _kill_tick:
+			var melee_past_kill := now_tick >= _kill_tick and (not _is_melee_swing_still_hitting() or now_tick >= _kill_tick + 6)
+			if not enemy_alive or melee_past_kill:
 				_begin_melee_impact_shatter()
 	else:
 		if phase == &"PROJ_CHASE":
@@ -1175,7 +1329,8 @@ func _evaluate_sim_transitions() -> void:
 
 
 func _evaluate_realtime_transitions(real_dt: float) -> void:
-	var enemy_alive: bool = is_instance_valid(_target_enemy) and _target_enemy.get("alive") == true
+	_refresh_active_target()
+	var enemy_alive: bool = _any_wave_enemy_alive()
 	if branch == &"melee":
 		match phase:
 			&"PRE_IMPACT":
@@ -1183,8 +1338,11 @@ func _evaluate_realtime_transitions(real_dt: float) -> void:
 					if _phase_t >= 2.8:
 						_finish_rewind(false)
 						_begin_melee_impact_shatter()
-				elif not enemy_alive or _get_sim_tick() >= _kill_tick or _phase_t >= 2.8:
-					_begin_melee_impact_shatter()
+				else:
+					var now_t := _get_sim_tick()
+					var melee_past_kill := now_t >= _kill_tick and (not _is_melee_swing_still_hitting() or now_t >= _kill_tick + 6)
+					if not enemy_alive or melee_past_kill or _phase_t >= 2.8:
+						_begin_melee_impact_shatter()
 			&"IMPACT_SHATTER":
 				if _phase_t >= MELEE_SHATTER_TOTAL:
 					phase = &"SETTLE_RECOVERY"
@@ -1307,7 +1465,7 @@ func _begin_parry_pre_impact_shatter() -> void:
 
 	phase = &"PRE_IMPACT_SHATTER_SETTLE"
 	_phase_t = 0.0
-	var enemy_alive: bool = is_instance_valid(_target_enemy) and _target_enemy.get("alive") == true
+	var enemy_alive: bool = _any_wave_enemy_alive()
 	if not enemy_alive or (_get_sim_tick() >= _kill_tick and not _is_parry_exact_contact_pending()):
 		_enter_parry_shatter_substage_1()
 	else:
@@ -1347,6 +1505,7 @@ func _trigger_impact_shatter() -> void:
 	if _shatter_triggered:
 		return
 	_shatter_triggered = true
+	_refresh_active_target()
 	if is_instance_valid(_target_enemy):
 		_kill_pos = _enemy_center(_target_enemy)
 	if _target_car != null and is_instance_valid(_target_car) and _target_car is Node3D:
@@ -1355,25 +1514,42 @@ func _trigger_impact_shatter() -> void:
 		_has_kill_car_local = true
 	_settle_floor_y = _resolve_settle_floor_y()
 
-	if _death_field != null and is_instance_valid(_death_field) and _death_field.has_method("register_finale_kill"):
-		_debris_token = int(_death_field.call("register_finale_kill", _target_enemy, {
-			"zero_g_mode": zero_g_mode,
-			"target_car": _target_car,
-			"settle_floor_y": _settle_floor_y,
-			"splash_boost": 1.35,
-		}))
+	# Every enemy of this wave clear takes part: primary target + all other wave enemies.
+	var finale_targets: Array = []
+	if is_instance_valid(_target_enemy):
+		finale_targets.append(_target_enemy)
+	for we in _wave_enemies:
+		if is_instance_valid(we) and not finale_targets.has(we):
+			finale_targets.append(we)
 
-	if is_instance_valid(_target_enemy) and _target_enemy.get("alive") == true:
-		if branch == &"melee" and _target_enemy.has_method("hurt_by_blade"):
+	if _death_field != null and is_instance_valid(_death_field) and _death_field.has_method("register_finale_kill"):
+		_extra_debris_tokens.clear()
+		for ti in finale_targets.size():
+			var tok := int(_death_field.call("register_finale_kill", finale_targets[ti], {
+				"zero_g_mode": zero_g_mode,
+				"target_car": _target_car,
+				"settle_floor_y": _settle_floor_y,
+				"splash_boost": 1.35,
+			}))
+			if ti == 0:
+				_debris_token = tok
+			else:
+				_extra_debris_tokens.append(tok)
+
+	for fe in finale_targets:
+		if not is_instance_valid(fe) or fe.get("alive") != true:
+			continue
+		var fe_pos := _enemy_center(fe)
+		if branch == &"melee" and fe.has_method("hurt_by_blade"):
 			var travel := _kill_force if _kill_force.length_squared() > 0.001 else -_kill_normal
-			_target_enemy.call("hurt_by_blade", 9999.0, _kill_normal, 0.0, travel, {
-				"point": _kill_pos,
-				"blade_point": _kill_pos,
+			fe.call("hurt_by_blade", 9999.0, _kill_normal, 0.0, travel, {
+				"point": fe_pos,
+				"blade_point": fe_pos,
 			})
-		elif _target_enemy.has_method("hurt"):
-			_target_enemy.call("hurt", 9999.0, _kill_normal, 0.0)
-		if is_instance_valid(_target_enemy) and _target_enemy.get("alive") == true and _target_enemy.has_method("die"):
-			_target_enemy.call("die")
+		elif fe.has_method("hurt"):
+			fe.call("hurt", 9999.0, _kill_normal, 0.0)
+		if is_instance_valid(fe) and fe.get("alive") == true and fe.has_method("die"):
+			fe.call("die")
 
 	var fx := _fx()
 	if fx != null:
@@ -1389,7 +1565,11 @@ func _trigger_impact_shatter() -> void:
 
 func _check_debris_settled(elapsed_1x_s: float) -> bool:
 	if _death_field != null and is_instance_valid(_death_field) and _death_field.has_method("are_debris_settled") and _debris_token > 0:
-		return bool(_death_field.call("are_debris_settled", _debris_token, elapsed_1x_s))
+		var all_ok := bool(_death_field.call("are_debris_settled", _debris_token, elapsed_1x_s))
+		for xt in _extra_debris_tokens:
+			if not bool(_death_field.call("are_debris_settled", int(xt), elapsed_1x_s)):
+				all_ok = false
+		return all_ok
 	if zero_g_mode:
 		return elapsed_1x_s >= 1.2
 	if _target_car != null and is_instance_valid(_target_car):
@@ -2197,14 +2377,19 @@ func _capture_visual_pose(slot: int) -> void:
 			for nd in nodes:
 				p_arr.append([nd, (nd as Node3D).global_transform])
 
-	var e_arr: Array = _enemy_pose_xfs[slot]
+	var e_arr: Dictionary = _enemy_pose_xfs[slot]
 	e_arr.clear()
-	if is_instance_valid(_target_enemy) and _target_enemy.get("alive") == true:
-		var erig: Variant = _target_enemy.get("rig")
+	var pose_enemies: Array = _wave_enemies if not _wave_enemies.is_empty() else [_target_enemy]
+	for pe in pose_enemies:
+		if not is_instance_valid(pe) or (pe as Node).get("alive") != true:
+			continue
+		var erig: Variant = (pe as Node).get("rig")
 		if erig is Node3D and is_instance_valid(erig):
 			var enodes := _collect_pose_nodes(erig as Node3D)
+			var pairs: Array = []
 			for nd2 in enodes:
-				e_arr.append([nd2, (nd2 as Node3D).global_transform])
+				pairs.append([nd2, (nd2 as Node3D).global_transform])
+			e_arr[(pe as Node).get_instance_id()] = pairs
 
 	var c_arr: Array = _car_pose_xfs[slot]
 	c_arr.clear()
@@ -2244,8 +2429,12 @@ func _restore_curr_pose() -> void:
 		var prig: Variant = _player.get("rig")
 		if prig != null and is_instance_valid(prig) and prig.has_method("sync_replay_pose"):
 			prig.call("sync_replay_pose")
-	if is_instance_valid(_target_enemy) and _target_enemy.get("alive") == true:
-		for pair2 in _enemy_pose_xfs[1]:
+	var pe_curr: Dictionary = _enemy_pose_xfs[1]
+	for ek in pe_curr.keys():
+		var en_v: Variant = instance_from_id(int(ek))
+		if en_v == null or not is_instance_valid(en_v) or (en_v as Node).get("alive") != true:
+			continue
+		for pair2 in pe_curr[ek]:
 			var nd2: Variant = pair2[0]
 			if is_instance_valid(nd2):
 				(nd2 as Node3D).global_transform = pair2[1] as Transform3D
@@ -2266,8 +2455,15 @@ func _apply_visual_interp(alpha: float) -> void:
 	var interp_on: bool = bool(_pose_valid[0]) and bool(_pose_valid[1])
 	if interp_on:
 		_interp_node_list(_player_pose_xfs[0], _player_pose_xfs[1], alpha)
-		if is_instance_valid(_target_enemy) and _target_enemy.get("alive") == true:
-			_interp_node_list(_enemy_pose_xfs[0], _enemy_pose_xfs[1], alpha)
+		var pe_prev: Dictionary = _enemy_pose_xfs[0]
+		var pe_cur: Dictionary = _enemy_pose_xfs[1]
+		for ek in pe_cur.keys():
+			if not pe_prev.has(ek):
+				continue
+			var en_v: Variant = instance_from_id(int(ek))
+			if en_v == null or not is_instance_valid(en_v) or (en_v as Node).get("alive") != true:
+				continue
+			_interp_node_list(pe_prev[ek], pe_cur[ek], alpha)
 		_interp_node_list(_car_pose_xfs[0], _car_pose_xfs[1], alpha)
 
 	_sync_real_projectiles_visual(alpha, interp_on)

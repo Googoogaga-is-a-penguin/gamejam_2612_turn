@@ -575,6 +575,7 @@ func tick(main_scene: Object, _dt: float) -> void:
 					and SimKin._i(new_res.get("trigger_action_id"), 0) != 0 \
 					and should_monitor(level, player):
 				var enriched := _enrich_causal_metadata(new_res)
+				_sync_live_cam_and_rig_before_cg(main_scene, player)
 				(cg_ctrl as Object).call("on_prediction_ready", enriched, self, main_scene)
 
 	# 2. Mid-action / mid-parry / reflected-projectile camera turn re-prediction
