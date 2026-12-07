@@ -231,9 +231,11 @@ func spawn_shard(pos: Vector3, direction: Vector3, speed: float, damage: float, 
         text = text.replace('"swing_light", "hit", "clang"', '"swing_light", "hit", "clang", "sentry_break"', 1)
     if relative == "src/core/params.gd":
         source = (wheel / relative).read_text(encoding="utf-8-sig")
-        specs = [line for line in source.splitlines() if re.match(r'\s*_f\("sentry\.', line)]
-        point = next(line for line in text.splitlines() if re.match(r'\s*_f\("archer\.hp"', line))
-        text = text.replace(point, "\n".join(specs + [point]), 1)
+        specs = [line for line in source.splitlines()
+                 if re.match(r'\s*_f\("sentry\.', line) and line.strip() not in text]
+        if specs:
+            point = next(line for line in text.splitlines() if re.match(r'\s*_f\("archer\.hp"', line))
+            text = text.replace(point, "\n".join(specs + [point]), 1)
     if relative == "src/game/projectiles.gd":
         source = (wheel / relative).read_text(encoding="utf-8-sig")
         for name in ("spawn_arrow", "spawn_interceptor", "_reflect"):

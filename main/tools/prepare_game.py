@@ -752,8 +752,7 @@ def scene_text(text, episode, names, autoloads, relative, destinations):
     text = text.replace("OS.get_cmdline_user_args()", "TurnSession.level_arguments()")
     text = text.replace("get_tree().quit()", "TurnSession.return_to_menu()")
     text = text.replace("退出游戏", "返回关卡选择")
-    save_id = {"shadow_chamber": "fold", "room_shared": "lab"}.get(episode, episode)
-    text = text.replace("user://actdemo_params.json", f"user://turn_{save_id}_params.json")
+    text = text.replace("user://actdemo_params.json", "user://turn_params.json")
     if autoloads and relative.as_posix() == "src/main.gd":
         text = campaign_pause(text, singleton_names["B"])
         text = campaign_hud(text, episode, singleton_names["B"])

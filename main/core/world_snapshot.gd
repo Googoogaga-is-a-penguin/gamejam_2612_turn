@@ -171,7 +171,7 @@ static func _capture_active_params(last_attack: String) -> Dictionary:
 	var dash_dur := maxf(SimKin._f(pn.call("getf", "dash.duration"), 0.28), 0.01)
 	_cached_params_dict = {
 		"attack_damage": atk_dmg,
-		"move.decel": SimKin._f(pn.call("getf", "move.decel"), 25.2 * U),
+		"move.decel": SimKin._f(pn.call("getf", "move.decel"), 36.9 * U),
 		"move.air_decel": SimKin._f(pn.call("getf", "move.air_decel"), 2.0 * U),
 		"move.facing_camera": SimKin._s(pn.call("gets", "move.facing_mode"), "camera") == "camera",
 		"dash.distance": dash_dist,
@@ -186,7 +186,7 @@ static func _capture_active_params(last_attack: String) -> Dictionary:
 		"rules.predict_always": SimKin._b(pn.call("getb", "rules.predict_always"), false),
 		"mob.block_when_visible": SimKin._b(pn.call("getb", "mob.block_when_visible"), true),
 		"mob.damage": SimKin._f(pn.call("getf", "mob.damage"), 1.0),
-		"mob.speed": SimKin._f(pn.call("getf", "mob.speed"), 4.80 * U),
+		"mob.speed": SimKin._f(pn.call("getf", "mob.speed"), 2.84 * U),
 		"mob.aggro_range": SimKin._f(pn.call("getf", "mob.aggro_range"), 32.8 * U),
 		"mob.attack_range": SimKin._f(pn.call("getf", "mob.attack_range"), 3.39 * U),
 		"mob.windup": SimKin._f(pn.call("getf", "mob.windup"), 0.52),
