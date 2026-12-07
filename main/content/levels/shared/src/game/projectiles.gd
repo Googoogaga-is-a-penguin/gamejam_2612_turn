@@ -245,7 +245,7 @@ func step(dt: float, ctx: Dictionary) -> Array:
 			if v.length() > 0.05:
 				if String(it["kind"]) == "qi":
 					if bool(it.get("shuriken", false)):
-						node.rotate_object_local(Vector3.BACK, dt * 14.0)
+						node.rotate_object_local(Vector3.BACK, dt * 14.0 * float(it.get("spin_dir", 1.0)))
 					else:
 						node.rotate_y(dt * 9.0)
 				else:
@@ -279,9 +279,10 @@ func step(dt: float, ctx: Dictionary) -> Array:
 				player_box = _broad_aabb(player.rig)
 				player_box_ready = true
 			if SimProjectileCore.segment_aabb_overlaps(prev_p, pos, bolt_r, player_box):
-				var exact_r_p := 0.08 if bool(it.get("shuriken", false)) else clampf(bolt_r * 0.5, 0.04, 0.08)
+				var is_shur := bool(it.get("shuriken", false))
+				var exact_r_p := clampf(bolt_r, 0.24, 0.36) if is_shur else clampf(bolt_r * 0.5, 0.04, 0.08)
 				var res: Dictionary = DeathFracture.sweep_exact_mesh(player, prev_p, pos, exact_r_p, true)
-				if not bool(res.get("has_mesh", false)):
+				if not bool(res.get("has_mesh", false)) or (is_shur and not bool(res.get("hit", false))):
 					if not player_parts_ready:
 						player_parts = player.rig.hit_parts() \
 							if player.rig != null and player.rig.has_method("hit_parts") else []
@@ -308,9 +309,13 @@ func step(dt: float, ctx: Dictionary) -> Array:
 				var prev_e: Vector3 = (rec[4] as Transform3D) * prev if bool(rec[3]) else prev
 				if not SimProjectileCore.segment_aabb_overlaps(prev_e, pos, bolt_r, rec[1]):
 					continue
-				var exact_r := 0.08 if bool(it.get("shuriken", false)) else clampf(bolt_r * 0.5, 0.04, 0.08)
+				var is_shur_e := bool(it.get("shuriken", false))
+				var is_phase := String(e.get("kind")) == "phase" or String(e.get("enemy_id")) == "shard_phantom"
+				if is_phase and e.has_method("hit_parts") and (e.hit_parts() as Array).is_empty():
+					continue
+				var exact_r := clampf(bolt_r, 0.24, 0.36) if is_shur_e else clampf(bolt_r * 0.5, 0.04, 0.08)
 				var r2: Dictionary = DeathFracture.sweep_exact_mesh(e, prev_e, pos, exact_r, false)
-				if not bool(r2.get("has_mesh", false)):
+				if not bool(r2.get("has_mesh", false)) or ((is_shur_e or is_phase) and not bool(r2.get("hit", false))):
 					var eid := int(rec[2])
 					var parts = enemy_parts.get(eid)
 					if parts == null:

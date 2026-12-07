@@ -215,6 +215,29 @@ static func broad_aabb_live(rig: Variant) -> AABB:
 				var pr: float = float(p.get("r", 1.0)) + 0.2
 				box = box.merge(AABB(pa.min(pb) - Vector3(pr, pr, pr), (pa.max(pb) - pa.min(pb)) + Vector3(pr, pr, pr) * 2.0))
 			return box
+	if rig.has_method("body_colliders"):
+		var bc_list: Array = rig.body_colliders()
+		if not bc_list.is_empty():
+			var bbox := AABB()
+			var bhave := false
+			for bp_v in bc_list:
+				if not (bp_v is Dictionary):
+					continue
+				var bp := bp_v as Dictionary
+				var ba: Vector3 = bp.get("a", Vector3.ZERO)
+				var bb2: Vector3 = bp.get("b", ba)
+				var br: float = float(bp.get("r", 1.0)) + 0.2
+				var pbox := AABB(ba.min(bb2) - Vector3(br, br, br), (ba.max(bb2) - ba.min(bb2)) + Vector3(br, br, br) * 2.0)
+				bbox = pbox if not bhave else bbox.merge(pbox)
+				bhave = true
+			if bhave:
+				return bbox
+	if rig.has_method("body_bounding_sphere"):
+		var bs: Dictionary = rig.body_bounding_sphere()
+		if bool(bs.get("valid", false)):
+			var bc: Vector3 = bs["center"]
+			var brad := float(bs["radius"]) + 0.3
+			return AABB(bc - Vector3(brad, brad, brad), Vector3(brad, brad, brad) * 2.0)
 	if rig is Node3D:
 		var c: Vector3 = (rig as Node3D).global_position + Vector3.UP * 1.8
 		var rr := Vector3(2.8, 2.4, 2.8)
@@ -307,6 +330,11 @@ static func sweep_tris_local(p0: Vector3, p1: Vector3, dir_w: Vector3, radius: f
 	var r1_a := lp0 - lu; var r1_b := lp1 - lu
 	var r2_a := lp0 + lv; var r2_b := lp1 + lv
 	var r3_a := lp0 - lv; var r3_b := lp1 - lv
+	var wide := use_bundle and radius > 0.12
+	var d0_a := lp0 + (lu + lv) * 0.55; var d0_b := lp1 + (lu + lv) * 0.55
+	var d1_a := lp0 + (lu - lv) * 0.55; var d1_b := lp1 + (lu - lv) * 0.55
+	var d2_a := lp0 + (lv - lu) * 0.55; var d2_b := lp1 + (lv - lu) * 0.55
+	var d3_a := lp0 - (lu + lv) * 0.55; var d3_b := lp1 - (lu + lv) * 0.55
 
 	var hit_any := false
 	var cur_t := best_t
@@ -339,6 +367,14 @@ static func sweep_tris_local(p0: Vector3, p1: Vector3, dir_w: Vector3, radius: f
 				hit_lp = Geometry3D.segment_intersects_triangle(r2_a, r2_b, a, b, c)
 			if hit_lp == null:
 				hit_lp = Geometry3D.segment_intersects_triangle(r3_a, r3_b, a, b, c)
+			if hit_lp == null and wide:
+				hit_lp = Geometry3D.segment_intersects_triangle(d0_a, d0_b, a, b, c)
+				if hit_lp == null:
+					hit_lp = Geometry3D.segment_intersects_triangle(d1_a, d1_b, a, b, c)
+				if hit_lp == null:
+					hit_lp = Geometry3D.segment_intersects_triangle(d2_a, d2_b, a, b, c)
+				if hit_lp == null:
+					hit_lp = Geometry3D.segment_intersects_triangle(d3_a, d3_b, a, b, c)
 		if hit_lp is Vector3:
 			var hp := hit_lp as Vector3
 			var th := clampf((hp - lp0).dot(lseg) / lseg_len2, 0.0, 1.0)
@@ -544,8 +580,11 @@ static func check_ranged_hit_exact_pod(p0: Vector3, p1: Vector3, bolt_r: float, 
 	if broad_aabb.size.length_squared() > 0.0 and not segment_aabb_overlaps(p0, p1, bolt_r, broad_aabb):
 		return {"hit": false}
 	if not pod_parts.is_empty():
-		var exact_r := 0.08 if is_shuriken else clampf(bolt_r * 0.5, 0.04, 0.08)
-		return sweep_mesh_parts_pod(rig_xf, pod_parts, p0, p1, exact_r)
+		var exact_r := clampf(bolt_r, 0.24, 0.36) if is_shuriken else clampf(bolt_r * 0.5, 0.04, 0.08)
+		var exact_res := sweep_mesh_parts_pod(rig_xf, pod_parts, p0, p1, exact_r)
+		if is_shuriken and not bool(exact_res.get("hit", false)) and not fallback_parts.is_empty():
+			return sweep_sphere_parts_pod(p0, p1, bolt_r, fallback_parts)
+		return exact_res
 	if not fallback_parts.is_empty():
 		return sweep_sphere_parts_pod(p0, p1, bolt_r, fallback_parts)
 	return {"hit": false}
