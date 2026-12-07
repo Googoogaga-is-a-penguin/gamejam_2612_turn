@@ -157,11 +157,15 @@ func _sync_fp_shadows() -> void:
 				if gi.cast_shadow != GeometryInstance3D.SHADOW_CASTING_SETTING_OFF:
 					_fp_shadow_restore.append([gi, int(gi.cast_shadow)])
 					gi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+					gi.set_meta(&"turn_fp_shadow_suppressed", true)
 	else:
 		for entry in _fp_shadow_restore:
 			var gi: Variant = entry[0]
 			if gi != null and is_instance_valid(gi):
-				(gi as GeometryInstance3D).cast_shadow = int(entry[1])
+				var gi3 := gi as GeometryInstance3D
+				gi3.cast_shadow = int(entry[1])
+				if gi3.has_meta(&"turn_fp_shadow_suppressed"):
+					gi3.remove_meta(&"turn_fp_shadow_suppressed")
 		_fp_shadow_restore.clear()
 
 

@@ -381,10 +381,15 @@ func _collect_groups(node: Node, root: Node, out: Array) -> void:
 func _collect_multimeshes(node: Node, out: Array) -> void:
 	if node is MultiMeshInstance3D:
 		var mmi := node as MultiMeshInstance3D
-		if mmi.multimesh != null and mmi.cast_shadow != GeometryInstance3D.SHADOW_CASTING_SETTING_OFF and _mesh_ok(mmi):
+		if mmi.multimesh != null and not _shadow_authored_off(mmi) and _mesh_ok(mmi):
 			out.append(mmi)
 	for c in node.get_children():
 		_collect_multimeshes(c, out)
+
+
+func _shadow_authored_off(gi: GeometryInstance3D) -> bool:
+	return gi.cast_shadow == GeometryInstance3D.SHADOW_CASTING_SETTING_OFF \
+		and not bool(gi.get_meta(&"turn_fp_shadow_suppressed", false))
 
 
 func _group_ok(n: Node) -> bool:
@@ -398,7 +403,7 @@ func _mesh_ok(mi: Node) -> bool:
 	var nm := String(mi.name)
 	if nm.contains("Trail") or nm.contains("Contact") or nm.contains("Shadow") or nm.begins_with("Impact") or nm.begins_with("CutBurst") or nm.contains("Beam") or nm.contains("Muzzle"):
 		return false
-	if mi is MeshInstance3D and (mi as MeshInstance3D).cast_shadow == GeometryInstance3D.SHADOW_CASTING_SETTING_OFF:
+	if mi is GeometryInstance3D and _shadow_authored_off(mi as GeometryInstance3D):
 		return false
 	return true
 
