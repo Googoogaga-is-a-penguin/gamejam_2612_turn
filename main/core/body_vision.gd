@@ -4,6 +4,7 @@ extends RefCounted
 ## 逐三角面视锥裁切，保证真正在视野内不漏判、完全在视野外不误格挡。
 
 const _EPS := 1e-6
+const SimVisionCore = preload("res://core/sim_vision_core.gd")
 
 # 刚体骨架模板缓存：key -> {"pieces": [{anchor_path, bounds, faces, corners}]}
 static var _template_cache: Dictionary = {}
@@ -267,14 +268,7 @@ static func bounding_sphere(built: Dictionary, pad := 0.02) -> Dictionary:
 		if bool(piece.get("check_visible", false)) and not target.is_visible_in_tree():
 			continue
 		var bb: AABB = piece["bounds"]
-		var xf: Transform3D = target.global_transform
-		var b := xf.basis
-		var half := bb.size * 0.5
-		var wc: Vector3 = xf * (bb.position + half)
-		var ex: float = absf(b.x.x) * half.x + absf(b.y.x) * half.y + absf(b.z.x) * half.z
-		var ey: float = absf(b.x.y) * half.x + absf(b.y.y) * half.y + absf(b.z.y) * half.z
-		var ez: float = absf(b.x.z) * half.x + absf(b.y.z) * half.y + absf(b.z.z) * half.z
-		var pbb := AABB(Vector3(wc.x - ex, wc.y - ey, wc.z - ez), Vector3(ex * 2.0, ey * 2.0, ez * 2.0))
+		var pbb := SimVisionCore.transform_aabb_world(bb, target.global_transform)
 		if not have_bb:
 			world_bb = pbb
 			have_bb = true
@@ -292,16 +286,7 @@ static func bounding_sphere(built: Dictionary, pad := 0.02) -> Dictionary:
 ## 粗筛：包围球相对相机 6 个视锥平面的状态。
 ## 返回 -1 = 严格完全在视锥外；+1 = 严格完全在视锥内；0 = 部分相交或跨近/远平面。
 static func classify_sphere_frustum(frustum: Array[Plane], center: Vector3, radius: float) -> int:
-	if frustum.size() < 6:
-		return -1
-	var all_inside := true
-	for plane in frustum:
-		var d: float = plane.distance_to(center)
-		if d > radius:
-			return -1
-		if d > -radius:
-			all_inside = false
-	return 1 if all_inside else 0
+	return SimVisionCore.classify_sphere_frustum(frustum, center, radius)
 
 
 ## 精确球体 vs 视锥体六面体相交检测（仅在球体与视锥部分相交时跑）。
@@ -309,130 +294,46 @@ static func sphere_intersects_frustum(cam: Camera3D, center: Vector3, radius: fl
 	if cam == null or radius < 0.0:
 		return false
 	var frustum := cam.get_frustum()
-	var cls := classify_sphere_frustum(frustum, center, radius)
-	if cls == -1:
-		return false
-	if cls == 1:
-		return true
-
-	var c_loc: Vector3 = cam.global_transform.affine_inverse() * center
 	var proj: Projection = cam.get_camera_projection()
-	var near_z: float = cam.near
-	var far_z: float = cam.far
-	if cam.projection != Camera3D.PROJECTION_PERSPECTIVE:
-		var hw: float = 1.0 / maxf(absf(proj.x.x), _EPS)
-		var hh: float = 1.0 / maxf(absf(proj.y.y), _EPS)
-		var clamped := Vector3(
-			clampf(c_loc.x, -hw, hw),
-			clampf(c_loc.y, -hh, hh),
-			clampf(c_loc.z, -far_z, -near_z)
-		)
-		return c_loc.distance_squared_to(clamped) <= radius * radius
-
 	var tan_hx: float = 1.0 / maxf(absf(proj.x.x), _EPS)
 	var tan_hy: float = 1.0 / maxf(absf(proj.y.y), _EPS)
-	var depth: float = -c_loc.z
-	if depth >= near_z and depth <= far_z \
-			and absf(c_loc.x) <= depth * tan_hx \
-			and absf(c_loc.y) <= depth * tan_hy:
-		return true
-
-	var nx := near_z * tan_hx
-	var ny := near_z * tan_hy
-	var fx := far_z * tan_hx
-	var fy := far_z * tan_hy
-	var n00 := Vector3(-nx, -ny, -near_z)
-	var n10 := Vector3(nx, -ny, -near_z)
-	var n11 := Vector3(nx, ny, -near_z)
-	var n01 := Vector3(-nx, ny, -near_z)
-	var f00 := Vector3(-fx, -fy, -far_z)
-	var f10 := Vector3(fx, -fy, -far_z)
-	var f11 := Vector3(fx, fy, -far_z)
-	var f01 := Vector3(-fx, fy, -far_z)
-
-	var r2 := radius * radius
-	# 6 个面拆成 12 个三角形，求球心到视锥表面的最短平方距离
-	if _tri_d2(c_loc, n00, n10, n11) <= r2 or _tri_d2(c_loc, n00, n11, n01) <= r2:
-		return true
-	if _tri_d2(c_loc, f00, f11, f10) <= r2 or _tri_d2(c_loc, f00, f01, f11) <= r2:
-		return true
-	if _tri_d2(c_loc, n00, f00, f01) <= r2 or _tri_d2(c_loc, n00, f01, n01) <= r2:
-		return true
-	if _tri_d2(c_loc, n10, n11, f11) <= r2 or _tri_d2(c_loc, n10, f11, f10) <= r2:
-		return true
-	if _tri_d2(c_loc, n01, f01, f11) <= r2 or _tri_d2(c_loc, n01, f11, n11) <= r2:
-		return true
-	if _tri_d2(c_loc, n00, n10, f10) <= r2 or _tri_d2(c_loc, n00, f10, f00) <= r2:
-		return true
-	return false
+	var cam_proj := Vector4(tan_hx, tan_hy, cam.near, cam.far)
+	return SimVisionCore.sphere_intersects_frustum_exact(
+		center, radius, frustum, cam.global_transform.affine_inverse(), cam_proj,
+		cam.projection == Camera3D.PROJECTION_PERSPECTIVE)
 
 
 ## 精确平面变换（兼容旋转 + 非均匀缩放 + 平移）：plane.distance_to(xf * p) <= 0 等价于 local_plane.distance_to(p) <= 0
 static func _transform_plane_to_local(xf: Transform3D, plane: Plane) -> Plane:
-	var n_loc := Vector3(
-		xf.basis.x.dot(plane.normal),
-		xf.basis.y.dot(plane.normal),
-		xf.basis.z.dot(plane.normal)
-	)
-	var n_len := n_loc.length()
-	if n_len < 1e-8:
-		return Plane(Vector3.UP, 1e9)
-	var d_loc := plane.d - plane.normal.dot(xf.origin)
-	return Plane(n_loc / n_len, d_loc / n_len)
+	return SimVisionCore.transform_plane_to_local(xf, plane)
 
 
 static func faces_in_frustum(bounds: AABB, faces: PackedVector3Array, frustum: Array[Plane]) -> bool:
-	if faces.is_empty():
-		return false
-	var center := bounds.get_center()
-	var half := bounds.size * 0.5
-	var borders: Array[Plane] = []
-	for plane in frustum:
-		var distance := plane.distance_to(center)
-		var extent := plane.normal.abs().dot(half)
-		if distance > extent:
-			return false
-		if distance + extent > 0.0:
-			borders.append(plane)
-	if borders.is_empty():
-		return true
-	if borders.size() == 1:
-		var b0 := borders[0]
-		for point in faces:
-			if b0.distance_to(point) <= 0.0:
-				return true
-		return false
-	# Pass 1：零分配顶点快判——只要任意一个顶点落在全部边界平面内侧即必可见
-	var nb := borders.size()
-	for pt in faces:
-		var inside := true
-		for bi in nb:
-			if borders[bi].distance_to(pt) > 0.0:
-				inside = false
-				break
-		if inside:
-			return true
-	# Pass 2：零分配三角面快剔——三顶点全在任一边界平面外侧则直接跳过，仅对跨多面三角面做裁切
-	for i in range(0, faces.size(), 3):
-		var v0 := faces[i]
-		var v1 := faces[i + 1]
-		var v2 := faces[i + 2]
-		var rejected := false
-		for bi in nb:
-			var pl := borders[bi]
-			if pl.distance_to(v0) > 0.0 and pl.distance_to(v1) > 0.0 and pl.distance_to(v2) > 0.0:
-				rejected = true
-				break
-		if rejected:
-			continue
-		var polygon := PackedVector3Array([v0, v1, v2])
-		for plane in borders:
-			polygon = Geometry3D.clip_polygon(polygon, plane)
-			if polygon.size() < 3:
-				break
-		if polygon.size() >= 3:
-			return true
-	return false
+	return SimVisionCore.faces_in_frustum(bounds, faces, frustum)
+
+
+## Main-thread POD visual piece extractor (zero-copy read-only triangle refs for worker-thread lookahead).
+static func extract_pod_pieces(root: Node3D, built: Dictionary) -> Array:
+	return SimVisionCore.extract_pod_pieces_from_built(root, built)
+
+
+## Convenience lookup for enemy rig's cached BodyVision POD visual pieces (checks rig & inner rig).
+static func get_rig_pod_pieces(rig: Node3D) -> Array:
+	if rig == null or not is_instance_valid(rig):
+		return []
+	var built: Variant = rig.get("_body_vision")
+	if built is Dictionary and not (built as Dictionary).is_empty():
+		return SimVisionCore.extract_pod_pieces_from_built(rig, built as Dictionary)
+	var inner: Variant = rig.get("rig")
+	if inner is Node3D and is_instance_valid(inner):
+		var built2: Variant = (inner as Node3D).get("_body_vision")
+		if built2 is Dictionary and not (built2 as Dictionary).is_empty():
+			return SimVisionCore.extract_pod_pieces_from_built(rig, built2 as Dictionary)
+	if rig.has_method("_ensure_body_vision"):
+		var built3: Variant = rig.call("_ensure_body_vision")
+		if built3 is Dictionary and not (built3 as Dictionary).is_empty():
+			return SimVisionCore.extract_pod_pieces_from_built(rig, built3 as Dictionary)
+	return []
 
 
 ## 两阶段精确视野判定：
@@ -501,44 +402,6 @@ static func body_in_view(camera: Camera3D, built: Dictionary, root: Node3D = nul
 	return visible_res
 
 
-## 点到三角形最短平方距离（Ericson 经典 Voronoi 区域算法）
+## 点到三角形最短平方距离（委托给 SimVisionCore 单一实现）
 static func _tri_d2(p: Vector3, a: Vector3, b: Vector3, c: Vector3) -> float:
-	var ab := b - a
-	var ac := c - a
-	var ap := p - a
-	var d1 := ab.dot(ap)
-	var d2 := ac.dot(ap)
-	if d1 <= 0.0 and d2 <= 0.0:
-		return p.distance_squared_to(a)
-
-	var bp := p - b
-	var d3 := ab.dot(bp)
-	var d4 := ac.dot(bp)
-	if d3 >= 0.0 and d4 <= d3:
-		return p.distance_squared_to(b)
-
-	var vc := d1 * d4 - d3 * d2
-	if vc <= 0.0 and d1 >= 0.0 and d3 <= 0.0:
-		var v := d1 / (d1 - d3)
-		return p.distance_squared_to(a + ab * v)
-
-	var cp := p - c
-	var d5 := ab.dot(cp)
-	var d6 := ac.dot(cp)
-	if d6 >= 0.0 and d5 <= d6:
-		return p.distance_squared_to(c)
-
-	var vb := d5 * d2 - d1 * d6
-	if vb <= 0.0 and d2 >= 0.0 and d6 <= 0.0:
-		var w := d2 / (d2 - d6)
-		return p.distance_squared_to(a + ac * w)
-
-	var va := d3 * d6 - d5 * d4
-	if va <= 0.0 and (d4 - d3) >= 0.0 and (d5 - d6) >= 0.0:
-		var w := (d4 - d3) / ((d4 - d3) + (d5 - d6))
-		return p.distance_squared_to(b + (c - b) * w)
-
-	var denom := 1.0 / (va + vb + vc)
-	var v := vb * denom
-	var w := vc * denom
-	return p.distance_squared_to(a + ab * v + ac * w)
+	return SimVisionCore._tri_d2(p, a, b, c)

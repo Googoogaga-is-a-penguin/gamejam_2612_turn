@@ -38,9 +38,12 @@ const CHUNK_LIFT := 1.45
 const SPIN_MAX := 12.0
 const GRAVITY_SCALE := 1.9          # 视觉重力 ≈ 游戏手感（1u ≈ 0.55m）
 
+const SimProjectileCore = preload("res://core/sim_projectile_core.gd")
+
 static var _templates := {}
 static var _geo := {}               # sig -> [重几何 parts]：同型敌人共享，跨实例复用
-static var _mod_tris_cache := {}    # mesh_id -> PackedVector3Array（供 CG 精确受击检测复用）
+static var _mod_tris_cache := {}    # mesh_id -> PackedVector3Array（供精确受击检测复用）
+static var _player_mesh_cache := {} # rig_id -> Array[{node, aabb, tris, tri_count}]（玩家身体精确三角缓存）
 static var _cooked_geo_loaded := false
 static var _geo_mutex := Mutex.new()
 static var _cap_mat: StandardMaterial3D
@@ -1049,6 +1052,7 @@ static func _cap_material() -> StandardMaterial3D:
 static func forget() -> void:
 	_templates.clear()
 	_mod_tris_cache.clear()
+	_player_mesh_cache.clear()
 
 
 static func _get_mod_tris(mesh: Mesh) -> PackedVector3Array:
@@ -1079,46 +1083,88 @@ static func _get_mod_tris(mesh: Mesh) -> PackedVector3Array:
 	return out
 
 
-## CG 期间精确网格受击检测：利用预缓存的部位/浮游甲片三角汤与实时节点位姿，
-## 对弹丸线段 (p0 -> p1) 做精确表面求交（含小半径 5 射线束防穿薄片）。
-static func sweep_exact_mesh(enemy: Node, p0: Vector3, p1: Vector3, radius: float = 0.06) -> Dictionary:
-	if enemy == null or not is_instance_valid(enemy):
-		return {"hit": false}
-	var seg_w := p1 - p0
-	var seg_len2 := seg_w.length_squared()
-	if seg_len2 < 1e-10:
-		return {"hit": false}
-	var rig_v: Variant = enemy.get("rig")
-	if not (rig_v is Node3D) or not is_instance_valid(rig_v):
-		return {"hit": false}
-	var rig := rig_v as Node3D
-	var t := prepare(enemy, rig)
-	var parts: Array = t.get("parts", [])
-	if parts.is_empty():
-		return {"hit": false}
+## Extract & cache exact body MeshInstance3D parts for Vesper player rig (skips weapon, hair, FX, FP neck cap).
+## Used with ignore_visibility=true so first-person hidden head/torso meshes still block incoming projectiles.
+static func get_player_mesh_parts(rig: Node3D) -> Array:
+	if rig == null or not is_instance_valid(rig):
+		return []
+	var rid := rig.get_instance_id()
+	if _player_mesh_cache.has(rid):
+		var cached: Array = _player_mesh_cache[rid] as Array
+		if not cached.is_empty() and is_instance_valid(cached[0]["node"]):
+			return cached
+	var parts: Array = []
+	var has_filter := rig.has_method("_body_mesh_filter")
+	var neck_cap: Variant = rig.get("_fp_neck_cap")
+	var wroot: Variant = rig.get("weapon_root")
+	var wspin: Variant = rig.get("weapon_spin")
+	var stack: Array = [rig]
+	while not stack.is_empty():
+		var n: Node = stack.pop_back()
+		if n == neck_cap or n == wroot or n == wspin:
+			continue
+		if n is MeshInstance3D:
+			var mi := n as MeshInstance3D
+			if mi.mesh != null and not _is_fx(mi, rig):
+				if not has_filter or bool(rig.call("_body_mesh_filter", mi)):
+					var tris := _get_mod_tris(mi.mesh)
+					if tris.size() >= 3:
+						var ab := AABB(tris[0], Vector3.ZERO)
+						for v in tris:
+							ab = ab.expand(v)
+						parts.append({
+							"node": mi,
+							"aabb": ab,
+							"tris": tris,
+							"tri_count": tris.size() / 3,
+							"mod": false,
+						})
+		for c in n.get_children():
+			stack.append(c)
+	if not parts.is_empty():
+		_player_mesh_cache[rid] = parts
+	return parts
 
-	var dir_w := seg_w / sqrt(seg_len2)
-	var use_bundle := radius > 0.005
-	var off_u := Vector3.ZERO
-	var off_v := Vector3.ZERO
-	if use_bundle:
-		var ref_up := Vector3.UP if absf(dir_w.dot(Vector3.UP)) < 0.95 else Vector3.RIGHT
-		off_u = dir_w.cross(ref_up).normalized() * radius
-		off_v = dir_w.cross(off_u).normalized() * radius
 
-	var best_t := INF
-	var best_pt := Vector3.ZERO
-	var best_n := -dir_w
-	var hit_any := false
+## Return live exact-mesh part array for any combat actor (enemy or player).
+static func get_live_mesh_parts(actor: Node, ignore_visibility: bool = false) -> Array:
+	if actor == null or not is_instance_valid(actor):
+		return []
+	var rig_v: Variant = actor.get("rig")
+	var rig: Node3D = rig_v as Node3D if (rig_v is Node3D and is_instance_valid(rig_v)) else (actor as Node3D if actor is Node3D else null)
+	if rig == null:
+		return []
+	var is_player := ignore_visibility or actor.has_method("is_guard_up")
+	if is_player:
+		return get_player_mesh_parts(rig)
+	var t := prepare(actor, rig)
+	return t.get("parts", []) as Array
 
-	for p: Dictionary in parts:
+
+## Main-thread extractor: convert live exact-mesh parts into immutable, worker-thread-safe
+## POD records `[{"local_xf", "aabb", "tris"}]` sharing cached PackedVector3Array buffers (zero copy).
+static func extract_pod_mesh_parts(actor: Node, rig: Node3D, ignore_visibility: bool = false) -> Array:
+	var out: Array = []
+	if rig == null or not is_instance_valid(rig):
+		return out
+	var is_player := ignore_visibility or (actor != null and is_instance_valid(actor) and actor.has_method("is_guard_up"))
+	var live_parts: Array = get_player_mesh_parts(rig) if is_player else (prepare(actor, rig).get("parts", []) as Array)
+	if live_parts.is_empty():
+		return out
+	var rig_inv: Transform3D = rig.global_transform.affine_inverse()
+	for p_v in live_parts:
+		if not (p_v is Dictionary):
+			continue
+		var p := p_v as Dictionary
 		if int(p.get("tri_count", 0)) <= 0:
 			continue
 		var node_v: Variant = p.get("node")
 		if not (node_v is Node3D) or not is_instance_valid(node_v):
 			continue
 		var node := node_v as Node3D
-		if not node.is_inside_tree() or not node.is_visible_in_tree():
+		if not node.is_inside_tree():
+			continue
+		if not is_player and not node.is_visible_in_tree():
 			continue
 		var tris: PackedVector3Array
 		if bool(p.get("mod", false)):
@@ -1134,93 +1180,30 @@ static func sweep_exact_mesh(enemy: Node, p0: Vector3, p1: Vector3, radius: floa
 			if not (tv is PackedVector3Array):
 				continue
 			tris = tv as PackedVector3Array
-		var t_sz := tris.size()
-		if t_sz < 3:
+		if tris.size() < 3:
 			continue
+		out.append({
+			"local_xf": rig_inv * node.global_transform,
+			"aabb": p.get("aabb", AABB()),
+			"tris": tris,
+		})
+	return out
 
-		var gxf: Transform3D = node.global_transform
-		var inv: Transform3D = gxf.affine_inverse()
-		var lp0: Vector3 = inv * p0
-		var lp1: Vector3 = inv * p1
-		var lseg := lp1 - lp0
-		var lseg_len2 := lseg.length_squared()
-		if lseg_len2 < 1e-12:
-			continue
 
-		var min_sc := maxf(minf(gxf.basis.x.length(), minf(gxf.basis.y.length(), gxf.basis.z.length())), 1e-4)
-		var lr := radius / min_sc
-		var ab: AABB = p.get("aabb", AABB())
-		var pad_ab := ab.grow(lr + 0.015)
-		var seg_lo := lp0.min(lp1)
-		var seg_hi := lp0.max(lp1)
-		if seg_lo.x > pad_ab.end.x or seg_hi.x < pad_ab.position.x \
-				or seg_lo.y > pad_ab.end.y or seg_hi.y < pad_ab.position.y \
-				or seg_lo.z > pad_ab.end.z or seg_hi.z < pad_ab.position.z:
-			continue
-
-		var lu := inv.basis * off_u if use_bundle else Vector3.ZERO
-		var lv := inv.basis * off_v if use_bundle else Vector3.ZERO
-		var b_pad := Vector3(absf(lu.x) + absf(lv.x), absf(lu.y) + absf(lv.y), absf(lu.z) + absf(lv.z)) + Vector3(0.005, 0.005, 0.005)
-		var b_lo := seg_lo - b_pad
-		var b_hi := seg_hi + b_pad
-
-		var r0_a := lp0 + lu; var r0_b := lp1 + lu
-		var r1_a := lp0 - lu; var r1_b := lp1 - lu
-		var r2_a := lp0 + lv; var r2_b := lp1 + lv
-		var r3_a := lp0 - lv; var r3_b := lp1 - lv
-
-		for k in range(0, t_sz - 2, 3):
-			var a := tris[k]
-			var b := tris[k + 1]
-			var c := tris[k + 2]
-			var t_minx := minf(a.x, minf(b.x, c.x))
-			if t_minx > b_hi.x:
-				continue
-			var t_maxx := maxf(a.x, maxf(b.x, c.x))
-			if t_maxx < b_lo.x:
-				continue
-			var t_miny := minf(a.y, minf(b.y, c.y))
-			if t_miny > b_hi.y:
-				continue
-			var t_maxy := maxf(a.y, maxf(b.y, c.y))
-			if t_maxy < b_lo.y:
-				continue
-			var t_minz := minf(a.z, minf(b.z, c.z))
-			if t_minz > b_hi.z:
-				continue
-			var t_maxz := maxf(a.z, maxf(b.z, c.z))
-			if t_maxz < b_lo.z:
-				continue
-
-			var hit_lp: Variant = Geometry3D.segment_intersects_triangle(lp0, lp1, a, b, c)
-			if hit_lp == null and use_bundle:
-				hit_lp = Geometry3D.segment_intersects_triangle(r0_a, r0_b, a, b, c)
-				if hit_lp == null:
-					hit_lp = Geometry3D.segment_intersects_triangle(r1_a, r1_b, a, b, c)
-				if hit_lp == null:
-					hit_lp = Geometry3D.segment_intersects_triangle(r2_a, r2_b, a, b, c)
-				if hit_lp == null:
-					hit_lp = Geometry3D.segment_intersects_triangle(r3_a, r3_b, a, b, c)
-			if hit_lp is Vector3:
-				var hp := hit_lp as Vector3
-				var th := clampf((hp - lp0).dot(lseg) / lseg_len2, 0.0, 1.0)
-				if th < best_t:
-					best_t = th
-					best_pt = gxf * hp
-					var fn := (b - a).cross(c - a)
-					var wn := (gxf.basis * fn)
-					if wn.length_squared() > 1e-10:
-						wn = wn.normalized()
-						if wn.dot(dir_w) > 0.0:
-							wn = -wn
-					else:
-						wn = -dir_w
-					best_n = wn
-					hit_any = true
-
-	if not hit_any:
-		return {"hit": false}
-	return {"hit": true, "t": best_t, "point": best_pt, "normal": best_n}
+## 精确网格受击检测（适用于常规战斗、CG 演出、玩家与所有敌人，含 ShardPhantom 90 块浮游甲片）：
+## 委托给 SimProjectileCore.sweep_mesh_parts_live 执行统一 5 射线束精确表面求交。
+## 返回 `{"hit": bool, "has_mesh": bool, ...}` 以便调用方区分"精确网格未命中"与"无网格目标"。
+static func sweep_exact_mesh(actor: Node, p0: Vector3, p1: Vector3, radius: float = 0.06,
+		ignore_visibility: bool = false) -> Dictionary:
+	if actor == null or not is_instance_valid(actor):
+		return {"hit": false, "has_mesh": false}
+	var is_player := ignore_visibility or actor.has_method("is_guard_up")
+	var parts := get_live_mesh_parts(actor, is_player)
+	if parts.is_empty():
+		return {"hit": false, "has_mesh": false}
+	var res := SimProjectileCore.sweep_mesh_parts_live(parts, p0, p1, radius, is_player, _get_mod_tris)
+	res["has_mesh"] = true
+	return res
 
 
 static func stats() -> Dictionary:

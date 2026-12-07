@@ -11,6 +11,7 @@ class_name Projectiles
 
 const SimRng = preload("res://core/sim_rng.gd")
 const DeathFracture = preload("res://core/death_fracture.gd")
+const SimProjectileCore = preload("res://core/sim_projectile_core.gd")
 
 var items: Array = []
 var _seq := 0
@@ -101,23 +102,17 @@ func step(dt: float, ctx: Dictionary) -> Array:
 			if tgt == null or not bool(tgt["alive"]) or bool(tgt["spent"]):
 				_kill(it)        # 目标已经没了 → 拦截箭也失去意义，别飞向玩家
 				continue
-			var to_t: Vector3 = (tgt["pos"] as Vector3) - (it["pos"] as Vector3)
-			var gap := to_t.length()
-			if gap < maxf(float(it["radius"]) * 3.0, 0.9):
-				_clash(it, tgt, {"normal": to_t.normalized(), "point": it["pos"]})
+			var ires := SimProjectileCore.update_interceptor_vel(it, tgt["pos"] as Vector3, tgt["vel"] as Vector3, false)
+			if bool(ires.get("clash", false)):
+				_clash(it, tgt, ires)
 				events.append({"kind": "clash", "pos": it["pos"]})
 				continue
-			if gap > 0.0001:
-				it["vel"] = to_t / gap * maxf(float(it["speed0"]), 1.0)
 		var node: Node3D = it["node"]
-		it["prev"] = it["pos"]
-		var prev: Vector3 = it["pos"]
-		var pos: Vector3 = prev + (it["vel"] as Vector3) * dt
-		it["pos"] = pos
-		it["life"] = float(it["life"]) - dt
-		if float(it["life"]) <= 0.0:
+		if not SimProjectileCore.advance_projectile_motion(it, dt):
 			_kill(it)
 			continue
+		var prev: Vector3 = it["prev"]
+		var pos: Vector3 = it["pos"]
 		if is_instance_valid(node):
 			node.global_position = pos
 			var v: Vector3 = it["vel"]
@@ -128,7 +123,8 @@ func step(dt: float, ctx: Dictionary) -> Array:
 					else:
 						node.rotate_y(dt * 9.0)
 				else:
-					node.look_at(pos + v, Vector3.UP)
+					var look_up := Vector3.UP if absf(v.normalized().dot(Vector3.UP)) < 0.985 else Vector3.RIGHT
+					node.look_at(pos + v, look_up)
 
 		# ---------------- 与玩家的刀相交 → 弹反
 		# 刀的位置由弹反的「拦截规划」决定（player._plan_intercept 会把刀送到
@@ -138,50 +134,47 @@ func step(dt: float, ctx: Dictionary) -> Array:
 			_kill(it)
 			continue
 
+		var bolt_r := float(it["radius"])
 		if String(it["owner"]) == "enemy" and not bool(it["spent"]) and player != null and player.alive:
-			if player.is_guard_up() and Combat.blade_blocks(player.rig, prev, pos, float(it["radius"])):  # 格挡姿态下刀才弹反
+			if player.is_guard_up() and Combat.blade_blocks(player.rig, prev, pos, bolt_r):  # 格挡姿态下刀才弹反
 				_reflect(it, player, events)
 				continue
 
-		# ---------------- 命中玩家
+		# ---------------- 命中玩家（全场景统一：AABB 粗筛 -> 精确网格细判）
 		if String(it["owner"]) == "enemy" and not bool(it["spent"]) and player != null and player.alive:
-			var res: Dictionary = Hit.sweep_sphere_parts(prev, pos, float(it["radius"]),
-				player.rig.hit_parts() if player.rig != null and player.rig.has_method("hit_parts") else [])
-			if bool(res.get("hit", false)):
-				player.hurt(float(it["damage"]), res.get("normal", Vector3.UP),
-					String(it.get("cause", "死于敌方单位")))
-				events.append({"kind": "player_hit", "pos": pos, "it": it})
-				_kill(it)
-				continue
+			var pbox := SimProjectileCore.broad_aabb_live(player.rig)
+			if SimProjectileCore.segment_aabb_overlaps(prev, pos, bolt_r, pbox):
+				var exact_r_p := 0.08 if bool(it.get("shuriken", false)) else clampf(bolt_r * 0.5, 0.04, 0.08)
+				var res: Dictionary = DeathFracture.sweep_exact_mesh(player, prev, pos, exact_r_p, true)
+				if not bool(res.get("has_mesh", false)):
+					res = Hit.sweep_sphere_parts(prev, pos, bolt_r,
+						player.rig.hit_parts() if player.rig != null and player.rig.has_method("hit_parts") else [])
+				if bool(res.get("hit", false)):
+					var hit_p: Vector3 = res.get("point", pos)
+					player.hurt(float(it["damage"]), res.get("normal", Vector3.UP),
+						String(it.get("cause", "死于敌方单位")))
+					events.append({"kind": "player_hit", "pos": hit_p, "it": it})
+					_kill(it)
+					continue
 
-		# ---------------- 弹回后命中敌人
+		# ---------------- 弹回后命中敌人（全场景统一：AABB 粗筛 -> 精确网格细判）
 		if String(it["owner"]) == "player" and not bool(it["spent"]):
-			var host := get_parent()
-			var in_cg := bool(ctx.get("cg_active", false)) \
-				or (host != null and host.has_method("is_cg_active") and bool(host.call("is_cg_active")))
 			var hit_any := false
 			for e in enemies:
 				if e == null or not e.alive:
 					continue
-				var r2: Dictionary = Hit.sweep_sphere_parts(prev, pos, float(it["radius"]),
-					e.hit_parts())
+				var ebox := SimProjectileCore.broad_aabb_live(e.get("rig") if e.get("rig") != null else e)
+				if not SimProjectileCore.segment_aabb_overlaps(prev, pos, bolt_r, ebox):
+					continue
+				var exact_r := 0.08 if bool(it.get("shuriken", false)) else clampf(bolt_r * 0.5, 0.04, 0.08)
+				var r2: Dictionary = DeathFracture.sweep_exact_mesh(e, prev, pos, exact_r, false)
+				if not bool(r2.get("has_mesh", false)):
+					r2 = Hit.sweep_sphere_parts(prev, pos, bolt_r, e.hit_parts())
 				if bool(r2.get("hit", false)):
-					var hit_pos := pos
-					if in_cg:
-						var exact_r := 0.08 if bool(it.get("shuriken", false)) else 0.04
-						var em: Dictionary = DeathFracture.sweep_exact_mesh(e, prev, pos, exact_r)
-						if bool(em.get("hit", false)):
-							r2 = em
-							hit_pos = em["point"] as Vector3
-							it["pos"] = hit_pos
-							if is_instance_valid(node):
-								node.global_position = hit_pos
-						else:
-							var ec: Vector3 = e.center() if e.has_method("center") else ((e.rig as Node3D).global_position if e.get("rig") is Node3D else (e as Node3D).global_position)
-							var vv: Vector3 = it["vel"]
-							var vlen := vv.length()
-							if not (vlen > 0.05 and (pos - ec).dot(vv) > 0.15 * vlen):
-								continue
+					var hit_pos: Vector3 = r2.get("point", pos)
+					it["pos"] = hit_pos
+					if is_instance_valid(node):
+						node.global_position = hit_pos
 					if e.has_method("set_causal_hit"):
 						e.set_causal_hit(int(it.get("causal_action_id", 0)), StringName(it.get("causal_kind", &"")))
 					e.set_meta(&"causal_action_id", int(it.get("causal_action_id", 0)))
@@ -238,21 +231,10 @@ func _clash(a: Dictionary, b: Dictionary, res: Dictionary) -> void:
 	var use_ctx_rng := _ctx.has("rng_state")
 	var local_box := [_fallback_rng_state]
 	var rng_box: Variant = _ctx if use_ctx_rng else local_box
-	for it in [a, b]:
-		it["spent"] = true
-		var v: Vector3 = it["vel"]
-		var side := v.cross(Vector3.UP).normalized()
-		if side.length() < 0.1:
-			side = Vector3.RIGHT
-		var r_n := SimRng.randf_range_step(rng_box, 2.0, 5.0)
-		var r_s := SimRng.randf_range_step(rng_box, -4.0, 4.0)
-		var r_x := SimRng.randf_range_step(rng_box, -2.0, 2.0)
-		var r_y := SimRng.randf_range_step(rng_box, 1.0, 4.0)
-		var r_z := SimRng.randf_range_step(rng_box, -2.0, 2.0)
-		it["vel"] = n * r_n + side * r_s + Vector3(r_x, r_y, r_z)
-		it["life"] = minf(float(it["life"]), 0.9)
-		if Fx != null:
-			Fx.spark(it["pos"], n, 0.7)
+	SimProjectileCore.apply_clash_scatter(a, b, n, rng_box)
+	if Fx != null:
+		Fx.spark(a["pos"], n, 0.7)
+		Fx.spark(b["pos"], n, 0.7)
 	if not use_ctx_rng:
 		_fallback_rng_state = int(local_box[0])
 
