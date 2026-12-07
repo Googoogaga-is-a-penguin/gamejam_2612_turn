@@ -10,6 +10,7 @@ class_name Projectiles
 ## 玩家可见的数值一律走 P.getm()（真实米）。
 
 const SimRng = preload("res://core/sim_rng.gd")
+const DeathFracture = preload("res://core/death_fracture.gd")
 
 var items: Array = []
 var _seq := 0
@@ -152,6 +153,9 @@ func step(dt: float, ctx: Dictionary) -> Array:
 	var arena: Dictionary = ctx.get("arena", {})
 	var wall_segs: Array = arena.get("walls", [])
 	var geometry: RefCounted = ctx.get("projectile_geometry")
+	var host := get_parent()
+	var in_cg := bool(ctx.get("cg_active", false)) \
+		or (host != null and host.has_method("is_cg_active") and bool(host.call("is_cg_active")))
 	_ctx = ctx
 
 	# ---------------- 每帧粗筛缓存（全部是当帧局部变量，帧末自动释放）
@@ -263,7 +267,10 @@ func step(dt: float, ctx: Dictionary) -> Array:
 			var v: Vector3 = it["vel"]
 			if v.length() > 0.05:
 				if String(it["kind"]) == "qi":
-					node.rotate_y(dt * 9.0)
+					if bool(it.get("shuriken", false)):
+						node.rotate_object_local(Vector3.BACK, dt * 14.0)
+					else:
+						node.rotate_y(dt * 9.0)
 				else:
 					node.look_at(pos + v, Vector3.UP)
 
@@ -327,13 +334,29 @@ func step(dt: float, ctx: Dictionary) -> Array:
 					enemy_parts[eid] = parts
 				var r2: Dictionary = Hit.sweep_sphere_parts(prev_e, pos, bolt_r, parts)
 				if bool(r2.get("hit", false)):
+					var hit_pos := pos
+					if in_cg:
+						var exact_r := 0.08 if bool(it.get("shuriken", false)) else 0.04
+						var em: Dictionary = DeathFracture.sweep_exact_mesh(e, prev_e, pos, exact_r)
+						if bool(em.get("hit", false)):
+							r2 = em
+							hit_pos = em["point"] as Vector3
+							it["pos"] = hit_pos
+							if is_instance_valid(node):
+								node.global_position = hit_pos
+						else:
+							var ec: Vector3 = e.center() if e.has_method("center") else ((e.rig as Node3D).global_position if e.get("rig") is Node3D else (e as Node3D).global_position)
+							var vv: Vector3 = it["vel"]
+							var vlen := vv.length()
+							if not (vlen > 0.05 and (pos - ec).dot(vv) > 0.15 * vlen):
+								continue
 					if e.has_method("set_causal_hit"):
 						e.set_causal_hit(int(it.get("causal_action_id", 0)), StringName(it.get("causal_kind", &"")))
 					e.set_meta(&"causal_action_id", int(it.get("causal_action_id", 0)))
 					e.set_meta(&"causal_kind", StringName(it.get("causal_kind", &"")))
 					e.hurt(float(it["damage"]), r2.get("normal", Vector3.UP))
 					events.append({
-						"kind": "enemy_hit", "pos": pos, "it": it, "enemy": e,
+						"kind": "enemy_hit", "pos": hit_pos, "it": it, "enemy": e,
 						"causal_action_id": int(it.get("causal_action_id", 0)),
 						"causal_kind": StringName(it.get("causal_kind", &"")),
 						"projectile_id": int(it.get("id", 0)),

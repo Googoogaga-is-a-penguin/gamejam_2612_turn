@@ -196,6 +196,7 @@ var _pose_valid := [false, false]
 var _player_pose_xfs := [[], []]   # Array of [Node3D, Transform3D]
 var _enemy_pose_xfs := [[], []]
 var _car_pose_xfs := [[], []]      # Array of [Node3D, Transform3D]
+var _proj_pose_xfs := [{}, {}]     # Dictionary: proj_key -> [Node3D, Transform3D]
 
 # Cached root service lookups (no hardcoded episode autoload names)
 var _params_node: Node = null
@@ -918,6 +919,8 @@ func _restore_internal(aborted: bool) -> void:
 	_enemy_pose_xfs[1].clear()
 	_car_pose_xfs[0].clear()
 	_car_pose_xfs[1].clear()
+	_proj_pose_xfs[0].clear()
+	_proj_pose_xfs[1].clear()
 	_has_saved_state = false
 	if was_active:
 		cg_finished.emit(aborted)
@@ -1127,7 +1130,11 @@ func _update_phase_timescale(_real_dt: float) -> void:
 						var u_pre := _quintic(clampf(_phase_t / maxf(PARRY_PRE_IMPACT_DUR, 0.05), 0.0, 1.0))
 						var eta_pre := _estimate_projectile_eta()
 						var base_pre := lerpf(0.14 * CG_SPEED_SCALE, 0.048 * CG_SPEED_SCALE, u_pre)
-						if eta_pre < INF and eta_pre > SIM_DT * 1.5:
+						if _is_parry_exact_contact_pending() and _get_sim_tick() >= _kill_tick - 1:
+							# Exact-mesh contact in CG lands 1-4 ticks after outer-capsule _kill_tick;
+							# keep a smooth readable slow-mo glide onto the true armor surface.
+							cg_time_scale = lerpf(maxf(base_pre, 0.11), 0.16, _quintic(clampf((_phase_t - PARRY_PRE_IMPACT_DUR) / 0.35, 0.0, 1.0)))
+						elif eta_pre < INF and eta_pre > SIM_DT * 1.5:
 							var need_pre := clampf(eta_pre / maxf(PARRY_PRE_IMPACT_DUR - _phase_t, 0.08), 0.04, 0.28)
 							cg_time_scale = lerpf(base_pre, need_pre, 0.45)
 						else:
@@ -1163,7 +1170,7 @@ func _evaluate_sim_transitions() -> void:
 			if not enemy_alive or (chase_done and (now_tick >= _kill_tick or eta <= _proj_pre_impact_eta * 1.35)):
 				_begin_parry_pre_impact_shatter()
 		elif phase == &"PRE_IMPACT_SHATTER_SETTLE" and _shatter_substage == 0:
-			if not enemy_alive or now_tick >= _kill_tick:
+			if not enemy_alive or (now_tick >= _kill_tick and not _is_parry_exact_contact_pending()):
 				_enter_parry_shatter_substage_1()
 
 
@@ -1216,7 +1223,7 @@ func _evaluate_realtime_transitions(real_dt: float) -> void:
 			&"PRE_IMPACT_SHATTER_SETTLE":
 				match _shatter_substage:
 					0:
-						if not enemy_alive or _get_sim_tick() >= _kill_tick or _phase_t >= 1.15:
+						if not enemy_alive or (_get_sim_tick() >= _kill_tick and not _is_parry_exact_contact_pending()) or _phase_t >= 1.45:
 							_enter_parry_shatter_substage_1()
 					1:
 						if _phase_t >= PARRY_SHATTER_TOTAL:
@@ -1301,10 +1308,29 @@ func _begin_parry_pre_impact_shatter() -> void:
 	phase = &"PRE_IMPACT_SHATTER_SETTLE"
 	_phase_t = 0.0
 	var enemy_alive: bool = is_instance_valid(_target_enemy) and _target_enemy.get("alive") == true
-	if not enemy_alive or _get_sim_tick() >= _kill_tick:
+	if not enemy_alive or (_get_sim_tick() >= _kill_tick and not _is_parry_exact_contact_pending()):
 		_enter_parry_shatter_substage_1()
 	else:
 		_shatter_substage = 0
+
+
+func _is_parry_exact_contact_pending() -> bool:
+	# During CG, projectiles.gd uses exact enemy mesh triangles rather than outer gameplay
+	# capsules, so true surface impact can land 1-4 ticks after predicted outer-capsule _kill_tick.
+	# Keep Stage 3 substage 0 open while the reflected projectile is still alive and closing!
+	if not (is_instance_valid(_target_enemy) and _target_enemy.get("alive") == true):
+		return false
+	var it: Variant = _find_tracked_projectile()
+	if not _is_tracked_projectile_reflected(it):
+		return false
+	var it_d := it as Dictionary
+	var ppos: Vector3 = it_d.get("pos", Vector3.ZERO)
+	var pvel: Vector3 = it_d.get("vel", Vector3.ZERO)
+	var epos := _enemy_center(_target_enemy)
+	var evel: Vector3 = _target_enemy.call("current_velocity") if _target_enemy.has_method("current_velocity") else Vector3.ZERO
+	var rel_v := pvel - evel
+	var to_e := epos - ppos
+	return to_e.dot(rel_v) > 0.0 or to_e.length() < 2.2
 
 
 func _enter_parry_shatter_substage_1() -> void:
@@ -2186,6 +2212,18 @@ func _capture_visual_pose(slot: int) -> void:
 		var cxf: Transform3D = _target_car.curr_transform if "curr_transform" in _target_car else (_target_car as Node3D).global_transform
 		c_arr.append([_target_car, cxf])
 
+	var pr_map: Dictionary = _proj_pose_xfs[slot]
+	pr_map.clear()
+	if _proj != null and is_instance_valid(_proj):
+		var items: Variant = _proj.get("items")
+		if items is Array:
+			for it in items:
+				if it is Dictionary and it.get("alive", false) == true:
+					var pnd: Variant = it.get("node")
+					if pnd is Node3D and is_instance_valid(pnd):
+						var pid_k := int(it.get("id", (pnd as Object).get_instance_id()))
+						pr_map[pid_k] = [pnd, (pnd as Node3D).global_transform]
+
 
 func _collect_pose_nodes(rig: Node3D) -> Array:
 	if rig.has_method("replay_nodes"):
@@ -2215,6 +2253,12 @@ func _restore_curr_pose() -> void:
 		var nd3: Variant = pair3[0]
 		if is_instance_valid(nd3):
 			(nd3 as Node3D).global_transform = pair3[1] as Transform3D
+	var pr_curr: Dictionary = _proj_pose_xfs[1]
+	for pk in pr_curr:
+		var pair_p: Array = pr_curr[pk]
+		var nd_p: Variant = pair_p[0]
+		if is_instance_valid(nd_p):
+			(nd_p as Node3D).global_transform = pair_p[1] as Transform3D
 
 
 func _apply_visual_interp(alpha: float) -> void:
@@ -2243,6 +2287,8 @@ func _sync_real_projectiles_visual(alpha: float, interp_on: bool) -> void:
 	var items: Variant = _proj.get("items")
 	if not (items is Array):
 		return
+	var pr_prev: Dictionary = _proj_pose_xfs[0]
+	var pr_curr: Dictionary = _proj_pose_xfs[1]
 	for it in items:
 		if not (it is Dictionary) or it.get("alive", false) != true:
 			continue
@@ -2251,14 +2297,23 @@ func _sync_real_projectiles_visual(alpha: float, interp_on: bool) -> void:
 			continue
 		var nd3 := nd as Node3D
 		nd3.visible = true
+		var kind_s := str(it.get("kind", ""))
+		var is_spin_proj := kind_s == "qi" or bool(it.get("shuriken", false))
+		var pid_k := int(it.get("id", nd3.get_instance_id()))
+		if is_spin_proj and interp_on and pr_prev.has(pid_k) and pr_curr.has(pid_k):
+			var rec0: Array = pr_prev[pid_k]
+			var rec1: Array = pr_curr[pid_k]
+			if rec0[0] == nd3 and rec1[0] == nd3:
+				# Smoothly interpolate both position AND local-Z shuriken spin rotation in slow-mo
+				nd3.global_transform = (rec0[1] as Transform3D).interpolate_with(rec1[1] as Transform3D, alpha)
+				continue
 		var p1: Vector3 = it.get("pos", nd3.global_position)
 		if interp_on:
 			var p0: Vector3 = it.get("prev", p1)
 			nd3.global_position = p0.lerp(p1, alpha)
 		else:
 			nd3.global_position = p1
-		var kind_s := str(it.get("kind", ""))
-		if kind_s != "qi":
+		if not is_spin_proj:
 			var vel: Vector3 = it.get("vel", Vector3.ZERO)
 			if vel.length_squared() > 0.0025:
 				var v_dir := vel.normalized()

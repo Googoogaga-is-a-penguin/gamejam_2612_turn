@@ -191,6 +191,12 @@ func spawn_shard(pos: Vector3, direction: Vector3, speed: float, damage: float, 
     material.emission_energy_multiplier = 3.0
     node.material_override = material
     var it := _add(node, pos, direction * speed, 0.32, damage, "qi", "enemy")
+    var d := direction.normalized() if direction.length_squared() > 1e-6 else Vector3.FORWARD
+    var up := Vector3.UP if absf(d.dot(Vector3.UP)) < 0.96 else Vector3.RIGHT
+    var right := d.cross(up).normalized()
+    var disc_normal := right.cross(d).normalized()
+    node.global_basis = Basis(right, d, disc_normal)
+    it["shuriken"] = true
     it["cause"] = "死于 MX-04 的能量手里剑"
     it["shooter"] = shooter
     it["snd"] = Snd.loop_on("shuriken_fly", node, {"gain": 0.85, "prio": 3})

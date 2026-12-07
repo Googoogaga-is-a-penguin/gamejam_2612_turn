@@ -40,6 +40,7 @@ const GRAVITY_SCALE := 1.9          # 视觉重力 ≈ 游戏手感（1u ≈ 0.5
 
 static var _templates := {}
 static var _geo := {}               # sig -> [重几何 parts]：同型敌人共享，跨实例复用
+static var _mod_tris_cache := {}    # mesh_id -> PackedVector3Array（供 CG 精确受击检测复用）
 static var _cooked_geo_loaded := false
 static var _geo_mutex := Mutex.new()
 static var _cap_mat: StandardMaterial3D
@@ -1047,6 +1048,179 @@ static func _cap_material() -> StandardMaterial3D:
 
 static func forget() -> void:
 	_templates.clear()
+	_mod_tris_cache.clear()
+
+
+static func _get_mod_tris(mesh: Mesh) -> PackedVector3Array:
+	if mesh == null:
+		return PackedVector3Array()
+	var mid := mesh.get_instance_id()
+	if _mod_tris_cache.has(mid):
+		return _mod_tris_cache[mid] as PackedVector3Array
+	var out := PackedVector3Array()
+	for s in mesh.get_surface_count():
+		var arrays := mesh.surface_get_arrays(s)
+		if arrays.is_empty() or not (arrays[Mesh.ARRAY_VERTEX] is PackedVector3Array):
+			continue
+		var verts: PackedVector3Array = arrays[Mesh.ARRAY_VERTEX]
+		var idx = arrays[Mesh.ARRAY_INDEX]
+		if idx is PackedInt32Array and not (idx as PackedInt32Array).is_empty():
+			var idxs := idx as PackedInt32Array
+			for k in range(0, idxs.size() - 2, 3):
+				out.append(verts[idxs[k]])
+				out.append(verts[idxs[k + 1]])
+				out.append(verts[idxs[k + 2]])
+		else:
+			for k in range(0, verts.size() - 2, 3):
+				out.append(verts[k])
+				out.append(verts[k + 1])
+				out.append(verts[k + 2])
+	_mod_tris_cache[mid] = out
+	return out
+
+
+## CG 期间精确网格受击检测：利用预缓存的部位/浮游甲片三角汤与实时节点位姿，
+## 对弹丸线段 (p0 -> p1) 做精确表面求交（含小半径 5 射线束防穿薄片）。
+static func sweep_exact_mesh(enemy: Node, p0: Vector3, p1: Vector3, radius: float = 0.06) -> Dictionary:
+	if enemy == null or not is_instance_valid(enemy):
+		return {"hit": false}
+	var seg_w := p1 - p0
+	var seg_len2 := seg_w.length_squared()
+	if seg_len2 < 1e-10:
+		return {"hit": false}
+	var rig_v: Variant = enemy.get("rig")
+	if not (rig_v is Node3D) or not is_instance_valid(rig_v):
+		return {"hit": false}
+	var rig := rig_v as Node3D
+	var t := prepare(enemy, rig)
+	var parts: Array = t.get("parts", [])
+	if parts.is_empty():
+		return {"hit": false}
+
+	var dir_w := seg_w / sqrt(seg_len2)
+	var use_bundle := radius > 0.005
+	var off_u := Vector3.ZERO
+	var off_v := Vector3.ZERO
+	if use_bundle:
+		var ref_up := Vector3.UP if absf(dir_w.dot(Vector3.UP)) < 0.95 else Vector3.RIGHT
+		off_u = dir_w.cross(ref_up).normalized() * radius
+		off_v = dir_w.cross(off_u).normalized() * radius
+
+	var best_t := INF
+	var best_pt := Vector3.ZERO
+	var best_n := -dir_w
+	var hit_any := false
+
+	for p: Dictionary in parts:
+		if int(p.get("tri_count", 0)) <= 0:
+			continue
+		var node_v: Variant = p.get("node")
+		if not (node_v is Node3D) or not is_instance_valid(node_v):
+			continue
+		var node := node_v as Node3D
+		if not node.is_inside_tree() or not node.is_visible_in_tree():
+			continue
+		var tris: PackedVector3Array
+		if bool(p.get("mod", false)):
+			var whole_v: Variant = p.get("whole")
+			if not (whole_v is Dictionary):
+				continue
+			var m_v: Variant = (whole_v as Dictionary).get("mesh")
+			if not (m_v is Mesh):
+				continue
+			tris = _get_mod_tris(m_v as Mesh)
+		else:
+			var tv: Variant = p.get("tris")
+			if not (tv is PackedVector3Array):
+				continue
+			tris = tv as PackedVector3Array
+		var t_sz := tris.size()
+		if t_sz < 3:
+			continue
+
+		var gxf: Transform3D = node.global_transform
+		var inv: Transform3D = gxf.affine_inverse()
+		var lp0: Vector3 = inv * p0
+		var lp1: Vector3 = inv * p1
+		var lseg := lp1 - lp0
+		var lseg_len2 := lseg.length_squared()
+		if lseg_len2 < 1e-12:
+			continue
+
+		var min_sc := maxf(minf(gxf.basis.x.length(), minf(gxf.basis.y.length(), gxf.basis.z.length())), 1e-4)
+		var lr := radius / min_sc
+		var ab: AABB = p.get("aabb", AABB())
+		var pad_ab := ab.grow(lr + 0.015)
+		var seg_lo := lp0.min(lp1)
+		var seg_hi := lp0.max(lp1)
+		if seg_lo.x > pad_ab.end.x or seg_hi.x < pad_ab.position.x \
+				or seg_lo.y > pad_ab.end.y or seg_hi.y < pad_ab.position.y \
+				or seg_lo.z > pad_ab.end.z or seg_hi.z < pad_ab.position.z:
+			continue
+
+		var lu := inv.basis * off_u if use_bundle else Vector3.ZERO
+		var lv := inv.basis * off_v if use_bundle else Vector3.ZERO
+		var b_pad := Vector3(absf(lu.x) + absf(lv.x), absf(lu.y) + absf(lv.y), absf(lu.z) + absf(lv.z)) + Vector3(0.005, 0.005, 0.005)
+		var b_lo := seg_lo - b_pad
+		var b_hi := seg_hi + b_pad
+
+		var r0_a := lp0 + lu; var r0_b := lp1 + lu
+		var r1_a := lp0 - lu; var r1_b := lp1 - lu
+		var r2_a := lp0 + lv; var r2_b := lp1 + lv
+		var r3_a := lp0 - lv; var r3_b := lp1 - lv
+
+		for k in range(0, t_sz - 2, 3):
+			var a := tris[k]
+			var b := tris[k + 1]
+			var c := tris[k + 2]
+			var t_minx := minf(a.x, minf(b.x, c.x))
+			if t_minx > b_hi.x:
+				continue
+			var t_maxx := maxf(a.x, maxf(b.x, c.x))
+			if t_maxx < b_lo.x:
+				continue
+			var t_miny := minf(a.y, minf(b.y, c.y))
+			if t_miny > b_hi.y:
+				continue
+			var t_maxy := maxf(a.y, maxf(b.y, c.y))
+			if t_maxy < b_lo.y:
+				continue
+			var t_minz := minf(a.z, minf(b.z, c.z))
+			if t_minz > b_hi.z:
+				continue
+			var t_maxz := maxf(a.z, maxf(b.z, c.z))
+			if t_maxz < b_lo.z:
+				continue
+
+			var hit_lp: Variant = Geometry3D.segment_intersects_triangle(lp0, lp1, a, b, c)
+			if hit_lp == null and use_bundle:
+				hit_lp = Geometry3D.segment_intersects_triangle(r0_a, r0_b, a, b, c)
+				if hit_lp == null:
+					hit_lp = Geometry3D.segment_intersects_triangle(r1_a, r1_b, a, b, c)
+				if hit_lp == null:
+					hit_lp = Geometry3D.segment_intersects_triangle(r2_a, r2_b, a, b, c)
+				if hit_lp == null:
+					hit_lp = Geometry3D.segment_intersects_triangle(r3_a, r3_b, a, b, c)
+			if hit_lp is Vector3:
+				var hp := hit_lp as Vector3
+				var th := clampf((hp - lp0).dot(lseg) / lseg_len2, 0.0, 1.0)
+				if th < best_t:
+					best_t = th
+					best_pt = gxf * hp
+					var fn := (b - a).cross(c - a)
+					var wn := (gxf.basis * fn)
+					if wn.length_squared() > 1e-10:
+						wn = wn.normalized()
+						if wn.dot(dir_w) > 0.0:
+							wn = -wn
+					else:
+						wn = -dir_w
+					best_n = wn
+					hit_any = true
+
+	if not hit_any:
+		return {"hit": false}
+	return {"hit": true, "t": best_t, "point": best_pt, "normal": best_n}
 
 
 static func stats() -> Dictionary:
