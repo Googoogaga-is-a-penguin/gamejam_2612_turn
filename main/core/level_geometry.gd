@@ -39,6 +39,10 @@ var _grid := {}                       # Vector2i -> Array[int]
 var _seen: PackedInt32Array
 var _stamp := 0
 var _oriented_indices := {}
+var hull_tris: PackedVector3Array = PackedVector3Array() # 非网格化大尺度船体三角流形（CW 正面）
+var hull_boxes: Array = []            # 非网格化大尺度 AABB（舰桥/船坞外板等）
+var hull_aabb: AABB = AABB()          # 船体整体包围盒快筛
+var _has_hull := false
 
 
 # ============================================================== 构建
@@ -115,7 +119,39 @@ static func build(arena: Dictionary) -> RefCounted:
 			floor_y, dims.y, "cover")
 
 	geo._index()
+
+	# ---- 大尺度解析船体（space_hull 3km 歼星舰：不进入 2m 均匀网格，避免百万格子膨胀） ----
+	var htris_v: Variant = arena.get("hull_tris")
+	if htris_v is PackedVector3Array and (htris_v as PackedVector3Array).size() >= 3:
+		geo.hull_tris = htris_v as PackedVector3Array
+	var hboxes_v: Variant = arena.get("hull_boxes")
+	if hboxes_v is Array and not (hboxes_v as Array).is_empty():
+		geo.hull_boxes = (hboxes_v as Array).duplicate()
+	if not geo.hull_tris.is_empty() or not geo.hull_boxes.is_empty():
+		geo._has_hull = true
+		var haabb_v: Variant = arena.get("hull_aabb")
+		if haabb_v is AABB and (haabb_v as AABB).has_volume():
+			geo.hull_aabb = haabb_v as AABB
+		else:
+			geo.hull_aabb = _compute_hull_aabb(geo.hull_tris, geo.hull_boxes)
 	return geo
+
+
+static func _compute_hull_aabb(tris: PackedVector3Array, boxes: Array) -> AABB:
+	var has_any := false
+	var lo := Vector3(INF, INF, INF)
+	var hi := Vector3(-INF, -INF, -INF)
+	for v: Vector3 in tris:
+		lo = lo.min(v)
+		hi = hi.max(v)
+		has_any = true
+	for hb_v in boxes:
+		if hb_v is AABB:
+			var hb := hb_v as AABB
+			lo = lo.min(hb.position)
+			hi = hi.max(hb.end)
+			has_any = true
+	return AABB(lo, hi - lo) if has_any else AABB()
 
 
 ## Translate a registered box and update only the broad-phase cells it enters or leaves.
@@ -554,6 +590,132 @@ static func _seg_clip(a: Vector3, b: Vector3, o: Dictionary, radius: float) -> V
 	return {"t0": t0, "t1": t1, "n0": n0}
 
 
+static func _aabb_face_normal(box: AABB, pt: Vector3, fallback: Vector3) -> Vector3:
+	var best := absf(pt.y - box.end.y)
+	var n := Vector3.UP
+	var d := absf(pt.y - box.position.y)
+	if d < best:
+		best = d; n = Vector3.DOWN
+	d = absf(pt.x - box.position.x)
+	if d < best:
+		best = d; n = Vector3.LEFT
+	d = absf(pt.x - box.end.x)
+	if d < best:
+		best = d; n = Vector3.RIGHT
+	d = absf(pt.z - box.position.z)
+	if d < best:
+		best = d; n = Vector3.FORWARD
+	d = absf(pt.z - box.end.z)
+	if d < best:
+		best = d; n = Vector3.BACK
+	return n if best < 1e-2 else fallback
+
+
+## 大尺度船体线段射线检测（不走 2m 网格，仅做 1 次总 AABB 快筛 + 少量盒/56 三角精确求交）。
+func _raycast_hull(a: Vector3, b: Vector3, radius := 0.0) -> Dictionary:
+	if not _has_hull:
+		return {}
+	var seg_box := AABB(a, Vector3.ZERO).expand(b).grow(radius + 0.05)
+	if hull_aabb.has_volume() and not seg_box.intersects(hull_aabb):
+		return {}
+	var d := b - a
+	var d_len_sq := d.length_squared()
+	var inv_d_len_sq := 1.0 / maxf(d_len_sq, EPS)
+	var fallback_n := -d.normalized() if d_len_sq > EPS else Vector3.UP
+	var best_t := INF
+	var best_pt := Vector3.ZERO
+	var best_n := fallback_n
+	var best_bounds := hull_aabb
+
+	for hb_v in hull_boxes:
+		if not (hb_v is AABB):
+			continue
+		var hb := hb_v as AABB
+		var test_box := hb.grow(radius) if radius > 0.0 else hb
+		if test_box.has_point(a):
+			return {"t": 0.0, "point": a, "normal": fallback_n, "bounds": hb}
+		if not seg_box.intersects(test_box):
+			continue
+		var hit_pt: Variant = test_box.intersects_segment(a, b)
+		if hit_pt != null:
+			var pt := hit_pt as Vector3
+			var t := clampf((pt - a).dot(d) * inv_d_len_sq, 0.0, 1.0)
+			if t < best_t:
+				best_t = t
+				best_pt = pt
+				best_n = _aabb_face_normal(test_box, pt, fallback_n)
+				best_bounds = hb
+
+	var tri_count := hull_tris.size()
+	if tri_count >= 3:
+		var tri_best_t := INF
+		var tri_best_pt := Vector3.ZERO
+		var tri_best_n := fallback_n
+		var tri_exit_hit := false
+		var i := 0
+		while i + 2 < tri_count:
+			var v0 := hull_tris[i]
+			var v1 := hull_tris[i + 1]
+			var v2 := hull_tris[i + 2]
+			i += 3
+			var hit_pt: Variant = Geometry3D.segment_intersects_triangle(a, b, v0, v1, v2)
+			if hit_pt != null:
+				var pt := hit_pt as Vector3
+				var t := clampf((pt - a).dot(d) * inv_d_len_sq, 0.0, 1.0)
+				if t < tri_best_t:
+					tri_best_t = t
+					tri_best_pt = pt
+					var out_n := (v2 - v0).cross(v1 - v0)
+					var out_len_sq := out_n.length_squared()
+					var n := out_n / sqrt(out_len_sq) if out_len_sq > EPS * EPS else fallback_n
+					tri_exit_hit = n.dot(d) > 1e-4
+					tri_best_n = -n if tri_exit_hit else n
+		if tri_best_t < INF:
+			if tri_exit_hit:
+				return {"t": 0.0, "point": a, "normal": fallback_n, "bounds": hull_aabb}
+			if tri_best_t < best_t:
+				best_t = tri_best_t
+				best_pt = tri_best_pt
+				best_n = tri_best_n
+				best_bounds = hull_aabb
+
+	if best_t >= INF * 0.5:
+		return {}
+	return {"t": best_t, "point": best_pt, "normal": best_n, "bounds": best_bounds}
+
+
+func _point_in_hull(p: Vector3, radius := 0.0) -> bool:
+	if not _has_hull:
+		return false
+	if hull_aabb.has_volume() and not hull_aabb.grow(radius + 0.02).has_point(p):
+		return false
+	for hb_v in hull_boxes:
+		if hb_v is AABB:
+			var hb := hb_v as AABB
+			if (hb.grow(radius) if radius > 0.0 else hb).has_point(p):
+				return true
+	var tri_count := hull_tris.size()
+	if tri_count >= 3:
+		var best_d := INF
+		var best_exit := false
+		var i := 0
+		while i + 2 < tri_count:
+			var v0 := hull_tris[i]
+			var v1 := hull_tris[i + 1]
+			var v2 := hull_tris[i + 2]
+			i += 3
+			var hit_pt: Variant = Geometry3D.ray_intersects_triangle(p, Vector3.UP, v0, v1, v2)
+			if hit_pt != null:
+				var dist := ((hit_pt as Vector3).y - p.y)
+				if dist >= 0.0 and dist < best_d:
+					best_d = dist
+					var out_n := (v2 - v0).cross(v1 - v0)
+					best_exit = out_n.y > 0.0
+		if best_d < INF and best_exit:
+			return true
+	return false
+
+
 ## 线段是否完全净空（不穿任何障碍）。radius=0 等价旧 intersect_ray。
 func segment_clear(a: Vector3, b: Vector3, radius := 0.0) -> bool:
 	if a.is_equal_approx(b):
@@ -568,6 +730,8 @@ func segment_clear(a: Vector3, b: Vector3, radius := 0.0) -> bool:
 			continue
 		if _seg_clip(a, b, o, radius) != null:
 			return false
+	if _has_hull and not _raycast_hull(a, b, radius).is_empty():
+		return false
 	return true
 
 
@@ -592,6 +756,10 @@ func raycast(a: Vector3, b: Vector3, radius := 0.0) -> Dictionary:
 			best_t = t
 			best = {"t": t, "point": a.lerp(b, t), "normal": hit["n0"],
 				"bounds": o.get("bounds", oaabb), "obstacle": o}
+	if _has_hull:
+		var hhit := _raycast_hull(a, b, radius)
+		if not hhit.is_empty() and float(hhit["t"]) < best_t:
+			best = hhit
 	return best
 
 
@@ -612,6 +780,8 @@ func point_clear(p: Vector3, radius := 0.0) -> bool:
 			var res := BladeProxyRef._gjk(single, o["v"])
 			if float(res["d"]) <= radius:
 				return false
+	if _has_hull and _point_in_hull(p, radius):
+		return false
 	return true
 
 

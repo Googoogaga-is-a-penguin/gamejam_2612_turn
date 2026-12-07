@@ -71,6 +71,17 @@ func start_level_async(loading: Node = null) -> void:
 	_post_start_level()
 
 
+func _nav_spec_for(built: Dictionary) -> Dictionary:
+	SpaceArena.ensure_hull_raycast_data(built)
+	return super._nav_spec_for(built)
+
+
+func context() -> Dictionary:
+	var ctx := super.context()
+	ctx["projectile_geometry"] = geometry
+	return ctx
+
+
 func _checkpoint_specs() -> Array:
 	return [
 		{"z": 385.0 * U, "pos": Vector3(0.0, 96.0, 385.0) * U, "label": "第二交战区"},
@@ -80,6 +91,9 @@ func _checkpoint_specs() -> Array:
 
 
 func _post_start_level() -> void:
+	SpaceArena.ensure_hull_raycast_data(arena)
+	if geometry == null or not bool(geometry.get("_has_hull")):
+		geometry = LevelGeometry.build(arena)
 	_dock_reached = false
 	_eject_active = true
 	var handoff := not _eject_started and "--continue-airlock-ejection" in TurnSession.level_arguments()

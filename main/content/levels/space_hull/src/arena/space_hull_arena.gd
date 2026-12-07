@@ -104,7 +104,7 @@ static func build(origin := Vector3.ZERO) -> Dictionary:
 	# 面向船尾 (-Z)，Basis.IDENTITY 默认前向即为 -Z
 	var spawn := Transform3D(Basis.IDENTITY, spawn_pos)
 
-	return {
+	var out := {
 		"node": root,
 		"kind": "space_hull",
 		"name_cn": "裂阳驰舰外",
@@ -136,6 +136,8 @@ static func build(origin := Vector3.ZERO) -> Dictionary:
 		"airlock_exit": airlock_info["airlock_exit"],
 		"airlock_mouth": airlock_info["airlock_mouth"],
 	}
+	ensure_hull_raycast_data(out)
+	return out
 
 
 static func _metal_mat(col: Color, met: float, rough: float) -> StandardMaterial3D:
@@ -353,6 +355,146 @@ static func _tri_out(st: SurfaceTool, a: Vector3, b: Vector3, c: Vector3, ref_in
 		st.add_vertex(a)
 		st.add_vertex(b)
 		st.add_vertex(c)
+
+
+static func _append_tri_out(tris: Array[Vector3], a: Vector3, b: Vector3, c: Vector3, ref_inside: Vector3) -> void:
+	var n := (c - a).cross(b - a)
+	var center := (a + b + c) / 3.0
+	if n.dot(center - ref_inside) < 0.0:
+		tris.append(a)
+		tris.append(c)
+		tris.append(b)
+	else:
+		tris.append(a)
+		tris.append(b)
+		tris.append(c)
+
+
+static func _append_quad_out(tris: Array[Vector3], a: Vector3, b: Vector3, c: Vector3, d: Vector3, ref_in: Vector3) -> void:
+	_append_tri_out(tris, a, b, c, ref_in)
+	_append_tri_out(tris, a, c, d, ref_in)
+
+
+## 构建与渲染网格 100% 顶点一致的 56 三角船体解析射线网格（20 三角主双楔 + 36 三角三层阶梯装甲）。
+## 顶点按 CW 绕序存储，外法线恒为 (v2 - v0).cross(v1 - v0)。
+static func build_hull_triangles() -> PackedVector3Array:
+	var tris: Array[Vector3] = []
+	var bow_spine := Vector3(0.0, 0.0, BOW_Z_M) * U
+	var bow_deck_l := Vector3(-24.0, -18.0, BOW_Z_M) * U
+	var bow_deck_r := Vector3(24.0, -18.0, BOW_Z_M) * U
+	var bow_trench_l := Vector3(-24.0, -52.0, BOW_Z_M) * U
+	var bow_trench_r := Vector3(24.0, -52.0, BOW_Z_M) * U
+	var bow_keel := Vector3(0.0, -72.0, BOW_Z_M) * U
+
+	var stern_spine := Vector3(0.0, 42.0, STERN_Z_M) * U
+	var stern_deck_l := Vector3(-STERN_HALF_W_M, -18.0, STERN_Z_M) * U
+	var stern_deck_r := Vector3(STERN_HALF_W_M, -18.0, STERN_Z_M) * U
+	var stern_trench_l := Vector3(-STERN_HALF_W_M, -96.0, STERN_Z_M) * U
+	var stern_trench_r := Vector3(STERN_HALF_W_M, -96.0, STERN_Z_M) * U
+	var stern_keel := Vector3(0.0, -HULL_DEPTH_M, STERN_Z_M) * U
+
+	var ref_in := Vector3(0.0, -45.0, 0.0) * U
+	_append_quad_out(tris, bow_spine, stern_spine, stern_deck_l, bow_deck_l, ref_in)
+	_append_quad_out(tris, bow_spine, bow_deck_r, stern_deck_r, stern_spine, ref_in)
+	_append_quad_out(tris, bow_deck_l, stern_deck_l, stern_trench_l, bow_trench_l, ref_in)
+	_append_quad_out(tris, bow_deck_r, bow_trench_r, stern_trench_r, stern_deck_r, ref_in)
+	_append_quad_out(tris, bow_trench_l, stern_trench_l, stern_keel, bow_keel, ref_in)
+	_append_quad_out(tris, bow_trench_r, bow_keel, stern_keel, stern_trench_r, ref_in)
+	_append_tri_out(tris, bow_spine, bow_deck_l, bow_trench_l, ref_in)
+	_append_tri_out(tris, bow_spine, bow_trench_l, bow_keel, ref_in)
+	_append_tri_out(tris, bow_spine, bow_keel, bow_trench_r, ref_in)
+	_append_tri_out(tris, bow_spine, bow_trench_r, bow_deck_r, ref_in)
+	_append_tri_out(tris, stern_spine, stern_deck_r, stern_trench_r, ref_in)
+	_append_tri_out(tris, stern_spine, stern_trench_r, stern_keel, ref_in)
+	_append_tri_out(tris, stern_spine, stern_keel, stern_trench_l, ref_in)
+	_append_tri_out(tris, stern_spine, stern_trench_l, stern_deck_l, ref_in)
+
+	for sp: Array in TERRACE_SPECS:
+		var zf: float = sp[0]
+		var zb: float = sp[1]
+		var wf: float = sp[2]
+		var wb: float = sp[3]
+		var y0: float = sp[4]
+		var y1: float = sp[5]
+		var fl0 := Vector3(-wf, y0, zf) * U
+		var fr0 := Vector3(wf, y0, zf) * U
+		var bl0 := Vector3(-wb, y0, zb) * U
+		var br0 := Vector3(wb, y0, zb) * U
+		var fl1 := Vector3(-wf, y1, zf) * U
+		var fr1 := Vector3(wf, y1, zf) * U
+		var bl1 := Vector3(-wb, y1, zb) * U
+		var br1 := Vector3(wb, y1, zb) * U
+		var tref := Vector3(0.0, (y0 + y1) * 0.5, (zf + zb) * 0.5) * U
+		_append_quad_out(tris, fl1, bl1, br1, fr1, tref)
+		_append_quad_out(tris, fl0, fr0, br0, bl0, tref)
+		_append_quad_out(tris, fl0, fl1, fr1, fr0, tref)
+		_append_quad_out(tris, bl0, br0, br1, bl1, tref)
+		_append_quad_out(tris, fl0, bl0, bl1, fl1, tref)
+		_append_quad_out(tris, fr0, fr1, br1, br0, tref)
+
+	return PackedVector3Array(tris)
+
+
+static func build_dock_hull_boxes() -> Array[AABB]:
+	var bay_w := 64.0 * U
+	var bay_h := 34.0 * U
+	var bay_d := 68.0 * U
+	var wall_t := 8.0 * U
+	var dock_pos := Vector3(0.0, 70.0, STERN_Z_M + 34.0) * U
+	var specs := [
+		[Vector3(bay_w + wall_t * 2.0, wall_t, bay_d), Vector3(0.0, bay_h * 0.5 + wall_t * 0.5, 0.0)],
+		[Vector3(bay_w + wall_t * 2.0, wall_t, bay_d), Vector3(0.0, -bay_h * 0.5 - wall_t * 0.5, 0.0)],
+		[Vector3(wall_t, bay_h, bay_d), Vector3(-bay_w * 0.5 - wall_t * 0.5, 0.0, 0.0)],
+		[Vector3(wall_t, bay_h, bay_d), Vector3(bay_w * 0.5 + wall_t * 0.5, 0.0, 0.0)],
+		[Vector3(bay_w + wall_t * 2.0, bay_h + wall_t * 2.0, wall_t), Vector3(0.0, 0.0, bay_d * 0.5 + wall_t * 0.5)],
+	]
+	var out: Array[AABB] = []
+	for sp: Array in specs:
+		var sz: Vector3 = sp[0]
+		var center: Vector3 = dock_pos + (sp[1] as Vector3)
+		out.append(AABB(center - sz * 0.5, sz))
+	return out
+
+
+## 为 space_hull 竞技场字典补全船体遮挡射线数据（兼容预烘焙 cooked 资产与未烘焙构建）。
+static func ensure_hull_raycast_data(arena: Dictionary) -> void:
+	if arena.is_empty():
+		return
+	var htris_v: Variant = arena.get("hull_tris")
+	var htris: PackedVector3Array
+	if htris_v is PackedVector3Array and (htris_v as PackedVector3Array).size() >= 3:
+		htris = htris_v as PackedVector3Array
+	else:
+		htris = build_hull_triangles()
+		arena["hull_tris"] = htris
+
+	var hboxes_v: Variant = arena.get("hull_boxes")
+	var hboxes: Array = []
+	if hboxes_v is Array:
+		hboxes = hboxes_v as Array
+	else:
+		arena["hull_boxes"] = hboxes
+	if not bool(arena.get("_hull_dock_boxes_added", false)):
+		for dbox: AABB in build_dock_hull_boxes():
+			hboxes.append(dbox)
+		arena["_hull_dock_boxes_added"] = true
+
+	var haabb_v: Variant = arena.get("hull_aabb")
+	if not (haabb_v is AABB and (haabb_v as AABB).has_volume()):
+		var has_any := false
+		var lo := Vector3(INF, INF, INF)
+		var hi := Vector3(-INF, -INF, -INF)
+		for v: Vector3 in htris:
+			lo = lo.min(v)
+			hi = hi.max(v)
+			has_any = true
+		for hb_v in hboxes:
+			if hb_v is AABB:
+				var hb := hb_v as AABB
+				lo = lo.min(hb.position)
+				hi = hi.max(hb.end)
+				has_any = true
+		arena["hull_aabb"] = AABB(lo, hi - lo) if has_any else AABB()
 
 
 ## 实心星舰精确三维碰撞解算（与可视化网格 100% 同公式，零偏差、零穿模）：

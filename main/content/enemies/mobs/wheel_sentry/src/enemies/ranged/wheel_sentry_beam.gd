@@ -18,6 +18,8 @@ var _aim_line: MeshInstance3D
 var _lane: MeshInstance3D
 var _muzzle: MeshInstance3D
 var _muzzle_light: OmniLight3D
+var _impact_ball: MeshInstance3D
+var _impact_light: OmniLight3D
 var _rings: Array[MeshInstance3D] = []
 var _core_material: ShaderMaterial
 var _sheath_material: ShaderMaterial
@@ -69,6 +71,18 @@ func configure(origin: Vector3, forward: Vector3, width: float, arena: Dictionar
 	_muzzle_light.omni_range = 10.0
 	add_child(_muzzle_light)
 	_muzzle_light.position.z = -0.30
+
+	var hit_ball := SphereMesh.new()
+	hit_ball.radius = maxf(radius * 0.65, 0.28)
+	hit_ball.height = hit_ball.radius * 2.0
+	_impact_ball = _mesh(hit_ball, _emission(Color("ffb85c"), 5.5))
+	_impact_ball.hide()
+	_impact_light = OmniLight3D.new()
+	_impact_light.light_color = Color("ff7834")
+	_impact_light.omni_range = 14.0
+	_impact_light.visible = false
+	add_child(_impact_light)
+	_apply_beam_length(distance)
 
 	var ring := TorusMesh.new()
 	ring.inner_radius = radius * 0.84
@@ -149,16 +163,35 @@ func update_aim(origin: Vector3, forward: Vector3, arena: Dictionary) -> void:
 	var camera_far := camera.far if camera != null else 500.0
 	var bounds: AABB = arena.get("bounds", AABB())
 	var visible_distance := camera_far * 2.0 + bounds.size.length()
-	end = start + direction * (obstruction_distance if is_finite(obstruction_distance) else visible_distance)
+	var distance := maxf(obstruction_distance if is_finite(obstruction_distance) else visible_distance, 0.01)
+	end = start + direction * distance
 	global_position = start
 	var up := Vector3.FORWARD if absf(direction.y) > 0.999 else Vector3.UP
 	look_at(start + direction, up)
+	_apply_beam_length(distance)
+
+
+func _apply_beam_length(distance: float) -> void:
+	var length := maxf(distance, 0.01)
+	var half := length * 0.5
+	for tube_node: MeshInstance3D in [_aim_line, _core, _sheath, _glow]:
+		if tube_node != null:
+			tube_node.scale = Vector3(1.0, length, 1.0)
+			tube_node.position.z = -half
+	if _impact_ball != null:
+		_impact_ball.position.z = -length
+	if _impact_light != null:
+		_impact_light.position.z = -maxf(length - 0.35, 0.0)
 
 
 func show_warning(progress: float) -> void:
 	_core.hide()
 	_sheath.hide()
 	_glow.show()
+	if _impact_ball != null:
+		_impact_ball.hide()
+	if _impact_light != null:
+		_impact_light.visible = false
 	_glow_material.set_shader_parameter("strength", lerpf(0.035, 0.11, progress))
 	_aim_line.show()
 	_lane.show()
@@ -186,6 +219,14 @@ func show_fire(age: float, duration: float) -> void:
 	_lane_material.set_shader_parameter("strength", 0.52 * active)
 	_muzzle.scale = Vector3.ONE * (lerpf(0.85, 2.15, active) + 0.68 * initial_pulse)
 	_muzzle_light.light_energy = lerpf(2.0, 10.0, active) + 4.3 * initial_pulse
+	var obstructed := is_finite(obstruction_distance) and obstruction_distance > 0.05
+	if _impact_ball != null:
+		_impact_ball.visible = obstructed and active > 0.05
+		if _impact_ball.visible:
+			_impact_ball.scale = Vector3.ONE * (lerpf(0.75, 1.85, active) + 0.55 * initial_pulse)
+	if _impact_light != null:
+		_impact_light.visible = obstructed and active > 0.05
+		_impact_light.light_energy = (lerpf(1.8, 7.5, active) + 3.0 * initial_pulse) if _impact_light.visible else 0.0
 	_ring_material.albedo_color = Color("ff973d") * lerpf(0.6, 3.6, active)
 	var length := start.distance_to(end)
 	var travel_speed := maxf(28.0, length / maxf(0.1, duration * 0.62))
@@ -211,14 +252,16 @@ func _tube(width: float, length: float, mat: Material) -> MeshInstance3D:
 	var tube := CylinderMesh.new()
 	tube.top_radius = width
 	tube.bottom_radius = width
-	tube.height = length
+	tube.height = 1.0
 	tube.radial_segments = 24
 	tube.rings = 1
 	tube.cap_top = false
 	tube.cap_bottom = false
 	var body := _mesh(tube, mat)
+	var clamped_len := maxf(length, 0.01)
 	body.rotation.x = -PI * 0.5
-	body.position.z = -length * 0.5
+	body.scale = Vector3(1.0, clamped_len, 1.0)
+	body.position.z = -clamped_len * 0.5
 	return body
 
 
@@ -251,7 +294,7 @@ static func trace_obstruction(origin: Vector3, forward: Vector3, arena: Dictiona
 				closest = minf(closest, distance)
 
 	var floor_y := float(arena.get("floor_y", 0.0))
-	if arena.has("floor_y") and forward.y < 0.0 and origin.y >= floor_y:
+	if arena.has("floor_y") and floor_y > -9000.0 and forward.y < 0.0 and origin.y >= floor_y:
 		var distance := (floor_y - origin.y) / forward.y
 		var landing := origin + forward * distance
 		var bounds: AABB = arena.get("bounds", AABB())
@@ -282,6 +325,49 @@ static func trace_obstruction(origin: Vector3, forward: Vector3, arena: Dictiona
 		var size := maxf(0.01, float(object["r"]) - ArenaKit.BALL)
 		var distance := _cylinder_entry(origin - bottom, forward, size, float(object["h"]))
 		closest = minf(closest, distance)
+
+	# Ship hull boxes (space_hull command bridge, sub-bridges, stern dock plates).
+	for hbox_v in arena.get("hull_boxes", []):
+		if not (hbox_v is AABB):
+			continue
+		var hbox := hbox_v as AABB
+		if hbox.has_point(origin):
+			return 0.0
+		var hpt: Variant = hbox.intersects_ray(origin, forward)
+		if hpt != null:
+			var hdist := ((hpt as Vector3) - origin).dot(forward)
+			if hdist >= 0.0:
+				closest = minf(closest, hdist)
+
+	# Ship hull analytic triangle manifold (space_hull 3km wedge + armor terraces).
+	var htris_v: Variant = arena.get("hull_tris")
+	if htris_v is PackedVector3Array and (htris_v as PackedVector3Array).size() >= 3:
+		var htris := htris_v as PackedVector3Array
+		var haabb_v: Variant = arena.get("hull_aabb")
+		var test_tris := true
+		if haabb_v is AABB and (haabb_v as AABB).has_volume():
+			var haabb := haabb_v as AABB
+			if not haabb.has_point(origin) and haabb.intersects_ray(origin, forward) == null:
+				test_tris = false
+		if test_tris:
+			var tri_best := INF
+			var tri_exit_hit := false
+			var i := 0
+			var count := htris.size()
+			while i + 2 < count:
+				var v0 := htris[i]
+				var v1 := htris[i + 1]
+				var v2 := htris[i + 2]
+				i += 3
+				var hit_pt: Variant = Geometry3D.ray_intersects_triangle(origin, forward, v0, v1, v2)
+				if hit_pt != null:
+					var dist := ((hit_pt as Vector3) - origin).dot(forward)
+					if dist >= 0.0 and dist < tri_best:
+						tri_best = dist
+						var out_n := (v2 - v0).cross(v1 - v0)
+						tri_exit_hit = out_n.dot(forward) > 1e-4
+			if tri_best < INF:
+				closest = minf(closest, 0.0 if tri_exit_hit else tri_best)
 	return closest
 
 
