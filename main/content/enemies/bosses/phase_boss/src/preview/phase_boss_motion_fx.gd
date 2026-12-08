@@ -7,6 +7,7 @@ const Kit = preload("res://scripts/mech/mesh_kit.gd")
 const Outline = preload("res://shaders/phase_boss_outline.gdshader")
 const PHASE_TRAIL_WIDTHS := [0.16, 0.12, 0.13, 0.13, 0.10, 0.08, 0.085, 0.08, 0.085]
 const TRAIL_LIFE := 0.24
+const FILM_MARKERS := ["", "head", "tail", "paw", "pounce"]
 
 var _model: Node3D
 var _pieces: Array[MeshInstance3D] = []
@@ -23,6 +24,7 @@ var _cue_tones: Dictionary = {}
 var _trail_mesh := ArrayMesh.new()
 var _trail: Array[Dictionary] = []
 var _trail_time := -1.0
+var _last_film_snapshot := PackedFloat32Array()
 
 
 func configure(model: Node3D) -> void:
@@ -139,10 +141,72 @@ func show_pose(pose: RefCounted, enabled: bool, time: float, playing: bool,
 	_draw_trail(time, enabled and playing, trail_phase, float(pose.jaw_cut))
 	if not enabled:
 		_audio.stop()
+	var marker_idx := FILM_MARKERS.find(pose.marker)
+	if marker_idx < 0:
+		marker_idx = 0
+	var ip: Vector3 = pose.impact_position
+	_last_film_snapshot = PackedFloat32Array([
+		1.0 if enabled else 0.0,
+		time,
+		float(pose.phase),
+		float(pose.charge),
+		float(pose.flash),
+		float(pose.burst),
+		float(pose.cannon_heat),
+		float(pose.lamp_power),
+		float(pose.cannon_power),
+		float(pose.cannon_shot),
+		float(pose.cannon_range),
+		1.0 if bool(pose.cannon_charging) else 0.0,
+		1.0 if bool(pose.cannon_surface_hit) else 0.0,
+		float(pose.impact),
+		float(pose.impact_scale),
+		ip.x, ip.y, ip.z,
+		float(pose.stomp_wave),
+		float(pose.stomp_radius),
+		float(pose.jaw_cut),
+		float(pose.release_age),
+		float(marker_idx),
+	])
+
+
+func film_fx_snapshot() -> PackedFloat32Array:
+	return _last_film_snapshot
+
+
+func film_fx_apply(snap: PackedFloat32Array, _replay_time: float) -> void:
+	if _model == null or snap.size() < 23:
+		return
+	_warm_left = 0
+	set_process(false)
+	var p := Motion.Pose.new()
+	var enabled := snap[0] > 0.5
+	var fx_time := snap[1]
+	p.phase = snap[2]
+	p.charge = snap[3]
+	p.flash = snap[4]
+	p.burst = snap[5]
+	p.cannon_heat = snap[6]
+	p.lamp_power = snap[7]
+	p.cannon_power = snap[8]
+	p.cannon_shot = snap[9]
+	p.cannon_range = snap[10]
+	p.cannon_charging = snap[11] > 0.5
+	p.cannon_surface_hit = snap[12] > 0.5
+	p.impact = snap[13]
+	p.impact_scale = snap[14]
+	p.impact_position = Vector3(snap[15], snap[16], snap[17])
+	p.stomp_wave = snap[18]
+	p.stomp_radius = snap[19]
+	p.jaw_cut = snap[20]
+	p.release_age = snap[21]
+	var marker_idx := clampi(int(roundf(snap[22])), 0, FILM_MARKERS.size() - 1)
+	p.marker = FILM_MARKERS[marker_idx]
+	show_pose(p, enabled, fx_time, true)
 
 
 func _draw_trail(time: float, active: bool, phase := 0.0, jaw_cut := 0.0) -> void:
-	if not active or time < _trail_time:
+	if not active or time < _trail_time or (_trail_time >= 0.0 and time > _trail_time + 0.30):
 		_trail_mesh.clear_surfaces()
 		_trail.clear()
 		_trail_time = -1.0

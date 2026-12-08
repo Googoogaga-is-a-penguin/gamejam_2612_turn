@@ -34,11 +34,23 @@ class Track:
 	var vis_kind := 0
 
 
+class FxTrack:
+	var live: WeakRef
+	var times := PackedFloat32Array()
+	var offsets := PackedInt64Array()
+	var last_snapshot := PackedFloat32Array()
+	var loaded := PackedFloat32Array()
+	var loaded_index := -1
+	var saved_snapshot := PackedFloat32Array()
+
+
 var duration := 0.0
 var _tracks: Array[Track] = []
 var _ids := {}
 var _active: Array[Track] = []
 var _static_active: Array[Track] = []
+var _fx_tracks: Array[FxTrack] = []
+var _fx_ids := {}
 var _scene: Node3D
 var _player: Node3D
 var _pending: Array[Node3D] = []
@@ -129,6 +141,11 @@ func _register_node(node: Node3D) -> Track:
 				track.is_static = true
 	_tracks.append(track)
 	_ids[id] = track
+	if not _fx_ids.has(id) and node.has_method("film_fx_snapshot") and node.has_method("film_fx_apply"):
+		var fx_track := FxTrack.new()
+		fx_track.live = weakref(node)
+		_fx_tracks.append(fx_track)
+		_fx_ids[id] = fx_track
 	if track.is_static:
 		_append(track, duration, node.transform, int(node.visible), _get_visual_value_fast(node, track.vis_kind))
 		track.last_observed = duration
@@ -194,6 +211,26 @@ func record(time: float) -> void:
 			flag = 2
 		var value := _get_visual_value_fast(node, track.vis_kind)
 		_sample(track, time, pose, flag, value)
+	for fx_track in _fx_tracks:
+		var fx_node := fx_track.live.get_ref() as Node3D
+		if not scene_ok or not _is_level_node(fx_node):
+			continue
+		var snap: PackedFloat32Array = fx_node.call("film_fx_snapshot")
+		if snap.is_empty():
+			continue
+		if not _same_floats(snap, fx_track.last_snapshot):
+			fx_track.times.append(time)
+			fx_track.offsets.append(_store_chunk(snap.to_byte_array()))
+			fx_track.last_snapshot = snap.duplicate()
+
+
+static func _same_floats(a: PackedFloat32Array, b: PackedFloat32Array) -> bool:
+	if a.size() != b.size():
+		return false
+	for i in a.size():
+		if not is_equal_approx(a[i], b[i]):
+			return false
+	return true
 
 
 func _sample(track: Track, time: float, pose: Transform3D, flag: int, value: float) -> void:
@@ -299,6 +336,10 @@ func begin_playback(parent: Node) -> void:
 			track.saved_pose = node.transform
 			track.saved_visible = node.visible
 			track.saved_value = _get_visual_value(node)
+	for fx_track in _fx_tracks:
+		var fx_node := fx_track.live.get_ref() as Node3D
+		if _is_level_node(fx_node):
+			fx_track.saved_snapshot = fx_node.call("film_fx_snapshot")
 
 
 func end_playback() -> void:
@@ -324,6 +365,12 @@ func end_playback() -> void:
 
 	if is_instance_valid(_player) and _player.has_method("sync_replay_pose"):
 		_player.call("sync_replay_pose")
+	for fx_track in _fx_tracks:
+		fx_track.loaded.clear()
+		fx_track.loaded_index = -1
+		var fx_node := fx_track.live.get_ref() as Node3D
+		if _is_level_node(fx_node) and not fx_track.saved_snapshot.is_empty():
+			fx_node.call("film_fx_apply", fx_track.saved_snapshot, duration)
 
 	for instance in _occluders:
 		if is_instance_valid(instance) and instance.is_inside_tree():
@@ -384,6 +431,23 @@ func apply(time: float, first_person: bool) -> void:
 		_set_visual_value(node, keys[at + 14])
 	if is_instance_valid(_player) and _player.has_method("sync_replay_pose"):
 		_player.call("sync_replay_pose")
+	for fx_track in _fx_tracks:
+		var fx_node := fx_track.live.get_ref() as Node3D
+		if not _is_level_node(fx_node) or fx_track.times.is_empty():
+			continue
+		var lo := 0
+		var hi := fx_track.times.size()
+		while lo + 1 < hi:
+			var mid := (lo + hi) / 2
+			if fx_track.times[mid] <= time + 0.000001:
+				lo = mid
+			else:
+				hi = mid
+		if fx_track.loaded_index != lo:
+			fx_track.loaded = _read_chunk(fx_track.offsets[lo])
+			fx_track.loaded_index = lo
+		if not fx_track.loaded.is_empty():
+			fx_node.call("film_fx_apply", fx_track.loaded, time)
 
 
 func _keys_at(track: Track, time: float) -> PackedFloat32Array:
