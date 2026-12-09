@@ -122,11 +122,26 @@ func skip() -> void:
 	running = false
 
 
+func _ambient_gain() -> float:
+	var m := clampf(P.getf("audio.master"), 0.0, 1.5)
+	var bg := 0.5
+	if P != null and P.has_method("value") and P.value("audio.bg_volume") != null:
+		bg = clampf(float(P.value("audio.bg_volume")), 0.0, 1.0)
+	if m <= 0.001 or bg <= 0.0001:
+		return 0.0
+	return m * bg
+
+
 func start_recall(first_person: Transform3D, camera: Camera3D, hud: CanvasLayer, rig: Node3D) -> void:
 	_enter(first_person, camera, hud, rig)
 	_sequence = Shot.RECALL
-	_memory_tone.volume_db = linear_to_db(0.62 * maxf(P.getf("audio.master"), 0.001))
-	_memory_tone.play()
+	var amb := _ambient_gain()
+	if amb > 0.0001:
+		_memory_tone.volume_db = linear_to_db(0.62 * amb)
+		_memory_tone.play()
+	else:
+		_memory_tone.volume_db = -80.0
+		_memory_tone.stop()
 
 
 func start_after_flashback(level: Node, first_person: Transform3D, camera: Camera3D,
@@ -198,6 +213,13 @@ func step(dt: float) -> bool:
 
 
 func _step_recall(dt: float) -> void:
+	var amb := _ambient_gain()
+	if amb <= 0.0001:
+		_memory_tone.volume_db = -80.0
+		if _memory_tone.playing:
+			_memory_tone.stop()
+	elif _memory_tone.playing:
+		_memory_tone.volume_db = linear_to_db(0.62 * amb)
 	var station_basis: Basis = _room["station_basis"]
 	var feet: Vector3 = _room["stand"]
 	var look_up := smoothstep(2.10, 6.55, _time)
@@ -341,7 +363,8 @@ func _step_pressure_loss(dt: float) -> void:
 		Snd.play_at("chime", console, {"gain": 0.54, "rate": 0.59})
 	if not _gust and _time >= 2.35:
 		_gust = true
-		_wind.play()
+		if _ambient_gain() > 0.0001:
+			_wind.play()
 		Snd.play_at("slam", inner_aim, {"gain": 0.91, "rate": 0.56})
 	var cue := clampf(CORRIDOR_START_CUE + _time - CORRIDOR_JOIN, CORRIDOR_START_CUE, Airlock.EJECT_HANDOFF)
 	var pressure := Airlock.ejection_pressure(cue)
@@ -350,7 +373,15 @@ func _step_pressure_loss(dt: float) -> void:
 	airlock.pressure_stream(pressure)
 	if _gust:
 		var volume := smoothstep(2.35, 2.90, _time) * (1.0 - smoothstep(AIRLOCK_DURATION - 0.32, AIRLOCK_DURATION, _time))
-		_wind.volume_db = linear_to_db(maxf(0.0001, volume * 0.78 * P.getf("audio.master")))
+		var wind_lin := volume * 0.78 * _ambient_gain()
+		if wind_lin <= 0.0001:
+			_wind.volume_db = -80.0
+			if _wind.playing:
+				_wind.stop()
+		else:
+			_wind.volume_db = linear_to_db(wind_lin)
+			if not _wind.playing:
+				_wind.play()
 	_step_airlock_flight(airlock, cue, dt)
 
 

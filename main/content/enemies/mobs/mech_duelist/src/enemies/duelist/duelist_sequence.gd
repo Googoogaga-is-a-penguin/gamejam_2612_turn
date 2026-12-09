@@ -372,11 +372,26 @@ func play_sound(kind: String, at: Vector3, options: Dictionary, cue := "") -> vo
 	_sound_bus.play_at(kind, at, options)
 
 
+func _foreground_gain() -> float:
+	if is_instance_valid(_sound_bus) and _sound_bus.get("fg_volume") != null:
+		return clampf(float(_sound_bus.get("fg_volume")), 0.0, 1.0)
+	var sess := get_node_or_null("/root/TurnSession")
+	if sess != null and sess.has_method("get_option"):
+		return clampf(float(sess.call("get_option", "audio.fg_volume", 1.0)), 0.0, 1.0)
+	var params := get_node_or_null("/root/P")
+	if params != null and params.has_method("value") and params.value("audio.fg_volume") != null:
+		return clampf(float(params.value("audio.fg_volume")), 0.0, 1.0)
+	return 1.0
+
+
 func sync_audio(paused: bool, rate := ATTACK_RATE) -> void:
 	var age := time - Pace.DURATION - Brace.CONTACT_TIME
-	var volume: float = _master_volume.call() if _master_volume.is_valid() else 1.0
+	var master_v: float = _master_volume.call() if _master_volume.is_valid() else (float(_sound_bus.get("master")) if is_instance_valid(_sound_bus) and _sound_bus.get("master") != null else 1.0)
+	var fg_v := _foreground_gain()
+	var volume := master_v * fg_v if (master_v > 0.001 and fg_v > 0.0001) else 0.0
 	var end := minf(Charge.AUDIO_DURATION, _audio.stream.get_length())
-	if paused or age < 0.0 or age >= end or volume <= 0.001:
+	if paused or age < 0.0 or age >= end or volume <= 0.0001:
+		_audio.volume_db = -80.0
 		if _audio.playing:
 			_audio.stop()
 		return

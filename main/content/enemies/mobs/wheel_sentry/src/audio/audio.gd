@@ -77,6 +77,8 @@ var max_dist := 90.0
 var spatial := true
 var occlusion := true
 var doppler_scale := 1.0
+var fg_volume := 1.0
+var bg_volume := 0.5
 var muted := false
 
 var last_mix_usec := 0
@@ -146,7 +148,23 @@ func sync_params() -> void:
 	spatial = P.getb("audio.spatial")
 	occlusion = P.getb("audio.occlusion")
 	doppler_scale = P.getf("audio.doppler")
+	if P != null and P.has_method("value") and P.value("audio.fg_volume") != null:
+		fg_volume = clampf(float(P.value("audio.fg_volume")), 0.0, 1.0)
+	if P != null and P.has_method("value") and P.value("audio.bg_volume") != null:
+		bg_volume = clampf(float(P.value("audio.bg_volume")), 0.0, 1.0)
 	muted = master <= 0.001
+	if muted or fg_volume <= 0.0001:
+		if _player != null and _player.playing:
+			_player.stop()
+			if _pb != null:
+				_pb.clear_buffer()
+		_cb1.fill(0.0)
+		_cb2.fill(0.0)
+		_ap1.fill(0.0)
+		last_peak = 0.0
+	elif _player != null and not _player.playing:
+		_player.play()
+		_pb = _player.get_stream_playback()
 
 
 # ------------------------------------------------------------------ 波形缓存
@@ -166,7 +184,7 @@ func _pick_variant() -> int:
 
 # ------------------------------------------------------------------ 播放 API
 func play_at(kind: String, pos: Vector3, opts := {}) -> int:
-	if muted:
+	if muted or _kind_gain(kind) <= 0.0001 or float(opts.get("gain", 1.0)) <= 0.0001:
 		return 0
 	var v := _alloc(kind, opts)
 	if v == null:
@@ -274,7 +292,22 @@ func _alloc(kind: String, opts: Dictionary) -> V:
 
 # ------------------------------------------------------------------ 主循环
 func _process(delta: float) -> void:
-	if _pb == null or muted:
+	if P != null and P.has_method("value") and P.value("audio.fg_volume") != null:
+		fg_volume = clampf(float(P.value("audio.fg_volume")), 0.0, 1.0)
+	if muted or fg_volume <= 0.0001:
+		if _player != null and _player.playing:
+			_player.stop()
+			if _pb != null:
+				_pb.clear_buffer()
+		_cb1.fill(0.0)
+		_cb2.fill(0.0)
+		_ap1.fill(0.0)
+		last_peak = 0.0
+		return
+	if _player != null and not _player.playing:
+		_player.play()
+		_pb = _player.get_stream_playback()
+	if _pb == null:
 		return
 	var t0 := Time.get_ticks_usec()
 	_update_listener(delta)
@@ -542,7 +575,7 @@ const BASE_GAIN := {"step": 0.55, "swing_light": 0.75, "swing_heavy": 0.85, "arr
 
 
 func _kind_gain(kind: String) -> float:
-	var base: float = float(BASE_GAIN.get(kind, 1.0))
+	var base: float = float(BASE_GAIN.get(kind, 1.0)) * fg_volume
 	if kind.begins_with("step"):
 		return vol_step * base
 	if kind.begins_with("swing") or kind.begins_with("qi") or kind.begins_with("slam"):
