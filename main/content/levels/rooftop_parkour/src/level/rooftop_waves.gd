@@ -1274,6 +1274,10 @@ func _cleanup_final_enemy(e, seen: Dictionary) -> void:
 func _tick_final_wave(dt: float) -> void:
 	if _level == null:
 		return
+	if String(_level.get("state")) == "dead":
+		return
+	if _player != null and is_instance_valid(_player) and "alive" in _player and not bool(_player.get("alive")):
+		return
 	if String(_level.get("phase")) != "target_appears":
 		return
 	var traffic = _get_traffic()
@@ -1282,6 +1286,11 @@ func _tick_final_wave(dt: float) -> void:
 	var target = traffic.get_target_car() if traffic.has_method("get_target_car") else null
 	var player_car = traffic.get_player_car() if traffic.has_method("get_player_car") else null
 	var on_target: bool = target != null and is_instance_valid(target) and player_car == target
+	if on_target and not _debug_force():
+		if _level.has_method("is_player_stably_on_car"):
+			on_target = bool(_level.call("is_player_stably_on_car", target))
+		elif traffic.has_method("is_player_stably_standing_on_car"):
+			on_target = bool(traffic.call("is_player_stably_standing_on_car", target))
 	if not _final_active:
 		var key := "%s|%s|%s" % [str(target), str(player_car), str(on_target)]
 		if key != _last_final_wait:
@@ -1710,6 +1719,11 @@ func carry(dt: float) -> void:
 	_maybe_auto_prewarm()
 	_pump_prewarm(dt)
 	_tick_level_state()
+	if String(_level.get("state")) == "dead" or (_player != null and is_instance_valid(_player) and "alive" in _player and not bool(_player.get("alive"))):
+		_carried_car = null
+		_sync_ride_platforms()
+		_carry_deck_enemies()
+		return
 	_tick_phase()
 	_tick_river_wave(dt)
 	_tick_river_gate()

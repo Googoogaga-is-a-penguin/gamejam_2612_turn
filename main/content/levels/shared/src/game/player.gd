@@ -413,8 +413,8 @@ func step(dt: float, arena: Dictionary, p_enemies: Array = []) -> void:
 	var prev_pos: Vector3 = rig.position
 	rig.advance(dt)
 	_sync_spin_drain()
-	# Swept / forgiving deck catch if descending clipped just below top on this step.
-	if String(rig.jump_state) == "AIR" and rig.vertical_velocity <= 1.2:
+	# Swept deck catch ONLY when genuinely descending and feet have reached/crossed deck top (never mid-air flyby above deck).
+	if String(rig.jump_state) == "AIR" and rig.vertical_velocity <= 0.0:
 		var caught: Dictionary = _catch_swept_car(arena, prev_pos, rig.position)
 		if caught.has("car") and (best_car == null or float(caught["h"]) >= ph):
 			ph = float(caught["h"])
@@ -424,7 +424,7 @@ func step(dt: float, arena: Dictionary, p_enemies: Array = []) -> void:
 			rig.vertical_velocity = 0.0
 			rig.jump_state = "LANDING"
 			rig.jump_t = 0.0
-	elif best_car != null and String(rig.jump_state) == "AIR" and rig.vertical_velocity <= 0.8 and rig.position.y <= ph + 0.25 and rig.position.y >= ph - 1.25:
+	elif best_car != null and String(rig.jump_state) == "AIR" and rig.vertical_velocity <= 0.0 and rig.position.y <= ph + 0.005 and rig.position.y >= ph - 1.15:
 		rig.position.y = ph
 		rig.vertical_velocity = 0.0
 		rig.jump_state = "LANDING"
@@ -1404,9 +1404,11 @@ func _sample_platform(arena: Dictionary, prev_y: float) -> Dictionary:
 	var best_plat := {}
 	# 四足机甲不是质点：中心离台面边缘留支持余量
 	const SUPPORT_MARGIN := 0.6
-	const CAR_MARGIN := 0.95
-	var descending: bool = rig.vertical_velocity <= 0.8
-	var is_air: bool = String(rig.jump_state) == "AIR"
+	const CAR_MARGIN := 0.22
+	var jstate: String = String(rig.jump_state)
+	var is_air: bool = jstate == "AIR"
+	var is_airborne: bool = is_air or jstate == "TAKEOFF"
+	var descending: bool = rig.vertical_velocity <= 0.0
 	var plats_v: Variant = arena.get("platforms", [])
 	if not (plats_v is Array):
 		return {"h": best_h, "plat": best_plat}
@@ -1414,6 +1416,8 @@ func _sample_platform(arena: Dictionary, prev_y: float) -> Dictionary:
 		var c: Vector3 = p["c"]
 		var top: float = float(p["h"])
 		var is_car: bool = p.has("car") and p["car"] != null
+		if is_car and is_airborne and not descending and not (riding_car != null and p["car"] == riding_car):
+			continue
 		var strict: bool = bool(p.get("strict", false))
 		var margin: float = 0.0 if strict else (CAR_MARGIN if is_car else SUPPORT_MARGIN)
 		if p.has("inv_xf"):
@@ -1434,8 +1438,10 @@ func _sample_platform(arena: Dictionary, prev_y: float) -> Dictionary:
 				continue
 		var tol_below: float = 0.35 if is_car else 0.14
 		var supported: bool = rig.position.y >= top - tol_below
-		var swept: bool = descending and prev_y >= top - 0.55 and rig.position.y <= top + 0.25
-		var hull_catch: bool = is_car and ((is_air and descending) or (riding_car != null and p["car"] == riding_car)) and rig.position.y >= top - 1.25 and rig.position.y <= top + 0.25
+		var swept_hi: float = top + 0.005 if is_car else top + 0.25
+		var swept: bool = descending and prev_y >= top - 0.55 and rig.position.y <= swept_hi
+		var hull_hi: float = top + 0.005 if is_airborne else top + 0.25
+		var hull_catch: bool = is_car and ((is_air and descending) or (riding_car != null and p["car"] == riding_car)) and rig.position.y >= top - 1.15 and rig.position.y <= hull_hi
 		if (supported or swept or hull_catch) and top >= best_h:
 			best_h = top
 			best_plat = p
@@ -1451,7 +1457,7 @@ func _catch_swept_car(arena: Dictionary, prev_pos: Vector3, cur_pos: Vector3) ->
 	var best_plat := {}
 	var best_car: Node3D = null
 	var mid_pos: Vector3 = (prev_pos + cur_pos) * 0.5
-	const SWEPT_MARGIN := 1.05
+	const SWEPT_MARGIN := 0.22
 	var plats_v: Variant = arena.get("platforms", [])
 	if plats_v is Array:
 		for p in (plats_v as Array):
@@ -1481,8 +1487,8 @@ func _catch_swept_car(arena: Dictionary, prev_pos: Vector3, cur_pos: Vector3) ->
 						break
 			if not hit_xz:
 				continue
-			var crossed := (prev_pos.y >= top - 0.65 and cur_pos.y <= top + 0.45)
-			var embedded := (cur_pos.y >= top - 1.60 and cur_pos.y <= top + 0.30)
+			var crossed := (prev_pos.y >= top - 0.45 and cur_pos.y <= top + 0.005)
+			var embedded := (prev_pos.y >= top - 1.15 and cur_pos.y >= top - 1.15 and cur_pos.y <= top + 0.005)
 			if crossed or embedded:
 				best_h = top
 				best_plat = p
@@ -1535,8 +1541,13 @@ func _pre_carry_on_car(car: Node3D) -> void:
 
 func _apply_galilean_frame(dt: float, carried_pre: bool, ph: float, best_plat: Dictionary, best_car: Node3D) -> void:
 	var prev_riding: Node3D = riding_car
-	var now_grounded: bool = String(rig.jump_state) != "AIR"
-	if now_grounded and best_car != null:
+	var jstate_now: String = String(rig.jump_state)
+	var now_grounded: bool = jstate_now != "AIR"
+	var on_car_surface: bool = best_car != null and (
+		(best_car == prev_riding and now_grounded and absf(rig.position.y - ph) <= 0.65)
+		or ((jstate_now == "GROUND" or jstate_now == "LANDING") and rig.position.y <= ph + 0.08 and rig.position.y >= ph - 0.45)
+	)
+	if on_car_surface:
 		if not carried_pre:
 			var shift_v := Vector3.ZERO
 			var sd: Vector3 = best_plat.get("step_delta", Vector3.ZERO)
@@ -1577,7 +1588,7 @@ func _apply_galilean_frame(dt: float, carried_pre: bool, ph: float, best_plat: D
 		if String(rig.jump_state) != "TAKEOFF" or rig.position.y < ph:
 			rig.position.y = ph
 		rig.ground_height = ph
-	elif now_grounded and ph > 0.01:
+	elif (jstate_now == "GROUND" or jstate_now == "LANDING") and ph > 0.01 and absf(rig.position.y - ph) <= 0.45:
 		riding_car = null
 		_last_carried_car = null
 		_last_carried_xf = Transform3D.IDENTITY
@@ -2057,6 +2068,10 @@ func hurt(_amount: float, _from_dir := Vector3.FORWARD, cause := "") -> void:
 		if hp > 0.0:
 			return
 	alive = false
+	riding_car = null
+	_last_carried_car = null
+	_last_carried_xf = Transform3D.IDENTITY
+	frame_velocity = Vector3.ZERO
 	rig.move_command = Vector3.ZERO
 	Snd.play_at("player_death", rig.global_position + Vector3(0, 2.0, 0))
 	if Fx != null:

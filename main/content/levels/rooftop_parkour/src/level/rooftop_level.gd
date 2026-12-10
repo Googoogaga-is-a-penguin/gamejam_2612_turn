@@ -88,6 +88,9 @@ var _autotest_shot_n := 0
 ## 正常游玩为 null，不干预。
 var _skip_ride_car = null
 var _enemy_tick := 0
+const CAR_STAND_UNLOCK_S := 0.16
+var _car_stand_ref: Node3D = null
+var _car_stand_stable_t := 0.0
 
 
 # ================================================================== 启动
@@ -307,6 +310,8 @@ func _place_at(xf: Transform3D, keep_hp: bool) -> void:
 		player.hp = hp
 	if "frame_velocity" in player:
 		player.frame_velocity = Vector3.ZERO
+	_car_stand_ref = null
+	_car_stand_stable_t = 0.0
 	if "riding_car" in player:
 		player.riding_car = null
 	if "_last_carried_car" in player:
@@ -676,7 +681,11 @@ func _mount_player_on_car(car: Node3D, keep_hp: bool) -> void:
 		player._last_carried_car = car
 	if "_last_carried_xf" in player:
 		player._last_carried_xf = car.curr_transform if "curr_transform" in car else car.global_transform
-	if traffic != null and traffic.has_method("_update_player_state"):
+	_car_stand_ref = car
+	_car_stand_stable_t = CAR_STAND_UNLOCK_S
+	if traffic != null and traffic.has_method("mark_player_mounted_on_car"):
+		traffic.call("mark_player_mounted_on_car", car)
+	elif traffic != null and traffic.has_method("_update_player_state"):
 		traffic.call("_update_player_state")
 
 
@@ -2020,6 +2029,8 @@ func _notify_checkpoint(p: String) -> void:
 func set_phase(p: String, announce := true) -> void:
 	if not PHASES.has(p) or p == phase:
 		return
+	if state == "dead" or (player != null and not player.alive):
+		return
 	phase = p
 	_apply_guard_for_phase(p)
 	if p == "parking":
@@ -2054,6 +2065,8 @@ func current_phase() -> String:
 ## waves 模块检测到玩家第一次踩上 _target_car 时调用：保存「目标车登车」检查点，
 ## 只在这里做一次 HUD 提示。之后任何一次死亡重生都会直接回到目标车甲板。
 func on_target_car_boarded() -> void:
+	if state == "dead" or (player != null and not player.alive):
+		return
 	if _target_boarded_checkpoint:
 		checkpoint_phase = "target_appears"
 		return
@@ -2075,22 +2088,90 @@ func _checkpoint_ready(p: String) -> bool:
 	return p != "parking"
 
 
+func _car_deck_half_m_for_stand(car: Node3D) -> Vector2:
+	var traffic = _traffic_node()
+	if traffic != null and traffic.has_method("get_target_car") and traffic.get_target_car() == car and traffic.has_method("is_target_arrived") and bool(traffic.is_target_arrived()):
+		var dhm = car.get("deck_half_m")
+		if dhm is Vector2 and (dhm as Vector2).x > 0.05:
+			return dhm as Vector2
+	var hhm = car.get("hull_half_m")
+	if hhm is Vector2 and (hhm as Vector2).x > 0.1 and (hhm as Vector2).y > 0.1:
+		return hhm as Vector2
+	var hm = car.get("deck_half_m")
+	if hm is Vector2 and (hm as Vector2).x > 0.05 and (hm as Vector2).y > 0.05:
+		return hm as Vector2
+	var hu = car.get("deck_half")
+	if hu is Vector2 and (hu as Vector2).x > 0.05 and (hu as Vector2).y > 0.05:
+		return (hu as Vector2) / U
+	return Vector2(2.2, 4.0)
+
+
+func _is_feet_stably_on_car_deck(car: Node3D) -> bool:
+	if car == null or not is_instance_valid(car) or player == null or player.rig == null or not player.alive:
+		return false
+	if String(player.rig.jump_state) != "GROUND":
+		return false
+	if absf(float(player.rig.vertical_velocity)) > 0.20 * U:
+		return false
+	var cxf: Transform3D = car.curr_transform if "curr_transform" in car else car.global_transform
+	var local_m: Vector3 = (cxf.affine_inverse() * player.rig.global_position) / U
+	var half_m := _car_deck_half_m_for_stand(car)
+	if absf(local_m.x) > half_m.x + 0.18 or absf(local_m.z) > half_m.y + 0.18:
+		return false
+	return local_m.y >= -0.30 and local_m.y <= 0.18
+
+
+func _update_car_stand_stability(dt: float) -> void:
+	if player == null or player.rig == null or not player.alive or state in ["dead", "clear", "finished"]:
+		_car_stand_ref = null
+		_car_stand_stable_t = 0.0
+		return
+	var rcar: Node3D = player.riding_car if ("riding_car" in player and player.riding_car is Node3D) else null
+	if rcar != null and is_instance_valid(rcar) and _is_feet_stably_on_car_deck(rcar):
+		if _car_stand_ref == rcar:
+			_car_stand_stable_t += maxf(dt, 0.0)
+		else:
+			_car_stand_ref = rcar
+			_car_stand_stable_t = maxf(dt, 0.0)
+	else:
+		_car_stand_ref = null
+		_car_stand_stable_t = 0.0
+
+
+func is_player_stably_on_car(expected_car: Node3D = null) -> bool:
+	if player == null or player.rig == null or not player.alive or state in ["dead", "clear", "finished"]:
+		return false
+	if _car_stand_ref == null or not is_instance_valid(_car_stand_ref):
+		return false
+	if expected_car != null and _car_stand_ref != expected_car:
+		return false
+	if _car_stand_stable_t < CAR_STAND_UNLOCK_S:
+		return false
+	return _is_feet_stably_on_car_deck(_car_stand_ref)
+
+
+func on_player_died() -> void:
+	_car_stand_ref = null
+	_car_stand_stable_t = 0.0
+	super.on_player_died()
+
+
 func _update_phase_from_player() -> void:
-	if player == null or not player.alive:
+	if player == null or player.rig == null or not player.alive or state in ["dead", "clear", "finished"]:
 		return
 	var p: Vector3 = player.rig.position / U
+	var grounded: bool = String(player.rig.jump_state) in ["GROUND", "LANDING"]
 	match phase:
 		"roof_a":
-			if absf(p.x) <= 8.0 and p.z >= 1836.5 and p.z <= 1916.5 and p.y >= 73.0 and p.y <= 77.2:
+			if grounded and absf(p.x) <= 8.0 and p.z >= 1836.5 and p.z <= 1916.5 and p.y >= 73.0 and p.y <= 77.2:
 				set_phase("parking")
 		"parking":
-			if absf(p.x) <= 21.0 and p.z >= 1948.5 and p.z <= 1988.5 and p.y >= 75.5:
+			if grounded and absf(p.x) <= 21.0 and p.z >= 1948.5 and p.z <= 1988.5 and p.y >= 75.5:
 				set_phase("roof_c")
 		"roof_c":
-			# 只有真的落到车甲板（离甲板顶 ≤1.2 m）才切 river_wave，
-			# 避免从 4 m 高空擦过平台就提前关护栏。
-			var top := _ride_platform_top(player.rig.position)
-			if p.z >= 1988.4 and top > -INF * 0.5 and p.y <= top / U + 1.2:
+			# 必须真正落到车顶支撑面上并平稳站立（GROUND 持续稳定保持）才解锁车流重生点；
+			# 空中近距离掠过或按 R 自杀绝不会解锁车流阶段。
+			if p.z >= 1988.4 and is_player_stably_on_car():
 				set_phase("river_wave")
 
 
@@ -2237,6 +2318,11 @@ func constrain_player(previous: Vector3) -> void:
 		return
 	var delta: Vector3 = resolved - target
 	rig.global_position = resolved
+	if player.riding_car == null and resolved.y > target.y + 0.001 and String(rig.jump_state) == "AIR" and rig.vertical_velocity <= 0.0:
+		rig.ground_height = resolved.y
+		rig.vertical_velocity = 0.0
+		rig.jump_state = "LANDING"
+		rig.jump_t = 0.0
 	if rig.get("weapon_xf") is Transform3D:
 		rig.weapon_xf.origin += delta
 	if player.get("_swing_cur_xf") is Transform3D:
@@ -2352,6 +2438,7 @@ func step(dt: float, ctx: Dictionary) -> void:
 			pass
 	if _respawn_cd > 0.0:
 		_respawn_cd = maxf(0.0, _respawn_cd - dt)
+	_update_car_stand_stability(dt)
 	_update_phase_from_player()
 	_check_respawn()
 	# waves 直接 append 到 enemies，HUD 的 total_enemies 需要每帧跟上当前波。
