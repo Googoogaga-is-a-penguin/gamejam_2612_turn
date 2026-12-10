@@ -388,7 +388,7 @@ func _prespawn_dormant_wave_unit(e: Node, copies := 1) -> Node:
 	var rig_v: Variant = e.get("rig")
 	if rig_v != null and is_instance_valid(rig_v):
 		var t_df: Dictionary = DeathFracture.prepare(e, rig_v)
-		var df: Variant = get_meta(&"death_field", null)
+		var df: Variant = get_meta(&"death_field") if has_meta(&"death_field") else null
 		if df != null and is_instance_valid(df) and df.has_method("prime_template"):
 			df.prime_template(t_df, copies)
 	if e.has_method("hit_parts"):

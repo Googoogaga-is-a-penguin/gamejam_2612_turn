@@ -195,10 +195,6 @@ func start_level(_idx: int) -> void:
 
 
 func _reset_cargo_state_pre_death() -> void:
-	if enemies[0].has_method("hit_parts"):
-		enemies[0].hit_parts()
-	if enemies[0].has_method("mark_radius"):
-		enemies[0].mark_radius()
 	enemies[0].hide()
 	if projectiles != null:
 		projectiles.clear_all()
