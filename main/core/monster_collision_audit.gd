@@ -34,6 +34,23 @@ static func build_mixed_roster(rng: RandomNumberGenerator, count: int = 7) -> Ar
 	return roster
 
 
+## 将测试刷怪点或玩家站位安全吸附到导航可行走区域（避免随机采样落入圆柱罐、箱体或掩体内部导致 nav.move_slide 锁死）。
+static func snap_to_walkable(nav: Object, desired: Vector3, fallback_center: Vector3, idx: int = 0, clearance := 1.32) -> Vector3:
+	if nav == null or not nav.has_method("can_stand"):
+		return desired
+	if bool(nav.call("can_stand", desired, clearance)):
+		return desired
+	var bases := [desired, fallback_center]
+	var radii := [1.6, 3.0, 5.0, 8.0, 12.0, 18.0, 26.0, 36.0]
+	for b in bases:
+		for r in radii:
+			for k in 16:
+				var ang := float(k) * (TAU / 16.0) + float(idx) * 0.618034
+				var cand := Vector3(b.x + cos(ang) * r, desired.y, b.z + sin(ang) * r)
+				if bool(nav.call("can_stand", cand, clearance)):
+					return cand
+	return desired
+
 static func begin_audit(level_id: String, level_idx: int, seed_val: int, zero_g := false) -> Dictionary:
 	return {
 		"active": true,

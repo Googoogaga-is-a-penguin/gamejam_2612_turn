@@ -596,7 +596,7 @@ func setup_random_monster_collision_test(seed_override := -1) -> void:
 	for i in roster.size():
 		var rad := arng.randf_range(0.20, 0.75) if i < 2 else arng.randf_range(1.6, 5.5)
 		var ang := arng.randf_range(0.0, TAU)
-		var sp := center_p + Vector3(cos(ang) * rad, 0.0, sin(ang) * rad)
+		var sp := MonsterAudit.snap_to_walkable(nav, center_p + Vector3(cos(ang) * rad, 0.0, sin(ang) * rad), center_p, i, 1.32)
 		sp.y = sentinel_support_floor(sp)
 		var mkind := roster[i]
 		var unit: Node3D = null
