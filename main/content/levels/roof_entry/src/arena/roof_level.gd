@@ -103,6 +103,8 @@ func _reset_roof_state() -> void:
 	if not _arrival_started:
 		arrive_from_street()
 	_sync_duelist_hud()
+	if MonsterAudit.is_enabled():
+		setup_random_monster_collision_test.call_deferred()
 
 
 func arrive_from_street() -> void:
@@ -510,7 +512,7 @@ func step(dt: float, ctx: Dictionary) -> void:
 	if player_can_act():
 		_step_interactions()
 	_tick_speech(dt)
-	if player_can_act():
+	if player_can_act() and is_instance_valid(_duelist) and _monster_audit.is_empty():
 		if not _duelist.alive and _dialogue_step < 4:
 			_say(3, 2.30)
 		elif _dialogue_step == 2 and _speech_for <= 0.0 and _duelist.hp <= _duelist.max_hp * 0.67:
@@ -643,3 +645,44 @@ func _step_interactions() -> void:
 		else:
 			arena.relay_lamp.visible = f.on
 		Snd.play_at("ping", at, {"pos": at, "gain": 0.37})
+
+
+func phase_visible(enemy) -> bool:
+	if cam == null or cam.camera == null:
+		return false
+	return cam.camera.is_position_in_frustum(enemy.center()) and melee_clear(cam.camera.global_position, enemy.center())
+
+
+func _bind_audit_duelist_blade(duelist) -> void:
+	var blade := BladeTerrain.new()
+	duelist.terrain_blade_step = _constrain_duelist_blade.bind(blade)
+	duelist.terrain_blade_reset = blade.reset
+	duelist.rig.blade_effect_endpoint = _terrain_blade_endpoint
+
+
+func setup_random_monster_collision_test(seed_override := -1) -> void:
+	if is_in_cinematic():
+		skip_cinematic()
+	var center_p := _duelist.ground_position() if is_instance_valid(_duelist) else (Vector3(2.8, 0.0, -2.8) * U)
+	_clear_enemies()
+	var p_pos := _arrival_feet(WALK_STOP)
+	player.reset(Transform3D(Basis.IDENTITY, p_pos))
+	player.rig.ground_height = p_pos.y
+	P.set_value("rules.god_mode", true)
+	var s_val := seed_override if seed_override >= 0 else MonsterAudit.seed_for_level(5)
+	var arng := RandomNumberGenerator.new()
+	arng.seed = s_val
+	_monster_audit = MonsterAudit.begin_audit("roof_entry", 5, s_val, false)
+	var roster := MonsterAudit.build_mixed_roster(arng, 7)
+	for i in roster.size():
+		var rad := arng.randf_range(0.15, 0.60) if i < 3 else arng.randf_range(1.2, 4.0)
+		var ang := arng.randf_range(0.0, TAU)
+		var sp := center_p + Vector3(cos(ang) * rad, 0.0, sin(ang) * rad)
+		sp.y = sentinel_support_floor(sp)
+		var u_sp := _spawn_audit_ground_mob(roster[i], sp, i, PI)
+		if roster[i] == "duelist" and not is_instance_valid(_duelist):
+			_duelist = u_sp
+	total_enemies = _count_countable_enemies()
+	state = "fight"
+	state_t = 0.0
+	ActorSep.resolve_live_enemies_xz(enemies)

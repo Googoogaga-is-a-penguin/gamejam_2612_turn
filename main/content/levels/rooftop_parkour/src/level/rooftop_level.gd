@@ -248,6 +248,8 @@ func _finalize_start_level(resuming: bool) -> void:
 		hud.set_level(index)
 	print("[rooftop] start_level phase=%s checkpoint=%s modules=%s" % [
 		phase, checkpoint_phase, str(modules.keys())])
+	if MonsterAudit.is_enabled():
+		setup_random_monster_collision_test.call_deferred()
 
 
 func _setup_camera() -> void:
@@ -2399,6 +2401,10 @@ func step(dt: float, ctx: Dictionary) -> void:
 				_set_enemy_render_visible(n3b, r_inb, in_view_b)
 		e.step(dt, ctx)
 		_clamp_enemy(e)
+	ActorSep.resolve_live_enemies_xz(enemies, Callable(self, "_clamp_enemy"))
+	if not _monster_audit.is_empty():
+		_step_test_deck_car(dt)
+		MonsterAudit.record_step(_monster_audit, enemies, Callable(self, "_audit_rooftop_bounds"))
 	if shadow != null and is_instance_valid(shadow):
 		shadow.refresh()
 		var v_inten: float = clampf(P.getf("boss.shadow_intensity"), 0.0, 1.0)
@@ -2827,6 +2833,7 @@ var _sw_occluder_root: Node3D = null
 var _sw_wall_segs_f32 := PackedFloat32Array()
 
 func _set_enemy_render_visible(n3: Node3D, r_in: Variant, vis: bool) -> void:
+	n3.set_meta(&"_frustum_culled", not vis)
 	if n3.visible != vis:
 		n3.visible = vis
 	if r_in is Node3D and is_instance_valid(r_in):
@@ -2861,3 +2868,152 @@ func _install_route_occluders() -> void:
 			var x1 := x0 + b.size.x; var z1 := z0 + b.size.z
 			segs.append_array(PackedFloat32Array([x0, z0, x1, z0, x1, z0, x1, z1, x1, z1, x0, z1, x0, z1, x0, z0]))
 	_sw_wall_segs_f32 = segs
+
+
+var _test_deck_car: Node3D = null
+var _test_deck_t := 0.0
+
+class AuditMovingDeckCar extends Node3D:
+	var deck_half := Vector2(4.4, 3.2)
+	var prev_transform := Transform3D.IDENTITY
+	var curr_transform := Transform3D.IDENTITY
+	var step_delta := Vector3.ZERO
+	var yaw_delta := 0.0
+	var world_velocity := Vector3.ZERO
+
+
+func _step_test_deck_car(dt: float) -> void:
+	if _test_deck_car == null or not is_instance_valid(_test_deck_car) or dt <= 0.0:
+		return
+	_test_deck_t += dt
+	var prev_xf: Transform3D = _test_deck_car.global_transform
+	_test_deck_car.set("prev_transform", prev_xf)
+	var new_origin := Vector3(sin(_test_deck_t * 1.1) * 3.2 * U, 78.5 * U, (1862.0 + _test_deck_t * 2.4) * U)
+	var new_yaw := sin(_test_deck_t * 0.7) * 0.18
+	var curr_xf := Transform3D(Basis(Vector3.UP, new_yaw), new_origin)
+	_test_deck_car.global_transform = curr_xf
+	_test_deck_car.set("curr_transform", curr_xf)
+	_test_deck_car.set("step_delta", curr_xf.origin - prev_xf.origin)
+	_test_deck_car.set("yaw_delta", angle_difference(prev_xf.basis.get_euler().y, new_yaw))
+	_test_deck_car.set("world_velocity", (curr_xf.origin - prev_xf.origin) / maxf(dt, 1e-4))
+
+
+func _audit_rooftop_bounds(e, pos: Vector3) -> bool:
+	if not pos.is_finite():
+		return false
+	if e is Object and (e as Object).has_meta(&"deck"):
+		var car = (e as Object).get_meta(&"deck")
+		if car is Node3D and is_instance_valid(car):
+			var lp: Vector3 = (car as Node3D).global_transform.affine_inverse() * pos
+			var dh: Vector2 = car.get("deck_half") if (car.get("deck_half") is Vector2) else Vector2(4.4, 3.2)
+			return absf(lp.x) <= dh.x + 0.45 and absf(lp.z) <= dh.y + 0.45
+	return pos.y >= 70.0 * U and absf(pos.x) <= 28.0 * U
+
+
+func setup_random_monster_collision_test(seed_override := -1) -> void:
+	set_phase("parking", false)
+	if waves != null and is_instance_valid(waves):
+		var pw = waves.get("_prewarmed_parking")
+		if pw is Array:
+			for pu in pw:
+				if is_instance_valid(pu):
+					pu.set("alive", false)
+					if pu is Node3D:
+						(pu as Node3D).visible = false
+					if pu is Node:
+						(pu as Node).process_mode = Node.PROCESS_MODE_DISABLED
+			pw.clear()
+	for e_old in enemies.duplicate():
+		if is_instance_valid(e_old):
+			e_old.set("alive", false)
+			if e_old is Node3D:
+				(e_old as Node3D).visible = false
+			if e_old is Node:
+				(e_old as Node).process_mode = Node.PROCESS_MODE_DISABLED
+	enemies.clear()
+	archers.clear()
+	var p_pos := Vector3(0.0, 75.0, 1836.5) * U
+	_place_at(Transform3D(Basis.IDENTITY, p_pos), true)
+	P.set_value("rules.god_mode", true)
+	var s_val := seed_override if seed_override >= 0 else MonsterAudit.seed_for_level(6)
+	var arng := RandomNumberGenerator.new()
+	arng.seed = s_val
+	_monster_audit = MonsterAudit.begin_audit("rooftop_parkour", 6, s_val, false)
+	var center_p := Vector3(0.0, 75.0, 1845.2) * U
+	var roster := MonsterAudit.build_mixed_roster(arng, 7)
+	for i in roster.size():
+		var dx := arng.randf_range(-0.35, 0.35) * U if i < 3 else arng.randf_range(-3.6, 3.6) * U
+		var dz := arng.randf_range(-0.35, 0.35) * U if i < 3 else arng.randf_range(-3.0, 3.2) * U
+		var sp := center_p + Vector3(dx, 0.0, dz)
+		sp.y = sentinel_support_floor(sp)
+		_spawn_audit_ground_mob(roster[i], sp, i, 0.0)
+	# 同时在移动飞车甲板上生成 2 Wheel Sentry + 1 Mech Duelist 验证车流甲板同种+异种防穿模与防推落
+	if is_instance_valid(_test_deck_car):
+		_test_deck_car.queue_free()
+	_test_deck_car = AuditMovingDeckCar.new()
+	_test_deck_car.name = "AuditMovingDeckCar"
+	add_child(_test_deck_car)
+	_test_deck_t = 0.0
+	var car_xf := Transform3D(Basis.IDENTITY, Vector3(0.0, 78.5, 1862.0) * U)
+	_test_deck_car.global_transform = car_xf
+	_test_deck_car.set("prev_transform", car_xf)
+	_test_deck_car.set("curr_transform", car_xf)
+	var car_ref := _test_deck_car
+	var lim_x := 3.6
+	var lim_z := 2.4
+	var deck_move := func(_from: Vector3, to: Vector3) -> Vector3:
+		if not is_instance_valid(car_ref):
+			return to
+		var l: Vector3 = car_ref.global_transform.affine_inverse() * to
+		l.x = clampf(l.x, -lim_x, lim_x)
+		l.z = clampf(l.z, -lim_z, lim_z)
+		l.y = 0.0
+		return car_ref.global_transform * l
+	var deck_floor := func(at: Vector3, _ceil: float = INF) -> float:
+		if not is_instance_valid(car_ref):
+			return at.y
+		var l: Vector3 = car_ref.global_transform.affine_inverse() * at
+		return (car_ref.global_transform * Vector3(l.x, 0.0, l.z)).y
+	var deck_floor_arc := func(at: Vector3) -> float:
+		return deck_floor.call(at, INF)
+	var deck_specs := ["wheel", "wheel", "duelist"]
+	for di in deck_specs.size():
+		var lpos := Vector3((float(di) - 1.0) * 0.55, 0.0, 0.2 * float(di % 2))
+		var wpos := car_xf * lpos
+		var du: Node3D = null
+		if deck_specs[di] == "wheel":
+			var Wc: Script = load("res://src/game/wheel_encounter.gd")
+			du = Wc.new()
+			du.set("level", self)
+			du.set("slot_idx", 20 + di)
+			_test_deck_car.add_child(du)
+			du.position = lpos
+			du.call("setup_sentry", 0.0, 4.0)
+			du.set("_strafe", 1.0 if di == 0 else -1.0)
+			du.set("_ground_roll", deck_move)
+			du.rig.support_ground = deck_floor_arc
+			du.set_meta(&"deck", _test_deck_car)
+			du.set_meta(&"deck_margin", 0.75)
+			archers.append(du)
+		else:
+			var Dc: Script = load("res://src/game/duelist_encounter.gd")
+			du = Dc.new()
+			du.set("level", self)
+			du.set("slot_idx", 20 + di)
+			_test_deck_car.add_child(du)
+			du.call("setup_duelist", player, [], AABB(), wpos, 3.0, 0.0)
+			du.position = lpos
+			du.rig.position = Vector3.ZERO
+			du.set_meta(&"deck", _test_deck_car)
+			du.set_meta(&"deck_margin", 0.75)
+			du.rig.ground_sampler = deck_floor
+			du.rig.attack_ground_move = deck_move
+			du.sequence.patrol.ground_move = deck_move
+			du.phase = du.Phase.MELEE
+			du.sequence.time = du.Sequence.END
+			du.sequence.patrol.begin(du.rig, 0.05)
+		enemies.append(du)
+	total_enemies = _count_countable_enemies()
+	state = "fight"
+	state_t = 0.0
+	ActorSep.resolve_live_enemies_xz(enemies, Callable(self, "_clamp_enemy"))

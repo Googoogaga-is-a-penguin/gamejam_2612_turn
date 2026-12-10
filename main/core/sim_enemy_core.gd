@@ -231,17 +231,18 @@ static func step_arc_sentinel(state: Dictionary, env: Dictionary, dt: float) -> 
 				for o_v in other_enemies:
 					if not (o_v is Dictionary):
 						continue
-					var o := o_v as Dictionary
-					if not _b(o.get("alive"), true):
+					var sh_o := ActorSep.pod_enemy_collision_shape(o_v as Dictionary)
+					if not _b(sh_o.get("active"), false):
 						continue
-					var oid := _i(o.get("id"), 0)
+					var oid := _i(sh_o.get("id"), 0)
 					if oid != 0 and oid == self_id:
 						continue
-					var away := pos - _v3(o.get("pos"), Vector3.ZERO)
+					var steer_r := maxf(4.5, body_r + _f(sh_o.get("r"), 1.0) + 1.8)
+					var away := (pos + center_off) - _v3(sh_o.get("center"), Vector3.ZERO)
 					var d2 := away.length_squared()
-					if d2 < 4.5 * 4.5 and d2 > 0.0001:
+					if d2 < steer_r * steer_r and d2 > 0.0001:
 						var d := sqrt(d2)
-						sep += (away / d) * ((4.5 - d) / 4.5)
+						sep += (away / d) * ((steer_r - d) / steer_r)
 				var rel_close := maxf(0.0, (zg_vel - p_vel).dot(dir3))
 				var windup_lead := clampf(rel_close * 0.28, 0.0, 8.5)
 				var swing_trigger_dist := 3.6 + windup_lead
@@ -303,6 +304,12 @@ static func step_arc_sentinel(state: Dictionary, env: Dictionary, dt: float) -> 
 			if not safe_c.is_equal_approx(cur_c):
 				pos += safe_c - cur_c
 				zg_vel = ActorSep.cancel_closing_velocity_3d(zg_vel, p_vel, safe_c, p_c)
+			var cur_c_peer := pos + center_off
+			var peer_res := ActorSep.constrain_enemy_from_peers_3d(self_id, self_slot, prev_c, cur_c_peer, zg_vel, body_r, other_enemies)
+			var safe_peer_c: Vector3 = peer_res["center"]
+			if not safe_peer_c.is_equal_approx(cur_c_peer):
+				pos += safe_peer_c - cur_c_peer
+				zg_vel = peer_res["vel"]
 
 		if advance_clip and (clip == "attack1" or clip == "attack2" or clip == "block"):
 			clip_t += dt
@@ -364,6 +371,8 @@ static func step_arc_sentinel(state: Dictionary, env: Dictionary, dt: float) -> 
 				grounded = true
 	state["fall_speed"] = fall_spd
 
+	var start_ground_pos := pos
+	var self_car_id := _i(state.get("stand_car_id"), _i(env.get("stand_car_id"), 0))
 	var pace := 0.0
 	var vel := Vector3.ZERO
 	if grounded and p_alive and level_state == "fight" and (clip == "idle" or clip == "run" or clip.is_empty()):
@@ -440,29 +449,25 @@ static func step_arc_sentinel(state: Dictionary, env: Dictionary, dt: float) -> 
 			for o_v in other_enemies:
 				if not (o_v is Dictionary):
 					continue
-				var o := o_v as Dictionary
-				if not _b(o.get("alive"), true):
+				var sh_g := ActorSep.pod_enemy_collision_shape(o_v as Dictionary)
+				if not _b(sh_g.get("active"), false):
 					continue
-				var oid := _i(o.get("id"), 0)
+				var oid := _i(sh_g.get("id"), 0)
 				if oid != 0 and oid == self_id:
 					continue
-				if _s(o.get("kind"), "") == "phase":
+				var op := _v3(sh_g.get("pos"), Vector3.ZERO)
+				if not ActorSep.vertical_overlaps(pos, body_h, op, _f(sh_g.get("h"), 3.2)):
 					continue
-				var op := _v3(o.get("pos"), Vector3.ZERO)
-				if absf(op.y - pos.y) > 2.4:
-					continue
+				var steer_rg := maxf(2.8, body_r + _f(sh_g.get("r"), 0.96) + 0.85)
 				var away := (pos - op).slide(Vector3.UP)
 				var d2 := away.length_squared()
-				if d2 < 2.8 * 2.8:
+				if d2 < steer_rg * steer_rg:
 					if d2 < 0.001:
-						var o_slot := _i(o.get("slot_idx"), -1)
-						if self_slot >= 0 and o_slot >= 0:
-							away = Vector3.RIGHT if self_slot > o_slot else Vector3.LEFT
-						else:
-							away = Vector3.RIGHT if self_id > oid else Vector3.LEFT
+						var o_slot := _i(sh_g.get("slot_idx"), -1)
+						away = ActorSep._tie_break_dir_xz(self_id, self_slot, oid, o_slot)
 						d2 = 1.0
 					var d := sqrt(d2)
-					sep += (away / d) * ((2.8 - d) / 2.8)
+					sep += (away / d) * ((steer_rg - d) / steer_rg)
 			if sep.length_squared() > 0.001 and heading.length_squared() > 0.01:
 				heading = (heading.normalized() + sep * 0.85).normalized() * heading.length()
 			var local_h := (inv_parent * heading).slide(Vector3.UP)
@@ -507,6 +512,8 @@ static func step_arc_sentinel(state: Dictionary, env: Dictionary, dt: float) -> 
 		var sep_gp := ActorSep.constrain_enemy_from_player_xz(pos, pos, body_h, p_pos, ActorSep.PLAYER_RADIUS + body_r, ground_move)
 		if not sep_gp.is_equal_approx(pos):
 			pos = sep_gp
+	if grounded and not other_enemies.is_empty():
+		pos = ActorSep.constrain_enemy_from_peers_xz(self_id, self_slot, start_ground_pos, pos, body_r, body_h, other_enemies, ground_move, self_car_id)
 
 	var has_bounds := _b(env.get("has_bounds"), false)
 	if has_bounds and not ground_move.is_valid():
@@ -916,6 +923,12 @@ static func _wheel_drive(state: Dictionary, facing: float, steer: float, desired
 	if _b(env.get("player_alive"), true):
 		var p_pos := _v3(env.get("player_pos"), Vector3.ZERO)
 		goal = ActorSep.constrain_enemy_from_player_xz(pos, goal, body_h, p_pos, ActorSep.PLAYER_RADIUS + body_r, ground_roll)
+	var w_peers: Array = env.get("other_enemies", []) as Array if env.get("other_enemies") is Array else []
+	if not w_peers.is_empty():
+		var w_self_id := _i(state.get("id"), 0)
+		var w_self_slot := _i(state.get("slot_idx"), -1)
+		var w_car_id := _i(state.get("stand_car_id"), _i(env.get("stand_car_id"), 0))
+		goal = ActorSep.constrain_enemy_from_peers_xz(w_self_id, w_self_slot, pos, goal, body_r, body_h, w_peers, ground_roll, w_car_id)
 	if has_bounds and not ground_roll.is_valid() and not clamp_pos.is_valid():
 		goal.x = clampf(goal.x, bounds.position.x + body_r, bounds.end.x - body_r)
 		goal.z = clampf(goal.z, bounds.position.z + body_r, bounds.end.z - body_r)
@@ -923,6 +936,31 @@ static func _wheel_drive(state: Dictionary, facing: float, steer: float, desired
 	state["pos"] = goal
 	state["vel"] = (goal - pos) / maxf(dt, 1e-4)
 	events["wheel_roll_delta"] = dist_moved
+
+
+static func _wheel_peer_clearance(pos: Vector3, travel: Vector3, body_r: float, body_h: float, self_id: int, peers: Array) -> float:
+	if peers.is_empty() or travel.length_squared() < 1e-6:
+		return 1.0
+	var best_share := 1.0
+	for o_v in peers:
+		if not (o_v is Dictionary):
+			continue
+		var sh := ActorSep.pod_enemy_collision_shape(o_v as Dictionary)
+		if not _b(sh.get("active"), false):
+			continue
+		var oid := _i(sh.get("id"), 0)
+		if self_id != 0 and oid == self_id:
+			continue
+		var op := _v3(sh.get("pos"), Vector3.ZERO)
+		if not ActorSep.vertical_overlaps(pos, body_h, op, _f(sh.get("h"), 3.2)):
+			continue
+		var min_d := body_r + _f(sh.get("r"), 1.0) + 0.15
+		for frac in [0.35, 0.70, 1.0]:
+			var pt := pos + travel * float(frac)
+			if Vector2(pt.x - op.x, pt.z - op.z).length() < min_d:
+				best_share = minf(best_share, float(frac) - 0.35)
+				break
+	return clampf(best_share, 0.0, 1.0)
 
 
 static func _wheel_back_away(state: Dictionary, facing: float, dt: float, env: Dictionary, events: Dictionary) -> void:
@@ -946,8 +984,12 @@ static func _wheel_back_away(state: Dictionary, facing: float, dt: float, env: D
 	if steer_delay <= 0.0:
 		state["steer_delay"] = WHEEL_RETREAT_REPLAN
 		escape_yaw = facing
+		var w_peers_b: Array = env.get("other_enemies", []) as Array if env.get("other_enemies") is Array else []
+		var w_self_id_b := _i(state.get("id"), 0)
+		var body_h_b := _f(env.get("body_height"), WHEEL_BODY_HEIGHT)
 		var straight := (rig_basis * Vector3(sin(facing), 0.0, cos(facing))) * WHEEL_RETREAT_LOOKAHEAD
-		if _wheel_clear_roll(pos, straight, ground_roll, clamp_pos, scale_factor, bounds, has_bounds, body_r) < 0.98 \
+		var straight_peer_clear := _wheel_peer_clearance(pos, straight, body_r, body_h_b, w_self_id_b, w_peers_b)
+		if minf(_wheel_clear_roll(pos, straight, ground_roll, clamp_pos, scale_factor, bounds, has_bounds, body_r), straight_peer_clear) < 0.98 \
 				or absf(angle_difference(yaw, facing)) > deg_to_rad(50.0):
 			var best := -INF
 			for angle_v in WHEEL_EVASION_ANGLES:
@@ -958,6 +1000,7 @@ static func _wheel_back_away(state: Dictionary, facing: float, dt: float, env: D
 				var clearance := _wheel_clear_roll(pos, rear, ground_roll, clamp_pos, scale_factor, bounds, has_bounds, body_r)
 				if not ground_roll.is_valid():
 					clearance = minf(clearance, _wheel_clear_roll(pos, rear * 0.5, ground_roll, clamp_pos, scale_factor, bounds, has_bounds, body_r))
+				clearance = minf(clearance, _wheel_peer_clearance(pos, rear, body_r, body_h_b, w_self_id_b, w_peers_b))
 				var score := clearance * 2.1 + cos(angle_difference(yaw, heading)) * 0.60 + cos(turn) * 0.32
 				if score > best:
 					best = score
@@ -1043,6 +1086,14 @@ static func _wheel_navigate_zero_g(state: Dictionary, target_pt: Vector3, dt: fl
 		if not safe_c.is_equal_approx(cur_c):
 			pos += safe_c - cur_c
 			zg_vel = ActorSep.cancel_closing_velocity_3d(zg_vel, p_vel, safe_c, p_c)
+	var w_zg_peers: Array = env.get("other_enemies", []) as Array if env.get("other_enemies") is Array else []
+	if not w_zg_peers.is_empty():
+		var cur_wc := pos + center_off
+		var pres_w := ActorSep.constrain_enemy_from_peers_3d(_i(state.get("id"), 0), _i(state.get("slot_idx"), -1), prev_c, cur_wc, zg_vel, body_r, w_zg_peers)
+		var safe_wc: Vector3 = pres_w["center"]
+		if not safe_wc.is_equal_approx(cur_wc):
+			pos += safe_wc - cur_wc
+			zg_vel = pres_w["vel"]
 	state["pos"] = pos
 	state["zero_g_vel"] = zg_vel
 	state["vel"] = zg_vel
@@ -1490,23 +1541,30 @@ static func shard_choose_dynamic_phase_target(state: Dictionary, env: Dictionary
 	var up_vec := right_vec.cross(back).normalized()
 
 	var self_id := _i(state.get("id"), 0)
+	var self_body_r := _f(env.get("body_radius"), SHARD_BODY_RADIUS)
 	var other_positions: Array[Vector3] = []
+	var other_min_radii: Array[float] = []
 	var other_enemies: Array = env.get("other_enemies", []) as Array if env.get("other_enemies") is Array else []
 	for o_v in other_enemies:
 		if not (o_v is Dictionary):
 			continue
 		var o := o_v as Dictionary
-		if not _b(o.get("alive"), true):
+		if not _b(o.get("alive"), true) or _b(o.get("dormant"), false) or _b(o.get("prespawn_dormant"), false):
 			continue
 		var oid := _i(o.get("id"), 0)
 		if oid != 0 and oid == self_id:
 			continue
-		if _s(o.get("kind"), "") != "phase" and _s(o.get("enemy_id"), "") != "shard_phantom":
-			continue
-		if _b(o.get("has_target"), false):
+		var okind := _s(o.get("kind"), "")
+		var oeid := _s(o.get("enemy_id"), "")
+		if (okind == "phase" or oeid == "shard_phantom") and _b(o.get("has_target"), false):
 			other_positions.append(_v3(o.get("target_pos"), _v3(o.get("pos"), Vector3.ZERO)))
-		else:
-			other_positions.append(_v3(o.get("pos"), Vector3.ZERO))
+			other_min_radii.append(maxf(3.2, self_body_r + SHARD_BODY_RADIUS + 0.5))
+			continue
+		var sh_s := ActorSep.pod_enemy_collision_shape(o)
+		if not _b(sh_s.get("active"), false):
+			continue
+		other_positions.append(_v3(sh_s.get("center" if zg else "pos"), Vector3.ZERO))
+		other_min_radii.append(maxf(2.8, self_body_r + _f(sh_s.get("r"), 1.0) + 0.45))
 
 	var bounds: AABB = arena.get("bounds", env.get("bounds", AABB())) as AABB if (arena.get("bounds") is AABB or env.get("bounds") is AABB) else AABB()
 	var has_bounds := bounds.size.length_squared() > 1.0
@@ -1564,9 +1622,11 @@ static func shard_choose_dynamic_phase_target(state: Dictionary, env: Dictionary
 
 				var min_other := INF
 				var too_close_other := false
-				for op in other_positions:
-					var d_o := cand.distance_to(op)
-					if d_o < 3.5:
+				for oi_p in other_positions.size():
+					var op: Vector3 = other_positions[oi_p]
+					var req_o: float = other_min_radii[oi_p]
+					var d_o := cand.distance_to(op) if zg else Vector2(cand.x - op.x, cand.z - op.z).length()
+					if d_o < req_o:
 						too_close_other = true
 						break
 					min_other = minf(min_other, d_o)
@@ -1632,6 +1692,54 @@ static func shard_avoid_player_before_reform(target_pos: Vector3, state: Diction
 			if not adjusted:
 				out_pos = Vector3(ppos.x + base_dir.x * r_try, out_pos.y, ppos.z + base_dir.z * r_try)
 				adjusted = true
+	var peers_ref: Array = env.get("other_enemies", []) as Array if env.get("other_enemies") is Array else []
+	var self_id_ref := _i(state.get("id"), 0)
+	if not peers_ref.is_empty():
+		var support_cb_r := _cb(env, "support_at")
+		var stand_cb_r := _cb(env, "can_stand")
+		var has_nav_r := (not zg) and support_cb_r.is_valid() and stand_cb_r.is_valid()
+		for o_v in peers_ref:
+			if not (o_v is Dictionary):
+				continue
+			var sh_r := ActorSep.pod_enemy_collision_shape(o_v as Dictionary)
+			if not _b(sh_r.get("active"), false):
+				continue
+			var oid_r := _i(sh_r.get("id"), 0)
+			if self_id_ref != 0 and oid_r == self_id_ref:
+				continue
+			var req_r := body_r + _f(sh_r.get("r"), 1.0) + 0.18
+			if zg:
+				var oc_r := _v3(sh_r.get("center"), Vector3.ZERO)
+				var off_r := (out_pos + Vector3.UP * 2.4) - oc_r
+				if off_r.length() < req_r:
+					var d3_r := off_r.normalized() if off_r.length_squared() > 1e-6 else Vector3.RIGHT
+					out_pos = oc_r + d3_r * req_r - Vector3.UP * 2.4
+					adjusted = true
+			else:
+				var op_r := _v3(sh_r.get("pos"), Vector3.ZERO)
+				if not ActorSep.vertical_overlaps(out_pos, body_h, op_r, _f(sh_r.get("h"), 3.2)):
+					continue
+				var flat_r := Vector2(out_pos.x - op_r.x, out_pos.z - op_r.z)
+				if flat_r.length() < req_r:
+					var bdir_r := Vector3(flat_r.x, 0.0, flat_r.y).normalized() if flat_r.length_squared() > 1e-6 else Vector3.RIGHT
+					var placed_r := false
+					for deg_r in [0.0, 45.0, -45.0, 90.0, -90.0, 135.0, -135.0, 180.0]:
+						var dr := bdir_r.rotated(Vector3.UP, deg_to_rad(float(deg_r)))
+						var cr := Vector3(op_r.x + dr.x * req_r, out_pos.y, op_r.z + dr.z * req_r)
+						if has_nav_r:
+							var sy_r := float(support_cb_r.call(Vector3(cr.x, out_pos.y + 4.0, cr.z), out_pos.y + 4.0))
+							if sy_r < -INF * 0.5:
+								continue
+							cr.y = sy_r
+							if not bool(stand_cb_r.call(cr, 1.05)):
+								continue
+						out_pos = cr
+						adjusted = true
+						placed_r = true
+						break
+					if not placed_r:
+						out_pos = Vector3(op_r.x + bdir_r.x * req_r, out_pos.y, op_r.z + bdir_r.z * req_r)
+						adjusted = true
 	return {"adjusted": adjusted, "pos": out_pos}
 
 
@@ -1946,6 +2054,10 @@ static func step_mech_duelist(state: Dictionary, env: Dictionary, dt: float) -> 
 	var body_r := _f(env.get("body_radius"), DUELIST_BODY_RADIUS)
 	var body_h := _f(env.get("body_height"), DUELIST_BODY_HEIGHT)
 	var center_off := _v3(env.get("center_offset"), Vector3.UP * (body_h * 0.5))
+	var duel_self_id := _i(state.get("id"), 0)
+	var duel_self_slot := _i(state.get("slot_idx"), -1)
+	var duel_peers: Array = env.get("other_enemies", []) as Array if env.get("other_enemies") is Array else []
+	var duel_start_pos := pos
 
 	if _b(state.get("zero_g_mode"), false):
 		var zg_vel := _v3(state.get("zero_g_vel"), _v3(state.get("vel"), Vector3.ZERO))
@@ -2072,6 +2184,14 @@ static func step_mech_duelist(state: Dictionary, env: Dictionary, dt: float) -> 
 				state["attack_hit_swing"] = false
 				events["begin_normal"] = {"strike_idx": strike_idx, "move_name": next_move, "advance_strike": true}
 
+		if not duel_peers.is_empty():
+			var d_prev_c: Vector3 = duel_start_pos + center_off
+			var d_cur_c: Vector3 = pos + center_off
+			var d_pres := ActorSep.constrain_enemy_from_peers_3d(duel_self_id, duel_self_slot, d_prev_c, d_cur_c, zg_vel, body_r, duel_peers)
+			var d_safe_c: Vector3 = d_pres["center"]
+			if not d_safe_c.is_equal_approx(d_cur_c):
+				pos += d_safe_c - d_cur_c
+				zg_vel = d_pres["vel"]
 		state["pos"] = pos
 		state["yaw"] = yaw
 		state["zero_g_vel"] = zg_vel
@@ -2169,6 +2289,9 @@ static func step_mech_duelist(state: Dictionary, env: Dictionary, dt: float) -> 
 
 	var ground_move := _cb(env, "ground_move")
 	pos = ActorSep.constrain_enemy_from_player_xz(pos, pos, body_h, p_pos, ActorSep.PLAYER_RADIUS + body_r, ground_move)
+	if not duel_peers.is_empty():
+		var duel_car_id := _i(state.get("stand_car_id"), _i(env.get("stand_car_id"), 0))
+		pos = ActorSep.constrain_enemy_from_peers_xz(duel_self_id, duel_self_slot, duel_start_pos, pos, body_r, body_h, duel_peers, ground_move, duel_car_id)
 	if _b(env.get("has_bounds"), false) and not ground_move.is_valid():
 		var bounds: AABB = env.get("bounds", AABB()) as AABB
 		pos.x = clampf(pos.x, bounds.position.x + body_r, bounds.end.x - body_r)

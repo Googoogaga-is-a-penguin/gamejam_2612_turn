@@ -49,6 +49,8 @@ func start_level_async(loading: Node = null) -> void:
 		_cg.start_intro(self, player, _boss, cam.camera if cam != null else null, hud, arena)
 	else:
 		on_intro_cg_finished()
+	if MonsterAudit.is_enabled():
+		setup_random_monster_collision_test.call_deferred()
 
 
 func _reset_hangar_state(defer_cg := false) -> void:
@@ -83,6 +85,8 @@ func _reset_hangar_state(defer_cg := false) -> void:
 			_cg.start_intro(self, player, _boss, cam.camera if cam != null else null, hud, arena)
 		else:
 			on_intro_cg_finished()
+		if MonsterAudit.is_enabled():
+			setup_random_monster_collision_test.call_deferred()
 
 
 func _spawn_enemies() -> void:
@@ -323,3 +327,42 @@ func _hide_sub() -> void:
 	var hud = get_parent().get("hud") if get_parent() != null else null
 	if hud != null and hud.has_method("clear_message"):
 		hud.clear_message()
+
+
+func phase_visible(enemy) -> bool:
+	if cam == null or cam.camera == null:
+		return false
+	return cam.camera.is_position_in_frustum(enemy.center()) and melee_clear(cam.camera.global_position, enemy.center())
+
+
+func setup_random_monster_collision_test(seed_override := -1) -> void:
+	if is_in_cinematic():
+		skip_cinematic()
+	on_intro_cg_finished()
+	for idx_e in range(enemies.size() - 1, -1, -1):
+		if enemies[idx_e] != _boss:
+			if is_instance_valid(enemies[idx_e]):
+				enemies[idx_e].queue_free()
+			enemies.remove_at(idx_e)
+	archers.clear()
+	var p_xf: Transform3D = arena.get("player_spawn", Transform3D(Basis.IDENTITY, Vector3(0.0, 0.0, 26.0 * U)))
+	player.reset(p_xf)
+	player.rig.ground_height = p_xf.origin.y
+	P.set_value("rules.god_mode", true)
+	var center_p := Vector3(0.0, p_xf.origin.y, p_xf.origin.z * 0.56)
+	center_p.y = sentinel_support_floor(center_p)
+	var s_val := seed_override if seed_override >= 0 else MonsterAudit.seed_for_level(9)
+	var arng := RandomNumberGenerator.new()
+	arng.seed = s_val
+	_monster_audit = MonsterAudit.begin_audit("hangar", 9, s_val, false)
+	var roster := MonsterAudit.build_mixed_roster(arng, 7)
+	for i in roster.size():
+		var rad := arng.randf_range(0.20, 0.70) if i < 2 else arng.randf_range(1.5, 5.2)
+		var ang := arng.randf_range(0.0, TAU)
+		var sp := center_p + Vector3(cos(ang) * rad, 0.0, sin(ang) * rad)
+		sp.y = sentinel_support_floor(sp)
+		_spawn_audit_ground_mob(roster[i], sp, i + 1, 0.0)
+	total_enemies = _count_countable_enemies()
+	state = "fight"
+	state_t = 0.0
+	ActorSep.resolve_live_enemies_xz(enemies, Callable(self, "_clamp_enemy"))
