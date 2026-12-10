@@ -311,7 +311,7 @@ func constrain_player(previous: Vector3) -> void:
 
 func setup_random_monster_collision_test(seed_override := -1) -> void:
 	_clear_enemies()
-	var p_pos := Vector3(0.0, 0.0, 11.4)
+	var p_pos := MonsterAudit.snap_to_walkable(nav, Vector3(0.0, 0.0, 52.0), Vector3(0.0, 0.0, 62.0), 0, 1.4)
 	player.reset(Transform3D(Basis.IDENTITY, p_pos))
 	player.rig.ground_height = 0.0
 	P.set_value("rules.god_mode", true)
@@ -320,14 +320,14 @@ func setup_random_monster_collision_test(seed_override := -1) -> void:
 	arng.seed = s_val
 	_monster_audit = MonsterAudit.begin_audit("panopticon", 2, s_val, false)
 	var roster := MonsterAudit.build_mixed_roster(arng, 7)
-	var base_ang := 0.58
+	var center_p := MonsterAudit.snap_to_walkable(nav, Vector3(3.0, 0.0, 35.0), Vector3(-13.0, 0.0, 34.0), 0, 1.8)
 	for i in roster.size():
-		var ring_r := arng.randf_range(9.4, 9.9) if i < 3 else arng.randf_range(8.2, 12.2)
-		var ang := base_ang + arng.randf_range(-0.04, 0.04) if i < 3 else arng.randf_range(-0.65, 1.85)
-		var sp := Vector3(cos(ang) * ring_r, 0.0, sin(ang) * ring_r)
-		if nav != null and nav.has_method("can_stand") and not nav.can_stand(sp, 1.3):
-			sp = Vector3(8.8 + float(i % 2) * 0.9, 0.0, 5.8 - float(i / 2) * 1.1)
-		_spawn_audit_ground_mob(roster[i], sp, i, atan2(-sp.x, p_pos.z - sp.z))
+		var rad := arng.randf_range(0.18, 0.65) if i < 3 else arng.randf_range(1.6, 5.4)
+		var ang := arng.randf_range(0.0, TAU)
+		var sp := center_p + Vector3(cos(ang) * rad, 0.0, sin(ang) * rad)
+		sp = MonsterAudit.snap_to_walkable(nav, sp, center_p, i, 1.32)
+		sp.y = sentinel_support_floor(sp)
+		_spawn_audit_ground_mob(roster[i], sp, i, atan2(p_pos.x - sp.x, p_pos.z - sp.z))
 	total_enemies = _count_countable_enemies()
 	state = "fight"
 	state_t = 0.0

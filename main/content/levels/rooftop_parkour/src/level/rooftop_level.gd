@@ -506,7 +506,7 @@ func _setup_waves_async(loading: Node = null) -> void:
 		add_child(waves)
 	if waves.has_method("setup"):
 		waves.setup(self, true)
-	if waves.has_method("prewarm_parking_async"):
+	if waves.has_method("prewarm_parking_async") and not MonsterAudit.is_enabled():
 		await waves.prewarm_parking_async(loading)
 	print("[rooftop] waves module loaded (async): %s" % path)
 

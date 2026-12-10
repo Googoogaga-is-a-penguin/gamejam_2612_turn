@@ -32,13 +32,14 @@ var _hud: CanvasLayer
 
 
 func start_level() -> void:
-	if "--rooftop-capture" in OS.get_cmdline_user_args() and get_parent() != null:
+	if ("--rooftop-capture" in OS.get_cmdline_user_args() or MonsterAudit.is_enabled()) and get_parent() != null:
 		get_parent().set_meta(&"skip_shader_warmup", true)
 	_reset_waiting_waves()
 	super.start_level()
 	_setup_street_state()
-	_stage_waves()
-	_pursuit.reset(self)
+	if not MonsterAudit.is_enabled():
+		_stage_waves()
+		_pursuit.reset(self)
 	_finish_street_setup()
 
 
@@ -50,10 +51,11 @@ func start_level_async(loading: Node = null) -> void:
 	_reset_waiting_waves()
 	await super.start_level_async(loading)
 	_setup_street_state()
-	await _stage_waves_async(loading)
-	if is_instance_valid(loading):
-		loading.call("set_stage", "正在预置追逐单位", 0.78)
-	await _pursuit.reset_async(self)
+	if not MonsterAudit.is_enabled():
+		await _stage_waves_async(loading)
+		if is_instance_valid(loading):
+			loading.call("set_stage", "正在预置追逐单位", 0.78)
+		await _pursuit.reset_async(self)
 	_finish_street_setup()
 	if tree != null:
 		await tree.process_frame
@@ -488,7 +490,7 @@ func _frame_chase(at: Vector3) -> void:
 
 func setup_random_monster_collision_test(seed_override := -1) -> void:
 	_reset_waiting_waves()
-	var p_pos := Vector3(20.5 * U, 0.0, 0.0)
+	var p_pos := MonsterAudit.snap_to_walkable(nav, Vector3(38.0 * U, 0.0, 0.5 * U), Vector3(48.6 * U, 0.0, 3.0 * U), 0, 1.35)
 	player.reset(Transform3D(Basis(Vector3.UP, -PI * 0.5), p_pos))
 	player.rig.ground_height = 0.0
 	P.set_value("rules.god_mode", true)
@@ -496,12 +498,12 @@ func setup_random_monster_collision_test(seed_override := -1) -> void:
 	var arng := RandomNumberGenerator.new()
 	arng.seed = s_val
 	_monster_audit = MonsterAudit.begin_audit("city_street", 4, s_val, false)
-	var center_p := Vector3(31.0 * U, 0.0, 0.0)
+	var center_p := MonsterAudit.snap_to_walkable(nav, Vector3(50.0 * U, 0.0, 1.5 * U), Vector3(48.6 * U, 0.0, 5.0 * U), 1, 1.6)
 	var roster := MonsterAudit.build_mixed_roster(arng, 7)
 	for i in roster.size():
 		var dx := arng.randf_range(-0.4, 0.4) if i < 3 else arng.randf_range(-4.5, 4.5)
 		var dz := arng.randf_range(-0.4, 0.4) if i < 3 else arng.randf_range(-3.6, 3.6)
-		var sp := center_p + Vector3(dx, 0.0, dz)
+		var sp := MonsterAudit.snap_to_walkable(nav, center_p + Vector3(dx, 0.0, dz), center_p, i, 1.32)
 		sp.y = sentinel_support_floor(sp)
 		_spawn_audit_ground_mob(roster[i], sp, i, -PI * 0.5)
 	total_enemies = _count_countable_enemies()

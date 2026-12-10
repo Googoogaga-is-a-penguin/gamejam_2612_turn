@@ -78,10 +78,6 @@ static func live_enemy_collision_shape(e: Object) -> Dictionary:
 			pos = (e as Node3D).global_position
 	var ctr := (e.call("center") as Vector3) if e.has_method("center") else (pos + Vector3.UP * (h * 0.5))
 	var immovable := (kind == "boss" or eid in ["leviathan", "phase_boss"])
-	if not immovable and (kind == "archer" or eid == "wheel_sentry"):
-		var ph_v: Variant = e.get("phase")
-		if ph_v != null and (int(ph_v) == 3 or int(ph_v) == 4):
-			immovable = true
 	var car: Object = null
 	if e.has_meta(&"deck"):
 		var dc: Variant = e.get_meta(&"deck")
@@ -133,10 +129,6 @@ static func pod_enemy_collision_shape(o: Dictionary, edesc: Object = null) -> Di
 	var def_coff: Vector3 = (edesc.get("vision_center_local") as Vector3) if (edesc != null and edesc.get("vision_center_local") is Vector3) else (Vector3.UP * (h * 0.5))
 	var coff: Vector3 = (o.get("center_offset") as Vector3) if (o.get("center_offset") is Vector3) else def_coff
 	var immovable := (kind == "boss" or eid in ["leviathan", "phase_boss"])
-	if not immovable and (kind == "archer" or eid == "wheel_sentry"):
-		var ph := int(o.get("phase", 0))
-		if ph == 3 or ph == 4:
-			immovable = true
 	return {
 		"active": true,
 		"id": int(o.get("id", 0)),
@@ -308,7 +300,7 @@ static func _apply_live_enemy_shift_xz(e: Object, from_gp: Vector3, desired_gp: 
 
 ## 关卡级步后多体硬分离（地面/斜坡/高台/车流甲板通用）：
 ## 任意同种或异种存活激活怪物均满足水平中心距 >= r_i + r_j，且严格遵守导航边界、悬崖与墙壁约束。
-static func resolve_live_enemies_xz(enemies: Array, clamp_cb := Callable(), iterations := 14) -> void:
+static func resolve_live_enemies_xz(enemies: Array, clamp_cb := Callable(), iterations := 10) -> void:
 	if enemies.size() < 2:
 		return
 	var active: Array[Dictionary] = []
@@ -413,7 +405,7 @@ static func _apply_live_enemy_shift_3d(e: Object, delta: Vector3, clamp_cb: Call
 
 
 ## 关卡级步后多体硬分离（零重力外层空间 3D 球体碰撞 + 舰体碰撞约束）。
-static func resolve_live_enemies_3d(enemies: Array, clamp_cb := Callable(), iterations := 14) -> void:
+static func resolve_live_enemies_3d(enemies: Array, clamp_cb := Callable(), iterations := 10) -> void:
 	if enemies.size() < 2:
 		return
 	var active: Array[Dictionary] = []

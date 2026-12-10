@@ -89,9 +89,7 @@ func _open_wait(idx: int, timeout_ms := 160000) -> Dictionary:
 				var st := String(level.get("state"))
 				if st == "intro":
 					level.set("state", "fight")
-					st = "fight"
-				if st in ["fight", "alert", "opening_cg", "antenna_arrival", ""]:
-					return {"level": level, "player": player}
+				return {"level": level, "player": player}
 	return {"level": null, "player": null}
 
 

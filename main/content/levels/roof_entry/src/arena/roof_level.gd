@@ -677,7 +677,7 @@ func setup_random_monster_collision_test(seed_override := -1) -> void:
 	for i in roster.size():
 		var rad := arng.randf_range(0.15, 0.60) if i < 3 else arng.randf_range(1.2, 4.0)
 		var ang := arng.randf_range(0.0, TAU)
-		var sp := center_p + Vector3(cos(ang) * rad, 0.0, sin(ang) * rad)
+		var sp := MonsterAudit.snap_to_walkable(nav, center_p + Vector3(cos(ang) * rad, 0.0, sin(ang) * rad), center_p, i, 1.32)
 		sp.y = sentinel_support_floor(sp)
 		var u_sp := _spawn_audit_ground_mob(roster[i], sp, i, PI)
 		if roster[i] == "duelist" and not is_instance_valid(_duelist):
