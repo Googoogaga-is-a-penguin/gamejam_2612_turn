@@ -78,6 +78,7 @@ var last_causal_kind: StringName = &""
 var _sim_state: Dictionary = {}
 var _sim_env: Dictionary = {}
 var _sim_params: Dictionary = {}
+var _sim_peers: Array = []
 
 
 func set_causal_hit(action_id: int, ckind: StringName) -> void:
@@ -177,12 +178,75 @@ func is_in_view(camera: Camera3D) -> bool:
 	return rig != null and rig.body_in_view(camera)
 
 
+func ground_position() -> Vector3:
+	if rig == null:
+		return global_position
+	return rig.global_position if zero_g_mode else (rig.global_position - Vector3.UP * _ground_lift)
+
+
 func body_radius() -> float:
 	return 1.10
 
 
 func body_height() -> float:
 	return 3.66
+
+
+func _pack_wheel_peers() -> void:
+	_sim_peers.clear()
+	if level == null or not (level.get("enemies") is Array):
+		return
+	for other in level.get("enemies"):
+		if other == self or not (other is Object):
+			continue
+		var pd := ActorSep.pack_live_enemy_peer_dict(other as Object)
+		if not pd.is_empty():
+			_sim_peers.append(pd)
+
+
+func apply_separation_pos(desired_gp: Vector3) -> Vector3:
+	if not alive or zero_g_mode or rig == null:
+		return ground_position()
+	var from := ground_position()
+	var goal := Vector3(desired_gp.x, from.y, desired_gp.z)
+	if has_meta(&"deck"):
+		var car = get_meta(&"deck")
+		if car is Node3D and is_instance_valid(car):
+			var c3 := car as Node3D
+			var half: Vector2 = c3.get("deck_half") if (c3.get("deck_half") is Vector2) else Vector2(3.5, 2.0)
+			var margin := float(get_meta(&"deck_margin", 0.85))
+			var lim_x := maxf(half.x - minf(margin, half.x * 0.35), 0.0)
+			var lim_z := maxf(half.y - minf(margin, half.y * 0.25), 0.0)
+			var lp: Vector3 = c3.global_transform.affine_inverse() * goal
+			lp.x = clampf(lp.x, -lim_x, lim_x)
+			lp.z = clampf(lp.z, -lim_z, lim_z)
+			lp.y = 0.0
+			goal = c3.global_transform * lp
+	elif _ground_roll.is_valid():
+		var rolled: Variant = _ground_roll.call(from, goal)
+		if rolled is Vector3 and (rolled as Vector3).is_finite():
+			goal = rolled as Vector3
+	elif level != null and level.has_method("clamp_enemy_position"):
+		var clamped: Vector3 = level.clamp_enemy_position(goal, scale_factor)
+		goal = clamped if clamped.is_finite() else from
+	if player != null and player.alive and player.rig != null:
+		goal = ActorSep.constrain_enemy_from_player_xz(from, goal, body_height(),
+			player.rig.global_position, ActorSep.PLAYER_RADIUS + body_radius(), _ground_roll)
+	if phase == Phase.CHARGE or phase == Phase.FIRING:
+		var delta := goal - from
+		if has_meta(&"deck"):
+			var car2 = get_meta(&"deck")
+			if car2 is Node3D and is_instance_valid(car2):
+				var new_local: Vector3 = (car2 as Node3D).global_transform.affine_inverse() * (goal + Vector3.UP * _ground_lift)
+				_locked_local_pos = new_local
+				rig.position = new_local
+		else:
+			_locked_position += delta
+			_locked_turret.origin += delta
+			rig.global_position = goal + Vector3.UP * _ground_lift
+	else:
+		_fit_ground_pose(goal, float(rig.wheel_frame.rotation.y))
+	return ground_position()
 
 
 func push_aside(delta_xz: Vector3) -> Vector3:
@@ -290,6 +354,14 @@ func step(dt: float, ctx: Dictionary) -> void:
 	_sim_params["sentry.speed"] = P.getf("sentry.speed")
 	_sim_params["sentry.retreat_speed"] = P.getf("sentry.retreat_speed")
 
+	_pack_wheel_peers()
+	var my_car_id := 0
+	if on_deck:
+		var dc = get_meta(&"deck")
+		if dc is Object and is_instance_valid(dc):
+			my_car_id = (dc as Object).get_instance_id()
+	_sim_state["id"] = get_instance_id()
+	_sim_state["stand_car_id"] = my_car_id
 	_sim_state["pos"] = base_pos
 	_sim_state["vel"] = zero_g_vel if zero_g_mode else Vector3.ZERO
 	_sim_state["yaw"] = float(rig.wheel_frame.rotation.y)
@@ -349,6 +421,8 @@ func step(dt: float, ctx: Dictionary) -> void:
 	_sim_env["params"] = _sim_params
 	_sim_env["arena"] = arena
 	_sim_env["level_geometry"] = level.get("geometry") if level != null else null
+	_sim_env["other_enemies"] = _sim_peers
+	_sim_env["stand_car_id"] = my_car_id
 	_sim_env["on_deck"] = on_deck
 	_sim_env["deck_vel"] = _deck_velocity()
 	_sim_env["rig_basis"] = rig.global_basis

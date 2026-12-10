@@ -206,12 +206,57 @@ func is_in_view(camera: Camera3D) -> bool:
 	return rig != null and rig.rig != null and rig.rig.body_in_view(camera)
 
 
+func ground_position() -> Vector3:
+	if rig == null:
+		return global_position
+	return rig.global_position if zero_g_mode else (rig.global_position - Vector3.UP * _ground_lift)
+
+
 func body_radius() -> float:
 	return 0.96
 
 
 func body_height() -> float:
 	return 3.21
+
+
+func apply_separation_pos(desired_gp: Vector3) -> Vector3:
+	if not alive or zero_g_mode or rig == null:
+		return ground_position()
+	_restore_ground_base()
+	var from: Vector3 = rig.global_position
+	var goal := Vector3(desired_gp.x, from.y, desired_gp.z)
+	var my_car: Variant = get_meta(&"deck") if has_meta(&"deck") else (get_meta(&"host_car") if has_meta(&"host_car") else null)
+	if _ground_move.is_valid():
+		var moved: Variant = _ground_move.call(from, goal)
+		if moved is Vector3 and (moved as Vector3).is_finite():
+			goal = moved as Vector3
+	elif my_car is Node3D and is_instance_valid(my_car):
+		var c3 := my_car as Node3D
+		var half: Vector2 = c3.get("deck_half") if (c3.get("deck_half") is Vector2) else Vector2(3.5, 2.0)
+		var margin := float(get_meta(&"deck_margin", 0.85))
+		var lim_x := maxf(half.x - minf(margin, half.x * 0.35), 0.0)
+		var lim_z := maxf(half.y - minf(margin, half.y * 0.25), 0.0)
+		var lp: Vector3 = c3.global_transform.affine_inverse() * goal
+		lp.x = clampf(lp.x, -lim_x, lim_x)
+		lp.z = clampf(lp.z, -lim_z, lim_z)
+		lp.y = 0.0
+		goal = c3.global_transform * lp
+	elif level != null and level.has_method("clamp_enemy_position"):
+		var clamped: Vector3 = level.clamp_enemy_position(goal, scale_factor)
+		goal = clamped if clamped.is_finite() else from
+	if player != null and player.alive and player.rig != null:
+		goal = ActorSep.constrain_enemy_from_player_xz(from, goal, body_height(),
+			player.rig.global_position, ActorSep.PLAYER_RADIUS + body_radius(), _ground_move)
+	if _support_floor.is_valid() and _fall_speed <= 0.0:
+		var fy := float(_support_floor.call(goal))
+		if my_car != null or absf(fy - goal.y) <= 0.55:
+			goal.y = fy
+	rig.global_position = goal
+	if _fall_speed <= 0.0:
+		_fit_ground_pose()
+	_blade_now = _blade()
+	return ground_position()
 
 
 func push_aside(delta_xz: Vector3) -> Vector3:
@@ -298,16 +343,11 @@ func _pack_arc_peers() -> void:
 	if level == null or not (level.get("enemies") is Array):
 		return
 	for other in level.get("enemies"):
-		if other == self or other == null or not is_instance_valid(other) or other.get("alive") != true:
+		if other == self or not (other is Object):
 			continue
-		var o_slot_v: Variant = other.get("slot_idx")
-		_sim_peers.append({
-			"id": other.get_instance_id(),
-			"slot_idx": int(o_slot_v) if o_slot_v != null else -1,
-			"kind": String(other.get("kind")),
-			"alive": true,
-			"pos": other.ground_position(),
-		})
+		var pd := ActorSep.pack_live_enemy_peer_dict(other as Object)
+		if not pd.is_empty():
+			_sim_peers.append(pd)
 
 
 func step(dt: float, ctx: Dictionary) -> void:
@@ -332,7 +372,9 @@ func step(dt: float, ctx: Dictionary) -> void:
 		home_w = (my_car as Node3D).to_global(home_local)
 	_sim_params["mob.speed"] = P.getf("mob.speed")
 	_sim_params["jump.gravity"] = P.getf("jump.gravity")
+	var my_car_id := (my_car as Object).get_instance_id() if on_deck else 0
 	_sim_state["id"] = get_instance_id()
+	_sim_state["stand_car_id"] = my_car_id
 	_sim_state["slot_idx"] = slot_idx
 	_sim_state["pos"] = rig.global_position
 	_sim_state["vel"] = Vector3.ZERO
@@ -364,6 +406,7 @@ func step(dt: float, ctx: Dictionary) -> void:
 	_sim_env["body_radius"] = body_radius()
 	_sim_env["body_height"] = body_height()
 	_sim_env["center_offset"] = center() - rig.global_position
+	_sim_env["stand_car_id"] = my_car_id
 	_sim_env["on_deck"] = on_deck
 	_sim_env["same_car"] = same_car
 	_sim_env["deck_home_world"] = home_w

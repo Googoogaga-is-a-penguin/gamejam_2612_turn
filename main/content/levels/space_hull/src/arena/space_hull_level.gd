@@ -194,6 +194,8 @@ func _post_start_level() -> void:
 			_show_space_controls()
 	if hud != null and player != null and player.rig != null:
 		_update_hud_status(player.rig.global_position, 0.0)
+	if MonsterAudit.is_enabled():
+		setup_random_monster_collision_test.call_deferred()
 
 
 ## 重生后恢复波次门控：当前存档点（枢纽）之前的波次视为已清空并强制压回死亡态，
@@ -658,13 +660,22 @@ func step(dt: float, ctx: Dictionary) -> void:
 	for hub in _hubs:
 		if is_instance_valid(hub):
 			hub.step(dt, ctx)
+	var stepped_ids := {}
 	for wi in 3:
 		if not _wave_activated[wi]:
 			continue
 		for e in _wave_units[wi]:
-			if is_instance_valid(e):
+			if is_instance_valid(e) and not ActorSep.is_live_enemy_dormant(e):
+				stepped_ids[e.get_instance_id()] = true
 				e.step(dt, ctx)
 				_clamp_enemy(e)
+	for e_extra in enemies:
+		if is_instance_valid(e_extra) and not stepped_ids.has(e_extra.get_instance_id()) and not ActorSep.is_live_enemy_dormant(e_extra):
+			e_extra.step(dt, ctx)
+			_clamp_enemy(e_extra)
+	ActorSep.resolve_live_enemies_3d(enemies, Callable(self, "_clamp_enemy"))
+	if not _monster_audit.is_empty():
+		MonsterAudit.record_step(_monster_audit, enemies, Callable(self, "_audit_space_bounds"))
 
 	# 流程状态切换
 	match state:
@@ -950,3 +961,56 @@ func _stop_all_sfx() -> void:
 
 func _exit_tree() -> void:
 	_stop_all_sfx()
+
+
+func _audit_space_bounds(_e, pos: Vector3) -> bool:
+	if not pos.is_finite():
+		return false
+	var res: Dictionary = SpaceArena.resolve_hull_collision(pos, 0.85 * U, arena.get("hull_boxes", []))
+	return not bool(res.get("hit", false))
+
+
+func setup_random_monster_collision_test(seed_override := -1) -> void:
+	if is_in_cinematic():
+		skip_cinematic()
+	for e_old in enemies.duplicate():
+		if is_instance_valid(e_old):
+			e_old.queue_free()
+	enemies.clear()
+	archers.clear()
+	_wave_units = [[], [], []]
+	_wave_activated = [true, false, false]
+	var w1_c := Vector3(0.0, SpaceArena.dorsal_y_at_z_m(SpaceArena.WAVE1_Z_M) + 58.0, SpaceArena.WAVE1_Z_M) * U
+	var p_pos := w1_c + Vector3(0.0, 0.0, 26.0 * U)
+	player.set_zero_g(true, Vector3.ZERO, Basis.IDENTITY)
+	player.rig.global_transform = Transform3D(Basis.from_scale(player.rig.scale), p_pos)
+	player.rig.weapon_xf = player.rig.weapon_spin.global_transform
+	player.rig.weapon_prev_xf = player.rig.weapon_xf
+	P.set_value("rules.god_mode", true)
+	var s_val := seed_override if seed_override >= 0 else MonsterAudit.seed_for_level(8)
+	var arng := RandomNumberGenerator.new()
+	arng.seed = s_val
+	_monster_audit = MonsterAudit.begin_audit("space_hull", 8, s_val, true)
+	var roster := MonsterAudit.build_mixed_roster(arng, 7)
+	for i in roster.size():
+		var rad := arng.randf_range(0.25, 0.90) if i < 3 else arng.randf_range(2.2, 11.0)
+		var dir3 := Vector3(arng.randf_range(-1.0, 1.0), arng.randf_range(-0.6, 0.6), arng.randf_range(-1.0, 1.0)).normalized()
+		if dir3.length_squared() < 0.1:
+			dir3 = Vector3.RIGHT
+		var sp := w1_c + dir3 * rad
+		var u_sp: Node = null
+		match roster[i]:
+			"wheel":
+				u_sp = _spawn_wheel(sp)
+			"duelist":
+				u_sp = _spawn_duelist(sp)
+			"shard":
+				u_sp = _spawn_phantom(sp)
+			_:
+				u_sp = _spawn_arc(sp)
+		u_sp.set("slot_idx", i)
+		_wave_units[0].append(u_sp)
+	total_enemies = _count_countable_enemies()
+	state = "fight"
+	state_t = 0.0
+	ActorSep.resolve_live_enemies_3d(enemies, Callable(self, "_clamp_enemy"))

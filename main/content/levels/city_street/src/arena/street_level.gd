@@ -95,6 +95,8 @@ func _finish_street_setup() -> void:
 		fixture.marker.hide()
 		if is_instance_valid(fixture.lamp):
 			fixture.lamp.hide()
+	if MonsterAudit.is_enabled():
+		setup_random_monster_collision_test.call_deferred()
 
 
 func _stage_enemy(enemy, at: Vector3, setup_yaw := 0.0) -> Node3D:
@@ -450,3 +452,27 @@ func _frame_chase(at: Vector3) -> void:
 		var decay := exp(-8.5 * shake_time)
 		camera.global_position.y += sin(shake_time * 46.0) * 0.043 * U * decay
 		camera.rotate_object_local(Vector3.BACK, sin(shake_time * 37.0) * 0.009 * decay)
+
+
+func setup_random_monster_collision_test(seed_override := -1) -> void:
+	_reset_waiting_waves()
+	var p_pos := Vector3(20.5 * U, 0.0, 0.0)
+	player.reset(Transform3D(Basis(Vector3.UP, -PI * 0.5), p_pos))
+	player.rig.ground_height = 0.0
+	P.set_value("rules.god_mode", true)
+	var s_val := seed_override if seed_override >= 0 else MonsterAudit.seed_for_level(4)
+	var arng := RandomNumberGenerator.new()
+	arng.seed = s_val
+	_monster_audit = MonsterAudit.begin_audit("city_street", 4, s_val, false)
+	var center_p := Vector3(31.0 * U, 0.0, 0.0)
+	var roster := MonsterAudit.build_mixed_roster(arng, 7)
+	for i in roster.size():
+		var dx := arng.randf_range(-0.4, 0.4) if i < 3 else arng.randf_range(-4.5, 4.5)
+		var dz := arng.randf_range(-0.4, 0.4) if i < 3 else arng.randf_range(-3.6, 3.6)
+		var sp := center_p + Vector3(dx, 0.0, dz)
+		sp.y = sentinel_support_floor(sp)
+		_spawn_audit_ground_mob(roster[i], sp, i, -PI * 0.5)
+	total_enemies = _count_countable_enemies()
+	state = "fight"
+	state_t = 0.0
+	ActorSep.resolve_live_enemies_xz(enemies)

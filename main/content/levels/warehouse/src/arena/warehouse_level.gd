@@ -72,6 +72,8 @@ func _post_start_level() -> void:
 	enemies[2].anchor_index = 0
 	if _opening != null:
 		_begin_combat()
+		if MonsterAudit.is_enabled():
+			setup_random_monster_collision_test.call_deferred()
 		return
 	_opening = Opening.new()
 	add_child(_opening)
@@ -81,6 +83,8 @@ func _post_start_level() -> void:
 		enemies[i].global_position = GATE_STAGING[i] * Market.U
 		enemies[i].show()
 		_stage_arrival(i, _opening.time, 0.0)
+	if MonsterAudit.is_enabled():
+		setup_random_monster_collision_test.call_deferred()
 
 
 func is_in_cinematic() -> bool:
@@ -242,11 +246,18 @@ func _slide_sentinel_past_freight(from: Vector3, goal: Vector3) -> Vector3:
 
 func _keep_sentinels_clear() -> void:
 	for enemy in enemies:
-		if not enemy is Sentinel or not enemy.alive:
+		if not is_instance_valid(enemy) or not bool(enemy.get("alive")) or ActorSep.is_live_enemy_dormant(enemy):
 			continue
-		var feet: Vector3 = enemy.rig.global_position
+		if String(enemy.get("kind")) == "phase":
+			continue
+		var feet: Vector3 = enemy.ground_position()
 		feet.y = maxf(feet.y, sentinel_support_floor(feet))
-		enemy.rig.global_position = _slide_sentinel_past_freight(feet, feet)
+		var cleared := _slide_sentinel_past_freight(feet, feet)
+		if not cleared.is_equal_approx(feet):
+			if enemy.has_method("apply_separation_pos"):
+				enemy.apply_separation_pos(cleared)
+			else:
+				enemy.rig.global_position = cleared
 
 
 func _clamp_enemy(_enemy) -> void:
@@ -709,3 +720,29 @@ func constrain_player(previous: Vector3) -> void:
 	_move_rig(rig, resolved)
 	_capture_deck(rig)
 	_aim_floor_chop()
+
+
+func setup_random_monster_collision_test(seed_override := -1) -> void:
+	if state == "intro":
+		skip_cinematic()
+	_clear_enemies()
+	var p_pos := Vector3(0.0, 0.0, 0.8) * Market.U
+	player.reset(Transform3D(Basis.IDENTITY, p_pos))
+	player.rig.ground_height = 0.0
+	P.set_value("rules.god_mode", true)
+	var s_val := seed_override if seed_override >= 0 else MonsterAudit.seed_for_level(3)
+	var arng := RandomNumberGenerator.new()
+	arng.seed = s_val
+	_monster_audit = MonsterAudit.begin_audit("warehouse", 3, s_val, false)
+	var center_p := Vector3(0.0, 0.0, -8.6) * Market.U
+	var roster := MonsterAudit.build_mixed_roster(arng, 7)
+	for i in roster.size():
+		var rad := arng.randf_range(0.15, 0.65) if i < 3 else arng.randf_range(1.2, 4.6)
+		var ang := arng.randf_range(0.0, TAU)
+		var sp := center_p + Vector3(cos(ang) * rad, 0.0, sin(ang) * rad)
+		sp.y = sentinel_support_floor(sp)
+		_spawn_audit_ground_mob(roster[i], sp, i, PI)
+	total_enemies = _count_countable_enemies()
+	state = "fight"
+	state_t = 0.0
+	ActorSep.resolve_live_enemies_xz(enemies)

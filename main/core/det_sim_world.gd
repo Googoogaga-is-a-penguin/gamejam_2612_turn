@@ -20,6 +20,7 @@ const SimPlayerCore = preload("res://core/sim_player_core.gd")
 const SimEnemyCore = preload("res://core/sim_enemy_core.gd")
 const SimCombatCore = preload("res://core/sim_combat_core.gd")
 const SimProjectileCore = preload("res://core/sim_projectile_core.gd")
+const ActorSep = preload("res://core/actor_separation.gd")
 
 const SIM_DT := 1.0 / 60.0
 const MAX_TICKS := 120
@@ -295,6 +296,9 @@ func step_2s(snapshot: SnapScript) -> Dictionary:
 			if not zero_g and bool(p["alive"]) and bool(e["alive"]):
 				if SimPlayerCore.separate_player_enemy_pod(p, e, edesc, false):
 					sep_moved_player = true
+
+		# Multi-body enemy-vs-enemy separation (same-species + cross-species parity with live levels)
+		ActorSep.resolve_pod_enemies(enemies, enemy_descs, zero_g, arena_bounds, has_bounds)
 
 		# Refresh player weapon & camera transform if ground separation shifted player position
 		if sep_moved_player:

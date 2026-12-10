@@ -10,6 +10,8 @@ const StaticBatch = preload("res://core/static_batch.gd")
 const Cooked = preload("res://core/cooked_assets.gd")
 const NavField = preload("res://core/nav_field.gd")
 const LevelDeath = preload("res://core/death_field.gd")
+const ActorSep = preload("res://core/actor_separation.gd")
+const MonsterAudit = preload("res://core/monster_collision_audit.gd")
 
 
 var index: int
@@ -35,6 +37,7 @@ var shadow = null
 var markers: Array = []
 var total_enemies := 0
 var on_level_changed: Callable = Callable()
+var _monster_audit: Dictionary = {}
 
 
 static func is_countable_enemy(e) -> bool:
@@ -340,9 +343,12 @@ func step(dt: float, ctx: Dictionary) -> void:
 	state_t += dt
 	# 敌人
 	for e in enemies:
-		if is_instance_valid(e):
+		if is_instance_valid(e) and not ActorSep.is_live_enemy_dormant(e):
 			e.step(dt, ctx)
 			_clamp_enemy(e)
+	ActorSep.resolve_live_enemies_xz(enemies, Callable(self, "_clamp_enemy"))
+	if not _monster_audit.is_empty():
+		MonsterAudit.record_step(_monster_audit, enemies, Callable(self, "_audit_enemy_in_bounds"))
 	# 影子（相机 / 遮罩是静态的：这里只同步每个角色影子网格的位姿 + 跟手感参数）
 	if shadow != null and is_instance_valid(shadow):
 		shadow.refresh()
@@ -432,3 +438,69 @@ func build_markers() -> Array:
 		out.append({"screen": screen, "off": off, "kind": e.kind, "dist": d,
 			"seen": not off, "world": c})
 	return out
+
+
+func get_monster_collision_audit() -> Dictionary:
+	return _monster_audit
+
+
+func _audit_enemy_in_bounds(_e, pos: Vector3) -> bool:
+	if not pos.is_finite() or pos.y < -120.0:
+		return false
+	var b: AABB = arena.get("bounds", AABB())
+	if b.size.length_squared() > 1.0:
+		if pos.x < b.position.x - 4.0 or pos.x > b.end.x + 4.0 or pos.z < b.position.z - 4.0 or pos.z > b.end.z + 4.0:
+			return false
+	return true
+
+
+func _spawn_audit_ground_mob(mkind: String, world_pos: Vector3, slot_i: int, face_yaw := 0.0) -> Node3D:
+	var unit: Node3D = null
+	match mkind:
+		"wheel":
+			var W: Script = load("res://src/game/wheel_encounter.gd")
+			unit = W.new()
+			unit.set("level", self)
+			unit.set("slot_idx", slot_i)
+			add_child(unit)
+			unit.global_position = world_pos
+			unit.call("setup_sentry", face_yaw, 0.45 + float(slot_i % 3) * 0.25)
+			unit.set("_strafe", 1.0 if (slot_i % 2 == 0) else -1.0)
+			archers.append(unit)
+		"duelist":
+			var D: Script = load("res://src/game/duelist_encounter.gd")
+			unit = D.new()
+			unit.set("level", self)
+			unit.set("slot_idx", slot_i)
+			add_child(unit)
+			unit.call("setup_duelist", player, arena.get("cover", []), arena.get("bounds", AABB()), world_pos, 3.0, face_yaw)
+			if not has_method("duelist_ground_move"):
+				unit.rig.ground_sampler = Callable(self, "duelist_floor")
+				unit.rig.attack_ground_move = Callable(self, "sentinel_ground_move")
+				unit.sequence.patrol.ground_move = Callable(self, "sentinel_ground_move")
+			if has_method("_bind_audit_duelist_blade"):
+				call("_bind_audit_duelist_blade", unit)
+			unit.phase = unit.Phase.MELEE
+			unit.sequence.time = unit.Sequence.END
+			unit.sequence.patrol.begin(unit.rig, 0.05)
+		"shard":
+			var S: Script = load("res://src/game/shard_encounter.gd")
+			unit = S.new()
+			unit.set("level", self)
+			unit.set("slot_idx", slot_i)
+			add_child(unit)
+			unit.global_position = world_pos
+		_:
+			var A: Script = load("res://src/game/arc_encounter.gd")
+			unit = A.new()
+			unit.set("level", self)
+			unit.set("slot_idx", slot_i)
+			add_child(unit)
+			unit.global_position = world_pos
+			unit.rig.rotation.y = face_yaw
+			unit.call("use_ground_routes", Callable(self, "sentinel_ground_move"), Callable(self, "sentinel_support_floor"), Callable(self, "sentinel_waypoint"))
+	unit.spawn_xf = unit.global_transform
+	if unit.get("rig") != null:
+		unit.spawn_rig_xf = unit.rig.transform
+	enemies.append(unit)
+	return unit
