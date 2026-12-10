@@ -19,6 +19,7 @@ var _coverage: Dictionary = {}
 var _energy_mesh := ImmediateMesh.new()
 var _glare: OmniLight3D
 var _warning: StandardMaterial3D
+var _trace_material: StandardMaterial3D
 var _audio: AudioStreamPlayer
 var _cue_tones: Dictionary = {}
 var _trail_mesh := ArrayMesh.new()
@@ -39,17 +40,17 @@ func configure(model: Node3D) -> void:
 	_warning.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	_warning.cull_mode = BaseMaterial3D.CULL_DISABLED
 	_warning.vertex_color_use_as_albedo = true
-	var trace_material := StandardMaterial3D.new()
-	trace_material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	trace_material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	trace_material.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
-	trace_material.cull_mode = BaseMaterial3D.CULL_DISABLED
-	trace_material.vertex_color_use_as_albedo = true
-	var trace := Kit.add(self, _trail_mesh, trace_material)
+	_trace_material = StandardMaterial3D.new()
+	_trace_material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	_trace_material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	_trace_material.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+	_trace_material.cull_mode = BaseMaterial3D.CULL_DISABLED
+	_trace_material.vertex_color_use_as_albedo = true
+	var trace := Kit.add(self, _trail_mesh, _trace_material)
 	trace.top_level = true
 	trace.global_transform = Transform3D.IDENTITY
 	trace.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	var energy := Kit.add(self, _energy_mesh, trace_material)
+	var energy := Kit.add(self, _energy_mesh, _trace_material)
 	energy.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	_glare = OmniLight3D.new()
 	_glare.omni_range = 11.0
@@ -76,10 +77,60 @@ func configure(model: Node3D) -> void:
 	for cue: String in fallbacks:
 		var recording: AudioStream = recordings.stream("fold", cue) if recordings != null else null
 		_cue_tones[cue] = recording if recording != null else fallbacks[cue].call()
-	# 折相外壳 shader 的渲染管线变体在第一次 material_overlay 时才编译，
-	# 实测会在首次折相当帧卡 ~150ms。趁加载期把 overlay 挂到第一块拼件上
-	# 渲几帧，让引擎提前编好变体。
-	_warm_overlay.call_deferred()
+	set_process(false)
+
+
+func get_extra_warmup_specs() -> Array:
+	var specs: Array = []
+	if _trace_material != null:
+		var imm := ImmediateMesh.new()
+		imm.surface_begin(Mesh.PRIMITIVE_TRIANGLES)
+		imm.surface_set_color(Color.WHITE)
+		imm.surface_add_vertex(Vector3.ZERO)
+		imm.surface_add_vertex(Vector3(0.01, 0.0, 0.0))
+		imm.surface_add_vertex(Vector3(0.0, 0.01, 0.0))
+		imm.surface_end()
+		specs.append({"mesh": imm, "mat": _trace_material, "shadow": false, "transparency": 0.0, "overlay": null})
+		var st_tr := SurfaceTool.new()
+		st_tr.begin(Mesh.PRIMITIVE_TRIANGLES)
+		st_tr.set_color(Color.WHITE); st_tr.add_vertex(Vector3.ZERO)
+		st_tr.set_color(Color.WHITE); st_tr.add_vertex(Vector3(0.01, 0.0, 0.0))
+		st_tr.set_color(Color.WHITE); st_tr.add_vertex(Vector3(0.0, 0.01, 0.0))
+		var trail_am := ArrayMesh.new()
+		trail_am.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, st_tr.commit_to_arrays())
+		specs.append({"mesh": trail_am, "mat": _trace_material, "shadow": false, "transparency": 0.0, "overlay": null})
+	if _warning != null:
+		var st_w := SurfaceTool.new()
+		st_w.begin(Mesh.PRIMITIVE_TRIANGLES)
+		st_w.set_color(Color.WHITE); st_w.add_vertex(Vector3.ZERO)
+		st_w.set_color(Color.WHITE); st_w.add_vertex(Vector3(0.01, 0.0, 0.0))
+		st_w.set_color(Color.WHITE); st_w.add_vertex(Vector3(0.0, 0.0, 0.01))
+		specs.append({"mesh": st_w.commit(), "mat": _warning, "shadow": false, "transparency": 0.0, "overlay": null})
+	var seen := {}
+	for i in _pieces.size():
+		var piece: MeshInstance3D = _pieces[i]
+		if piece == null or piece.mesh == null or piece.mesh.get_surface_count() == 0:
+			continue
+		var rs_fmt: int = ((piece.mesh as ArrayMesh).surface_get_format(0) if piece.mesh is ArrayMesh else int(RenderingServer.mesh_get_surface(piece.mesh.get_rid(), 0).get("format", 0)))
+		var pmat: Material = piece.material_override
+		if pmat == null:
+			pmat = piece.get_active_material(0)
+		if pmat == null:
+			continue
+		var sh_on: bool = (_piece_shadows[i] if i < _piece_shadows.size() else piece.cast_shadow) != GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		var key := "%d|%s|%d|%d" % [pmat.get_instance_id(), piece.mesh.get_class(), rs_fmt, 1 if sh_on else 0]
+		if seen.has(key):
+			continue
+		seen[key] = true
+		specs.append({
+			"mesh": piece.mesh,
+			"skin": piece.skin,
+			"mat": pmat,
+			"shadow": sh_on,
+			"transparency": 0.28,
+			"overlay": _phase_mat,
+		})
+	return specs
 
 
 var _warm_left := 0

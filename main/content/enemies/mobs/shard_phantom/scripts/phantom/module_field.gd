@@ -35,8 +35,13 @@ var state: int = State.ASSEMBLED:
 	set(value):
 		state = value
 		_sync_streak_visibility()
+static var _shared_module_meshes: Array = []
+static var _shared_plume_mesh: ArrayMesh = null
+static var _shared_streak_mesh: ArrayMesh = null
+
 var mods: Array = []            # {node, plume_i, slot, joint, base_scale, seed}
 var meshes: Array = []
+var _dormant_hidden := false
 var plume_mm: MultiMesh
 var plume_node: MultiMeshInstance3D
 var streak_mm: MultiMesh
@@ -99,14 +104,16 @@ func build(p_rig: PhantomRig, slots: Array, count: int) -> void:
 	_ref_delay.clear()
 	_ref_dur.clear()
 	_rng.seed = 913771
-	if meshes.is_empty():
-		meshes = [
+	if _shared_module_meshes.is_empty():
+		_shared_module_meshes = [
 			PK.module_plate(0.100, 0.100, 0.024, 0.84, 0.96, 0.18),
 			PK.module_shard(0.060, 0.160, 0.026),
 			PK.module_plate(0.100, 0.120, 0.028, 0.50, 0.88, 0.12),
 			PK.module_shard(0.045, 0.160, 0.020),
 			PK.module_plate(0.130, 0.095, 0.022, 0.92, 0.68, 0.14),
 		]
+	if meshes.is_empty():
+		meshes = _shared_module_meshes
 	_mat = PM.module()
 	var picked := rig.select_slots(clampi(count, 2, 90))
 	active = picked.size()
@@ -154,7 +161,9 @@ func build(p_rig: PhantomRig, slots: Array, count: int) -> void:
 	plume_mm = MultiMesh.new()
 	plume_mm.transform_format = MultiMesh.TRANSFORM_3D
 	plume_mm.use_custom_data = true
-	plume_mm.mesh = PK.plume_cross(1.0, 1.0)
+	if _shared_plume_mesh == null:
+		_shared_plume_mesh = PK.plume_cross(1.0, 1.0)
+	plume_mm.mesh = _shared_plume_mesh
 	plume_mm.instance_count = active * 2
 	for i in active * 2:
 		plume_mm.set_instance_transform(i, INACTIVE_INSTANCE)
@@ -178,7 +187,9 @@ func build(p_rig: PhantomRig, slots: Array, count: int) -> void:
 	streak_node.custom_aabb = AABB(Vector3(-8, -1, -8), Vector3(16, 9, 16))
 	streak_mm = MultiMesh.new()
 	streak_mm.transform_format = MultiMesh.TRANSFORM_3D
-	streak_mm.mesh = _head_quad()
+	if _shared_streak_mesh == null:
+		_shared_streak_mesh = _head_quad()
+	streak_mm.mesh = _shared_streak_mesh
 	streak_mm.instance_count = active
 	# The renderer needs a valid transform for every slot, even before the first dispersal.
 	for i in active:
@@ -224,18 +235,30 @@ func _head_quad() -> ArrayMesh:
 	return st.commit()
 
 
+func set_dormant_hidden(hide_it: bool) -> void:
+	_dormant_hidden = hide_it
+	visible = not hide_it
+	for m: Dictionary in mods:
+		var mi: Variant = m.get("node")
+		if mi is Node3D and is_instance_valid(mi):
+			(mi as Node3D).visible = not hide_it
+	if plume_node != null and is_instance_valid(plume_node):
+		plume_node.visible = (not hide_it) and thruster_intensity > 0.015
+	_sync_streak_visibility()
+
+
 func set_thruster_intensity(v: float) -> void:
 	thruster_intensity = clampf(v, 0.0, 3.0)
 	if plume_mat:
 		plume_mat.set_shader_parameter("intensity", 1.35 * thruster_intensity)
 	if plume_node:
-		plume_node.visible = thruster_intensity > 0.015
+		plume_node.visible = (not _dormant_hidden) and thruster_intensity > 0.015
 	_sync_streak_visibility()
 
 
 func _sync_streak_visibility() -> void:
 	if streak_node:
-		streak_node.visible = thruster_intensity > 0.015 and state in [State.DISPERSING, State.REFORMING]
+		streak_node.visible = (not _dormant_hidden) and thruster_intensity > 0.015 and state in [State.DISPERSING, State.REFORMING]
 
 
 func set_geometry_scale(hs: float) -> void:

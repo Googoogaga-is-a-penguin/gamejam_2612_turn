@@ -2564,6 +2564,12 @@ func current_wave_alive_count() -> int:
 	return alive_count()
 
 
+func get_prespawned_enemies() -> Array:
+	if waves != null and is_instance_valid(waves) and waves.has_method("get_all_prespawned_enemies"):
+		return waves.get_all_prespawned_enemies()
+	return []
+
+
 func has_pending_wave_reinforcements() -> bool:
 	if waves == null or not is_instance_valid(waves):
 		return false
@@ -2840,7 +2846,7 @@ func _set_enemy_render_visible(n3: Node3D, r_in: Variant, vis: bool) -> void:
 		var rn := r_in as Node3D
 		if rn.visible != vis:
 			rn.visible = vis
-		var mf = rn.get("module_field") if "module_field" in rn else rn.get_node_or_null("ModuleField")
+		var mf = rn.get("field") if "field" in rn else (rn.get("module_field") if "module_field" in rn else rn.get_node_or_null("Modules"))
 		if mf is Node3D and is_instance_valid(mf) and (mf as Node3D).visible != vis:
 			(mf as Node3D).visible = vis
 			for mc in (mf as Node3D).get_children():

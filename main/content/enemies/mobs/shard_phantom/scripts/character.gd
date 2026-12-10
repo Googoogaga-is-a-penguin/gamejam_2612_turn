@@ -150,6 +150,12 @@ func body_in_view(camera: Camera3D) -> bool:
 	return BodyVision.body_in_view(camera, _ensure_body_vision(), self)
 
 
+func set_dormant_hidden(hide_it: bool) -> void:
+	visible = not hide_it
+	if field != null and is_instance_valid(field) and field.has_method("set_dormant_hidden"):
+		field.set_dormant_hidden(hide_it)
+
+
 func fracture_part_roots() -> Array[Node3D]:
 	var anchors: Array[Node3D] = []
 	if rig == null:

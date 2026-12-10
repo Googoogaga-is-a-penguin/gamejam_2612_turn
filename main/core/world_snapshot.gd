@@ -97,6 +97,18 @@ static var _flow_skip_cm: Vector3 = Vector3.ZERO
 static var _flow_skip_mind: float = 0.0
 
 
+static func warm_prespawned_enemies(level_obj: Object, extra_enemies: Array) -> void:
+	if level_obj == null:
+		return
+	_get_or_build_static_refs(level_obj)
+	var dyn_plats: Array = _capture_platforms(level_obj, Vector3.ZERO, null)
+	for e in extra_enemies:
+		if e != null and (not (e is Object) or is_instance_valid(e)):
+			var eo := e as Object
+			SimKin.extract_enemy_desc(eo)
+			_capture_enemy(eo, 0, dyn_plats, level_obj, null)
+
+
 static func clear_static_caches() -> void:
 	_static_cache.clear()
 	_prop_map_cache.clear()

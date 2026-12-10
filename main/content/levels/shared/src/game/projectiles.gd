@@ -46,7 +46,59 @@ func _ready() -> void:
 		am.emission = Color(1.0, 0.75, 0.2)
 		am.emission_energy_multiplier = 2.6
 		cache["refl_arrow"] = am
+	for col: Color in [Color(1.0, 0.35, 0.85), Color("b27dff"), Color(0.55, 0.85, 1.0)]:
+		var akey := "arrow:%d" % col.to_rgba32()
+		if not cache.has(akey):
+			var em := StandardMaterial3D.new()
+			em.albedo_color = col.darkened(0.3)
+			em.emission_enabled = true
+			em.emission = col
+			em.emission_energy_multiplier = 2.4
+			cache[akey] = em
+	if Fx != null and Fx.has_method("laser_mesh"):
+		var lm2: Mesh = Fx.laser_mesh()
+		if lm2 != null and lm2.get_surface_count() > 0 and lm2.surface_get_material(0) is ShaderMaterial:
+			var bcol := Color("b27dff")
+			var bkey := "beam:%d" % bcol.to_rgba32()
+			if not cache.has(bkey):
+				var bm := (lm2.surface_get_material(0) as ShaderMaterial).duplicate() as ShaderMaterial
+				bm.set_shader_parameter("color", bcol)
+				bm.set_shader_parameter("energy", 1.15)
+				cache[bkey] = bm
 	set_meta(&"_proj_materials", cache)
+	if has_method("_ensure_shuriken_assets"):
+		call("_ensure_shuriken_assets")
+
+
+func get_warmup_materials() -> Array:
+	if has_method("_ensure_shuriken_assets"):
+		call("_ensure_shuriken_assets")
+	var cache: Dictionary = get_meta(&"_proj_materials", {})
+	return cache.values()
+
+
+func get_extra_warmup_specs() -> Array:
+	var out: Array = []
+	var sh_mesh: Mesh = null
+	if has_method("_ensure_shuriken_assets"):
+		var sa: Variant = call("_ensure_shuriken_assets")
+		if sa is Dictionary:
+			sh_mesh = (sa as Dictionary).get("mesh") as Mesh
+	var cache: Dictionary = get_meta(&"_proj_materials", {})
+	var ar_mesh: Mesh = Fx.arrow_mesh() if (Fx != null and Fx.has_method("arrow_mesh")) else null
+	var ls_mesh: Mesh = Fx.laser_mesh() if (Fx != null and Fx.has_method("laser_mesh")) else null
+	for k in cache.keys():
+		var m: Material = cache[k] as Material
+		if m == null:
+			continue
+		var ks := String(k)
+		var use_m: Mesh = ar_mesh
+		if ks == "shuriken_mat":
+			use_m = sh_mesh
+		elif ks.begins_with("beam:") or ks == "refl_beam":
+			use_m = ls_mesh
+		out.append({"mesh": use_m, "mat": m, "shadow": false, "transparency": 0.0, "overlay": null})
+	return out
 
 
 func clear_all() -> void:

@@ -195,7 +195,12 @@ func start_level(_idx: int) -> void:
 
 
 func _reset_cargo_state_pre_death() -> void:
+	if enemies[0].has_method("hit_parts"):
+		enemies[0].hit_parts()
+	if enemies[0].has_method("mark_radius"):
+		enemies[0].mark_radius()
 	enemies[0].hide()
+	enemies[0].process_mode = Node.PROCESS_MODE_DISABLED
 	if projectiles != null:
 		projectiles.clear_all()
 	service_ladder.active = false
@@ -407,6 +412,7 @@ func _step_opening() -> void:
 		arena["approach_guide"].hide()
 		state = "alert"
 		state_t = 0.0
+		enemies[0].process_mode = Node.PROCESS_MODE_INHERIT
 		enemies[0].show()
 		var warning: OmniLight3D = arena["security"]["warning"]
 		Snd.play_at("cargo_alarm", warning.global_position, {"gain": 0.64, "prio": 4})

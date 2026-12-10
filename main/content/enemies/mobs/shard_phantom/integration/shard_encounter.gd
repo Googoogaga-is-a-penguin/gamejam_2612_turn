@@ -45,7 +45,7 @@ func _on_respawn() -> void:
 	_attack_cd = 1.1
 	_shot_pending = false
 	_rebase_pending = false
-	_death_warmed = false
+	_death_warmed = has_meta(&"death_template")
 	_active_shards.clear()
 	rng_state = SimRng.seed_for(0x54A4D947, maxi(slot_idx, 0))
 	last_causal_action_id = 0
@@ -65,6 +65,12 @@ func _ready() -> void:
 	rig.encounter_projectile = true
 	add_child(rig)
 	rig.set_process(false)
+
+
+func set_dormant_hidden(hide_it: bool) -> void:
+	visible = not hide_it
+	if rig != null and is_instance_valid(rig) and rig.has_method("set_dormant_hidden"):
+		rig.set_dormant_hidden(hide_it)
 
 
 var _guard_broken := 0.0

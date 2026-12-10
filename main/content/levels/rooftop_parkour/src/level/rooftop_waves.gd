@@ -98,6 +98,7 @@ var _parking_cursor := 0
 var _prewarm_clock := 0.0
 var _prewarm_units: Dictionary = {}
 var _pool: Dictionary = {"arc": [], "wheel": [], "duelist": []}
+var _pool_holder: Node3D = null
 var _prewarm_auto_done := false
 var _pool_cleanup_bound := false
 
@@ -314,7 +315,9 @@ static func _extract_batch_pbr(mat: Material, out_params: Array) -> bool:
 func _optimize_enemy_node(node: Node) -> void:
 	if node == null or not is_instance_valid(node):
 		return
-	_optimize_enemy_flags(node)
+	if not node.has_meta(&"enemy_flags_optimized"):
+		_optimize_enemy_flags(node)
+		node.set_meta(&"enemy_flags_optimized", true)
 	# Never batch ShardMob (ModuleField/PhantomRig animates individual shard MeshInstance3D refs).
 	if node is ShardMob:
 		return
@@ -784,12 +787,9 @@ func _build_parking_slice(spec: Dictionary) -> void:
 			arr.append(e)
 			_groups["parking"] = arr
 		return
-	# 预暖切片：B 坪守卫保持可见但停 process（零突然刷出）；波次怪隐藏进池。
+	# 预暖切片：进关前全部预先生成并挂载在场景树内，但隐藏且不作用；玩家靠近进入 B 坪后再激活显示。
 	_remove_enemy(e)
 	var is_parking_unit := (kind != "wheel" and kind != "duelist")
-	var cur_ph := String(_level.get("phase")) if _level != null else "roof_a"
-	e.visible = is_parking_unit and (cur_ph == "roof_a" or cur_ph == "parking")
-	e.process_mode = Node.PROCESS_MODE_DISABLED
 	if e.is_inside_tree():
 		if e.rig != null:
 			var t := DeathFracture.prepare(e, e.rig)
@@ -800,6 +800,8 @@ func _build_parking_slice(spec: Dictionary) -> void:
 		if e.has_method("hit_parts"):
 			e.hit_parts()
 		_warm_body_vision(e)
+	_set_unit_hidden(e, true)
+	e.process_mode = Node.PROCESS_MODE_DISABLED
 	if is_parking_unit:
 		_prewarmed_parking.append(e)
 
@@ -819,35 +821,64 @@ func _prime_death_field(t: Dictionary, copies := 1) -> void:
 		df.prime_template(t, copies)
 
 
+func _ensure_pool_holder() -> Node3D:
+	if _pool_holder != null and is_instance_valid(_pool_holder):
+		return _pool_holder
+	if _level == null or not (_level is Node):
+		return null
+	_pool_holder = Node3D.new()
+	_pool_holder.name = "PrewarmedEnemyPool"
+	_pool_holder.position = Vector3(0.0, -400.0, 0.0)
+	(_level as Node).add_child(_pool_holder)
+	return _pool_holder
+
+
+func get_all_prespawned_enemies() -> Array:
+	var out: Array = []
+	for pu in _prewarmed_parking:
+		if pu != null and is_instance_valid(pu):
+			out.append(pu)
+	for arr in _pool.values():
+		if arr is Array:
+			for pe in arr:
+				if pe != null and is_instance_valid(pe):
+					out.append(pe)
+	for u in _prewarm_units.values():
+		if u != null and is_instance_valid(u):
+			out.append(u)
+	return out
+
+
 func _build_pool_mob(kind: String) -> void:
 	if _level == null:
+		return
+	var holder := _ensure_pool_holder()
+	if holder == null:
 		return
 	var p = _player if _player != null else _level.get("player")
 	var e = null
 	match kind:
 		"arc":
 			e = ArcMob.new()
-			_level.add_child(e)
+			holder.add_child(e)
 			e.set("level", _level)
 		"wheel":
 			e = WheelMob.new()
-			_level.add_child(e)
+			holder.add_child(e)
 			e.set("level", _level)
 			e.setup_sentry(0.0, 0.95)
 		"duelist":
 			if p == null:
 				return
 			e = DuelistMob.new()
-			_level.add_child(e)
+			holder.add_child(e)
 			e.set("level", _level)
 			e.setup_duelist(p, [], AABB(), Vector3.INF, 1.0)
 			if e.rig != null:
 				e.rig.position = Vector3.ZERO
 	if e == null or not is_instance_valid(e):
 		return
-	e.position = Vector3(0.0, -400.0, 0.0)
-	e.visible = false
-	e.process_mode = Node.PROCESS_MODE_DISABLED
+	e.position = Vector3.ZERO
 	if e.rig != null:
 		var t_p := DeathFracture.prepare(e, e.rig)
 		_prime_death_field(t_p, 2 if kind == "wheel" else 1)
@@ -855,9 +886,38 @@ func _build_pool_mob(kind: String) -> void:
 	if e.has_method("hit_parts"):
 		e.hit_parts()
 	_warm_body_vision(e)
-	if e.get_parent() != null:
-		e.get_parent().remove_child(e)
+	_set_unit_hidden(e, true)
+	e.process_mode = Node.PROCESS_MODE_DISABLED
 	(_pool[kind] as Array).append(e)
+
+
+func _recycle_to_pool(e) -> bool:
+	if e == null or not is_instance_valid(e):
+		return false
+	var kind := ""
+	if e is WheelMob:
+		kind = "wheel"
+	elif e is DuelistMob:
+		kind = "duelist"
+	elif e is ArcMob:
+		kind = "arc"
+	if kind.is_empty():
+		return false
+	var holder := _ensure_pool_holder()
+	if holder == null:
+		return false
+	if e.get_parent() != holder:
+		if e.get_parent() != null:
+			e.reparent(holder, false)
+		else:
+			holder.add_child(e)
+	e.position = Vector3.ZERO
+	_set_unit_hidden(e, true)
+	e.process_mode = Node.PROCESS_MODE_DISABLED
+	var arr: Array = _pool.get(kind, [])
+	if not arr.has(e):
+		arr.append(e)
+	return true
 
 
 func _free_pool() -> void:
@@ -872,6 +932,7 @@ func _free_pool() -> void:
 		if is_instance_valid(u) and u.get_parent() == null:
 			u.queue_free()
 	_prewarm_units.clear()
+	_pool_holder = null
 
 
 func _take_pool(kind: String):
@@ -903,8 +964,11 @@ func _build_prewarm_wheel():
 	if wheel.has_method("hit_parts"):
 		wheel.hit_parts()
 	_warm_body_vision(wheel)
-	if wheel.get_parent() != null:
-		wheel.get_parent().remove_child(wheel)
+	var holder_w := _ensure_pool_holder()
+	if holder_w != null and wheel.get_parent() != holder_w:
+		wheel.reparent(holder_w, false)
+	wheel.position = Vector3.ZERO
+	_set_unit_hidden(wheel, true)
 	_prewarm_units["wheel"] = wheel
 	return wheel
 
@@ -933,8 +997,11 @@ func _build_prewarm_duelist():
 	if duelist.has_method("hit_parts"):
 		duelist.hit_parts()
 	_warm_body_vision(duelist)
-	if duelist.get_parent() != null:
-		duelist.get_parent().remove_child(duelist)
+	var holder_d := _ensure_pool_holder()
+	if holder_d != null and duelist.get_parent() != holder_d:
+		duelist.reparent(holder_d, false)
+	duelist.position = Vector3.ZERO
+	_set_unit_hidden(duelist, true)
 	_prewarm_units["duelist"] = duelist
 	return duelist
 
@@ -1038,11 +1105,14 @@ func _cleanup_river_enemy(e, seen: Dictionary) -> void:
 			r.cancel_strike()
 	if e.get("beam") != null and is_instance_valid(e.get("beam")):
 		e.get("beam").visible = false
-	if e is Node3D:
-		(e as Node3D).visible = false
-	if e is Node:
-		(e as Node).process_mode = Node.PROCESS_MODE_DISABLED
-		(e as Node).queue_free()
+	if e.has_method("_clear_beam"):
+		e.call("_clear_beam")
+	if not _recycle_to_pool(e):
+		if e is Node3D:
+			(e as Node3D).visible = false
+		if e is Node:
+			(e as Node).process_mode = Node.PROCESS_MODE_DISABLED
+			(e as Node).queue_free()
 
 
 func _tick_river_wave(dt: float) -> void:
@@ -1263,11 +1333,14 @@ func _cleanup_final_enemy(e, seen: Dictionary) -> void:
 	var archers_arr := _archers_array()
 	archers_arr.erase(e)
 	e.set("alive", false)
-	if e is Node3D:
-		(e as Node3D).visible = false
-	if e is Node:
-		(e as Node).process_mode = Node.PROCESS_MODE_DISABLED
-		(e as Node).queue_free()
+	if e.has_method("_clear_beam"):
+		e.call("_clear_beam")
+	if not _recycle_to_pool(e):
+		if e is Node3D:
+			(e as Node3D).visible = false
+		if e is Node:
+			(e as Node).process_mode = Node.PROCESS_MODE_DISABLED
+			(e as Node).queue_free()
 
 
 ## carry() 每帧驱动的分段状态机（只在 target_appears 阶段活动）。
@@ -2409,9 +2482,10 @@ func _spawn_arc_deck(car, half: Vector2, local_m: Vector3, yaw: float):
 		e.set("level", _level)
 	else:
 		if e.get_parent() != null:
-			e.get_parent().remove_child(e)
-		car.add_child(e)
-		e.visible = true
+			e.reparent(car, false)
+		else:
+			car.add_child(e)
+		_restore_unit_render_visible(e)
 		e.process_mode = Node.PROCESS_MODE_INHERIT
 	var deck_margin := 1.1 * U
 	e.set_meta(&"deck", car)
@@ -2451,9 +2525,13 @@ func _spawn_wheel_deck(car, half: Vector2, local_m: Vector3, yaw: float):
 		e.setup_sentry(yaw, 0.95)
 	else:
 		if e.get_parent() != null:
-			e.get_parent().remove_child(e)
-		car.add_child(e)
-		e.visible = true
+			e.reparent(car, false)
+		else:
+			car.add_child(e)
+		e.set("alive", true)
+		if "max_hp" in e and "hp" in e:
+			e.hp = e.max_hp
+		_restore_unit_render_visible(e)
 		e.process_mode = Node.PROCESS_MODE_INHERIT
 		if e.rig != null:
 			e.rig.rotation.y = yaw
@@ -2489,9 +2567,11 @@ func _spawn_duelist_deck(car, half: Vector2, local_m: Vector3, yaw: float, healt
 		e.setup_duelist(p, [], AABB(), Vector3.INF, health)
 	else:
 		if e.get_parent() != null:
-			e.get_parent().remove_child(e)
-		car.add_child(e)
-		e.visible = true
+			e.reparent(car, false)
+		else:
+			car.add_child(e)
+		e.set("alive", true)
+		_restore_unit_render_visible(e)
 		e.process_mode = Node.PROCESS_MODE_INHERIT
 		if "hp" in e:
 			e.hp = health
@@ -2732,17 +2812,24 @@ func _mark_car(car) -> void:
 func _restore_unit_render_visible(u) -> void:
 	if u == null or not is_instance_valid(u):
 		return
+	if u.has_method("set_dormant_hidden"):
+		u.call("set_dormant_hidden", false)
 	if u is Node3D:
 		(u as Node3D).visible = true
 	var r = u.get("rig")
 	if r is Node3D and is_instance_valid(r):
 		(r as Node3D).visible = true
-		var mf = r.get("module_field") if "module_field" in r else r.get_node_or_null("ModuleField")
+		if r.has_method("set_dormant_hidden"):
+			r.call("set_dormant_hidden", false)
+		var mf = r.get("field") if "field" in r else (r.get("module_field") if "module_field" in r else r.get_node_or_null("Modules"))
 		if mf is Node3D and is_instance_valid(mf):
-			(mf as Node3D).visible = true
-			for mc in (mf as Node3D).get_children():
-				if mc is Node3D:
-					(mc as Node3D).visible = true
+			if mf.has_method("set_dormant_hidden"):
+				mf.call("set_dormant_hidden", false)
+			else:
+				(mf as Node3D).visible = true
+				for mc in (mf as Node3D).get_children():
+					if mc is Node3D and String(mc.name) != "Streaks":
+						(mc as Node3D).visible = true
 
 
 func _reset_parking_wave_for_respawn() -> void:
@@ -2756,7 +2843,7 @@ func _reset_parking_wave_for_respawn() -> void:
 				_remove_enemy(e)
 				if e.has_method("respawn"):
 					e.respawn()
-				_restore_unit_render_visible(e)
+				_set_unit_hidden(e, true)
 				if e is Node:
 					(e as Node).process_mode = Node.PROCESS_MODE_DISABLED
 				if not _prewarmed_parking.has(e):
@@ -2771,7 +2858,7 @@ func _reset_parking_wave_for_respawn() -> void:
 		_remove_enemy(pu)
 		if pu.has_method("respawn"):
 			pu.respawn()
-		_restore_unit_render_visible(pu)
+		_set_unit_hidden(pu, true)
 		if pu is Node:
 			(pu as Node).process_mode = Node.PROCESS_MODE_DISABLED
 	if _level != null:
@@ -2784,18 +2871,31 @@ func _set_unit_hidden(u, hide_it: bool) -> void:
 	if u == null or not is_instance_valid(u):
 		return
 	if hide_it:
+		if u.has_method("set_dormant_hidden"):
+			u.call("set_dormant_hidden", true)
 		if u is Node3D:
 			(u as Node3D).visible = false
 			(u as Node3D).process_mode = Node.PROCESS_MODE_DISABLED
 		var r = u.get("rig")
 		if r is Node3D and is_instance_valid(r):
 			(r as Node3D).visible = false
+			if r.has_method("set_dormant_hidden"):
+				r.call("set_dormant_hidden", true)
+			var mf = r.get("field") if "field" in r else (r.get("module_field") if "module_field" in r else r.get_node_or_null("Modules"))
+			if mf is Node3D and is_instance_valid(mf):
+				if mf.has_method("set_dormant_hidden"):
+					mf.call("set_dormant_hidden", true)
+				else:
+					(mf as Node3D).visible = false
+					for mc in (mf as Node3D).get_children():
+						if mc is Node3D:
+							(mc as Node3D).visible = false
 	else:
 		_restore_unit_render_visible(u)
 
 
 func on_phase(p: String) -> void:
-	var show_prewarm := (p == "roof_a" or p == "parking")
+	var show_prewarm := (p == "parking" and _parking_active)
 	for pu in _prewarmed_parking:
 		if is_instance_valid(pu):
 			_set_unit_hidden(pu, not show_prewarm)

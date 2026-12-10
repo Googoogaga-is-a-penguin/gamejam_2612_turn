@@ -1,4 +1,5 @@
 extends "res://src/game/level.gd"
+const DeathFracture = preload("res://core/death_fracture.gd")
 ## 自由号星舰外侧零重力关卡控制器：
 ##   - 玩家从船头实验室被炸飞出舱，沿 3km 歼星舰外侧向船尾船坞推进
 ##   - 无限外层空间（无边界空气墙）、无重力无阻力、Z 左滚 / X 右滚 教学提示
@@ -223,11 +224,25 @@ func _restore_waves_after_respawn() -> void:
 	total_enemies = _count_countable_enemies()
 
 
+func get_prespawned_enemies() -> Array:
+	var out: Array = []
+	for wi in _wave_units.size():
+		for e in _wave_units[wi]:
+			if e != null and is_instance_valid(e):
+				out.append(e)
+	return out
+
+
 func _clear_enemies() -> void:
 	for hub in _hubs:
 		if is_instance_valid(hub):
 			hub.queue_free()
 	_hubs.clear()
+	for wi in _wave_units.size():
+		for e in _wave_units[wi]:
+			if is_instance_valid(e) and not enemies.has(e):
+				e.queue_free()
+		_wave_units[wi].clear()
 	super._clear_enemies()
 
 
@@ -367,13 +382,81 @@ func _clear_eject_curtain() -> void:
 	_eject_veil = null
 
 
+func _prespawn_dormant_wave_unit(e: Node, copies := 1) -> Node:
+	if e == null or not is_instance_valid(e):
+		return e
+	var rig_v: Variant = e.get("rig")
+	if rig_v != null and is_instance_valid(rig_v):
+		var t_df: Dictionary = DeathFracture.prepare(e, rig_v)
+		var df: Variant = get_meta(&"death_field", null)
+		if df != null and is_instance_valid(df) and df.has_method("prime_template"):
+			df.prime_template(t_df, copies)
+	if e.has_method("hit_parts"):
+		e.hit_parts()
+	if e.has_method("mark_radius"):
+		e.mark_radius()
+	enemies.erase(e)
+	archers.erase(e)
+	e.set("alive", false)
+	if e is Node3D:
+		(e as Node3D).visible = false
+	e.process_mode = Node.PROCESS_MODE_DISABLED
+	return e
+
+
+func _wave2_specs() -> Dictionary:
+	var w2_c := Vector3(0.0, SpaceArena.dorsal_y_at_z_m(SpaceArena.WAVE2_Z_M) + 60.0, SpaceArena.WAVE2_Z_M) * U
+	return {
+		"arc": [
+			w2_c + Vector3(0.0, 0.0, 26.0) * U,
+			w2_c + Vector3(-16.0, 4.0, 6.0) * U,
+			w2_c + Vector3(16.0, 4.0, 6.0) * U,
+		],
+		"wheel": [
+			w2_c + Vector3(-13.0, -3.0, -24.0) * U,
+			w2_c + Vector3(13.0, -3.0, -24.0) * U,
+		],
+	}
+
+
+func _wave3_specs() -> Dictionary:
+	var w3_c := Vector3(0.0, SpaceArena.dorsal_y_at_z_m(SpaceArena.WAVE3_Z_M) + 64.0, SpaceArena.WAVE3_Z_M) * U
+	return {
+		"duelist": [
+			w3_c + Vector3(-9.0, 0.0, 0.0) * U,
+			w3_c + Vector3(9.0, 0.0, 0.0) * U,
+		],
+		"wheel": [
+			w3_c + Vector3(-34.0, 14.0, 22.0) * U,
+			w3_c + Vector3(34.0, 14.0, 22.0) * U,
+			w3_c + Vector3(-34.0, -12.0, -22.0) * U,
+			w3_c + Vector3(34.0, -12.0, -22.0) * U,
+		],
+	}
+
+
 func _spawn_enemies() -> void:
 	_init_space_anchors()
 	var hub_specs: Array = arena.get("hub_specs", [])
 	for i in hub_specs.size():
 		_spawn_hub(i, hub_specs[i])
 	for p in _wave1_arc_positions():
-		_wave_units[0].append(_spawn_arc(p))
+		var e0 := _spawn_arc(p)
+		if e0.has_method("hit_parts"):
+			e0.hit_parts()
+		if e0.has_method("mark_radius"):
+			e0.mark_radius()
+		_wave_units[0].append(e0)
+	var w2 := _wave2_specs()
+	for p in w2["arc"]:
+		_wave_units[1].append(_prespawn_dormant_wave_unit(_spawn_arc(p), 1))
+	for p in w2["wheel"]:
+		_wave_units[1].append(_prespawn_dormant_wave_unit(_spawn_wheel(p), 2))
+	var w3 := _wave3_specs()
+	for p in w3["duelist"]:
+		_wave_units[2].append(_prespawn_dormant_wave_unit(_spawn_duelist(p), 1))
+	for p in w3["wheel"]:
+		_wave_units[2].append(_prespawn_dormant_wave_unit(_spawn_wheel(p), 2))
 
 
 func _spawn_enemies_async(_loading: Node = null) -> void:
@@ -385,7 +468,30 @@ func _spawn_enemies_async(_loading: Node = null) -> void:
 		if tree != null:
 			await tree.process_frame
 	for p in _wave1_arc_positions():
-		_wave_units[0].append(_spawn_arc(p))
+		var e0 := _spawn_arc(p)
+		if e0.has_method("hit_parts"):
+			e0.hit_parts()
+		if e0.has_method("mark_radius"):
+			e0.mark_radius()
+		_wave_units[0].append(e0)
+		if tree != null:
+			await tree.process_frame
+	var w2 := _wave2_specs()
+	for p in w2["arc"]:
+		_wave_units[1].append(_prespawn_dormant_wave_unit(_spawn_arc(p), 1))
+		if tree != null:
+			await tree.process_frame
+	for p in w2["wheel"]:
+		_wave_units[1].append(_prespawn_dormant_wave_unit(_spawn_wheel(p), 2))
+		if tree != null:
+			await tree.process_frame
+	var w3 := _wave3_specs()
+	for p in w3["duelist"]:
+		_wave_units[2].append(_prespawn_dormant_wave_unit(_spawn_duelist(p), 1))
+		if tree != null:
+			await tree.process_frame
+	for p in w3["wheel"]:
+		_wave_units[2].append(_prespawn_dormant_wave_unit(_spawn_wheel(p), 2))
 		if tree != null:
 			await tree.process_frame
 
@@ -427,7 +533,11 @@ func _ensure_wave_spawned(wi: int) -> void:
 			if is_instance_valid(e):
 				any_valid = true
 				if not enemies.has(e):
-					e.respawn()
+					if float(e.get("_dead_t")) > 0.0:
+						e.respawn()
+					else:
+						e.alive = true
+						e.hp = e.max_hp
 					e.visible = true
 					e.process_mode = Node.PROCESS_MODE_INHERIT
 					enemies.append(e)
