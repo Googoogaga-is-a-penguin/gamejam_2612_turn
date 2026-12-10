@@ -319,14 +319,6 @@ static func step_arc_sentinel(state: Dictionary, env: Dictionary, dt: float) -> 
 				clip_t = 0.0
 				state["attack_hit_swing"] = false
 
-		if not duel_peers.is_empty():
-			var d_prev_c := duel_start_pos + center_off
-			var d_cur_c := pos + center_off
-			var d_pres := ActorSep.constrain_enemy_from_peers_3d(duel_self_id, duel_self_slot, d_prev_c, d_cur_c, zg_vel, body_r, duel_peers)
-			var d_safe_c: Vector3 = d_pres["center"]
-			if not d_safe_c.is_equal_approx(d_cur_c):
-				pos += d_safe_c - d_cur_c
-				zg_vel = d_pres["vel"]
 		state["pos"] = pos
 		state["yaw"] = yaw
 		state["zero_g_vel"] = zg_vel
@@ -2192,6 +2184,14 @@ static func step_mech_duelist(state: Dictionary, env: Dictionary, dt: float) -> 
 				state["attack_hit_swing"] = false
 				events["begin_normal"] = {"strike_idx": strike_idx, "move_name": next_move, "advance_strike": true}
 
+		if not duel_peers.is_empty():
+			var d_prev_c: Vector3 = duel_start_pos + center_off
+			var d_cur_c: Vector3 = pos + center_off
+			var d_pres := ActorSep.constrain_enemy_from_peers_3d(duel_self_id, duel_self_slot, d_prev_c, d_cur_c, zg_vel, body_r, duel_peers)
+			var d_safe_c: Vector3 = d_pres["center"]
+			if not d_safe_c.is_equal_approx(d_cur_c):
+				pos += d_safe_c - d_cur_c
+				zg_vel = d_pres["vel"]
 		state["pos"] = pos
 		state["yaw"] = yaw
 		state["zero_g_vel"] = zg_vel

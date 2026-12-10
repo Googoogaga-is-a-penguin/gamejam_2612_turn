@@ -874,8 +874,8 @@ func _step_zero_g(dt: float) -> void:
 	_zg_dash_dir = _sim_state["zg_dash_dir"] as Vector3
 	zero_g_vel = _sim_state["zero_g_vel"] as Vector3
 	swung_serial = int(_sim_state["swung_serial"])
-	var new_zg_pos := _sim_state["pos"] as Vector3
-	var zg_delta := new_zg_pos - rig.global_position
+	var new_zg_pos: Vector3 = _sim_state["pos"] as Vector3
+	var zg_delta: Vector3 = new_zg_pos - (rig.global_position as Vector3)
 	rig.global_position = new_zg_pos
 	if in_normal and zg_delta.length_squared() > 1e-8:
 		sequence.shift_world_frame(zg_delta)
