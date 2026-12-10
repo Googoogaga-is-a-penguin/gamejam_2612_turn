@@ -246,6 +246,9 @@ var _checkpoint_keys := {}
 var _cp_moments := {}
 var _last_respawn_car: Node3D = null
 var _boarding_grace := 0.0
+const STABLE_CAR_STAND_S := 0.16
+var _stable_stand_car: Node3D = null
+var _stable_stand_t := 0.0
 
 var _ambient = null
 var _flow = null
@@ -5352,17 +5355,19 @@ func release_boarding() -> void:
 func _update_boarding(_dt: float) -> void:
 	if not _boarding:
 		return
-	if _player_car != null and is_instance_valid(_player_car):
+	if _player_car != null and is_instance_valid(_player_car) and is_player_stably_standing_on_car(_player_car):
 		_on_boarded()
 		return
 
 
 func _update_phase_safety(dt: float) -> void:
-	if _player_car == null or not is_instance_valid(_player_car):
+	if _player_car == null or not is_instance_valid(_player_car) or not is_player_stably_standing_on_car(_player_car):
 		_boarding_grace = 0.0
 		return
 	_boarding_grace += dt
 	if _boarding_grace < 0.35:
+		return
+	if not _is_player_alive_and_active():
 		return
 	var level = _ctx.get("level")
 	if level != null and level.has_method("current_phase") and level.has_method("set_phase"):
@@ -5940,27 +5945,109 @@ func _player_pos() -> Vector3:
 	return Vector3.INF
 
 
+func _is_player_alive_and_active() -> bool:
+	var player = _ctx.get("player")
+	if player == null or not is_instance_valid(player):
+		return false
+	if "alive" in player and not bool(player.get("alive")):
+		return false
+	var level = _ctx.get("level")
+	if level != null and is_instance_valid(level) and String(level.get("state")) == "dead":
+		return false
+	return true
+
+
+func _car_stand_half_m(car: Node3D) -> Vector2:
+	if car == _target_car and _target_state == "arrived":
+		var dhm = car.get("deck_half_m")
+		if dhm is Vector2 and (dhm as Vector2).x > 0.05:
+			return dhm as Vector2
+	var hhm = car.get("hull_half_m")
+	if hhm is Vector2 and (hhm as Vector2).x > 0.1 and (hhm as Vector2).y > 0.1:
+		return hhm as Vector2
+	var dm = car.get("deck_half_m")
+	if dm is Vector2 and (dm as Vector2).x > 0.05 and (dm as Vector2).y > 0.05:
+		return dm as Vector2
+	var du = car.get("deck_half")
+	if du is Vector2 and (du as Vector2).x > 0.05 and (du as Vector2).y > 0.05:
+		return (du as Vector2) / U
+	return Vector2(2.2, 4.0)
+
+
+func _is_feet_on_car_surface(pos: Vector3, car: Node3D, margin_m := 0.18) -> bool:
+	if car == null or not is_instance_valid(car) or not car.visible:
+		return false
+	var cxf: Transform3D = car.curr_transform if "curr_transform" in car else car.global_transform
+	var local_m: Vector3 = (cxf.affine_inverse() * pos) / U
+	var half_m := _car_stand_half_m(car)
+	if absf(local_m.x) > half_m.x + margin_m or absf(local_m.z) > half_m.y + margin_m:
+		return false
+	return local_m.y >= -0.30 and local_m.y <= 0.18
+
+
+func is_player_stably_standing_on_car(expected_car: Node3D = null) -> bool:
+	if not _is_player_alive_and_active():
+		return false
+	if _stable_stand_car == null or not is_instance_valid(_stable_stand_car):
+		return false
+	if expected_car != null and _stable_stand_car != expected_car:
+		return false
+	return _stable_stand_t >= STABLE_CAR_STAND_S
+
+
+func mark_player_mounted_on_car(car: Node3D) -> void:
+	if car == null or not is_instance_valid(car):
+		return
+	_player_car = car
+	_last_player_car = car
+	_stable_stand_car = car
+	_stable_stand_t = STABLE_CAR_STAND_S
+	_engaged = true
+	if _flow != null and _flow.has_method("set_player_car"):
+		_flow.set_player_car(_player_car)
+
+
 func _update_player_state() -> void:
 	var prev_pc = _player_car
 	_player_car = null
 	_engaged = false
+	if not _is_player_alive_and_active():
+		_boarding_grace = 0.0
+		_stable_stand_car = null
+		_stable_stand_t = 0.0
+		if _flow != null and _flow.has_method("set_player_car"):
+			_flow.set_player_car(null)
+		return
 	var pos := _player_pos()
 	if pos == Vector3.INF:
+		_stable_stand_car = null
+		_stable_stand_t = 0.0
 		return
 	var player = _ctx.get("player")
 	var player_rig = player.get("rig") if (player != null and is_instance_valid(player)) else null
 	var player_riding = player.get("riding_car") if (player != null and is_instance_valid(player) and "riding_car" in player) else null
-	var airborne := player_rig != null and String(player_rig.get("jump_state")) == "AIR"
+	var jstate := String(player_rig.get("jump_state")) if player_rig != null else "AIR"
+	var grounded := jstate == "GROUND" or jstate == "LANDING"
+	var vvel := float(player_rig.get("vertical_velocity")) if player_rig != null else 0.0
 	var best = null
-	if player_riding != null and is_instance_valid(player_riding):
-		best = player_riding
-	elif not airborne:
-		best = get_ride_car_for_position(pos)
-		# Continuity only: keep the previous deck while the feet are still on it.
-		if prev_pc != null and is_instance_valid(prev_pc) \
-				and prev_pc.has_method("contains_point") \
-				and bool(prev_pc.contains_point(pos, 2.5)):
+	if grounded and absf(vvel) <= 0.25 * U:
+		if player_riding != null and is_instance_valid(player_riding) and _is_feet_on_car_surface(pos, player_riding, 0.20):
+			best = player_riding
+		elif prev_pc != null and is_instance_valid(prev_pc) and _is_feet_on_car_surface(pos, prev_pc, 0.20):
 			best = prev_pc
+		else:
+			var cand := get_ride_car_for_position(pos)
+			if cand != null and _is_feet_on_car_surface(pos, cand, 0.18):
+				best = cand
+	if best != null and jstate == "GROUND" and absf(vvel) <= 0.20 * U and _is_feet_on_car_surface(pos, best, 0.18):
+		if _stable_stand_car == best:
+			_stable_stand_t += _step_dt
+		else:
+			_stable_stand_car = best
+			_stable_stand_t = _step_dt
+	else:
+		_stable_stand_car = null
+		_stable_stand_t = 0.0
 	_player_car = best
 	if _flow != null and _flow.has_method("set_player_car"):
 		_flow.set_player_car(_player_car)
@@ -6293,8 +6380,8 @@ func get_safe_respawn(phase := "", force_target_car := false) -> Transform3D:
 
 # ================================================================== checkpoints
 func _update_checkpoint(_dt: float) -> void:
-	# Checkpoints are strictly milestone-based (boarding + wave clears), never overwritten every 0.2s.
-	if _player_car == null or not is_instance_valid(_player_car):
+	# Checkpoints are strictly milestone-based (stably standing on car + wave clears), never unlocked in mid-air or while dead.
+	if _player_car == null or not is_instance_valid(_player_car) or not is_player_stably_standing_on_car(_player_car):
 		return
 	if not _cp_moments.has("river_wave") and String(_player_car.group) == "flow":
 		record_checkpoint_moment("river_wave", false)
