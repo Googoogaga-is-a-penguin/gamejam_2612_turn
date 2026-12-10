@@ -991,6 +991,9 @@ func _play_sound(cue: String, fallback: String, at: Vector3, options: Dictionary
 func _update_charge_sound(progress: float, heavy: bool) -> void:
 	var gain := lerpf(0.32, 1.55, progress) if heavy else lerpf(0.50, 1.05, progress)
 	var rate := lerpf(0.80, 2.10, progress * progress) if heavy else lerpf(1.50, 2.20, progress)
+	if Snd != null and (Snd.master <= 0.001 or Snd._kind_gain("sentry_charge") * gain <= 0.0001):
+		stop_charge_sound()
+		return
 	if _recorded_audio != null:
 		var recording: AudioStream = _recorded_audio.stream("wheel", "charge_loop", true)
 		if recording != null:
@@ -999,7 +1002,7 @@ func _update_charge_sound(progress: float, heavy: bool) -> void:
 				_charge_player.stream = recording
 				rig.shot_origin.add_child(_charge_player)
 			_recorded_audio.mix(_charge_player, Snd, "sentry_charge", gain, rate)
-			if not _charge_player.playing:
+			if not _charge_player.playing and Snd.master > 0.001 and Snd._kind_gain("sentry_charge") * gain > 0.0001:
 				_charge_player.play()
 			return
 	if not Snd.set_loop_mix(_charge_sound, gain, rate):

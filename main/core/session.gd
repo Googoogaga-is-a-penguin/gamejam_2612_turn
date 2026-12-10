@@ -60,6 +60,7 @@ var _changing := false
 var _music := AudioStreamPlayer.new()
 var _music_cue := ""
 var _music_gain := 0.0
+var _music_paused_pos := 0.0
 var _services: Script
 var _arguments := PackedStringArray()
 var _options := ConfigFile.new()
@@ -769,13 +770,17 @@ func _set_option(key: String, value: Variant) -> void:
 		_set_vsync(bool(value))
 	elif key.begins_with("display."):
 		_apply_render_options()
-	elif _services != null:
-		_services.get("p").set_value(key, value)
-		# 音量类参数要立刻生效，而不是等下一次重开关卡。
+	else:
+		if _services != null:
+			_services.get("p").set_value(key, value)
+			# 音量类参数要立刻生效，而不是等下一次重开关卡。
+			if key.begins_with("audio."):
+				var snd: Variant = _services.get("snd")
+				if snd is Node and (snd as Node).has_method("sync_params"):
+					(snd as Node).call("sync_params")
 		if key.begins_with("audio."):
-			var snd: Variant = _services.get("snd")
-			if snd is Node and (snd as Node).has_method("sync_params"):
-				(snd as Node).call("sync_params")
+			_update_music(0.0)
+			TurnEnemyAudio.sync_active_emitters(sound_service())
 	var error := _options.save(OPTIONS_PATH)
 	var panel := _pause_menu if _pause_menu != null else _home_settings
 	if error != OK and panel != null:
@@ -857,6 +862,10 @@ func _apply_level_options() -> void:
 			"cam.shake_scale", "cam.sensitivity"]:
 		if _options.has_section_key("game", key):
 			parameters.set_value(key, _options.get_value("game", key))
+	var snd: Variant = _services.get("snd")
+	if snd is Node and (snd as Node).has_method("sync_params"):
+		(snd as Node).call("sync_params")
+	TurnEnemyAudio.sync_active_emitters(snd as Node if snd is Node else null)
 	parameters.set_value("rules.god_mode", _god_mode)
 	var predict_cli := "--predict-always" in level_arguments() or "--predict-always" in OS.get_cmdline_user_args()
 	_predict_always = _predict_always or predict_cli
@@ -875,6 +884,12 @@ func _on_level_param_changed(key: String, _value: Variant) -> void:
 		_predict_always = _services.get("p").getb("rules.predict_always")
 
 
+func _is_music_audible() -> bool:
+	var master := clampf(float(get_option("audio.master", 1.0)), 0.0, 1.5)
+	var music_vol := clampf(float(get_option("audio.music_volume", 1.0)), 0.0, 1.0)
+	return master > 0.0001 and music_vol > 0.0001
+
+
 func play_music(cue: String) -> void:
 	if cue == _music_cue:
 		return
@@ -882,6 +897,7 @@ func play_music(cue: String) -> void:
 	_music.stream = null
 	_music_cue = cue
 	_music_gain = 0.0
+	_music_paused_pos = 0.0
 	if cue.is_empty():
 		return
 	var path := "res://runtime/audio/recordings/music/%s.mp3" % cue
@@ -893,7 +909,8 @@ func play_music(cue: String) -> void:
 	track.loop = cue != "ending"
 	_music.stream = track
 	_music.volume_db = -80.0
-	_music.play()
+	if _is_music_audible():
+		_music.play()
 
 
 func _on_music_finished() -> void:
@@ -908,14 +925,27 @@ func _music_norm_gain(cue: String) -> float:
 
 
 func _update_music(delta: float) -> void:
-	if not _music.playing:
+	if _music.stream == null or _music_cue.is_empty():
 		return
 	var master := clampf(float(get_option("audio.master", 1.0)), 0.0, 1.5)
 	var music_vol := clampf(float(get_option("audio.music_volume", 1.0)), 0.0, 1.0)
+	if master <= 0.0001 or music_vol <= 0.0001:
+		_music_gain = 0.0
+		_music.volume_db = -80.0
+		if _music.playing:
+			_music_paused_pos = maxf(0.0, _music.get_playback_position())
+			_music.stop()
+		return
+	if not _music.playing:
+		_music.volume_db = -80.0
+		_music.play(_music_paused_pos)
 	var duck := 0.30 if TurnEnemyAudio.is_voice_playing() else 1.0
 	var target := MUSIC_BASE_GAIN * master * music_vol * _music_norm_gain(_music_cue) * duck
-	_music_gain = lerpf(_music_gain, target, 1.0 - exp(-delta * (20.0 if target < _music_gain else 4.0)))
-	_music.volume_db = linear_to_db(maxf(0.0001, _music_gain)) if master * music_vol > 0.0 else -80.0
+	if delta <= 0.0:
+		_music_gain = target
+	else:
+		_music_gain = lerpf(_music_gain, target, 1.0 - exp(-delta * (20.0 if target < _music_gain else 4.0)))
+	_music.volume_db = linear_to_db(maxf(0.0001, _music_gain))
 
 
 func _process(delta: float) -> void:

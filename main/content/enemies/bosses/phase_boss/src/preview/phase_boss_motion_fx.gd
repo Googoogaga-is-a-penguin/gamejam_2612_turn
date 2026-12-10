@@ -57,7 +57,7 @@ func configure(model: Node3D) -> void:
 	_glare.light_energy = 0.0
 	add_child(_glare)
 	_audio = AudioStreamPlayer.new()
-	_audio.volume_db = -11.0
+	_audio.volume_db = -80.0
 	add_child(_audio)
 	var recordings := get_node_or_null("/root/TurnEnemyAudio")
 	var fallbacks := {
@@ -381,10 +381,50 @@ func advance_audio(clip: String, before: float, after: float) -> void:
 				[Motion.CANNON_CHARGE, "cannon_charge"], [Motion.CANNON_FIRE, "cannon_fire"], [Motion.CANNON_STOW, "cannon_lift"]]
 		"tail", "tail_left":
 			cues = [[Motion.TAIL_CONTACT_BEGIN + 0.08, "tail_sweep"]]
+	var eff_gain := _effective_sfx_gain()
+	if eff_gain <= 0.0001:
+		_audio.volume_db = -80.0
+		if _audio.playing:
+			_audio.stop()
+		return
+	var target_db := -11.0 + linear_to_db(eff_gain)
+	if _audio.playing:
+		_audio.volume_db = target_db
 	for cue: Array in cues:
 		if before < cue[0] and after >= cue[0]:
 			_audio.stream = _cue_tones[cue[1]]
+			_audio.volume_db = target_db
 			_audio.play()
+
+
+func _effective_sfx_gain() -> float:
+	var master_v := 1.0
+	var fg_v := 1.0
+	var sess := get_node_or_null("/root/TurnSession")
+	if sess != null:
+		if sess.has_method("sound_service"):
+			var snd = sess.call("sound_service")
+			if snd != null and snd.get("master") != null:
+				master_v = float(snd.get("master"))
+			elif sess.has_method("get_option"):
+				master_v = float(sess.call("get_option", "audio.master", 1.0))
+			if snd != null and snd.get("fg_volume") != null:
+				fg_v = float(snd.get("fg_volume"))
+			elif sess.has_method("get_option"):
+				fg_v = float(sess.call("get_option", "audio.fg_volume", 1.0))
+		elif sess.has_method("get_option"):
+			master_v = float(sess.call("get_option", "audio.master", 1.0))
+			fg_v = float(sess.call("get_option", "audio.fg_volume", 1.0))
+	else:
+		var snd_local := get_node_or_null("/root/Snd")
+		if snd_local != null:
+			if snd_local.get("master") != null:
+				master_v = float(snd_local.get("master"))
+			if snd_local.get("fg_volume") != null:
+				fg_v = float(snd_local.get("fg_volume"))
+	if master_v <= 0.001 or fg_v <= 0.0001:
+		return 0.0
+	return master_v * fg_v
 
 
 func prepare_clip(driver: Motion, clip: String, preserve_trail := false) -> void:

@@ -10,6 +10,7 @@ const ENEMIES := {
 }
 const FORMATS := ["wav", "ogg", "mp3"]
 const EMITTER_GROUP := &"turn_enemy_audio_emitter"
+const LOOP_GROUP := &"turn_enemy_audio_loop"
 ## 统一响度基线：所有录音都按 RMS 拉到同一条响度线，峰值上限只是防削顶。
 ## 原始素材峰值差 10 倍以上（信标 0.041、着陆 1.009），不归一化就只能靠
 ## 每个音色手工写 5×~14× 的补偿增益，换个素材就失效。
@@ -194,14 +195,33 @@ func play_level_at(owner: Node3D, cue: String, at: Vector3, sound_bus: Node, gai
 		_play_one_shot(owner, sample, cue, at, sound_bus, gain, 1.0)
 
 
+func _channel_gain(sound_bus: Node, kind: String) -> float:
+	if sound_bus == null or not is_instance_valid(sound_bus):
+		var m_opt := clampf(float(TurnSession.get_option("audio.master", 1.0)), 0.0, 1.5)
+		var fg_opt := clampf(float(TurnSession.get_option("audio.fg_volume", 1.0)), 0.0, 1.0)
+		if m_opt <= 0.001 or fg_opt <= 0.0001:
+			return 0.0
+		return m_opt * fg_opt
+	var m := float(sound_bus.master)
+	if m <= 0.001 or bool(sound_bus.get("muted")):
+		return 0.0
+	var kg: float = float(sound_bus._kind_gain(kind)) if sound_bus.has_method("_kind_gain") else 1.0
+	if kg <= 0.0001:
+		return 0.0
+	return m * kg
+
+
 func make_level_loop(source: Node3D, cue: String) -> AudioStreamPlayer3D:
 	var sample := level_stream(cue, true)
 	if sample == null:
 		return null
 	var player := AudioStreamPlayer3D.new()
 	player.stream = sample
+	player.volume_db = -80.0
 	# 循环在 update_level_loop() 里每帧重新 mix，需要知道自己属于哪个音色（前景/背景）。
 	player.set_meta(&"turn_audio_kind", cue)
+	player.set_meta(&"turn_audio_gain", 1.0)
+	player.add_to_group(LOOP_GROUP)
 	source.add_child(player)
 	return player
 
@@ -209,21 +229,29 @@ func make_level_loop(source: Node3D, cue: String) -> AudioStreamPlayer3D:
 func update_level_loop(player: AudioStreamPlayer3D, sound_bus: Node, gain: float, active := true) -> void:
 	if player == null:
 		return
-	if not active or sound_bus.master <= 0.001:
+	var kind := String(player.get_meta(&"turn_audio_kind", ""))
+	player.set_meta(&"turn_audio_gain", gain)
+	var ch := _channel_gain(sound_bus, kind)
+	if not active or gain <= 0.0001 or ch <= 0.0001:
+		player.volume_db = -80.0
 		if player.playing:
 			player.stop()
 		return
-	mix(player, sound_bus, "", gain, 1.0)
+	mix(player, sound_bus, kind, gain, 1.0)
 	if not player.playing:
 		player.play()
 
 
 func _play_one_shot(owner: Node3D, sample: AudioStream, kind: String, at: Vector3,
 		sound_bus: Node, gain: float, rate: float) -> void:
-	if sound_bus.master <= 0.001:
+	var ch := _channel_gain(sound_bus, kind)
+	if gain <= 0.0001 or ch <= 0.0001:
 		return
 	var player := AudioStreamPlayer3D.new()
 	player.stream = sample
+	player.volume_db = -80.0
+	player.set_meta(&"turn_audio_kind", kind)
+	player.set_meta(&"turn_audio_gain", gain)
 	player.add_to_group(EMITTER_GROUP)
 	owner.add_child(player)
 	player.top_level = true
@@ -238,10 +266,18 @@ func mix(player: AudioStreamPlayer3D, sound_bus: Node, kind: String, gain: float
 		return
 	if kind.is_empty():
 		kind = String(player.get_meta(&"turn_audio_kind", ""))
+	else:
+		player.set_meta(&"turn_audio_kind", kind)
+	player.set_meta(&"turn_audio_gain", gain)
 	# 录音先做响度归一化，再叠音色增益与前景/背景总线增益。
 	var norm := loudness_gain(player.stream)
-	player.volume_db = linear_to_db(maxf(0.00001,
-		gain * norm * sound_bus.master * sound_bus._kind_gain(kind)))
+	var lin := gain * norm * _channel_gain(sound_bus, kind)
+	if lin <= 0.0001:
+		player.volume_db = -80.0
+		if player.playing:
+			player.stop()
+		return
+	player.volume_db = linear_to_db(lin)
 	player.pitch_scale = rate
 	var eff_unit: float = float(sound_bus.unit_distance_for(kind)) if sound_bus.has_method("unit_distance_for") else 12.0
 	var eff_max: float = float(sound_bus.max_distance_for(kind)) if sound_bus.has_method("max_distance_for") else float(sound_bus.max_dist)
@@ -250,6 +286,41 @@ func mix(player: AudioStreamPlayer3D, sound_bus: Node, kind: String, gain: float
 	player.panning_strength = 1.0 if sound_bus.spatial else 0.0
 	player.attenuation_model = AudioStreamPlayer3D.ATTENUATION_INVERSE_DISTANCE if sound_bus.spatial \
 		else AudioStreamPlayer3D.ATTENUATION_DISABLED
+
+
+func sync_active_emitters(sound_bus: Node = null) -> void:
+	var tree := get_tree()
+	if tree != null:
+		for node in tree.get_nodes_in_group(EMITTER_GROUP):
+			if node is AudioStreamPlayer3D and is_instance_valid(node):
+				var p3 := node as AudioStreamPlayer3D
+				var k := String(p3.get_meta(&"turn_audio_kind", ""))
+				var g := float(p3.get_meta(&"turn_audio_gain", 1.0))
+				if _channel_gain(sound_bus, k) * g <= 0.0001:
+					p3.stop()
+					p3.queue_free()
+				elif sound_bus != null:
+					mix(p3, sound_bus, k, g, p3.pitch_scale)
+		for node in tree.get_nodes_in_group(LOOP_GROUP):
+			if node is AudioStreamPlayer3D and is_instance_valid(node):
+				var lp := node as AudioStreamPlayer3D
+				var lk := String(lp.get_meta(&"turn_audio_kind", ""))
+				var lg := float(lp.get_meta(&"turn_audio_gain", 1.0))
+				if _channel_gain(sound_bus, lk) * lg <= 0.0001:
+					lp.volume_db = -80.0
+					if lp.playing:
+						lp.stop()
+				elif sound_bus != null and lp.playing:
+					mix(lp, sound_bus, lk, lg, lp.pitch_scale)
+	var master := clampf(float(TurnSession.get_option("audio.master", 1.0)), 0.0, 1.5)
+	var fg := clampf(float(TurnSession.get_option("audio.fg_volume", 1.0)), 0.0, 1.0)
+	if master <= 0.001 or fg <= 0.0001:
+		for cue_k in _ui_players:
+			var up: AudioStreamPlayer = _ui_players[cue_k]
+			if is_instance_valid(up) and up.playing:
+				up.stop()
+		if is_instance_valid(_voice_player) and _voice_player.playing:
+			_voice_player.stop()
 
 
 func stop_one_shots(owner: Node3D) -> void:
@@ -269,9 +340,12 @@ func _ensure_voice_player() -> AudioStreamPlayer:
 
 
 func play_ui(cue: String, gain := 0.6) -> void:
-	var master := float(TurnSession.get_option("audio.master", 1.0))
-	var foreground := float(TurnSession.get_option("audio.fg_volume", 1.0))
-	if master * foreground <= 0.001:
+	var master := clampf(float(TurnSession.get_option("audio.master", 1.0)), 0.0, 1.5)
+	var foreground := clampf(float(TurnSession.get_option("audio.fg_volume", 1.0)), 0.0, 1.0)
+	if master <= 0.001 or foreground <= 0.0001 or gain <= 0.0001:
+		var existing: AudioStreamPlayer = _ui_players.get(cue)
+		if is_instance_valid(existing) and existing.playing:
+			existing.stop()
 		return
 	var sample := _cached_stream(AUDIO_ROOT + "common/", cue, false)
 	if sample == null:
@@ -320,6 +394,7 @@ func play_voice(cue: String, gain := 1.0) -> float:
 	var vp := _ensure_voice_player()
 	vp.stop()
 	var master := 1.0
+	var fg := 1.0
 	var sess := get_node_or_null("/root/TurnSession")
 	if sess != null:
 		if sess.has_method("sound_service"):
@@ -328,12 +403,17 @@ func play_voice(cue: String, gain := 1.0) -> float:
 				master = float(snd.get("master"))
 			elif sess.has_method("get_option"):
 				master = float(sess.call("get_option", "audio.master", 1.0))
+			if snd != null and snd.get("fg_volume") != null:
+				fg = float(snd.get("fg_volume"))
+			elif sess.has_method("get_option"):
+				fg = float(sess.call("get_option", "audio.fg_volume", 1.0))
 		elif sess.has_method("get_option"):
 			master = float(sess.call("get_option", "audio.master", 1.0))
-	if master > 0.001:
+			fg = float(sess.call("get_option", "audio.fg_volume", 1.0))
+	if master > 0.001 and fg > 0.0001 and gain > 0.0001:
 		var norm := loudness_gain(sample)
 		vp.stream = sample
-		vp.volume_db = linear_to_db(maxf(0.00001, gain * norm * master))
+		vp.volume_db = linear_to_db(gain * norm * master * fg)
 		vp.play()
 	return sample.get_length()
 
