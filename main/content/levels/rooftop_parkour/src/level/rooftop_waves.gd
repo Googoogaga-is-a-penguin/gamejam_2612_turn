@@ -818,7 +818,7 @@ func _warm_body_vision(e) -> void:
 func _prime_death_field(t: Dictionary, copies := 1) -> void:
 	if _level == null or not is_instance_valid(_level):
 		return
-	var df: Variant = _level.get_meta(&"death_field", null)
+	var df: Variant = _level.get_meta(&"death_field") if _level.has_meta(&"death_field") else null
 	if df != null and is_instance_valid(df) and df.has_method("prime_template"):
 		df.prime_template(t, copies)
 

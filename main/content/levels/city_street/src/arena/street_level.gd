@@ -1,5 +1,4 @@
 extends "res://src/game/level.gd"
-const DeathFracture = preload("res://core/death_fracture.gd")
 
 const Street := preload("res://city_street/src/arena/street_arena.gd")
 const StreetAccess := preload("res://city_street/src/arena/street_access.gd")
@@ -115,17 +114,6 @@ func _stage_enemy(enemy, at: Vector3, setup_yaw := 0.0) -> Node3D:
 		enemy.rig.rotation.y = setup_yaw
 	enemy.spawn_xf = enemy.global_transform
 	enemy.spawn_rig_xf = enemy.rig.transform
-	if enemy.rig != null:
-		var t_df: Dictionary = DeathFracture.prepare(enemy, enemy.rig)
-		var df: Variant = get_meta(&"death_field", null)
-		if df != null and is_instance_valid(df) and df.has_method("prime_template"):
-			df.prime_template(t_df, 2 if enemy is Sentry else 1)
-		if "_death_warmed" in enemy:
-			enemy.set("_death_warmed", true)
-	if enemy.has_method("hit_parts"):
-		enemy.hit_parts()
-	if enemy.has_method("mark_radius"):
-		enemy.mark_radius()
 	total_enemies += 1
 	return enemy
 

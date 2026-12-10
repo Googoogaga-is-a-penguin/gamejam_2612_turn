@@ -208,10 +208,6 @@ func _register_enemy(enemy, at: Vector3) -> void:
 	enemy.position = at
 	enemy.spawn_xf = enemy.global_transform
 	enemy.spawn_rig_xf = enemy.rig.transform
-	if enemy.has_method("hit_parts"):
-		enemy.hit_parts()
-	if enemy.has_method("mark_radius"):
-		enemy.mark_radius()
 	enemies.append(enemy)
 
 
