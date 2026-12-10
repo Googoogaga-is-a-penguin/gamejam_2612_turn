@@ -308,7 +308,7 @@ static func _apply_live_enemy_shift_xz(e: Object, from_gp: Vector3, desired_gp: 
 
 ## 关卡级步后多体硬分离（地面/斜坡/高台/车流甲板通用）：
 ## 任意同种或异种存活激活怪物均满足水平中心距 >= r_i + r_j，且严格遵守导航边界、悬崖与墙壁约束。
-static func resolve_live_enemies_xz(enemies: Array, clamp_cb := Callable(), iterations := 6) -> void:
+static func resolve_live_enemies_xz(enemies: Array, clamp_cb := Callable(), iterations := 14) -> void:
 	if enemies.size() < 2:
 		return
 	var active: Array[Dictionary] = []
@@ -377,9 +377,9 @@ static func resolve_live_enemies_xz(enemies: Array, clamp_cb := Callable(), iter
 					var rem_pen := min_d - rem_d + 0.002
 					var moved_i := Vector2(new_pi.x - pi.x, new_pi.z - pi.z).length()
 					var moved_j := Vector2(new_pj.x - pj.x, new_pj.z - pj.z).length()
-					if not immj and moved_i < pen * wi * 0.5:
+					if not immj and moved_i < pen * wi * 0.98:
 						new_pj = _apply_live_enemy_shift_xz(ej, new_pj, new_pj - rem_dir * rem_pen, clamp_cb)
-					elif not immi and moved_j < pen * wj * 0.5:
+					elif not immi and moved_j < pen * wj * 0.98:
 						new_pi = _apply_live_enemy_shift_xz(ei, new_pi, new_pi + rem_dir * rem_pen, clamp_cb)
 				pi = new_pi
 				si["pos"] = new_pi
@@ -413,7 +413,7 @@ static func _apply_live_enemy_shift_3d(e: Object, delta: Vector3, clamp_cb: Call
 
 
 ## 关卡级步后多体硬分离（零重力外层空间 3D 球体碰撞 + 舰体碰撞约束）。
-static func resolve_live_enemies_3d(enemies: Array, clamp_cb := Callable(), iterations := 6) -> void:
+static func resolve_live_enemies_3d(enemies: Array, clamp_cb := Callable(), iterations := 14) -> void:
 	if enemies.size() < 2:
 		return
 	var active: Array[Dictionary] = []

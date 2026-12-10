@@ -131,6 +131,10 @@ func _nodes_for(rig) -> Array:
 		var custom: Array = rig.replay_nodes()
 		_cache[rig] = custom
 		return custom
+	if not ("body" in rig):
+		var fallback: Array = [rig]
+		_cache[rig] = fallback
+		return fallback
 	var list: Array = [rig, rig.body, rig.torso, rig.head, rig.weapon_root, rig.weapon_spin]
 	for leg in rig.legs:
 		list.append(leg["hip"])
