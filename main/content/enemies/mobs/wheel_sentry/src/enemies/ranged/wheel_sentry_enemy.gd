@@ -70,6 +70,7 @@ var zero_g_vel := Vector3.ZERO
 var _zg_strafe_axis := Vector3.UP
 var _zg_orbit_dir := 1.0
 var space_thruster: Node3D = null
+var _beam_node: Node3D = null
 var slot_idx: int = -1
 var rng_state: int = 0x24E15E77
 var zero_g_bob_t: float = 0.0
@@ -78,6 +79,7 @@ var last_causal_kind: StringName = &""
 var _sim_state: Dictionary = {}
 var _sim_env: Dictionary = {}
 var _sim_params: Dictionary = {}
+var _sim_peers: Array = []
 
 
 func set_causal_hit(action_id: int, ckind: StringName) -> void:
@@ -103,6 +105,11 @@ func setup_sentry(yaw: float, first_shot_delay := 0.95) -> void:
 		rig = Model.instantiate()
 		add_child(rig)
 		_spawn_model_pose = rig.transform
+	if _beam_node == null or not is_instance_valid(_beam_node):
+		_beam_node = Beam.new()
+		_beam_node.name = "PrewarmedSentryBeam"
+		add_child(_beam_node)
+		_beam_node.preallocate(BEAM_RADIUS)
 	rig.turret.rotation.y = yaw
 	rig.wheel_frame.rotation.y = yaw
 	if not zero_g_mode and level != null and level.has_method("sentry_ground_move"):
@@ -177,12 +184,75 @@ func is_in_view(camera: Camera3D) -> bool:
 	return rig != null and rig.body_in_view(camera)
 
 
+func ground_position() -> Vector3:
+	if rig == null:
+		return global_position
+	return rig.global_position if zero_g_mode else (rig.global_position - Vector3.UP * _ground_lift)
+
+
 func body_radius() -> float:
 	return 1.10
 
 
 func body_height() -> float:
 	return 3.66
+
+
+func _pack_wheel_peers() -> void:
+	_sim_peers.clear()
+	if level == null or not (level.get("enemies") is Array):
+		return
+	for other in level.get("enemies"):
+		if other == self or not (other is Object):
+			continue
+		var pd := ActorSep.pack_live_enemy_peer_dict(other as Object)
+		if not pd.is_empty():
+			_sim_peers.append(pd)
+
+
+func apply_separation_pos(desired_gp: Vector3) -> Vector3:
+	if not alive or zero_g_mode or rig == null:
+		return ground_position()
+	var from := ground_position()
+	var goal := Vector3(desired_gp.x, from.y, desired_gp.z)
+	if has_meta(&"deck"):
+		var car = get_meta(&"deck")
+		if car is Node3D and is_instance_valid(car):
+			var c3 := car as Node3D
+			var half: Vector2 = c3.get("deck_half") if (c3.get("deck_half") is Vector2) else Vector2(3.5, 2.0)
+			var margin := float(get_meta(&"deck_margin", 0.85))
+			var lim_x := maxf(half.x - minf(margin, half.x * 0.35), 0.0)
+			var lim_z := maxf(half.y - minf(margin, half.y * 0.25), 0.0)
+			var lp: Vector3 = c3.global_transform.affine_inverse() * goal
+			lp.x = clampf(lp.x, -lim_x, lim_x)
+			lp.z = clampf(lp.z, -lim_z, lim_z)
+			lp.y = 0.0
+			goal = c3.global_transform * lp
+	elif _ground_roll.is_valid():
+		var rolled: Variant = _ground_roll.call(from, goal)
+		if rolled is Vector3 and (rolled as Vector3).is_finite():
+			goal = rolled as Vector3
+	elif level != null and level.has_method("clamp_enemy_position"):
+		var clamped: Vector3 = level.clamp_enemy_position(goal, scale_factor)
+		goal = clamped if clamped.is_finite() else from
+	if player != null and player.alive and player.rig != null:
+		goal = ActorSep.constrain_enemy_from_player_xz(from, goal, body_height(),
+			player.rig.global_position, ActorSep.PLAYER_RADIUS + body_radius(), _ground_roll)
+	if phase == Phase.CHARGE or phase == Phase.FIRING:
+		var delta := goal - from
+		if has_meta(&"deck"):
+			var car2 = get_meta(&"deck")
+			if car2 is Node3D and is_instance_valid(car2):
+				var new_local: Vector3 = (car2 as Node3D).global_transform.affine_inverse() * (goal + Vector3.UP * _ground_lift)
+				_locked_local_pos = new_local
+				rig.position = new_local
+		else:
+			_locked_position += delta
+			_locked_turret.origin += delta
+			rig.global_position = goal + Vector3.UP * _ground_lift
+	else:
+		_fit_ground_pose(goal, float(rig.wheel_frame.rotation.y))
+	return ground_position()
 
 
 func push_aside(delta_xz: Vector3) -> Vector3:
@@ -290,6 +360,14 @@ func step(dt: float, ctx: Dictionary) -> void:
 	_sim_params["sentry.speed"] = P.getf("sentry.speed")
 	_sim_params["sentry.retreat_speed"] = P.getf("sentry.retreat_speed")
 
+	_pack_wheel_peers()
+	var my_car_id := 0
+	if on_deck:
+		var dc = get_meta(&"deck")
+		if dc is Object and is_instance_valid(dc):
+			my_car_id = (dc as Object).get_instance_id()
+	_sim_state["id"] = get_instance_id()
+	_sim_state["stand_car_id"] = my_car_id
 	_sim_state["pos"] = base_pos
 	_sim_state["vel"] = zero_g_vel if zero_g_mode else Vector3.ZERO
 	_sim_state["yaw"] = float(rig.wheel_frame.rotation.y)
@@ -349,6 +427,8 @@ func step(dt: float, ctx: Dictionary) -> void:
 	_sim_env["params"] = _sim_params
 	_sim_env["arena"] = arena
 	_sim_env["level_geometry"] = level.get("geometry") if level != null else null
+	_sim_env["other_enemies"] = _sim_peers
+	_sim_env["stand_car_id"] = my_car_id
 	_sim_env["on_deck"] = on_deck
 	_sim_env["deck_vel"] = _deck_velocity()
 	_sim_env["rig_basis"] = rig.global_basis
@@ -443,8 +523,7 @@ func step(dt: float, ctx: Dictionary) -> void:
 					_locked_turret_local = rig.turret.transform
 					var b_start := fire_origin()
 					var b_dir: Vector3 = -rig.turret.global_basis.z.normalized()
-					beam = Beam.new()
-					add_child(beam)
+					beam = _acquire_beam()
 					beam.configure(b_start, b_dir, BEAM_RADIUS, arena)
 					_beam_hit = false
 					_beam_hull_spark_cd = 0.0
@@ -861,8 +940,7 @@ func _begin_beam() -> void:
 	_locked_turret_local = rig.turret.transform
 	var start := fire_origin()
 	var direction: Vector3 = -rig.turret.global_basis.z.normalized()
-	beam = Beam.new()
-	add_child(beam)
+	beam = _acquire_beam()
 	beam.configure(start, direction, BEAM_RADIUS, arena)
 	_beam_hit = false
 	_beam_hull_spark_cd = 0.0
@@ -991,6 +1069,9 @@ func _play_sound(cue: String, fallback: String, at: Vector3, options: Dictionary
 func _update_charge_sound(progress: float, heavy: bool) -> void:
 	var gain := lerpf(0.32, 1.55, progress) if heavy else lerpf(0.50, 1.05, progress)
 	var rate := lerpf(0.80, 2.10, progress * progress) if heavy else lerpf(1.50, 2.20, progress)
+	if Snd != null and (Snd.master <= 0.001 or Snd._kind_gain("sentry_charge") * gain <= 0.0001):
+		stop_charge_sound()
+		return
 	if _recorded_audio != null:
 		var recording: AudioStream = _recorded_audio.stream("wheel", "charge_loop", true)
 		if recording != null:
@@ -999,7 +1080,7 @@ func _update_charge_sound(progress: float, heavy: bool) -> void:
 				_charge_player.stream = recording
 				rig.shot_origin.add_child(_charge_player)
 			_recorded_audio.mix(_charge_player, Snd, "sentry_charge", gain, rate)
-			if not _charge_player.playing:
+			if not _charge_player.playing and Snd.master > 0.001 and Snd._kind_gain("sentry_charge") * gain > 0.0001:
 				_charge_player.play()
 			return
 	if not Snd.set_loop_mix(_charge_sound, gain, rate):
@@ -1015,11 +1096,23 @@ func stop_charge_sound() -> void:
 		_charge_sound = 0
 
 
+func _acquire_beam() -> Node3D:
+	if _beam_node == null or not is_instance_valid(_beam_node):
+		_beam_node = Beam.new()
+		_beam_node.name = "PrewarmedSentryBeam"
+		add_child(_beam_node)
+		_beam_node.preallocate(BEAM_RADIUS)
+	return _beam_node
+
+
 func _clear_beam() -> void:
 	stop_charge_sound()
 	if is_instance_valid(beam):
-		beam.hide()
-		beam.queue_free()
+		if beam == _beam_node and beam.has_method("deactivate"):
+			beam.deactivate()
+		else:
+			beam.hide()
+			beam.queue_free()
 	beam = null
 
 

@@ -1,4 +1,5 @@
 extends "res://src/game/level.gd"
+const DeathFracture = preload("res://core/death_fracture.gd")
 ## 自由号星舰外侧零重力关卡控制器：
 ##   - 玩家从船头实验室被炸飞出舱，沿 3km 歼星舰外侧向船尾船坞推进
 ##   - 无限外层空间（无边界空气墙）、无重力无阻力、Z 左滚 / X 右滚 教学提示
@@ -194,6 +195,8 @@ func _post_start_level() -> void:
 			_show_space_controls()
 	if hud != null and player != null and player.rig != null:
 		_update_hud_status(player.rig.global_position, 0.0)
+	if MonsterAudit.is_enabled():
+		setup_random_monster_collision_test.call_deferred()
 
 
 ## 重生后恢复波次门控：当前存档点（枢纽）之前的波次视为已清空并强制压回死亡态，
@@ -221,11 +224,25 @@ func _restore_waves_after_respawn() -> void:
 	total_enemies = _count_countable_enemies()
 
 
+func get_prespawned_enemies() -> Array:
+	var out: Array = []
+	for wi in _wave_units.size():
+		for e in _wave_units[wi]:
+			if e != null and is_instance_valid(e):
+				out.append(e)
+	return out
+
+
 func _clear_enemies() -> void:
 	for hub in _hubs:
 		if is_instance_valid(hub):
 			hub.queue_free()
 	_hubs.clear()
+	for wi in _wave_units.size():
+		for e in _wave_units[wi]:
+			if is_instance_valid(e) and not enemies.has(e):
+				e.queue_free()
+		_wave_units[wi].clear()
 	super._clear_enemies()
 
 
@@ -365,13 +382,81 @@ func _clear_eject_curtain() -> void:
 	_eject_veil = null
 
 
+func _prespawn_dormant_wave_unit(e: Node, copies := 1) -> Node:
+	if e == null or not is_instance_valid(e):
+		return e
+	var rig_v: Variant = e.get("rig")
+	if rig_v != null and is_instance_valid(rig_v):
+		var t_df: Dictionary = DeathFracture.prepare(e, rig_v)
+		var df: Variant = get_meta(&"death_field", null)
+		if df != null and is_instance_valid(df) and df.has_method("prime_template"):
+			df.prime_template(t_df, copies)
+	if e.has_method("hit_parts"):
+		e.hit_parts()
+	if e.has_method("mark_radius"):
+		e.mark_radius()
+	enemies.erase(e)
+	archers.erase(e)
+	e.set("alive", false)
+	if e is Node3D:
+		(e as Node3D).visible = false
+	e.process_mode = Node.PROCESS_MODE_DISABLED
+	return e
+
+
+func _wave2_specs() -> Dictionary:
+	var w2_c := Vector3(0.0, SpaceArena.dorsal_y_at_z_m(SpaceArena.WAVE2_Z_M) + 60.0, SpaceArena.WAVE2_Z_M) * U
+	return {
+		"arc": [
+			w2_c + Vector3(0.0, 0.0, 26.0) * U,
+			w2_c + Vector3(-16.0, 4.0, 6.0) * U,
+			w2_c + Vector3(16.0, 4.0, 6.0) * U,
+		],
+		"wheel": [
+			w2_c + Vector3(-13.0, -3.0, -24.0) * U,
+			w2_c + Vector3(13.0, -3.0, -24.0) * U,
+		],
+	}
+
+
+func _wave3_specs() -> Dictionary:
+	var w3_c := Vector3(0.0, SpaceArena.dorsal_y_at_z_m(SpaceArena.WAVE3_Z_M) + 64.0, SpaceArena.WAVE3_Z_M) * U
+	return {
+		"duelist": [
+			w3_c + Vector3(-9.0, 0.0, 0.0) * U,
+			w3_c + Vector3(9.0, 0.0, 0.0) * U,
+		],
+		"wheel": [
+			w3_c + Vector3(-34.0, 14.0, 22.0) * U,
+			w3_c + Vector3(34.0, 14.0, 22.0) * U,
+			w3_c + Vector3(-34.0, -12.0, -22.0) * U,
+			w3_c + Vector3(34.0, -12.0, -22.0) * U,
+		],
+	}
+
+
 func _spawn_enemies() -> void:
 	_init_space_anchors()
 	var hub_specs: Array = arena.get("hub_specs", [])
 	for i in hub_specs.size():
 		_spawn_hub(i, hub_specs[i])
 	for p in _wave1_arc_positions():
-		_wave_units[0].append(_spawn_arc(p))
+		var e0 := _spawn_arc(p)
+		if e0.has_method("hit_parts"):
+			e0.hit_parts()
+		if e0.has_method("mark_radius"):
+			e0.mark_radius()
+		_wave_units[0].append(e0)
+	var w2 := _wave2_specs()
+	for p in w2["arc"]:
+		_wave_units[1].append(_prespawn_dormant_wave_unit(_spawn_arc(p), 1))
+	for p in w2["wheel"]:
+		_wave_units[1].append(_prespawn_dormant_wave_unit(_spawn_wheel(p), 2))
+	var w3 := _wave3_specs()
+	for p in w3["duelist"]:
+		_wave_units[2].append(_prespawn_dormant_wave_unit(_spawn_duelist(p), 1))
+	for p in w3["wheel"]:
+		_wave_units[2].append(_prespawn_dormant_wave_unit(_spawn_wheel(p), 2))
 
 
 func _spawn_enemies_async(_loading: Node = null) -> void:
@@ -383,7 +468,30 @@ func _spawn_enemies_async(_loading: Node = null) -> void:
 		if tree != null:
 			await tree.process_frame
 	for p in _wave1_arc_positions():
-		_wave_units[0].append(_spawn_arc(p))
+		var e0 := _spawn_arc(p)
+		if e0.has_method("hit_parts"):
+			e0.hit_parts()
+		if e0.has_method("mark_radius"):
+			e0.mark_radius()
+		_wave_units[0].append(e0)
+		if tree != null:
+			await tree.process_frame
+	var w2 := _wave2_specs()
+	for p in w2["arc"]:
+		_wave_units[1].append(_prespawn_dormant_wave_unit(_spawn_arc(p), 1))
+		if tree != null:
+			await tree.process_frame
+	for p in w2["wheel"]:
+		_wave_units[1].append(_prespawn_dormant_wave_unit(_spawn_wheel(p), 2))
+		if tree != null:
+			await tree.process_frame
+	var w3 := _wave3_specs()
+	for p in w3["duelist"]:
+		_wave_units[2].append(_prespawn_dormant_wave_unit(_spawn_duelist(p), 1))
+		if tree != null:
+			await tree.process_frame
+	for p in w3["wheel"]:
+		_wave_units[2].append(_prespawn_dormant_wave_unit(_spawn_wheel(p), 2))
 		if tree != null:
 			await tree.process_frame
 
@@ -425,7 +533,11 @@ func _ensure_wave_spawned(wi: int) -> void:
 			if is_instance_valid(e):
 				any_valid = true
 				if not enemies.has(e):
-					e.respawn()
+					if float(e.get("_dead_t")) > 0.0:
+						e.respawn()
+					else:
+						e.alive = true
+						e.hp = e.max_hp
 					e.visible = true
 					e.process_mode = Node.PROCESS_MODE_INHERIT
 					enemies.append(e)
@@ -658,13 +770,22 @@ func step(dt: float, ctx: Dictionary) -> void:
 	for hub in _hubs:
 		if is_instance_valid(hub):
 			hub.step(dt, ctx)
+	var stepped_ids := {}
 	for wi in 3:
 		if not _wave_activated[wi]:
 			continue
 		for e in _wave_units[wi]:
-			if is_instance_valid(e):
+			if is_instance_valid(e) and not ActorSep.is_live_enemy_dormant(e):
+				stepped_ids[e.get_instance_id()] = true
 				e.step(dt, ctx)
 				_clamp_enemy(e)
+	for e_extra in enemies:
+		if is_instance_valid(e_extra) and not stepped_ids.has(e_extra.get_instance_id()) and not ActorSep.is_live_enemy_dormant(e_extra):
+			e_extra.step(dt, ctx)
+			_clamp_enemy(e_extra)
+	ActorSep.resolve_live_enemies_3d(enemies, Callable(self, "_clamp_enemy"))
+	if not _monster_audit.is_empty():
+		MonsterAudit.record_step(_monster_audit, enemies, Callable(self, "_audit_space_bounds"))
 
 	# 流程状态切换
 	match state:
@@ -950,3 +1071,56 @@ func _stop_all_sfx() -> void:
 
 func _exit_tree() -> void:
 	_stop_all_sfx()
+
+
+func _audit_space_bounds(_e, pos: Vector3) -> bool:
+	if not pos.is_finite():
+		return false
+	var res: Dictionary = SpaceArena.resolve_hull_collision(pos, 0.85 * U, arena.get("hull_boxes", []))
+	return not bool(res.get("hit", false))
+
+
+func setup_random_monster_collision_test(seed_override := -1) -> void:
+	if is_in_cinematic():
+		skip_cinematic()
+	for e_old in enemies.duplicate():
+		if is_instance_valid(e_old):
+			e_old.queue_free()
+	enemies.clear()
+	archers.clear()
+	_wave_units = [[], [], []]
+	_wave_activated = [true, false, false]
+	var w1_c := Vector3(0.0, SpaceArena.dorsal_y_at_z_m(SpaceArena.WAVE1_Z_M) + 58.0, SpaceArena.WAVE1_Z_M) * U
+	var p_pos := w1_c + Vector3(0.0, 0.0, 26.0 * U)
+	player.set_zero_g(true, Vector3.ZERO, Basis.IDENTITY)
+	player.rig.global_transform = Transform3D(Basis.from_scale(player.rig.scale), p_pos)
+	player.rig.weapon_xf = player.rig.weapon_spin.global_transform
+	player.rig.weapon_prev_xf = player.rig.weapon_xf
+	P.set_value("rules.god_mode", true)
+	var s_val := seed_override if seed_override >= 0 else MonsterAudit.seed_for_level(8)
+	var arng := RandomNumberGenerator.new()
+	arng.seed = s_val
+	_monster_audit = MonsterAudit.begin_audit("space_hull", 8, s_val, true)
+	var roster := MonsterAudit.build_mixed_roster(arng, 7)
+	for i in roster.size():
+		var rad := arng.randf_range(0.25, 0.90) if i < 3 else arng.randf_range(2.2, 11.0)
+		var dir3 := Vector3(arng.randf_range(-1.0, 1.0), arng.randf_range(-0.6, 0.6), arng.randf_range(-1.0, 1.0)).normalized()
+		if dir3.length_squared() < 0.1:
+			dir3 = Vector3.RIGHT
+		var sp := w1_c + dir3 * rad
+		var u_sp: Node = null
+		match roster[i]:
+			"wheel":
+				u_sp = _spawn_wheel(sp)
+			"duelist":
+				u_sp = _spawn_duelist(sp)
+			"shard":
+				u_sp = _spawn_phantom(sp)
+			_:
+				u_sp = _spawn_arc(sp)
+		u_sp.set("slot_idx", i)
+		_wave_units[0].append(u_sp)
+	total_enemies = _count_countable_enemies()
+	state = "fight"
+	state_t = 0.0
+	ActorSep.resolve_live_enemies_3d(enemies, Callable(self, "_clamp_enemy"))

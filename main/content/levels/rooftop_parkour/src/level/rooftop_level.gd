@@ -88,6 +88,9 @@ var _autotest_shot_n := 0
 ## 正常游玩为 null，不干预。
 var _skip_ride_car = null
 var _enemy_tick := 0
+const CAR_STAND_UNLOCK_S := 0.16
+var _car_stand_ref: Node3D = null
+var _car_stand_stable_t := 0.0
 
 
 # ================================================================== 启动
@@ -245,6 +248,8 @@ func _finalize_start_level(resuming: bool) -> void:
 		hud.set_level(index)
 	print("[rooftop] start_level phase=%s checkpoint=%s modules=%s" % [
 		phase, checkpoint_phase, str(modules.keys())])
+	if MonsterAudit.is_enabled():
+		setup_random_monster_collision_test.call_deferred()
 
 
 func _setup_camera() -> void:
@@ -307,6 +312,8 @@ func _place_at(xf: Transform3D, keep_hp: bool) -> void:
 		player.hp = hp
 	if "frame_velocity" in player:
 		player.frame_velocity = Vector3.ZERO
+	_car_stand_ref = null
+	_car_stand_stable_t = 0.0
 	if "riding_car" in player:
 		player.riding_car = null
 	if "_last_carried_car" in player:
@@ -499,7 +506,7 @@ func _setup_waves_async(loading: Node = null) -> void:
 		add_child(waves)
 	if waves.has_method("setup"):
 		waves.setup(self, true)
-	if waves.has_method("prewarm_parking_async"):
+	if waves.has_method("prewarm_parking_async") and not MonsterAudit.is_enabled():
 		await waves.prewarm_parking_async(loading)
 	print("[rooftop] waves module loaded (async): %s" % path)
 
@@ -676,7 +683,11 @@ func _mount_player_on_car(car: Node3D, keep_hp: bool) -> void:
 		player._last_carried_car = car
 	if "_last_carried_xf" in player:
 		player._last_carried_xf = car.curr_transform if "curr_transform" in car else car.global_transform
-	if traffic != null and traffic.has_method("_update_player_state"):
+	_car_stand_ref = car
+	_car_stand_stable_t = CAR_STAND_UNLOCK_S
+	if traffic != null and traffic.has_method("mark_player_mounted_on_car"):
+		traffic.call("mark_player_mounted_on_car", car)
+	elif traffic != null and traffic.has_method("_update_player_state"):
 		traffic.call("_update_player_state")
 
 
@@ -2020,6 +2031,8 @@ func _notify_checkpoint(p: String) -> void:
 func set_phase(p: String, announce := true) -> void:
 	if not PHASES.has(p) or p == phase:
 		return
+	if state == "dead" or (player != null and not player.alive):
+		return
 	phase = p
 	_apply_guard_for_phase(p)
 	if p == "parking":
@@ -2054,6 +2067,8 @@ func current_phase() -> String:
 ## waves 模块检测到玩家第一次踩上 _target_car 时调用：保存「目标车登车」检查点，
 ## 只在这里做一次 HUD 提示。之后任何一次死亡重生都会直接回到目标车甲板。
 func on_target_car_boarded() -> void:
+	if state == "dead" or (player != null and not player.alive):
+		return
 	if _target_boarded_checkpoint:
 		checkpoint_phase = "target_appears"
 		return
@@ -2075,22 +2090,90 @@ func _checkpoint_ready(p: String) -> bool:
 	return p != "parking"
 
 
+func _car_deck_half_m_for_stand(car: Node3D) -> Vector2:
+	var traffic = _traffic_node()
+	if traffic != null and traffic.has_method("get_target_car") and traffic.get_target_car() == car and traffic.has_method("is_target_arrived") and bool(traffic.is_target_arrived()):
+		var dhm = car.get("deck_half_m")
+		if dhm is Vector2 and (dhm as Vector2).x > 0.05:
+			return dhm as Vector2
+	var hhm = car.get("hull_half_m")
+	if hhm is Vector2 and (hhm as Vector2).x > 0.1 and (hhm as Vector2).y > 0.1:
+		return hhm as Vector2
+	var hm = car.get("deck_half_m")
+	if hm is Vector2 and (hm as Vector2).x > 0.05 and (hm as Vector2).y > 0.05:
+		return hm as Vector2
+	var hu = car.get("deck_half")
+	if hu is Vector2 and (hu as Vector2).x > 0.05 and (hu as Vector2).y > 0.05:
+		return (hu as Vector2) / U
+	return Vector2(2.2, 4.0)
+
+
+func _is_feet_stably_on_car_deck(car: Node3D) -> bool:
+	if car == null or not is_instance_valid(car) or player == null or player.rig == null or not player.alive:
+		return false
+	if String(player.rig.jump_state) != "GROUND":
+		return false
+	if absf(float(player.rig.vertical_velocity)) > 0.20 * U:
+		return false
+	var cxf: Transform3D = car.curr_transform if "curr_transform" in car else car.global_transform
+	var local_m: Vector3 = (cxf.affine_inverse() * player.rig.global_position) / U
+	var half_m := _car_deck_half_m_for_stand(car)
+	if absf(local_m.x) > half_m.x + 0.18 or absf(local_m.z) > half_m.y + 0.18:
+		return false
+	return local_m.y >= -0.30 and local_m.y <= 0.18
+
+
+func _update_car_stand_stability(dt: float) -> void:
+	if player == null or player.rig == null or not player.alive or state in ["dead", "clear", "finished"]:
+		_car_stand_ref = null
+		_car_stand_stable_t = 0.0
+		return
+	var rcar: Node3D = player.riding_car if ("riding_car" in player and player.riding_car is Node3D) else null
+	if rcar != null and is_instance_valid(rcar) and _is_feet_stably_on_car_deck(rcar):
+		if _car_stand_ref == rcar:
+			_car_stand_stable_t += maxf(dt, 0.0)
+		else:
+			_car_stand_ref = rcar
+			_car_stand_stable_t = maxf(dt, 0.0)
+	else:
+		_car_stand_ref = null
+		_car_stand_stable_t = 0.0
+
+
+func is_player_stably_on_car(expected_car: Node3D = null) -> bool:
+	if player == null or player.rig == null or not player.alive or state in ["dead", "clear", "finished"]:
+		return false
+	if _car_stand_ref == null or not is_instance_valid(_car_stand_ref):
+		return false
+	if expected_car != null and _car_stand_ref != expected_car:
+		return false
+	if _car_stand_stable_t < CAR_STAND_UNLOCK_S:
+		return false
+	return _is_feet_stably_on_car_deck(_car_stand_ref)
+
+
+func on_player_died() -> void:
+	_car_stand_ref = null
+	_car_stand_stable_t = 0.0
+	super.on_player_died()
+
+
 func _update_phase_from_player() -> void:
-	if player == null or not player.alive:
+	if player == null or player.rig == null or not player.alive or state in ["dead", "clear", "finished"]:
 		return
 	var p: Vector3 = player.rig.position / U
+	var grounded: bool = String(player.rig.jump_state) in ["GROUND", "LANDING"]
 	match phase:
 		"roof_a":
-			if absf(p.x) <= 8.0 and p.z >= 1836.5 and p.z <= 1916.5 and p.y >= 73.0 and p.y <= 77.2:
+			if grounded and absf(p.x) <= 8.0 and p.z >= 1836.5 and p.z <= 1916.5 and p.y >= 73.0 and p.y <= 77.2:
 				set_phase("parking")
 		"parking":
-			if absf(p.x) <= 21.0 and p.z >= 1948.5 and p.z <= 1988.5 and p.y >= 75.5:
+			if grounded and absf(p.x) <= 21.0 and p.z >= 1948.5 and p.z <= 1988.5 and p.y >= 75.5:
 				set_phase("roof_c")
 		"roof_c":
-			# 只有真的落到车甲板（离甲板顶 ≤1.2 m）才切 river_wave，
-			# 避免从 4 m 高空擦过平台就提前关护栏。
-			var top := _ride_platform_top(player.rig.position)
-			if p.z >= 1988.4 and top > -INF * 0.5 and p.y <= top / U + 1.2:
+			# 必须真正落到车顶支撑面上并平稳站立（GROUND 持续稳定保持）才解锁车流重生点；
+			# 空中近距离掠过或按 R 自杀绝不会解锁车流阶段。
+			if p.z >= 1988.4 and is_player_stably_on_car():
 				set_phase("river_wave")
 
 
@@ -2237,6 +2320,11 @@ func constrain_player(previous: Vector3) -> void:
 		return
 	var delta: Vector3 = resolved - target
 	rig.global_position = resolved
+	if player.riding_car == null and resolved.y > target.y + 0.001 and String(rig.jump_state) == "AIR" and rig.vertical_velocity <= 0.0:
+		rig.ground_height = resolved.y
+		rig.vertical_velocity = 0.0
+		rig.jump_state = "LANDING"
+		rig.jump_t = 0.0
 	if rig.get("weapon_xf") is Transform3D:
 		rig.weapon_xf.origin += delta
 	if player.get("_swing_cur_xf") is Transform3D:
@@ -2313,6 +2401,10 @@ func step(dt: float, ctx: Dictionary) -> void:
 				_set_enemy_render_visible(n3b, r_inb, in_view_b)
 		e.step(dt, ctx)
 		_clamp_enemy(e)
+	ActorSep.resolve_live_enemies_xz(enemies, Callable(self, "_clamp_enemy"))
+	if not _monster_audit.is_empty():
+		_step_test_deck_car(dt)
+		MonsterAudit.record_step(_monster_audit, enemies, Callable(self, "_audit_rooftop_bounds"))
 	if shadow != null and is_instance_valid(shadow):
 		shadow.refresh()
 		var v_inten: float = clampf(P.getf("boss.shadow_intensity"), 0.0, 1.0)
@@ -2352,6 +2444,7 @@ func step(dt: float, ctx: Dictionary) -> void:
 			pass
 	if _respawn_cd > 0.0:
 		_respawn_cd = maxf(0.0, _respawn_cd - dt)
+	_update_car_stand_stability(dt)
 	_update_phase_from_player()
 	_check_respawn()
 	# waves 直接 append 到 enemies，HUD 的 total_enemies 需要每帧跟上当前波。
@@ -2469,6 +2562,12 @@ func current_wave_alive_count() -> int:
 	if waves != null and is_instance_valid(waves) and waves.has_method("wave_alive"):
 		return int(waves.wave_alive())
 	return alive_count()
+
+
+func get_prespawned_enemies() -> Array:
+	if waves != null and is_instance_valid(waves) and waves.has_method("get_all_prespawned_enemies"):
+		return waves.get_all_prespawned_enemies()
+	return []
 
 
 func has_pending_wave_reinforcements() -> bool:
@@ -2740,13 +2839,14 @@ var _sw_occluder_root: Node3D = null
 var _sw_wall_segs_f32 := PackedFloat32Array()
 
 func _set_enemy_render_visible(n3: Node3D, r_in: Variant, vis: bool) -> void:
+	n3.set_meta(&"_frustum_culled", not vis)
 	if n3.visible != vis:
 		n3.visible = vis
 	if r_in is Node3D and is_instance_valid(r_in):
 		var rn := r_in as Node3D
 		if rn.visible != vis:
 			rn.visible = vis
-		var mf = rn.get("module_field") if "module_field" in rn else rn.get_node_or_null("ModuleField")
+		var mf = rn.get("field") if "field" in rn else (rn.get("module_field") if "module_field" in rn else rn.get_node_or_null("Modules"))
 		if mf is Node3D and is_instance_valid(mf) and (mf as Node3D).visible != vis:
 			(mf as Node3D).visible = vis
 			for mc in (mf as Node3D).get_children():
@@ -2774,3 +2874,152 @@ func _install_route_occluders() -> void:
 			var x1 := x0 + b.size.x; var z1 := z0 + b.size.z
 			segs.append_array(PackedFloat32Array([x0, z0, x1, z0, x1, z0, x1, z1, x1, z1, x0, z1, x0, z1, x0, z0]))
 	_sw_wall_segs_f32 = segs
+
+
+var _test_deck_car: Node3D = null
+var _test_deck_t := 0.0
+
+class AuditMovingDeckCar extends Node3D:
+	var deck_half := Vector2(4.4, 3.2)
+	var prev_transform := Transform3D.IDENTITY
+	var curr_transform := Transform3D.IDENTITY
+	var step_delta := Vector3.ZERO
+	var yaw_delta := 0.0
+	var world_velocity := Vector3.ZERO
+
+
+func _step_test_deck_car(dt: float) -> void:
+	if _test_deck_car == null or not is_instance_valid(_test_deck_car) or dt <= 0.0:
+		return
+	_test_deck_t += dt
+	var prev_xf: Transform3D = _test_deck_car.global_transform
+	_test_deck_car.set("prev_transform", prev_xf)
+	var new_origin := Vector3(sin(_test_deck_t * 1.1) * 3.2 * U, 78.5 * U, (1862.0 + _test_deck_t * 2.4) * U)
+	var new_yaw := sin(_test_deck_t * 0.7) * 0.18
+	var curr_xf := Transform3D(Basis(Vector3.UP, new_yaw), new_origin)
+	_test_deck_car.global_transform = curr_xf
+	_test_deck_car.set("curr_transform", curr_xf)
+	_test_deck_car.set("step_delta", curr_xf.origin - prev_xf.origin)
+	_test_deck_car.set("yaw_delta", angle_difference(prev_xf.basis.get_euler().y, new_yaw))
+	_test_deck_car.set("world_velocity", (curr_xf.origin - prev_xf.origin) / maxf(dt, 1e-4))
+
+
+func _audit_rooftop_bounds(e, pos: Vector3) -> bool:
+	if not pos.is_finite():
+		return false
+	if e is Object and (e as Object).has_meta(&"deck"):
+		var car = (e as Object).get_meta(&"deck")
+		if car is Node3D and is_instance_valid(car):
+			var lp: Vector3 = (car as Node3D).global_transform.affine_inverse() * pos
+			var dh: Vector2 = car.get("deck_half") if (car.get("deck_half") is Vector2) else Vector2(4.4, 3.2)
+			return absf(lp.x) <= dh.x + 0.45 and absf(lp.z) <= dh.y + 0.45
+	return pos.y >= 70.0 * U and absf(pos.x) <= 28.0 * U
+
+
+func setup_random_monster_collision_test(seed_override := -1) -> void:
+	set_phase("parking", false)
+	if waves != null and is_instance_valid(waves):
+		var pw = waves.get("_prewarmed_parking")
+		if pw is Array:
+			for pu in pw:
+				if is_instance_valid(pu):
+					pu.set("alive", false)
+					if pu is Node3D:
+						(pu as Node3D).visible = false
+					if pu is Node:
+						(pu as Node).process_mode = Node.PROCESS_MODE_DISABLED
+			pw.clear()
+	for e_old in enemies.duplicate():
+		if is_instance_valid(e_old):
+			e_old.set("alive", false)
+			if e_old is Node3D:
+				(e_old as Node3D).visible = false
+			if e_old is Node:
+				(e_old as Node).process_mode = Node.PROCESS_MODE_DISABLED
+	enemies.clear()
+	archers.clear()
+	var p_pos := Vector3(0.0, 75.0, 1836.5) * U
+	_place_at(Transform3D(Basis.IDENTITY, p_pos), true)
+	P.set_value("rules.god_mode", true)
+	var s_val := seed_override if seed_override >= 0 else MonsterAudit.seed_for_level(6)
+	var arng := RandomNumberGenerator.new()
+	arng.seed = s_val
+	_monster_audit = MonsterAudit.begin_audit("rooftop_parkour", 6, s_val, false)
+	var center_p := Vector3(0.0, 75.0, 1845.2) * U
+	var roster := MonsterAudit.build_mixed_roster(arng, 7)
+	for i in roster.size():
+		var dx := arng.randf_range(-0.35, 0.35) * U if i < 3 else arng.randf_range(-3.6, 3.6) * U
+		var dz := arng.randf_range(-0.35, 0.35) * U if i < 3 else arng.randf_range(-3.0, 3.2) * U
+		var sp := center_p + Vector3(dx, 0.0, dz)
+		sp.y = sentinel_support_floor(sp)
+		_spawn_audit_ground_mob(roster[i], sp, i, 0.0)
+	# 同时在移动飞车甲板上生成 2 Wheel Sentry + 1 Mech Duelist 验证车流甲板同种+异种防穿模与防推落
+	if is_instance_valid(_test_deck_car):
+		_test_deck_car.queue_free()
+	_test_deck_car = AuditMovingDeckCar.new()
+	_test_deck_car.name = "AuditMovingDeckCar"
+	add_child(_test_deck_car)
+	_test_deck_t = 0.0
+	var car_xf := Transform3D(Basis.IDENTITY, Vector3(0.0, 78.5, 1862.0) * U)
+	_test_deck_car.global_transform = car_xf
+	_test_deck_car.set("prev_transform", car_xf)
+	_test_deck_car.set("curr_transform", car_xf)
+	var car_ref := _test_deck_car
+	var lim_x := 3.6
+	var lim_z := 2.4
+	var deck_move := func(_from: Vector3, to: Vector3) -> Vector3:
+		if not is_instance_valid(car_ref):
+			return to
+		var l: Vector3 = car_ref.global_transform.affine_inverse() * to
+		l.x = clampf(l.x, -lim_x, lim_x)
+		l.z = clampf(l.z, -lim_z, lim_z)
+		l.y = 0.0
+		return car_ref.global_transform * l
+	var deck_floor := func(at: Vector3, _ceil: float = INF) -> float:
+		if not is_instance_valid(car_ref):
+			return at.y
+		var l: Vector3 = car_ref.global_transform.affine_inverse() * at
+		return (car_ref.global_transform * Vector3(l.x, 0.0, l.z)).y
+	var deck_floor_arc := func(at: Vector3) -> float:
+		return deck_floor.call(at, INF)
+	var deck_specs := ["wheel", "wheel", "duelist"]
+	for di in deck_specs.size():
+		var lpos := Vector3((float(di) - 1.0) * 0.55, 0.0, 0.2 * float(di % 2))
+		var wpos := car_xf * lpos
+		var du: Node3D = null
+		if deck_specs[di] == "wheel":
+			var Wc: Script = load("res://src/game/wheel_encounter.gd")
+			du = Wc.new()
+			du.set("level", self)
+			du.set("slot_idx", 20 + di)
+			_test_deck_car.add_child(du)
+			du.position = lpos
+			du.call("setup_sentry", 0.0, 4.0)
+			du.set("_strafe", 1.0 if di == 0 else -1.0)
+			du.set("_ground_roll", deck_move)
+			du.rig.support_ground = deck_floor_arc
+			du.set_meta(&"deck", _test_deck_car)
+			du.set_meta(&"deck_margin", 0.75)
+			archers.append(du)
+		else:
+			var Dc: Script = load("res://src/game/duelist_encounter.gd")
+			du = Dc.new()
+			du.set("level", self)
+			du.set("slot_idx", 20 + di)
+			_test_deck_car.add_child(du)
+			du.call("setup_duelist", player, [], AABB(), wpos, 3.0, 0.0)
+			du.position = lpos
+			du.rig.position = Vector3.ZERO
+			du.set_meta(&"deck", _test_deck_car)
+			du.set_meta(&"deck_margin", 0.75)
+			du.rig.ground_sampler = deck_floor
+			du.rig.attack_ground_move = deck_move
+			du.sequence.patrol.ground_move = deck_move
+			du.phase = du.Phase.MELEE
+			du.sequence.time = du.Sequence.END
+			du.sequence.patrol.begin(du.rig, 0.05)
+		enemies.append(du)
+	total_enemies = _count_countable_enemies()
+	state = "fight"
+	state_t = 0.0
+	ActorSep.resolve_live_enemies_xz(enemies, Callable(self, "_clamp_enemy"))

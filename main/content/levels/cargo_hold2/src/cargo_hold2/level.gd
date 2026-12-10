@@ -16,6 +16,8 @@ const Sentinel = preload("res://src/game/arc_encounter.gd")
 const LevelDeathField = preload("res://core/death_field.gd")
 const MoveSolver = preload("res://core/move_solver.gd")
 const KeycapPrompt = preload("res://ui/interaction/keycap_prompt.gd")
+const ActorSep = preload("res://core/actor_separation.gd")
+const MonsterAudit = preload("res://core/monster_collision_audit.gd")
 const PLAYER_RADIUS := 0.85
 const PLAYER_HEIGHT := 3.8
 const CONTACT_EPS := 0.015
@@ -57,6 +59,7 @@ var _preloaded_ready := false
 var _preloaded_arena: Dictionary = {}
 var _preloaded_nav: RefCounted
 var _preloaded_geometry: RefCounted
+var _monster_audit: Dictionary = {}
 
 
 static func is_countable_enemy(e) -> bool:
@@ -192,7 +195,12 @@ func start_level(_idx: int) -> void:
 
 
 func _reset_cargo_state_pre_death() -> void:
+	if enemies[0].has_method("hit_parts"):
+		enemies[0].hit_parts()
+	if enemies[0].has_method("mark_radius"):
+		enemies[0].mark_radius()
 	enemies[0].hide()
+	enemies[0].process_mode = Node.PROCESS_MODE_DISABLED
 	if projectiles != null:
 		projectiles.clear_all()
 	service_ladder.active = false
@@ -250,6 +258,8 @@ func _reset_cargo_state_post_death() -> void:
 	if on_level_changed.is_valid():
 		on_level_changed.call(0, String(arena["name_cn"]), String(arena["hint"]))
 	opening_reset.emit()
+	if MonsterAudit.is_enabled():
+		setup_random_monster_collision_test.call_deferred()
 
 
 func is_in_tutorial() -> bool:
@@ -402,6 +412,7 @@ func _step_opening() -> void:
 		arena["approach_guide"].hide()
 		state = "alert"
 		state_t = 0.0
+		enemies[0].process_mode = Node.PROCESS_MODE_INHERIT
 		enemies[0].show()
 		var warning: OmniLight3D = arena["security"]["warning"]
 		Snd.play_at("cargo_alarm", warning.global_position, {"gain": 0.64, "prio": 4})
@@ -428,7 +439,12 @@ func _step_patrol_alert(dt: float, ctx: Dictionary) -> void:
 
 
 func _step_sentinel(dt: float, ctx: Dictionary) -> void:
-	enemies[0].step(dt, ctx)
+	for e in enemies:
+		if is_instance_valid(e) and not ActorSep.is_live_enemy_dormant(e):
+			e.step(dt, ctx)
+	ActorSep.resolve_live_enemies_xz(enemies)
+	if not _monster_audit.is_empty():
+		MonsterAudit.record_step(_monster_audit, enemies, Callable(self, "_audit_cargo_bounds"))
 
 
 func on_guard_contact() -> void:
@@ -443,7 +459,7 @@ func on_guard_contact() -> void:
 
 
 func on_enemy_died(_enemy) -> void:
-	if state not in ["alert", "fight"]:
+	if state not in ["alert", "fight"] or alive_count() > 0:
 		return
 	if state == "alert" and arena.has("security"):
 		var door: Dictionary = arena["security"]
@@ -675,9 +691,12 @@ func _lift_occupied(crane: Dictionary, depth: float, player_at: Vector3) -> bool
 		Vector2(box.size.x, box.size.z))
 	if pad.grow(PLAYER_RADIUS + 0.16).has_point(Vector2(player_at.x, player_at.z)):
 		return true
-	var enemy: Node3D = enemies[0]
-	var at: Vector3 = enemy.ground_position()
-	return enemy.visible and enemy.alive and pad.grow(NAV_SENTINEL_RADIUS + 0.16).has_point(Vector2(at.x, at.z))
+	for e in enemies:
+		if is_instance_valid(e) and e.visible and e.alive:
+			var at: Vector3 = e.ground_position()
+			if pad.grow(NAV_SENTINEL_RADIUS + 0.16).has_point(Vector2(at.x, at.z)):
+				return true
+	return false
 
 
 func _move_lift(height: float, depth: float) -> void:
@@ -949,10 +968,13 @@ func melee_clear(a: Vector3, b: Vector3) -> bool:
 
 
 func combat_targets() -> Array:
-	if state == "fight" and enemies[0].alive and melee_clear(
-			player.rig.global_position + Vector3.UP * 2.3, enemies[0].center()):
-		return enemies
-	return []
+	if state != "fight":
+		return []
+	var out: Array = []
+	for e in enemies:
+		if is_instance_valid(e) and e.alive and melee_clear(player.rig.global_position + Vector3.UP * 2.3, e.center()):
+			out.append(e)
+	return out
 
 
 func constrain_camera() -> void:
@@ -967,3 +989,97 @@ func constrain_camera() -> void:
 		if hit != null:
 			nearest = minf(nearest, maxf(0.15, focus.distance_to(hit) - 0.15))
 	cam.camera.global_position = focus + direction * nearest
+
+
+func get_monster_collision_audit() -> Dictionary:
+	return _monster_audit
+
+
+func phase_visible(enemy) -> bool:
+	if cam == null or cam.camera == null:
+		return false
+	return cam.camera.is_position_in_frustum(enemy.center()) and melee_clear(cam.camera.global_position, enemy.center())
+
+
+func _audit_cargo_bounds(_e, pos: Vector3) -> bool:
+	var fy := float(arena.get("floor_y", 0.0))
+	return pos.is_finite() and pos.y >= fy - 0.5 and absf(pos.x) <= 22.0 and pos.z >= -42.0 and pos.z <= 28.0
+
+
+func setup_random_monster_collision_test(seed_override := -1) -> void:
+	if opening != null and opening.active:
+		skip_cinematic()
+	open_threshold_door(true)
+	var sec_door: Dictionary = arena["security"]
+	_move_passage(sec_door, float(sec_door["stroke"]))
+	_clear_enemies()
+	var fy := float(arena["floor_y"])
+	var p_pos := Vector3(0.0, fy, 3.8)
+	player.reset(Transform3D(Basis.IDENTITY, p_pos))
+	player.rig.ground_height = fy
+	player_previous = p_pos
+	P.set_value("rules.god_mode", true)
+	var s_val := seed_override if seed_override >= 0 else MonsterAudit.seed_for_level(0)
+	var rng := RandomNumberGenerator.new()
+	rng.seed = s_val
+	_monster_audit = MonsterAudit.begin_audit("cargo_hold_02", 0, s_val, false)
+	var center_p := Vector3(0.0, fy, -4.2)
+	var roster := MonsterAudit.build_mixed_roster(rng, 7)
+	for i in roster.size():
+		# 前 3 只故意投放在近重叠簇内验证刷怪重叠即时分离，其余随机散布
+		var rad := rng.randf_range(0.15, 0.65) if i < 3 else rng.randf_range(1.2, 4.2)
+		var ang := rng.randf_range(0.0, TAU)
+		var sp := center_p + Vector3(cos(ang) * rad, 0.0, sin(ang) * rad)
+		if nav != null and nav.has_method("support_at"):
+			var sy := float(nav.support_at(sp + Vector3.UP * 1.5, sp.y + 1.5))
+			if sy > -INF * 0.5:
+				sp.y = sy
+		var mkind := roster[i]
+		var unit: Node3D = null
+		match mkind:
+			"wheel":
+				var W: Script = load("res://src/game/wheel_encounter.gd")
+				unit = W.new()
+				unit.level = self
+				unit.slot_idx = i
+				add_child(unit)
+				unit.global_position = sp
+				unit.setup_sentry(0.0, 0.45 + float(i % 3) * 0.2)
+				unit.set("_strafe", 1.0 if (i % 2 == 0) else -1.0)
+				archers.append(unit)
+			"duelist":
+				var D: Script = load("res://src/game/duelist_encounter.gd")
+				unit = D.new()
+				unit.level = self
+				unit.slot_idx = i
+				add_child(unit)
+				unit.setup_duelist(player, [], AABB(), sp, 3.0, 0.0)
+				unit.rig.ground_sampler = Callable(self, "duelist_floor")
+				unit.rig.attack_ground_move = Callable(self, "sentinel_ground_move")
+				unit.sequence.patrol.ground_move = Callable(self, "sentinel_ground_move")
+				unit.phase = unit.Phase.MELEE
+				unit.sequence.time = unit.Sequence.END
+				unit.sequence.patrol.begin(unit.rig, 0.05)
+			"shard":
+				var S: Script = load("res://src/game/shard_encounter.gd")
+				unit = S.new()
+				unit.level = self
+				unit.slot_idx = i
+				add_child(unit)
+				unit.global_position = sp
+			_:
+				unit = Sentinel.new()
+				unit.level = self
+				unit.slot_idx = i
+				add_child(unit)
+				unit.global_position = sp
+				unit.use_ground_routes(sentinel_ground_move, sentinel_support_floor, sentinel_waypoint)
+		unit.show()
+		unit.spawn_xf = unit.global_transform
+		if unit.rig != null:
+			unit.spawn_rig_xf = unit.rig.transform
+		enemies.append(unit)
+	total_enemies = _count_countable_enemies()
+	state = "fight"
+	state_t = 0.0
+	ActorSep.resolve_live_enemies_xz(enemies)

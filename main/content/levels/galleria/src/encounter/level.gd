@@ -4,6 +4,9 @@ const MoveSolver = preload("res://core/move_solver.gd")
 const Sentinel = preload("res://src/game/arc_encounter.gd")
 const Sentry = preload("res://src/game/wheel_encounter.gd")
 const Duelist = preload("res://src/game/duelist_encounter.gd")
+const Phantom = preload("res://src/game/shard_encounter.gd")
+const ActorSep = preload("res://core/actor_separation.gd")
+const MonsterAudit = preload("res://core/monster_collision_audit.gd")
 const LevelDeathField = preload("res://core/death_field.gd")
 const BladeTerrain = preload("res://core/blade_terrain.gd")
 const ACTOR_RADIUS := 1.75
@@ -42,6 +45,7 @@ var _preloaded_ready := false
 var _preloaded_arena: Dictionary = {}
 var _preloaded_nav: RefCounted
 var _preloaded_geometry: RefCounted
+var _monster_audit: Dictionary = {}
 
 
 static func is_countable_enemy(e) -> bool:
@@ -167,6 +171,8 @@ func start_level_async(loading: Node = null) -> void:
 	Snd.set_arena(arena)
 	if on_level_changed.is_valid():
 		on_level_changed.call(0, arena["name_cn"], arena["hint"])
+	if MonsterAudit.is_enabled():
+		setup_random_monster_collision_test.call_deferred()
 
 
 func _spawn_encounters_async() -> void:
@@ -231,6 +237,8 @@ func start_level(_idx: int) -> void:
 	Snd.set_arena(arena)
 	if on_level_changed.is_valid():
 		on_level_changed.call(0, arena["name_cn"], arena["hint"])
+	if MonsterAudit.is_enabled():
+		setup_random_monster_collision_test.call_deferred()
 
 
 func _spawn_encounters() -> void:
@@ -245,6 +253,8 @@ func _spawn_one_encounter(entry: Dictionary) -> void:
 			enemy = Sentry.new()
 		"duelist":
 			enemy = Duelist.new()
+		"phase":
+			enemy = Phantom.new()
 		_:
 			enemy = Sentinel.new()
 	add_child(enemy)
@@ -262,8 +272,10 @@ func _spawn_one_encounter(entry: Dictionary) -> void:
 			if not arena["height_test"]:
 				enemy.use_ground_pose(_wheel_stair_pose)
 			archers.append(enemy)
+		"phase":
+			enemy.global_position = entry["pos"] if entry.has("pos") else arena["anchors"][entry.get("pad", 0)]
 		_:
-			enemy.global_position = arena["anchors"][entry["pad"]] if entry["kind"] == "phase" else entry["pos"]
+			enemy.global_position = entry["pos"]
 			enemy.use_ground_routes(sentinel_ground_move, sentinel_support_floor, sentinel_waypoint)
 			if not arena["height_test"]:
 				enemy.use_ground_pose(_tracked_stair_pose)
@@ -280,7 +292,11 @@ func step(dt: float, ctx: Dictionary) -> void:
 			_lab_lift / SceneArena.LAB_GATE_STROKE, self)
 	if state in ["fight", "clear"]:
 		for enemy in enemies:
-			enemy.step(dt, ctx)
+			if is_instance_valid(enemy) and not ActorSep.is_live_enemy_dormant(enemy):
+				enemy.step(dt, ctx)
+		separate_enemies()
+		if not _monster_audit.is_empty():
+			MonsterAudit.record_step(_monster_audit, enemies, Callable(self, "_audit_galleria_bounds"))
 	if state == "fight" and not _memory_fragment_shown and not bool(arena.get("height_test", false)):
 		_step_memory_fragment()
 	if state == "clear":
@@ -350,8 +366,13 @@ func _set_lab_lift(height: float) -> void:
 	if geometry != null and not geometry.translate_box(before, after.position - before.position):
 		geometry = LevelGeometry.build(arena)
 	var open := height >= 4.65
-	if open != (_lab_lift >= 4.65):
+	var closed := is_zero_approx(height)
+	var was_open := _lab_lift >= 4.65
+	var was_closed := is_zero_approx(_lab_lift)
+	if open != was_open or (closed and not was_closed):
 		nav = NavField.build(arena, SceneArena.nav_spec(arena))
+		nav.phys_clear = _nav_phys_clear
+		nav.clear_graphs()
 		var route: Node3D = lab["route"]
 		route.visible = open
 		var lamp: StandardMaterial3D = lab["lamp"]
@@ -781,22 +802,53 @@ func prepare_player() -> void:
 	rig.ground_height = floor_at(pos,pos.y+0.45)
 
 func separate_enemies() -> void:
-	for enemy in enemies:
-		if not enemy.alive or enemy.kind=="phase":
-			continue
-		var old: Vector3 = enemy.rig.global_position
-		var pos := old
-		for other in enemies:
-			if other==enemy or not other.alive:
-				continue
-			var away: Vector3 = pos-other.ground_position()
-			away.y = 0
-			var dist := away.length()
-			if dist<3.2:
-				if dist<0.001:
-					away = Vector3.RIGHT if enemy.get_instance_id()>other.get_instance_id() else Vector3.LEFT
-			pos = resolve_motion(pos, pos + away.normalized() * (3.2 - dist) * 0.55, false, false)
-		enemy.rig.global_position = pos
+	ActorSep.resolve_live_enemies_xz(enemies)
+
+
+func get_monster_collision_audit() -> Dictionary:
+	return _monster_audit
+
+
+func _audit_galleria_bounds(_e, pos: Vector3) -> bool:
+	return pos.is_finite() and pos.y >= -0.4 and absf(pos.x) <= SceneArena.HALF_WIDTH + 0.5 and absf(pos.z) <= SceneArena.HALF_DEPTH + 0.5
+
+
+func setup_random_monster_collision_test(seed_override := -1) -> void:
+	_clear_enemies()
+	var p_pos := Vector3(0.0, 0.0, 8.2)
+	player.reset(Transform3D(Basis.IDENTITY, p_pos))
+	player.rig.ground_height = 0.0
+	player_previous = p_pos
+	P.set_value("rules.god_mode", true)
+	var s_val := seed_override if seed_override >= 0 else MonsterAudit.seed_for_level(1)
+	var arng := RandomNumberGenerator.new()
+	arng.seed = s_val
+	_monster_audit = MonsterAudit.begin_audit("galleria", 1, s_val, false)
+	var center_p := Vector3(0.0, 0.0, -2.0)
+	var roster := MonsterAudit.build_mixed_roster(arng, 7)
+	for i in roster.size():
+		var rad := arng.randf_range(0.15, 0.70) if i < 3 else arng.randf_range(1.4, 5.2)
+		var ang := arng.randf_range(0.0, TAU)
+		var cand := center_p + Vector3(cos(ang) * rad, 0.0, sin(ang) * rad)
+		if nav != null and nav.has_method("can_stand") and not nav.can_stand(cand, 1.35):
+			cand = center_p + Vector3((float(i % 3) - 1.0) * 1.4, 0.0, float(i / 3) * -1.6)
+		var ek := "mob"
+		match roster[i]:
+			"wheel": ek = "archer"
+			"duelist": ek = "duelist"
+			"shard": ek = "phase"
+			_: ek = "mob"
+		_spawn_one_encounter({"kind": ek, "pos": cand, "health": 3.0, "pad": 0})
+		var spawned = enemies[-1]
+		spawned.set("slot_idx", i)
+		if ek == "duelist":
+			spawned.phase = spawned.Phase.MELEE
+			spawned.sequence.time = spawned.Sequence.END
+			spawned.sequence.patrol.begin(spawned.rig, 0.05)
+	total_enemies = _count_countable_enemies()
+	state = "fight"
+	state_t = 0.0
+	ActorSep.resolve_live_enemies_xz(enemies)
 
 
 func clamp_enemy_position(point: Vector3, _scale_factor: float = 1.0) -> Vector3:

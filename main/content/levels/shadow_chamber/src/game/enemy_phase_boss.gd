@@ -66,6 +66,26 @@ func respawn() -> void:
 	controller.reset_at(spawn_xf.origin, spawn_xf.basis.get_euler().y)
 
 
+func ground_position() -> Vector3:
+	if controller != null:
+		return controller.ground_position()
+	if rig != null:
+		return rig.global_position
+	return global_position
+
+
+func body_radius() -> float:
+	if not alive or controller == null:
+		return 0.0
+	if controller.phase != null and controller.phase.stage == State.Stage.PHASED:
+		return 0.0
+	return 2.35
+
+
+func body_height() -> float:
+	return 4.60
+
+
 func step(dt: float, ctx: Dictionary) -> void:
 	_pending.clear()
 	if not alive:

@@ -279,6 +279,7 @@ func _setup_pools() -> void:
 		p3.attenuation_model = AudioStreamPlayer3D.ATTENUATION_DISABLED
 		p3.panning_strength = 1.15
 		p3.max_polyphony = 1
+		p3.volume_db = -80.0
 		add_child(p3)
 		_pool_3d.append(p3)
 	for i in MAX_2D_VOICES:
@@ -286,6 +287,7 @@ func _setup_pools() -> void:
 		p2.name = "Snd2D_%d" % i
 		p2.bus = BUS_MAIN
 		p2.max_polyphony = 1
+		p2.volume_db = -80.0
 		add_child(p2)
 		_pool_2d.append(p2)
 
@@ -606,6 +608,46 @@ func sync_params() -> void:
 	muted = master <= 0.001
 	_sync_bus_mute()
 	_sync_reverb()
+	_enforce_mute_on_active_voices()
+
+
+func _enforce_mute_on_active_voices() -> void:
+	if _voices.is_empty():
+		return
+	var any_dead := false
+	for raw_v in _voices:
+		var v: V = raw_v
+		if not v.alive:
+			any_dead = true
+			continue
+		var kg := _voice_kind_gain(v)
+		if muted or kg <= 0.0001 or v.gain <= 0.0001:
+			v.dormant = true
+			if v.loop:
+				if v.player_3d != null and is_instance_valid(v.player_3d):
+					v.player_3d.volume_db = -80.0
+					v.last_db = -80.0
+					if v.player_3d.playing:
+						v.player_3d.stop()
+				if v.player_2d != null and is_instance_valid(v.player_2d):
+					v.player_2d.volume_db = -80.0
+					v.last_db = -80.0
+					if v.player_2d.playing:
+						v.player_2d.stop()
+			else:
+				_release_voice(v)
+				v.alive = false
+				any_dead = true
+	if any_dead:
+		var write_i := 0
+		for read_i in _voices.size():
+			var q: V = _voices[read_i]
+			if q.alive:
+				_voices[write_i] = q
+				write_i += 1
+			else:
+				_by_id.erase(q.id)
+		_voices.resize(write_i)
 
 
 func _sync_reverb() -> void:
@@ -618,9 +660,10 @@ func _sync_reverb() -> void:
 
 
 func _sync_bus_mute() -> void:
-	if _bus_main_idx >= 0 and muted != _last_bus_muted:
-		AudioServer.set_bus_mute(_bus_main_idx, muted)
-		_last_bus_muted = muted
+	var bus_muted: bool = muted or (fg_volume <= 0.0001 and bg_volume <= 0.0001)
+	if _bus_main_idx >= 0 and bus_muted != _last_bus_muted:
+		AudioServer.set_bus_mute(_bus_main_idx, bus_muted)
+		_last_bus_muted = bus_muted
 
 
 ## 读 0..1 的音量参数；参数表里没有这一项时（旧存档 / 旧运行时）退回默认值。
@@ -763,9 +806,13 @@ func _resolve_stream(kind: String, loop: bool) -> Dictionary:
 func play_at(kind: String, pos: Vector3, opts := {}) -> int:
 	if muted:
 		return 0
+	var kg_check := _kind_gain(kind)
+	var opt_gain := float(opts.get("gain", 1.0))
+	if kg_check <= 0.0001 or opt_gain <= 0.0001:
+		return 0
 	var is_global := bool(opts.get("global", false))
 	if not is_global:
-		var amp := _distance_atten(pos, kind, opts) * float(opts.get("gain", 1.0)) * _kind_gain(kind)
+		var amp := _distance_atten(pos, kind, opts) * opt_gain * kg_check
 		if amp < AUDIBLE_MIN_GAIN:
 			return 0
 	var res := _resolve_stream(kind, false)
@@ -817,15 +864,21 @@ func loop_on(kind: String, node: Node3D, opts := {}) -> int:
 
 
 func _attach_and_start(v: V, stream: AudioStream) -> void:
+	var kg := _voice_kind_gain(v)
 	if v.global_sound and not _pool_2d.is_empty():
 		var p2: AudioStreamPlayer = _pool_2d.pop_back()
 		v.player_2d = p2
 		p2.stream = stream
 		p2.stream_paused = false
-		var kg2 := _voice_kind_gain(v)
-		_update_spatial(v, 1.0 / 60.0, kg2)
-		_apply_voice_to_player(v, kg2)
-		p2.play()
+		p2.volume_db = -80.0
+		v.last_db = -80.0
+		_update_spatial(v, 1.0 / 60.0, kg)
+		var lin2 := _apply_voice_to_player(v, kg)
+		if not v.alive:
+			_release_voice(v)
+			return
+		if not v.dormant and lin2 >= 0.0001 and not p2.playing:
+			p2.play()
 		return
 	if _pool_3d.is_empty():
 		v.alive = false
@@ -834,13 +887,16 @@ func _attach_and_start(v: V, stream: AudioStream) -> void:
 	v.player_3d = p3
 	p3.stream = stream
 	p3.stream_paused = false
+	p3.volume_db = -80.0
+	v.last_db = -80.0
 	p3.position = listener_pos if v.global_sound else v.pos
-	var kg := _voice_kind_gain(v)
 	_update_spatial(v, 1.0 / 60.0, kg)
-	_apply_voice_to_player(v, kg)
-	p3.play()
-	# 若循环在启动瞬间处于听阈之外（如初始 gain=0.0），先保持播放再由下一帧统一决定暂停，
-	# 这样调用方紧接着 set_gain() 时不会出现首帧静音滞后。
+	var lin3 := _apply_voice_to_player(v, kg)
+	if not v.alive:
+		_release_voice(v)
+		return
+	if not v.dormant and lin3 >= 0.0001 and not p3.playing:
+		p3.play()
 
 
 func _release_voice(v: V) -> void:
@@ -852,6 +908,9 @@ func _release_voice(v: V) -> void:
 				p3.stop()
 			if p3.stream_paused:
 				p3.stream_paused = false
+			p3.volume_db = -80.0
+			p3.pitch_scale = 1.0
+			p3.stream = null
 			_pool_3d.append(p3)
 	if v.player_2d != null:
 		var p2 := v.player_2d
@@ -861,6 +920,9 @@ func _release_voice(v: V) -> void:
 				p2.stop()
 			if p2.stream_paused:
 				p2.stream_paused = false
+			p2.volume_db = -80.0
+			p2.pitch_scale = 1.0
+			p2.stream = null
 			_pool_2d.append(p2)
 
 
@@ -1076,13 +1138,14 @@ func _process(delta: float) -> void:
 		_collect_prewarm()
 	var t0 := Time.get_ticks_usec()
 	_frame_seq += 1
-	# 滑块/混响参数：设置界面改动会立刻调 sync_params()，这里每 8 帧补采一次以兼容调试面板
+	# 滑块/混响参数：每帧同步通道音量，保证零延迟响应滑块与调试参数
+	fg_volume = _param_volume("audio.fg_volume", fg_volume)
+	bg_volume = _param_volume("audio.bg_volume", bg_volume)
 	if (_frame_seq & 7) == 1:
-		fg_volume = _param_volume("audio.fg_volume", fg_volume)
-		bg_volume = _param_volume("audio.bg_volume", bg_volume)
 		_sync_reverb()
 	_sync_bus_mute()
 	if muted:
+		_enforce_mute_on_active_voices()
 		last_peak = 0.0
 		last_mix_usec = Time.get_ticks_usec() - t0
 		return
@@ -1119,9 +1182,10 @@ func _process(delta: float) -> void:
 				v.alive = false
 				any_dead = true
 				continue
-		# 远场循环声部（>12u）或固定位置单发音降为 20 Hz 交错更新，近场 / 淡出 / 移动弹道每帧更新
+		var kg := _voice_kind_gain(v)
+		# 远场循环声部（>12u）或固定位置单发音降为 20 Hz 交错更新；当通道归零时绝不交错延迟，立即当帧静音
 		var stagger := false
-		if not v.stopping and not v.global_sound:
+		if kg > 0.0001 and v.gain > 0.0001 and not v.stopping and not v.global_sound:
 			if v.loop and v.last_d > 12.0:
 				stagger = true
 			elif not v.loop and v.node == null:
@@ -1134,13 +1198,16 @@ func _process(delta: float) -> void:
 			elif not v.dormant:
 				est_peak = maxf(est_peak, v.atend * v.gain * v.kind_base)
 			continue
-		var kg := _voice_kind_gain(v)
 		_update_spatial(v, dt * 3.0 if stagger else dt, kg)
 		if not v.alive:
 			_release_voice(v)
 			any_dead = true
 			continue
 		var lin := _apply_voice_to_player(v, kg)
+		if not v.alive:
+			_release_voice(v)
+			any_dead = true
+			continue
 		if not v.dormant:
 			est_peak = maxf(est_peak, lin)
 	if any_dead:
@@ -1174,18 +1241,18 @@ func _apply_voice_to_player(v: V, k_gain: float) -> float:
 	var target_bus := BUS_MUFFLED if (v.muffled and not v.global_sound) else BUS_MAIN
 	var db_thr := 0.05 if v.stopping else 0.35
 
+	var silent_now := v.dormant or lin < 0.0001
 	if v.player_2d != null:
 		var p2 := v.player_2d
-		if v.loop:
-			if v.dormant:
-				if p2.playing and not p2.stream_paused:
-					p2.stream_paused = true
-				return 0.0
-			else:
-				if p2.stream_paused:
-					p2.stream_paused = false
-				elif not p2.playing:
-					p2.play()
+		if silent_now:
+			p2.volume_db = -80.0
+			v.last_db = -80.0
+			# AudioStreamWAV 在 Godot 4 中不支持 stream_paused（置 true 仍会以原音量继续混音），必须直接 stop()
+			if p2.playing:
+				p2.stop()
+			if not v.loop:
+				v.alive = false
+			return 0.0
 		if absf(target_db - v.last_db) > db_thr:
 			p2.volume_db = target_db
 			v.last_db = target_db
@@ -1195,18 +1262,21 @@ func _apply_voice_to_player(v: V, k_gain: float) -> float:
 		if target_bus != v.last_bus:
 			p2.bus = target_bus
 			v.last_bus = target_bus
+		if v.loop:
+			if p2.stream_paused:
+				p2.stream_paused = false
+			if not p2.playing:
+				p2.play()
 	elif v.player_3d != null:
 		var p3 := v.player_3d
-		if v.loop:
-			if v.dormant:
-				if p3.playing and not p3.stream_paused:
-					p3.stream_paused = true
-				return 0.0
-			else:
-				if p3.stream_paused:
-					p3.stream_paused = false
-				elif not p3.playing:
-					p3.play()
+		if silent_now:
+			p3.volume_db = -80.0
+			v.last_db = -80.0
+			if p3.playing:
+				p3.stop()
+			if not v.loop:
+				v.alive = false
+			return 0.0
 		var target_pos := listener_pos if v.global_sound else v.pos
 		if p3.position.distance_squared_to(target_pos) > 0.0025:
 			p3.position = target_pos
@@ -1223,6 +1293,11 @@ func _apply_voice_to_player(v: V, k_gain: float) -> float:
 		if target_bus != v.last_bus:
 			p3.bus = target_bus
 			v.last_bus = target_bus
+		if v.loop:
+			if p3.stream_paused:
+				p3.stream_paused = false
+			if not p3.playing:
+				p3.play()
 	return lin
 
 
@@ -1247,7 +1322,17 @@ func _update_spatial(v: V, dt: float, k_gain: float) -> void:
 	v.vel = (p - v.prev_pos) / maxf(dt, 1e-4)
 	v.prev_pos = p
 	v.pos = p
-	# 2D / UI / 环境底噪：固定以听者为参照，永不衰减、永不被听阈剔除
+	if muted or k_gain <= 0.0001 or v.gain <= 0.0001:
+		v.dormant = true
+		v.atend = 0.0
+		v.g_l = 0.0
+		v.g_r = 0.0
+		v.occ_gain = 1.0
+		v.behind_gain = 1.0
+		v.muffled = false
+		v.rate = v.base_rate
+		return
+	# 2D / UI / 环境底噪：固定以听者为参照，不受距离衰减（但严格遵守通道零音量剔除）
 	if v.global_sound:
 		v.dormant = false
 		v.atend = 1.0

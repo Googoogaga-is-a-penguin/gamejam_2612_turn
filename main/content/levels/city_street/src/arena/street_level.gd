@@ -1,4 +1,5 @@
 extends "res://src/game/level.gd"
+const DeathFracture = preload("res://core/death_fracture.gd")
 
 const Street := preload("res://city_street/src/arena/street_arena.gd")
 const StreetAccess := preload("res://city_street/src/arena/street_access.gd")
@@ -31,13 +32,14 @@ var _hud: CanvasLayer
 
 
 func start_level() -> void:
-	if "--rooftop-capture" in OS.get_cmdline_user_args() and get_parent() != null:
+	if ("--rooftop-capture" in OS.get_cmdline_user_args() or MonsterAudit.is_enabled()) and get_parent() != null:
 		get_parent().set_meta(&"skip_shader_warmup", true)
 	_reset_waiting_waves()
 	super.start_level()
 	_setup_street_state()
-	_stage_waves()
-	_pursuit.reset(self)
+	if not MonsterAudit.is_enabled():
+		_stage_waves()
+		_pursuit.reset(self)
 	_finish_street_setup()
 
 
@@ -49,10 +51,11 @@ func start_level_async(loading: Node = null) -> void:
 	_reset_waiting_waves()
 	await super.start_level_async(loading)
 	_setup_street_state()
-	await _stage_waves_async(loading)
-	if is_instance_valid(loading):
-		loading.call("set_stage", "正在预置追逐单位", 0.78)
-	await _pursuit.reset_async(self)
+	if not MonsterAudit.is_enabled():
+		await _stage_waves_async(loading)
+		if is_instance_valid(loading):
+			loading.call("set_stage", "正在预置追逐单位", 0.78)
+		await _pursuit.reset_async(self)
 	_finish_street_setup()
 	if tree != null:
 		await tree.process_frame
@@ -95,6 +98,26 @@ func _finish_street_setup() -> void:
 		fixture.marker.hide()
 		if is_instance_valid(fixture.lamp):
 			fixture.lamp.hide()
+	if MonsterAudit.is_enabled():
+		setup_random_monster_collision_test.call_deferred()
+
+
+func get_prespawned_enemies() -> Array:
+	var out: Array = []
+	for wave in _waiting_waves:
+		for unit in wave:
+			if unit != null and is_instance_valid(unit):
+				out.append(unit)
+	return out
+
+
+func _set_street_unit_hidden(unit: Node3D, hide_it: bool) -> void:
+	if unit == null or not is_instance_valid(unit):
+		return
+	if unit.has_method("set_dormant_hidden"):
+		unit.call("set_dormant_hidden", hide_it)
+	else:
+		unit.visible = not hide_it
 
 
 func _stage_enemy(enemy, at: Vector3, setup_yaw := 0.0) -> Node3D:
@@ -109,6 +132,18 @@ func _stage_enemy(enemy, at: Vector3, setup_yaw := 0.0) -> Node3D:
 		enemy.rig.rotation.y = setup_yaw
 	enemy.spawn_xf = enemy.global_transform
 	enemy.spawn_rig_xf = enemy.rig.transform
+	if enemy.rig != null:
+		var t_df: Dictionary = DeathFracture.prepare(enemy, enemy.rig)
+		var df: Variant = get_meta(&"death_field", null)
+		if df != null and is_instance_valid(df) and df.has_method("prime_template"):
+			df.prime_template(t_df, 2 if enemy is Sentry else 1)
+		if "_death_warmed" in enemy:
+			enemy.set("_death_warmed", true)
+	if enemy.has_method("hit_parts"):
+		enemy.hit_parts()
+	if enemy.has_method("mark_radius"):
+		enemy.mark_radius()
+	_set_street_unit_hidden(enemy, true)
 	total_enemies += 1
 	return enemy
 
@@ -166,6 +201,7 @@ func _activate_waves(dt: float, at: Vector3) -> void:
 	if at.x < trigger + 5.0 and _nearby_pressure(at * U) >= 2:
 		return
 	for unit: Node3D in _waiting_waves.pop_front():
+		_set_street_unit_hidden(unit, false)
 		unit.process_mode = Node.PROCESS_MODE_INHERIT
 		enemies.append(unit)
 		if unit is Sentry:
@@ -450,3 +486,27 @@ func _frame_chase(at: Vector3) -> void:
 		var decay := exp(-8.5 * shake_time)
 		camera.global_position.y += sin(shake_time * 46.0) * 0.043 * U * decay
 		camera.rotate_object_local(Vector3.BACK, sin(shake_time * 37.0) * 0.009 * decay)
+
+
+func setup_random_monster_collision_test(seed_override := -1) -> void:
+	_reset_waiting_waves()
+	var p_pos := MonsterAudit.snap_to_walkable(nav, Vector3(38.0 * U, 0.0, 0.5 * U), Vector3(48.6 * U, 0.0, 3.0 * U), 0, 1.35)
+	player.reset(Transform3D(Basis(Vector3.UP, -PI * 0.5), p_pos))
+	player.rig.ground_height = 0.0
+	P.set_value("rules.god_mode", true)
+	var s_val := seed_override if seed_override >= 0 else MonsterAudit.seed_for_level(4)
+	var arng := RandomNumberGenerator.new()
+	arng.seed = s_val
+	_monster_audit = MonsterAudit.begin_audit("city_street", 4, s_val, false)
+	var center_p := MonsterAudit.snap_to_walkable(nav, Vector3(50.0 * U, 0.0, 1.5 * U), Vector3(48.6 * U, 0.0, 5.0 * U), 1, 1.6)
+	var roster := MonsterAudit.build_mixed_roster(arng, 7)
+	for i in roster.size():
+		var dx := arng.randf_range(-0.4, 0.4) if i < 3 else arng.randf_range(-4.5, 4.5)
+		var dz := arng.randf_range(-0.4, 0.4) if i < 3 else arng.randf_range(-3.6, 3.6)
+		var sp := MonsterAudit.snap_to_walkable(nav, center_p + Vector3(dx, 0.0, dz), center_p, i, 1.32)
+		sp.y = sentinel_support_floor(sp)
+		_spawn_audit_ground_mob(roster[i], sp, i, -PI * 0.5)
+	total_enemies = _count_countable_enemies()
+	state = "fight"
+	state_t = 0.0
+	ActorSep.resolve_live_enemies_xz(enemies)

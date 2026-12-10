@@ -45,7 +45,7 @@ func _on_respawn() -> void:
 	_attack_cd = 1.1
 	_shot_pending = false
 	_rebase_pending = false
-	_death_warmed = false
+	_death_warmed = has_meta(&"death_template")
 	_active_shards.clear()
 	rng_state = SimRng.seed_for(0x54A4D947, maxi(slot_idx, 0))
 	last_causal_action_id = 0
@@ -65,6 +65,12 @@ func _ready() -> void:
 	rig.encounter_projectile = true
 	add_child(rig)
 	rig.set_process(false)
+
+
+func set_dormant_hidden(hide_it: bool) -> void:
+	visible = not hide_it
+	if rig != null and is_instance_valid(rig) and rig.has_method("set_dormant_hidden"):
+		rig.set_dormant_hidden(hide_it)
 
 
 var _guard_broken := 0.0
@@ -136,6 +142,31 @@ func body_height() -> float:
 	return 5.05
 
 
+func apply_separation_pos(desired_gp: Vector3) -> Vector3:
+	if not alive or zero_g_mode or _has_target or rig == null or not rig.is_assembled():
+		return ground_position()
+	var from := ground_position()
+	var goal := Vector3(desired_gp.x, from.y, desired_gp.z)
+	var nav = level.get("nav") if level != null else null
+	if nav != null and nav.has_method("can_stand") and nav.has_method("support_at"):
+		var sy: float = nav.support_at(Vector3(goal.x, from.y + 1.4, goal.z), from.y + 1.4)
+		if sy < -INF * 0.5 or absf(sy - from.y) > 0.85 or not nav.can_stand(Vector3(goal.x, sy, goal.z), 0.95):
+			return from
+		goal.y = sy
+	elif level != null and level.has_method("sentinel_ground_move"):
+		var moved: Variant = level.sentinel_ground_move(from, goal)
+		if moved is Vector3 and (moved as Vector3).is_finite():
+			goal = moved as Vector3
+	elif level != null and level.has_method("clamp_enemy_position"):
+		var clamped: Vector3 = level.clamp_enemy_position(goal, scale_factor)
+		goal = clamped if clamped.is_finite() else from
+	if player != null and player.alive and player.rig != null:
+		goal = ActorSep.constrain_enemy_from_player_xz(from, goal, body_height(),
+			player.rig.global_position, ActorSep.PLAYER_RADIUS + BODY_RADIUS)
+	rig.global_position += (goal - from)
+	return ground_position()
+
+
 func push_aside(delta_xz: Vector3) -> Vector3:
 	if not alive or zero_g_mode or _has_target or rig == null or not rig.is_assembled():
 		return Vector3.ZERO
@@ -177,7 +208,7 @@ func _poll_shard_impacts() -> void:
 
 
 func _is_phase_visible_live() -> bool:
-	return level != null and level.phase_visible(self)
+	return level != null and level.has_method("phase_visible") and bool(level.phase_visible(self))
 
 
 func _compute_shard_muzzle(fire_t: float) -> Vector3:
@@ -188,19 +219,26 @@ func _pack_shard_env() -> void:
 	_sim_peers.clear()
 	if level != null and level.get("enemies") is Array:
 		for other in level.get("enemies"):
-			if other == self or other == null or not is_instance_valid(other) or other.get("alive") != true:
+			if other == self or not (other is Object) or not is_instance_valid(other) or other.get("alive") != true:
 				continue
-			if String(other.get("kind")) != "phase" and String(other.get("enemy_id")) != "shard_phantom":
+			if ActorSep.is_live_enemy_dormant(other as Object):
 				continue
-			_sim_peers.append({
-				"id": other.get_instance_id(),
-				"kind": String(other.get("kind")),
-				"enemy_id": String(other.get("enemy_id")),
-				"alive": true,
-				"pos": other.ground_position(),
-				"has_target": other.get("_has_target") == true,
-				"target_pos": other.get("_target_pos") as Vector3 if other.get("_target_pos") is Vector3 else other.ground_position(),
-			})
+			var okind := String(other.get("kind"))
+			var oeid := String(other.get("enemy_id"))
+			if (okind == "phase" or oeid == "shard_phantom") and other.get("_has_target") == true:
+				_sim_peers.append({
+					"id": other.get_instance_id(),
+					"kind": okind,
+					"enemy_id": oeid,
+					"alive": true,
+					"pos": other.ground_position(),
+					"has_target": true,
+					"target_pos": other.get("_target_pos") as Vector3 if other.get("_target_pos") is Vector3 else other.ground_position(),
+				})
+				continue
+			var pd := ActorSep.pack_live_enemy_peer_dict(other as Object)
+			if not pd.is_empty():
+				_sim_peers.append(pd)
 	var fwd := Vector3.FORWARD
 	if player != null and player.rig != null:
 		fwd = -player.rig.global_basis.z

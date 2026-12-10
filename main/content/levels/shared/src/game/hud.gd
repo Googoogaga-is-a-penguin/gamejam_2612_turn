@@ -139,6 +139,14 @@ func set_fp_mask(_v: bool) -> void:
 	pass
 
 
+func set_boss_health(_title: String, _amount: float, _maximum: float) -> void:
+	pass
+
+
+func set_boss_phase(_title: String, _value: String, _progress: float, _active: bool) -> void:
+	pass
+
+
 func set_hint(text: String) -> void:
 	_hint = text
 	_canvas.queue_redraw()

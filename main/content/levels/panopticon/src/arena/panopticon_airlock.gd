@@ -133,13 +133,27 @@ func _door(z: float, inner: bool) -> Array[Dictionary]:
 
 func set_doors(inner: float, outer: float, geometry: RefCounted) -> Vector2i:
 	var previous_passable := Vector2i(int(inner_fraction >= PASSABLE), int(outer_fraction >= PASSABLE))
+	var previous_endpoints := Vector4i(
+		int(is_zero_approx(inner_fraction)), int(is_equal_approx(inner_fraction, 1.0)),
+		int(is_zero_approx(outer_fraction)), int(is_equal_approx(outer_fraction, 1.0))
+	)
 	var rebuild_geometry := _move_door(_inner, inner_fraction, inner, geometry)
 	rebuild_geometry = _move_door(_outer, outer_fraction, outer, geometry) or rebuild_geometry
 	inner_fraction = inner
 	outer_fraction = outer
 	_exterior.visible = outer > 0.0
 	var passable := Vector2i(int(inner >= PASSABLE), int(outer >= PASSABLE))
-	return Vector2i(int(rebuild_geometry), int(passable != previous_passable))
+	var endpoints := Vector4i(
+		int(is_zero_approx(inner)), int(is_equal_approx(inner, 1.0)),
+		int(is_zero_approx(outer)), int(is_equal_approx(outer, 1.0))
+	)
+	var endpoint_reached := (
+		(endpoints.x == 1 and previous_endpoints.x == 0)
+		or (endpoints.y == 1 and previous_endpoints.y == 0)
+		or (endpoints.z == 1 and previous_endpoints.z == 0)
+		or (endpoints.w == 1 and previous_endpoints.w == 0)
+	)
+	return Vector2i(int(rebuild_geometry), int(passable != previous_passable or endpoint_reached))
 
 
 func _move_door(leaves: Array[Dictionary], before: float, after: float, geometry: RefCounted) -> bool:

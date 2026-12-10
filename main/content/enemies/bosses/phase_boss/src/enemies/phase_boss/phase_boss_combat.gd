@@ -139,9 +139,9 @@ func _ready() -> void:
 		_duration[clip[0]] = clip[2]
 	_build_contact_catalog()
 	for clip: String in Motion.CONTACT_WINDOWS:
-		if clip not in POUNCE_CLIPS:
-			_fx.prepare_clip(_motion, clip)
+		_fx.prepare_clip(_motion, clip)
 	_build_landing_marker()
+	hit_parts()
 	reset_at(global_position, global_rotation.y)
 
 

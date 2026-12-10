@@ -22,6 +22,33 @@ var _fallback_rng_state: int = 0x5EED123456789ABC
 const MAX_ITEMS := 192
 
 
+func _ready() -> void:
+	var cache: Dictionary = get_meta(&"_proj_materials", {})
+	for col: Color in [Color(1.0, 0.35, 0.85), Color(0.55, 0.85, 1.0)]:
+		var k := "arrow:%d" % col.to_rgba32()
+		if not cache.has(k):
+			var mat := StandardMaterial3D.new()
+			mat.albedo_color = col.darkened(0.3)
+			mat.emission_enabled = true
+			mat.emission = col
+			mat.emission_energy_multiplier = 2.4
+			cache[k] = mat
+	if not cache.has("qi_default"):
+		var qm := StandardMaterial3D.new()
+		qm.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		qm.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		qm.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+		qm.albedo_color = Color(1.0, 0.18, 0.10, 0.95)
+		qm.cull_mode = BaseMaterial3D.CULL_DISABLED
+		cache["qi_default"] = qm
+	set_meta(&"_proj_materials", cache)
+
+
+func get_warmup_materials() -> Array:
+	var cache: Dictionary = get_meta(&"_proj_materials", {})
+	return cache.values()
+
+
 func clear_all() -> void:
 	for it in items:
 		if is_instance_valid(it["node"]):
@@ -52,11 +79,17 @@ func spawn_arrow(pos: Vector3, dir: Vector3, speed: float, damage: float,
 		owner_tag := "enemy", color := Color(1.0, 0.35, 0.85)) -> Dictionary:
 	var node := MeshInstance3D.new()
 	node.mesh = Fx.arrow_mesh()
-	var mat := StandardMaterial3D.new()
-	mat.albedo_color = color.darkened(0.3)
-	mat.emission_enabled = true
-	mat.emission = color
-	mat.emission_energy_multiplier = 2.4
+	var cache: Dictionary = get_meta(&"_proj_materials", {})
+	var k := "arrow:%d" % color.to_rgba32()
+	var mat: StandardMaterial3D = cache.get(k)
+	if mat == null:
+		mat = StandardMaterial3D.new()
+		mat.albedo_color = color.darkened(0.3)
+		mat.emission_enabled = true
+		mat.emission = color
+		mat.emission_energy_multiplier = 2.4
+		cache[k] = mat
+		set_meta(&"_proj_materials", cache)
 	node.material_override = mat
 	node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	var it := _add(node, pos, dir.normalized() * speed, 0.16, damage, "arrow", owner_tag)
@@ -68,12 +101,17 @@ func spawn_arrow(pos: Vector3, dir: Vector3, speed: float, damage: float,
 func spawn_qi(pos: Vector3, dir: Vector3, speed: float, damage: float, radius: float) -> Dictionary:
 	var node := MeshInstance3D.new()
 	node.mesh = Fx.qi_mesh()
-	var mat := StandardMaterial3D.new()
-	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
-	mat.albedo_color = Color(1.0, 0.18, 0.10, 0.95)
-	mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	var cache: Dictionary = get_meta(&"_proj_materials", {})
+	var mat: StandardMaterial3D = cache.get("qi_default")
+	if mat == null:
+		mat = StandardMaterial3D.new()
+		mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+		mat.albedo_color = Color(1.0, 0.18, 0.10, 0.95)
+		mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+		cache["qi_default"] = mat
+		set_meta(&"_proj_materials", cache)
 	node.material_override = mat
 	node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	var it := _add(node, pos, dir.normalized() * speed, radius, damage, "qi", "enemy")

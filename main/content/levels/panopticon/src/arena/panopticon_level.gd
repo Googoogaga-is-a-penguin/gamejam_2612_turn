@@ -65,6 +65,8 @@ func _post_start_level() -> void:
 	arena["experiment_panel"]["experiment"].reset_experiment()
 	if "--panopticon-after-flashback" in TurnSession.level_arguments():
 		_start_after_flashback()
+	if MonsterAudit.is_enabled():
+		setup_random_monster_collision_test.call_deferred()
 
 
 func _start_after_flashback() -> void:
@@ -305,3 +307,28 @@ func constrain_player(previous: Vector3) -> void:
 	rig.global_position = resolved
 	rig.weapon_xf.origin += delta
 	player._swing_cur_xf.origin += delta
+
+
+func setup_random_monster_collision_test(seed_override := -1) -> void:
+	_clear_enemies()
+	var p_pos := MonsterAudit.snap_to_walkable(nav, Vector3(0.0, 0.0, 52.0), Vector3(0.0, 0.0, 62.0), 0, 1.4)
+	player.reset(Transform3D(Basis.IDENTITY, p_pos))
+	player.rig.ground_height = 0.0
+	P.set_value("rules.god_mode", true)
+	var s_val := seed_override if seed_override >= 0 else MonsterAudit.seed_for_level(2)
+	var arng := RandomNumberGenerator.new()
+	arng.seed = s_val
+	_monster_audit = MonsterAudit.begin_audit("panopticon", 2, s_val, false)
+	var roster := MonsterAudit.build_mixed_roster(arng, 7)
+	var center_p := MonsterAudit.snap_to_walkable(nav, Vector3(3.0, 0.0, 35.0), Vector3(-13.0, 0.0, 34.0), 0, 1.8)
+	for i in roster.size():
+		var rad := arng.randf_range(0.18, 0.65) if i < 3 else arng.randf_range(1.6, 5.4)
+		var ang := arng.randf_range(0.0, TAU)
+		var sp := center_p + Vector3(cos(ang) * rad, 0.0, sin(ang) * rad)
+		sp = MonsterAudit.snap_to_walkable(nav, sp, center_p, i, 1.32)
+		sp.y = sentinel_support_floor(sp)
+		_spawn_audit_ground_mob(roster[i], sp, i, atan2(p_pos.x - sp.x, p_pos.z - sp.z))
+	total_enemies = _count_countable_enemies()
+	state = "fight"
+	state_t = 0.0
+	ActorSep.resolve_live_enemies_xz(enemies)

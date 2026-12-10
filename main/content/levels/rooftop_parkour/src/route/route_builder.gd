@@ -14,7 +14,7 @@ const MatLib := preload("res://rooftop_parkour/src/route/route_mats.gd")
 
 const U := 1.0 / 0.547
 # Both rooftop arenas bake this route. Bump the revision when its geometry changes.
-const ROUTE_GEOMETRY_REVISION := 2
+const ROUTE_GEOMETRY_REVISION := 3
 
 # A -------------------------------------------------------------------------
 const A_CX := 0.0
@@ -776,6 +776,49 @@ static func _build_bridge(kit, ctx: Dictionary) -> void:
 		kit.flanged_pipe("copper", "metal_dark",
 			Vector3(px + sx * 0.42, BR_TOP - 0.35, B_FAR - 0.4),
 			Vector3(px + sx * 0.42, C_TOP - 0.95, C_Z0 + 0.4), 0.13, 4.8, 8, Color.WHITE, C_DARK)
+
+		# Walkable collision boxes for the flanking connecting pipe-rods (B -> Bridge -> C)
+		# and underslung raker steel I-beams, keeping the central jump gap completely open.
+		var pipe_z0 := B_FAR - 0.4
+		var pipe_z1 := C_Z0 + 0.4
+		var pipe_xa := minf(float(sx) * 4.67, float(sx) * 5.45)
+		var pipe_xb := maxf(float(sx) * 4.67, float(sx) * 5.45)
+		var pipe_segs := 16
+		for pi in pipe_segs:
+			var t0 := float(pi) / float(pipe_segs)
+			var t1 := float(pi + 1) / float(pipe_segs)
+			var tm := (t0 + t1) * 0.5
+			var seg_z0 := lerpf(pipe_z0, pipe_z1, t0)
+			var seg_z1 := lerpf(pipe_z0, pipe_z1, t1)
+			var pipe_top := lerpf(BR_TOP + 0.15, C_TOP - 0.45, tm) + 0.28
+			_solid(ctx, pipe_xa, pipe_xb, pipe_top - 0.88, pipe_top, seg_z0, seg_z1, true)
+			_platform_box_strict(ctx, pipe_xa - 0.58, pipe_xb + 0.58, seg_z0 - 0.12, seg_z1 + 0.12, pipe_top)
+
+		var raker_b_segs := 72
+		var rb_z_end := BR_CZ - BR_HZ
+		for ri in raker_b_segs:
+			var rz0 := lerpf(B_FAR, rb_z_end, float(ri) / float(raker_b_segs))
+			var rz1 := lerpf(B_FAR, rb_z_end, float(ri + 1) / float(raker_b_segs))
+			var rzm := (rz0 + rz1) * 0.5
+			var rt := (rzm - B_FAR) / ((BR_CZ - BR_HZ + 0.4) - B_FAR)
+			var rxc := lerpf(float(sx) * 3.6, gx, rt)
+			var ryc := lerpf(B_DECK - 4.8, BR_TOP - 1.25, rt)
+			var rtop := ryc + 0.277
+			_solid(ctx, rxc - 0.14, rxc + 0.14, ryc - 0.277, rtop, rz0, rz1, true)
+			_platform_box_strict(ctx, rxc - 0.72, rxc + 0.72, rz0 - 0.08, rz1 + 0.08, rtop)
+
+		var raker_c_segs := 60
+		var rc_z_start := BR_CZ + BR_HZ
+		for ri2 in raker_c_segs:
+			var cz0 := lerpf(rc_z_start, C_Z0, float(ri2) / float(raker_c_segs))
+			var cz1 := lerpf(rc_z_start, C_Z0, float(ri2 + 1) / float(raker_c_segs))
+			var czm := (cz0 + cz1) * 0.5
+			var ct := (czm - (BR_CZ + BR_HZ - 0.4)) / (C_Z0 - (BR_CZ + BR_HZ - 0.4))
+			var cxc := lerpf(gx, float(sx) * 3.6, ct)
+			var cyc := lerpf(BR_TOP - 1.25, C_TOP - 5.2, ct)
+			var ctop := cyc + 0.268
+			_solid(ctx, cxc - 0.14, cxc + 0.14, cyc - 0.268, ctop, cz0, cz1, true)
+			_platform_box_strict(ctx, cxc - 0.72, cxc + 0.72, cz0 - 0.08, cz1 + 0.08, ctop)
 
 	# Steam vent erupting from the east flanking pipe manifold below deck
 	kit.cyl("furnace", 0.24, 0.24, 0.16, Vector3(4.95, BR_TOP + 0.52, BR_CZ + 1.5), Basis.IDENTITY, 10, COL_FURNACE)
@@ -2159,6 +2202,15 @@ static func _platform_box(ctx: Dictionary, x0: float, x1: float, z0: float, z1: 
 	ctx.platforms.append({
 		"c": Vector3((x0 + x1) * 0.5, top, (z0 + z1) * 0.5) * U + o * U,
 		"hx": (x1 - x0) * 0.5 * U, "hz": (z1 - z0) * 0.5 * U, "h": (top + o.y) * U,
+	})
+
+
+static func _platform_box_strict(ctx: Dictionary, x0: float, x1: float, z0: float, z1: float, top: float) -> void:
+	var o: Vector3 = ctx.origin
+	ctx.platforms.append({
+		"c": Vector3((x0 + x1) * 0.5, top, (z0 + z1) * 0.5) * U + o * U,
+		"hx": (x1 - x0) * 0.5 * U, "hz": (z1 - z0) * 0.5 * U, "h": (top + o.y) * U,
+		"strict": true,
 	})
 
 

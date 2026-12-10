@@ -147,17 +147,15 @@ def adapters(episode, enemies):
                 "src/game/leviathan_encounter.gd": "bosses/leviathan/integration/leviathan_encounter.gd",
             }.items()
         }
-    if episode not in {"act", "cargo", "city", "galleria"}:
+    if episode not in {"act", "cargo", "city", "galleria", "shadow_chamber"}:
         return {}
     bindings = {
         "src/game/encounter_unit.gd": "shared/encounter_unit.gd",
         "src/game/arc_encounter.gd": "mobs/arc_sentinel/integration/arc_encounter.gd",
+        "src/game/wheel_encounter.gd": "mobs/wheel_sentry/src/enemies/ranged/wheel_sentry_enemy.gd",
     }
-    if episode in {"act", "city", "galleria"}:
-        bindings["src/game/wheel_encounter.gd"] = "mobs/wheel_sentry/src/enemies/ranged/wheel_sentry_enemy.gd"
-    if episode == "city":
+    if episode in {"cargo", "city", "galleria", "shadow_chamber"}:
         bindings["src/game/shard_encounter.gd"] = "mobs/shard_phantom/integration/shard_encounter.gd"
-    if episode == "galleria":
         bindings["src/game/duelist_encounter.gd"] = "mobs/mech_duelist/src/game/enemy_duelist.gd"
     return {path: (enemies / source).read_text(encoding="utf-8-sig") for path, source in bindings.items()}
 
@@ -178,18 +176,34 @@ def adapt_duelist(text):
 
 
 def adapt_host(episode, relative, text, enemies):
-    if relative.as_posix() == "src/game/projectiles.gd" and episode in {"cargo", "city", "room_shared"}:
-        text += """
+    if relative.as_posix() == "src/game/projectiles.gd" and episode in {"cargo", "city", "galleria", "shadow_chamber", "room_shared"}:
+        if not re.search(r"(?m)^func spawn_shard\(", text):
+            text += """
+
+static var _cached_shuriken_mesh: Mesh = null
+
+
+func _ensure_shuriken_assets() -> Dictionary:
+    if _cached_shuriken_mesh == null:
+        _cached_shuriken_mesh = preload("res://team/shard/scripts/phantom/phantom_kit.gd").shuriken_mesh(4, 0.48, 0.21, 0.06)
+    var cache: Dictionary = get_meta(&"_proj_materials", {})
+    var material: StandardMaterial3D = cache.get("shuriken_mat")
+    if material == null:
+        material = StandardMaterial3D.new()
+        material.albedo_color = Color("#ffae62")
+        material.emission = Color("#ff751f")
+        material.emission_enabled = true
+        material.emission_energy_multiplier = 3.0
+        cache["shuriken_mat"] = material
+        set_meta(&"_proj_materials", cache)
+    return {"mesh": _cached_shuriken_mesh, "mat": material}
+
 
 func spawn_shard(pos: Vector3, direction: Vector3, speed: float, damage: float, shooter = null) -> Dictionary:
+    var assets := _ensure_shuriken_assets()
     var node := MeshInstance3D.new()
-    node.mesh = preload("res://team/shard/scripts/phantom/phantom_kit.gd").shuriken_mesh(4, 0.48, 0.21, 0.06)
-    var material := StandardMaterial3D.new()
-    material.albedo_color = Color("#ffae62")
-    material.emission = Color("#ff751f")
-    material.emission_enabled = true
-    material.emission_energy_multiplier = 3.0
-    node.material_override = material
+    node.mesh = assets["mesh"]
+    node.material_override = assets["mat"]
     var it := _add(node, pos, direction * speed, 0.32, damage, "qi", "enemy")
     var d := direction.normalized() if direction.length_squared() > 1e-6 else Vector3.FORWARD
     var az := randf_range(0.0, TAU)
@@ -208,7 +222,7 @@ func spawn_shard(pos: Vector3, direction: Vector3, speed: float, damage: float, 
     it["snd"] = Snd.loop_on("shuriken_fly", node, {"gain": 0.85, "prio": 3})
     return it
 """.replace("    ", "\t")
-    if episode not in {"act", "city", "galleria", "room_shared"}:
+    if episode not in {"act", "cargo", "city", "galleria", "shadow_chamber", "room_shared"}:
         return text
     wheel = enemies / "mobs/wheel_sentry"
     relative = relative.as_posix()
@@ -227,14 +241,15 @@ func spawn_shard(pos: Vector3, direction: Vector3, speed: float, damage: float, 
                     text = text.replace("v.rate = clampf(lerpf(", "v.rate = v.base_rate * clampf(lerpf(")
                     chunk = chunk.replace("v.base_rate = rate", "v.base_rate = rate\n\tv.rate = rate")
                 text += "\n\n" + chunk + "\n"
-    if relative == "src/audio/synth.gd":
+    if relative == "src/audio/synth.gd" and '"sentry_charge":' not in text:
         source = (wheel / relative).read_text(encoding="utf-8-sig")
         begin = source.index('\t\t"sentry_charge":')
         end = source.index('\t\t"laser":', begin)
         text = text.replace('\t\t"laser":', source[begin:end] + '\t\t"laser":', 1)
     if relative == "src/audio/audio.gd":
-        text = text.replace('"qi_loop", "sentry_charge",', '"qi_loop", "sentry_charge", "sentry_break",', 1)
-        text = text.replace('"swing_light", "hit", "clang"', '"swing_light", "hit", "clang", "sentry_break"', 1)
+        if '"sentry_break"' not in text:
+            text = text.replace('"qi_loop", "sentry_charge",', '"qi_loop", "sentry_charge", "sentry_break",', 1)
+            text = text.replace('"swing_light", "hit", "clang"', '"swing_light", "hit", "clang", "sentry_break"', 1)
     if relative == "src/core/params.gd":
         source = (wheel / relative).read_text(encoding="utf-8-sig")
         specs = [line for line in source.splitlines()

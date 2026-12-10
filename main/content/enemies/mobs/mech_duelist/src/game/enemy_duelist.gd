@@ -78,6 +78,7 @@ var last_causal_action_id: int = 0
 var last_causal_kind: StringName = &""
 var _sim_state: Dictionary = {}
 var _sim_env: Dictionary = {}
+var _sim_peers: Array = []
 
 
 func set_causal_hit(action_id: int, ckind: StringName) -> void:
@@ -274,11 +275,75 @@ func push_aside(delta_xz: Vector3) -> Vector3:
 	return (goal - from).slide(Vector3.UP)
 
 
+func _pack_duelist_peers() -> void:
+	_sim_peers.clear()
+	if level == null or not (level.get("enemies") is Array):
+		return
+	for other in level.get("enemies"):
+		if other == self or not (other is Object):
+			continue
+		var pd := ActorSep.pack_live_enemy_peer_dict(other as Object)
+		if not pd.is_empty():
+			_sim_peers.append(pd)
+
+
+func apply_separation_pos(desired_gp: Vector3) -> Vector3:
+	if not alive or zero_g_mode or rig == null or _airborne or _blink_state != "idle":
+		return ground_position()
+	var from: Vector3 = rig.global_position
+	var goal := Vector3(desired_gp.x, from.y, desired_gp.z)
+	var my_car: Variant = get_meta(&"deck") if has_meta(&"deck") else null
+	if my_car is Node3D and is_instance_valid(my_car):
+		var c3 := my_car as Node3D
+		var lim := _deck_usable_limits(c3)
+		var lp: Vector3 = c3.global_transform.affine_inverse() * goal
+		lp.x = clampf(lp.x, -float(lim["lim_x"]), float(lim["lim_x"]))
+		lp.z = clampf(lp.z, -float(lim["lim_z"]), float(lim["lim_z"]))
+		lp.y = 0.0
+		goal = c3.global_transform * lp
+	elif rig.attack_ground_move.is_valid():
+		goal = rig.attack_ground_move.call(from, goal)
+	elif sequence != null and sequence.patrol != null and sequence.patrol.ground_move.is_valid():
+		goal = sequence.patrol.ground_move.call(from, goal)
+	elif level != null and level.has_method("sentinel_ground_move"):
+		goal = level.sentinel_ground_move(from, goal)
+		goal.y = rig.floor_height(goal, goal.y + 0.65)
+	else:
+		goal = HitMath.resolve_circles(goal, body_radius(), _cover, goal.y)
+		if _bounds.size.length_squared() > 0.1:
+			goal.x = clampf(goal.x, _bounds.position.x + 2.2, _bounds.end.x - 2.2)
+			goal.z = clampf(goal.z, _bounds.position.z + 2.2, _bounds.end.z - 2.2)
+	if player != null and player.alive and player.rig != null:
+		goal = ActorSep.constrain_enemy_from_player_xz(from, goal, body_height(),
+			player.rig.global_position, ActorSep.PLAYER_RADIUS + body_radius(), rig.attack_ground_move)
+	var delta := goal - from
+	if delta.length_squared() > 1e-9:
+		if my_car is Node3D and is_instance_valid(my_car) and get_parent() == my_car:
+			position = (my_car as Node3D).global_transform.affine_inverse() * goal
+			rig.position = Vector3.ZERO
+		else:
+			rig.global_position = goal
+		sequence.shift_world_frame(delta)
+		if rig.get("_skeleton") != null:
+			rig._skeleton.sync()
+	return rig.global_position
+
+
 func _avoid_player_ground(from: Vector3, to: Vector3) -> Vector3:
-	if player == null or not player.alive or player.rig == null:
-		return to
-	return ActorSep.constrain_enemy_from_player_xz(from, to, body_height(),
-		player.rig.global_position, ActorSep.PLAYER_RADIUS + body_radius())
+	var safe := to
+	if player != null and player.alive and player.rig != null:
+		safe = ActorSep.constrain_enemy_from_player_xz(from, safe, body_height(),
+			player.rig.global_position, ActorSep.PLAYER_RADIUS + body_radius())
+	_pack_duelist_peers()
+	if not _sim_peers.is_empty():
+		var my_car_id := 0
+		if has_meta(&"deck"):
+			var dc = get_meta(&"deck")
+			if dc is Object and is_instance_valid(dc):
+				my_car_id = (dc as Object).get_instance_id()
+		safe = ActorSep.constrain_enemy_from_peers_xz(get_instance_id(), slot_idx, from, safe,
+			body_radius(), body_height(), _sim_peers, rig.attack_ground_move, my_car_id)
+	return safe
 
 
 func on_attack_blocked() -> void:
@@ -767,6 +832,9 @@ func _step_zero_g(dt: float) -> void:
 	var cur_move_name := "pursuit_sweep" if sequence.normal_move == PursuitSweep else "double_cut"
 	var cur_windup: float = float(sequence.normal_move.WINDUP_END) if sequence.normal_move != null else 0.30
 
+	_pack_duelist_peers()
+	_sim_state["id"] = get_instance_id()
+	_sim_state["slot_idx"] = slot_idx
 	_sim_state["pos"] = saved_pos
 	_sim_state["vel"] = zero_g_vel
 	_sim_state["yaw"] = rig.rotation.y
@@ -794,6 +862,7 @@ func _step_zero_g(dt: float) -> void:
 	_sim_env["body_radius"] = body_radius()
 	_sim_env["body_height"] = body_height()
 	_sim_env["center_offset"] = center_off
+	_sim_env["other_enemies"] = _sim_peers
 	_sim_env["advance_clip"] = false
 
 	var ev := SimEnemyCore.step_mech_duelist(_sim_state, _sim_env, dt)
@@ -805,7 +874,11 @@ func _step_zero_g(dt: float) -> void:
 	_zg_dash_dir = _sim_state["zg_dash_dir"] as Vector3
 	zero_g_vel = _sim_state["zero_g_vel"] as Vector3
 	swung_serial = int(_sim_state["swung_serial"])
-	rig.global_position = _sim_state["pos"] as Vector3
+	var new_zg_pos: Vector3 = _sim_state["pos"] as Vector3
+	var zg_delta: Vector3 = new_zg_pos - (rig.global_position as Vector3)
+	rig.global_position = new_zg_pos
+	if in_normal and zg_delta.length_squared() > 1e-8:
+		sequence.shift_world_frame(zg_delta)
 	rig.rotation.y = float(_sim_state["yaw"])
 
 	if ev.has("sfx"):
@@ -894,10 +967,26 @@ func _choose_car_landing_local(p_car: Node3D, from_world: Vector3) -> Vector3:
 		var ang := TAU * float(i) / 12.0
 		cands.append(p2 + Vector2(cos(ang), sin(ang)) * BLINK_PREFERRED_DIST)
 
+	var deck_peers: Array[Vector3] = []
+	if level != null and level.get("enemies") is Array:
+		for other in level.get("enemies"):
+			if other == self or not (other is Object) or not is_instance_valid(other):
+				continue
+			var sh_c := ActorSep.live_enemy_collision_shape(other as Object)
+			if not bool(sh_c.get("active", false)) or sh_c.get("car") != p_car:
+				continue
+			var olp: Vector3 = inv * (sh_c["pos"] as Vector3)
+			deck_peers.append(Vector3(olp.x, float(sh_c["r"]), olp.z))
 	var best_c := Vector2(0.0, -lim_z if p2.y >= 0.0 else lim_z)
 	var best_score := -INF
 	for raw_c in cands:
 		var c := Vector2(clampf(raw_c.x, -lim_x, lim_x), clampf(raw_c.y, -lim_z, lim_z))
+		var peer_pen := 0.0
+		for dp in deck_peers:
+			var req_dp := body_radius() + dp.y + 0.20
+			var d_dp := c.distance_to(Vector2(dp.x, dp.z))
+			if d_dp < req_dp:
+				peer_pen += (req_dp - d_dp) * 80.0
 		var off := c - p2
 		var d := off.length()
 		var dir2 := off / d if d > 1e-4 else approach2
@@ -912,6 +1001,7 @@ func _choose_car_landing_local(p_car: Node3D, from_world: Vector3) -> Vector3:
 			score = 60.0 - (d - BLINK_MAX_DIST) * 4.0 + align_approach * 1.5 + align_view * 1.5
 		else:
 			score = d * 12.0 + align_approach * 0.5 + align_view * 0.5
+		score -= peer_pen
 		if score > best_score:
 			best_score = score
 			best_c = c

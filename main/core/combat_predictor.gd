@@ -543,6 +543,31 @@ func _submit_snapshot(snap: SnapScript, now_usec: int) -> void:
 
 ## Called once per frame from main.gd. Dispatches coalesced / predict-always slots
 ## and delivers completed prediction results to CG controller when eligible.
+func warm_level(main_scene: Object) -> void:
+	if not _running:
+		ensure_started()
+	var level: Object = main_scene.get("level") if main_scene != null else null
+	var player: Object = main_scene.get("player") if main_scene != null else null
+	if level == null and main_scene != null and main_scene.has_method("combat_targets"):
+		level = main_scene
+	if level == null or player == null:
+		return
+	var prig: Variant = player.get("rig")
+	if prig is Object and (prig as Object).has_method("hit_parts"):
+		(prig as Object).call("hit_parts")
+	_warmed_level_id = level.get_instance_id()
+	SnapScript.capture(main_scene if main_scene != null else level, player, &"parry", &"", 0, {}, true)
+	var all_enemies: Array = []
+	if level.get("enemies") is Array:
+		all_enemies.append_array(level.get("enemies") as Array)
+	if level.has_method("get_prespawned_enemies"):
+		var pe: Variant = level.call("get_prespawned_enemies")
+		if pe is Array:
+			all_enemies.append_array(pe as Array)
+	if not all_enemies.is_empty():
+		SnapScript.warm_prespawned_enemies(level, all_enemies)
+
+
 func tick(main_scene: Object, _dt: float) -> void:
 	if not _running:
 		ensure_started()

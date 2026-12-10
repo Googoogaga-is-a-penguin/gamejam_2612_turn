@@ -16,6 +16,8 @@ const StaticBatch = preload("res://core/static_batch.gd")
 const Cooked = preload("res://core/cooked_assets.gd")
 const NavField = preload("res://core/nav_field.gd")
 const LevelDeath = preload("res://core/death_field.gd")
+const ActorSep = preload("res://core/actor_separation.gd")
+const MonsterAudit = preload("res://core/monster_collision_audit.gd")
 const FOLD_EYE_RISE := 0.33 # Matches the duelist arena's eye-height offset in world units.
 
 const PAL_MOB := {"tag": "mob", "accent": Color(0.30, 1.0, 0.72), "tint": Color(0.80, 0.92, 1.02),
@@ -54,6 +56,7 @@ var _preloaded_arena: Dictionary = {}
 var _preloaded_nav: RefCounted
 var _preloaded_geometry: RefCounted
 var _rooftop_weather: RooftopWeather
+var _monster_audit: Dictionary = {}
 
 
 static func is_countable_enemy(e) -> bool:
@@ -263,6 +266,8 @@ func _finalize_level_state(reuse: bool, landing: Dictionary = {}, docked_car: No
 	Snd.set_arena(arena)
 	if on_level_changed.is_valid():
 		on_level_changed.call(index, String(arena.get("name_cn", "")), String(arena.get("hint", "")))
+	if MonsterAudit.is_enabled():
+		setup_random_monster_collision_test.call_deferred()
 
 
 func apply_landing_weather(weather: Dictionary) -> void:
@@ -408,9 +413,12 @@ func step(dt: float, ctx: Dictionary) -> void:
 	state_t += dt
 	# 敌人
 	for e in enemies:
-		if is_instance_valid(e):
+		if is_instance_valid(e) and not ActorSep.is_live_enemy_dormant(e):
 			e.step(dt, ctx)
 			_clamp_enemy(e)
+	ActorSep.resolve_live_enemies_xz(enemies, Callable(self, "_clamp_enemy"))
+	if not _monster_audit.is_empty():
+		MonsterAudit.record_step(_monster_audit, enemies, Callable(self, "_audit_antenna_bounds"))
 	# 影子（相机 / 遮罩是静态的：这里只同步每个角色影子网格的位姿 + 跟手感参数）
 	if shadow != null and is_instance_valid(shadow):
 		shadow.refresh()
@@ -457,6 +465,8 @@ func _clamp_enemy(e) -> void:
 		return
 	var b: AABB = arena.get("bounds", AABB())
 	if b.size.length() < 0.1:
+		return
+	if antenna_variant and nav != null:
 		return
 	# 用世界坐标夹（rig 在敌人节点下会自己漂移，不能夹 local position）
 	var wp: Vector3 = e.rig.global_position
@@ -539,3 +549,101 @@ func build_markers() -> Array:
 		out.append({"screen": screen, "off": off, "kind": e.kind, "dist": d,
 			"seen": not off, "world": c})
 	return out
+
+
+func get_monster_collision_audit() -> Dictionary:
+	return _monster_audit
+
+
+func phase_visible(enemy) -> bool:
+	if cam == null or cam.camera == null:
+		return false
+	return cam.camera.is_position_in_frustum(enemy.center()) and melee_clear(cam.camera.global_position, enemy.center())
+
+
+func _audit_antenna_bounds(_e, pos: Vector3) -> bool:
+	if not pos.is_finite() or pos.y < -30.0:
+		return false
+	var b: AABB = arena.get("bounds", AABB())
+	if b.size.length_squared() > 1.0:
+		return pos.x >= b.position.x - 4.0 and pos.x <= b.end.x + 4.0 and pos.z >= b.position.z - 4.0 and pos.z <= b.end.z + 4.0
+	return true
+
+
+func setup_random_monster_collision_test(seed_override := -1) -> void:
+	if is_in_cinematic():
+		skip_cinematic()
+	var boss_unit: Node3D = enemies[0] if (not enemies.is_empty() and is_instance_valid(enemies[0])) else null
+	for idx_e in range(enemies.size() - 1, 0, -1):
+		if is_instance_valid(enemies[idx_e]):
+			enemies[idx_e].queue_free()
+		enemies.remove_at(idx_e)
+	archers.clear()
+	var p_xf: Transform3D = arena.get("player_spawn", Transform3D.IDENTITY)
+	player.reset(p_xf)
+	player.rig.ground_height = p_xf.origin.y
+	P.set_value("rules.god_mode", true)
+	if boss_unit != null and boss_unit.get("controller") != null:
+		boss_unit.controller.finish_intro()
+	var boss_gp: Vector3 = boss_unit.ground_position() if boss_unit != null else (p_xf.origin + Vector3(0.0, 0.0, -14.0))
+	var center_p := p_xf.origin.lerp(boss_gp, 0.62)
+	center_p.y = sentinel_support_floor(center_p)
+	var s_val := seed_override if seed_override >= 0 else MonsterAudit.seed_for_level(7)
+	var arng := RandomNumberGenerator.new()
+	arng.seed = s_val
+	_monster_audit = MonsterAudit.begin_audit("antenna_plaza", 7, s_val, false)
+	var roster := MonsterAudit.build_mixed_roster(arng, 7)
+	for i in roster.size():
+		var rad := arng.randf_range(0.20, 0.75) if i < 2 else arng.randf_range(1.6, 5.5)
+		var ang := arng.randf_range(0.0, TAU)
+		var sp := MonsterAudit.snap_to_walkable(nav, center_p + Vector3(cos(ang) * rad, 0.0, sin(ang) * rad), center_p, i, 1.32)
+		sp.y = sentinel_support_floor(sp)
+		var mkind := roster[i]
+		var unit: Node3D = null
+		match mkind:
+			"wheel":
+				var W: Script = load("res://src/game/wheel_encounter.gd")
+				unit = W.new()
+				unit.level = self
+				unit.slot_idx = i + 1
+				add_child(unit)
+				unit.global_position = sp
+				unit.setup_sentry(0.0, 0.5 + float(i % 3) * 0.2)
+				unit.set("_strafe", 1.0 if (i % 2 == 0) else -1.0)
+				archers.append(unit)
+			"duelist":
+				var D: Script = load("res://src/game/duelist_encounter.gd")
+				unit = D.new()
+				unit.level = self
+				unit.slot_idx = i + 1
+				add_child(unit)
+				unit.setup_duelist(player, arena.get("cover", []), arena.get("bounds", AABB()), sp, 3.0, 0.0)
+				unit.rig.ground_sampler = Callable(self, "duelist_floor")
+				unit.rig.attack_ground_move = Callable(self, "sentinel_ground_move")
+				unit.sequence.patrol.ground_move = Callable(self, "sentinel_ground_move")
+				unit.phase = unit.Phase.MELEE
+				unit.sequence.time = unit.Sequence.END
+				unit.sequence.patrol.begin(unit.rig, 0.05)
+			"shard":
+				var S: Script = load("res://src/game/shard_encounter.gd")
+				unit = S.new()
+				unit.level = self
+				unit.slot_idx = i + 1
+				add_child(unit)
+				unit.global_position = sp
+			_:
+				var A: Script = load("res://src/game/arc_encounter.gd")
+				unit = A.new()
+				unit.level = self
+				unit.slot_idx = i + 1
+				add_child(unit)
+				unit.global_position = sp
+				unit.use_ground_routes(sentinel_ground_move, sentinel_support_floor, sentinel_waypoint)
+		unit.spawn_xf = unit.global_transform
+		if unit.rig != null:
+			unit.spawn_rig_xf = unit.rig.transform
+		enemies.append(unit)
+	total_enemies = _count_countable_enemies()
+	state = "fight"
+	state_t = 0.0
+	ActorSep.resolve_live_enemies_xz(enemies, Callable(self, "_clamp_enemy"))

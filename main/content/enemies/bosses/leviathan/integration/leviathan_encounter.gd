@@ -105,6 +105,18 @@ func ground_position() -> Vector3:
 	return Vector3(bc.x, global_position.y, bc.z)
 
 
+func body_radius() -> float:
+	if not alive:
+		return 0.0
+	if boss != null and boss.get("BODY_R") != null:
+		return float(boss.BODY_R) * U * BOSS_SCALE_MUL
+	return 1.5 * U * BOSS_SCALE_MUL
+
+
+func body_height() -> float:
+	return 7.5 * U * BOSS_SCALE_MUL
+
+
 func center() -> Vector3:
 	if boss == null:
 		return global_position + Vector3.UP * (6.0 * U * BOSS_SCALE_MUL)

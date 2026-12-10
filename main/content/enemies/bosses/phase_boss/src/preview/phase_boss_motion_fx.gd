@@ -19,6 +19,7 @@ var _coverage: Dictionary = {}
 var _energy_mesh := ImmediateMesh.new()
 var _glare: OmniLight3D
 var _warning: StandardMaterial3D
+var _trace_material: StandardMaterial3D
 var _audio: AudioStreamPlayer
 var _cue_tones: Dictionary = {}
 var _trail_mesh := ArrayMesh.new()
@@ -39,17 +40,17 @@ func configure(model: Node3D) -> void:
 	_warning.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	_warning.cull_mode = BaseMaterial3D.CULL_DISABLED
 	_warning.vertex_color_use_as_albedo = true
-	var trace_material := StandardMaterial3D.new()
-	trace_material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	trace_material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	trace_material.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
-	trace_material.cull_mode = BaseMaterial3D.CULL_DISABLED
-	trace_material.vertex_color_use_as_albedo = true
-	var trace := Kit.add(self, _trail_mesh, trace_material)
+	_trace_material = StandardMaterial3D.new()
+	_trace_material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	_trace_material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	_trace_material.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+	_trace_material.cull_mode = BaseMaterial3D.CULL_DISABLED
+	_trace_material.vertex_color_use_as_albedo = true
+	var trace := Kit.add(self, _trail_mesh, _trace_material)
 	trace.top_level = true
 	trace.global_transform = Transform3D.IDENTITY
 	trace.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	var energy := Kit.add(self, _energy_mesh, trace_material)
+	var energy := Kit.add(self, _energy_mesh, _trace_material)
 	energy.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	_glare = OmniLight3D.new()
 	_glare.omni_range = 11.0
@@ -57,7 +58,7 @@ func configure(model: Node3D) -> void:
 	_glare.light_energy = 0.0
 	add_child(_glare)
 	_audio = AudioStreamPlayer.new()
-	_audio.volume_db = -11.0
+	_audio.volume_db = -80.0
 	add_child(_audio)
 	var recordings := get_node_or_null("/root/TurnEnemyAudio")
 	var fallbacks := {
@@ -76,10 +77,60 @@ func configure(model: Node3D) -> void:
 	for cue: String in fallbacks:
 		var recording: AudioStream = recordings.stream("fold", cue) if recordings != null else null
 		_cue_tones[cue] = recording if recording != null else fallbacks[cue].call()
-	# 折相外壳 shader 的渲染管线变体在第一次 material_overlay 时才编译，
-	# 实测会在首次折相当帧卡 ~150ms。趁加载期把 overlay 挂到第一块拼件上
-	# 渲几帧，让引擎提前编好变体。
-	_warm_overlay.call_deferred()
+	set_process(false)
+
+
+func get_extra_warmup_specs() -> Array:
+	var specs: Array = []
+	if _trace_material != null:
+		var imm := ImmediateMesh.new()
+		imm.surface_begin(Mesh.PRIMITIVE_TRIANGLES)
+		imm.surface_set_color(Color.WHITE)
+		imm.surface_add_vertex(Vector3.ZERO)
+		imm.surface_add_vertex(Vector3(0.01, 0.0, 0.0))
+		imm.surface_add_vertex(Vector3(0.0, 0.01, 0.0))
+		imm.surface_end()
+		specs.append({"mesh": imm, "mat": _trace_material, "shadow": false, "transparency": 0.0, "overlay": null})
+		var st_tr := SurfaceTool.new()
+		st_tr.begin(Mesh.PRIMITIVE_TRIANGLES)
+		st_tr.set_color(Color.WHITE); st_tr.add_vertex(Vector3.ZERO)
+		st_tr.set_color(Color.WHITE); st_tr.add_vertex(Vector3(0.01, 0.0, 0.0))
+		st_tr.set_color(Color.WHITE); st_tr.add_vertex(Vector3(0.0, 0.01, 0.0))
+		var trail_am := ArrayMesh.new()
+		trail_am.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, st_tr.commit_to_arrays())
+		specs.append({"mesh": trail_am, "mat": _trace_material, "shadow": false, "transparency": 0.0, "overlay": null})
+	if _warning != null:
+		var st_w := SurfaceTool.new()
+		st_w.begin(Mesh.PRIMITIVE_TRIANGLES)
+		st_w.set_color(Color.WHITE); st_w.add_vertex(Vector3.ZERO)
+		st_w.set_color(Color.WHITE); st_w.add_vertex(Vector3(0.01, 0.0, 0.0))
+		st_w.set_color(Color.WHITE); st_w.add_vertex(Vector3(0.0, 0.0, 0.01))
+		specs.append({"mesh": st_w.commit(), "mat": _warning, "shadow": false, "transparency": 0.0, "overlay": null})
+	var seen := {}
+	for i in _pieces.size():
+		var piece: MeshInstance3D = _pieces[i]
+		if piece == null or piece.mesh == null or piece.mesh.get_surface_count() == 0:
+			continue
+		var rs_fmt: int = ((piece.mesh as ArrayMesh).surface_get_format(0) if piece.mesh is ArrayMesh else int(RenderingServer.mesh_get_surface(piece.mesh.get_rid(), 0).get("format", 0)))
+		var pmat: Material = piece.material_override
+		if pmat == null:
+			pmat = piece.get_active_material(0)
+		if pmat == null:
+			continue
+		var sh_on: bool = (_piece_shadows[i] if i < _piece_shadows.size() else piece.cast_shadow) != GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		var key := "%d|%s|%d|%d" % [pmat.get_instance_id(), piece.mesh.get_class(), rs_fmt, 1 if sh_on else 0]
+		if seen.has(key):
+			continue
+		seen[key] = true
+		specs.append({
+			"mesh": piece.mesh,
+			"skin": piece.skin,
+			"mat": pmat,
+			"shadow": sh_on,
+			"transparency": 0.28,
+			"overlay": _phase_mat,
+		})
+	return specs
 
 
 var _warm_left := 0
@@ -381,10 +432,50 @@ func advance_audio(clip: String, before: float, after: float) -> void:
 				[Motion.CANNON_CHARGE, "cannon_charge"], [Motion.CANNON_FIRE, "cannon_fire"], [Motion.CANNON_STOW, "cannon_lift"]]
 		"tail", "tail_left":
 			cues = [[Motion.TAIL_CONTACT_BEGIN + 0.08, "tail_sweep"]]
+	var eff_gain := _effective_sfx_gain()
+	if eff_gain <= 0.0001:
+		_audio.volume_db = -80.0
+		if _audio.playing:
+			_audio.stop()
+		return
+	var target_db := -11.0 + linear_to_db(eff_gain)
+	if _audio.playing:
+		_audio.volume_db = target_db
 	for cue: Array in cues:
 		if before < cue[0] and after >= cue[0]:
 			_audio.stream = _cue_tones[cue[1]]
+			_audio.volume_db = target_db
 			_audio.play()
+
+
+func _effective_sfx_gain() -> float:
+	var master_v := 1.0
+	var fg_v := 1.0
+	var sess := get_node_or_null("/root/TurnSession")
+	if sess != null:
+		if sess.has_method("sound_service"):
+			var snd = sess.call("sound_service")
+			if snd != null and snd.get("master") != null:
+				master_v = float(snd.get("master"))
+			elif sess.has_method("get_option"):
+				master_v = float(sess.call("get_option", "audio.master", 1.0))
+			if snd != null and snd.get("fg_volume") != null:
+				fg_v = float(snd.get("fg_volume"))
+			elif sess.has_method("get_option"):
+				fg_v = float(sess.call("get_option", "audio.fg_volume", 1.0))
+		elif sess.has_method("get_option"):
+			master_v = float(sess.call("get_option", "audio.master", 1.0))
+			fg_v = float(sess.call("get_option", "audio.fg_volume", 1.0))
+	else:
+		var snd_local := get_node_or_null("/root/Snd")
+		if snd_local != null:
+			if snd_local.get("master") != null:
+				master_v = float(snd_local.get("master"))
+			if snd_local.get("fg_volume") != null:
+				fg_v = float(snd_local.get("fg_volume"))
+	if master_v <= 0.001 or fg_v <= 0.0001:
+		return 0.0
+	return master_v * fg_v
 
 
 func prepare_clip(driver: Motion, clip: String, preserve_trail := false) -> void:

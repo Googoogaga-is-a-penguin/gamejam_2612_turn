@@ -13,16 +13,19 @@ const Opening := preload("res://warehouse/src/arena/warehouse_intro.gd")
 const BODY_RADIUS := 1.10
 const BODY_HEIGHT := 3.80
 const SENTINEL_BODY_HEIGHT := 2.8
+const GATE_SENTINEL_RADIUS := 1.78
+const GATE_LOUVER_CLEAR_Z := 0.14
 const DOOR_OPEN := 8.86
 const DOOR_FULLY_OPEN := 9.77
 const ARRIVAL_START := 9.92
 const DOOR_CLOSE := 12.90
-const GATE_STAGING := [Vector3(-1.95, 0, -17.25), Vector3(2.18, 0, -17.40), Vector3(0, 0, -19.22)]
+const GATE_STAGING := [Vector3(-1.95, 0, -18.10), Vector3(2.18, 0, -18.25), Vector3(0, 0, -19.75)]
 
 var _opening: Node
 var _scene_clock := 0.0
 var _ride_solid := -1
 var _gate_open := 0.0
+var _nav_gate_blocked := true
 var _rng := RandomNumberGenerator.new()
 var _spilled: Node3D
 var _floor_chop: Variant = null
@@ -51,10 +54,46 @@ func start_level_async(loading: Node = null) -> void:
 	_post_start_level()
 
 
-func _post_start_level() -> void:
+func _clear_enemies() -> void:
 	for actor in _exit_cast:
-		actor.queue_free()
+		if is_instance_valid(actor):
+			actor.queue_free()
 	_exit_cast.clear()
+	super._clear_enemies()
+
+
+func _prespawn_exit_sentinels() -> void:
+	if not _exit_cast.is_empty():
+		return
+	for at: Vector3 in StreetAccess.FIRST_WAVE:
+		var actor := Sentinel.new()
+		actor.level = self
+		actor.position = arena.street_origin + at * Market.U
+		actor.process_mode = Node.PROCESS_MODE_DISABLED
+		add_child(actor)
+		actor.rig.rotation.y = StreetAccess.opening_sentinel_yaw(at)
+		actor.rig.play_anim("idle")
+		actor.rig._process(0.0)
+		if actor.has_method("hit_parts"):
+			actor.hit_parts()
+		if actor.has_method("mark_radius"):
+			actor.mark_radius()
+		actor.hide()
+		_exit_cast.append(actor)
+
+
+func _post_start_level() -> void:
+	_prespawn_exit_sentinels()
+	for i in _exit_cast.size():
+		var actor := _exit_cast[i]
+		if is_instance_valid(actor) and i < StreetAccess.FIRST_WAVE.size():
+			var at: Vector3 = StreetAccess.FIRST_WAVE[i]
+			actor.position = arena.street_origin + at * Market.U
+			actor.rig.rotation.y = StreetAccess.opening_sentinel_yaw(at)
+			actor.rig.play_anim("idle")
+			actor.rig._process(0.0)
+			actor.process_mode = Node.PROCESS_MODE_DISABLED
+			actor.hide()
 	get_parent().get("hud").show()
 	arena["camera_geometry"] = geometry
 	player.rig.follow_platform_height = false
@@ -72,6 +111,8 @@ func _post_start_level() -> void:
 	enemies[2].anchor_index = 0
 	if _opening != null:
 		_begin_combat()
+		if MonsterAudit.is_enabled():
+			setup_random_monster_collision_test.call_deferred()
 		return
 	_opening = Opening.new()
 	add_child(_opening)
@@ -81,6 +122,8 @@ func _post_start_level() -> void:
 		enemies[i].global_position = GATE_STAGING[i] * Market.U
 		enemies[i].show()
 		_stage_arrival(i, _opening.time, 0.0)
+	if MonsterAudit.is_enabled():
+		setup_random_monster_collision_test.call_deferred()
 
 
 func is_in_cinematic() -> bool:
@@ -146,6 +189,10 @@ func step_cinematic(dt: float) -> bool:
 
 func _begin_combat() -> void:
 	_opening.finish()
+	_move_gate(0.0)
+	if not _nav_gate_blocked:
+		nav = NavField.build(arena, Market.nav_spec(arena))
+		_nav_gate_blocked = true
 	for lamp: MeshInstance3D in arena["gate_lamps"]:
 		lamp.hide()
 	player.reset(arena["player_spawn"])
@@ -156,6 +203,7 @@ func _begin_combat() -> void:
 		enemy.show()
 	state = "fight"
 	state_t = 0.0
+	_keep_sentinels_clear()
 
 
 func _ease(start: float, end: float, t: float) -> float:
@@ -172,6 +220,7 @@ func _spawn_enemies() -> void:
 	var phantom := Phantom.new()
 	add_child(phantom)
 	_register_enemy(phantom, arena["anchors"][0])
+	_prespawn_exit_sentinels()
 
 
 func _spawn_enemies_async(_loading: Node = null) -> void:
@@ -188,6 +237,9 @@ func _spawn_enemies_async(_loading: Node = null) -> void:
 	_register_enemy(phantom, arena["anchors"][0])
 	if tree != null:
 		await tree.process_frame
+	_prespawn_exit_sentinels()
+	if tree != null:
+		await tree.process_frame
 
 
 func _register_enemy(enemy, at: Vector3) -> void:
@@ -195,6 +247,10 @@ func _register_enemy(enemy, at: Vector3) -> void:
 	enemy.position = at
 	enemy.spawn_xf = enemy.global_transform
 	enemy.spawn_rig_xf = enemy.rig.transform
+	if enemy.has_method("hit_parts"):
+		enemy.hit_parts()
+	if enemy.has_method("mark_radius"):
+		enemy.mark_radius()
 	enemies.append(enemy)
 
 
@@ -224,29 +280,63 @@ func sentinel_ground_move(from: Vector3, goal: Vector3) -> Vector3:
 
 
 func _slide_sentinel_past_freight(from: Vector3, goal: Vector3) -> Vector3:
+	var resolved := goal
+	if _gate_open < 0.65 and arena.has("gate_solid"):
+		var gate_box: AABB = arena["solids"][arena["gate_solid"]]
+		if gate_box.has_volume() and gate_box.position.y < resolved.y + SENTINEL_BODY_HEIGHT and gate_box.end.y > resolved.y:
+			if MoveSolver.foot_overlaps(gate_box, resolved, GATE_SENTINEL_RADIUS, arena["solid_orientations"]):
+				var safe_from := Vector3(from.x, resolved.y, maxf(from.z, gate_box.end.z + GATE_SENTINEL_RADIUS))
+				resolved = MoveSolver.solve(safe_from, resolved, {"solids": [gate_box],
+					"solid_orientations": arena["solid_orientations"],
+					"radius": GATE_SENTINEL_RADIUS, "height": SENTINEL_BODY_HEIGHT,
+					"step_up": 0.0, "clamp_y": Vector2(resolved.y, resolved.y)})
 	for flow: Dictionary in arena["cargo_traffic"]:
 		for flight: Dictionary in flow["lanes"]:
 			var box: AABB = arena["solids"][flight["solid"]]
-			if not box.has_volume() or box.position.y >= goal.y + SENTINEL_BODY_HEIGHT or box.end.y <= goal.y:
+			if not box.has_volume() or box.position.y >= resolved.y + SENTINEL_BODY_HEIGHT or box.end.y <= resolved.y:
 				continue
-			if not MoveSolver.foot_overlaps(box, goal, NAV_SENTINEL_RADIUS, arena["solid_orientations"]):
+			if not MoveSolver.foot_overlaps(box, resolved, NAV_SENTINEL_RADIUS, arena["solid_orientations"]):
 				continue
 			# Moving freight can force a sidestep. The navigation surface still owns the foot height.
-			from.y = goal.y
-			return MoveSolver.solve(from, goal, {"solids": arena["solids"],
+			from.y = resolved.y
+			return MoveSolver.solve(from, resolved, {"solids": arena["solids"],
 				"solid_orientations": arena["solid_orientations"],
 				"radius": NAV_SENTINEL_RADIUS, "height": SENTINEL_BODY_HEIGHT,
-				"step_up": 0.0, "clamp_y": Vector2(goal.y, goal.y)})
-	return goal
+				"step_up": 0.0, "clamp_y": Vector2(resolved.y, resolved.y)})
+	return resolved
 
 
 func _keep_sentinels_clear() -> void:
+	var gate_closed := state == "fight" and _gate_open < 0.65 and arena.has("gate_solid")
+	var gate_box: AABB = arena["solids"][arena["gate_solid"]] if gate_closed else AABB()
+	var gate_visual_z := gate_box.end.z + GATE_LOUVER_CLEAR_Z
 	for enemy in enemies:
-		if not enemy is Sentinel or not enemy.alive:
+		if not is_instance_valid(enemy) or not bool(enemy.get("alive")) or ActorSep.is_live_enemy_dormant(enemy):
 			continue
-		var feet: Vector3 = enemy.rig.global_position
+		if String(enemy.get("kind")) == "phase":
+			continue
+		var orig_feet: Vector3 = enemy.ground_position()
+		var feet: Vector3 = orig_feet
 		feet.y = maxf(feet.y, sentinel_support_floor(feet))
-		enemy.rig.global_position = _slide_sentinel_past_freight(feet, feet)
+		var cleared := _slide_sentinel_past_freight(feet, feet)
+		var erig: Variant = enemy.get("rig")
+		if gate_closed and gate_box.has_volume() and cleared.z >= gate_box.position.z \
+				and absf(cleared.x - gate_box.get_center().x) <= gate_box.size.x * 0.5 + GATE_SENTINEL_RADIUS \
+				and erig is Node3D:
+			(erig as Node3D).global_position = cleared
+			var inner_rig: Variant = erig.get("rig")
+			var tip_node: Node3D = inner_rig.get("marker_tip") if inner_rig != null else null
+			if tip_node != null:
+				tip_node.force_update_transform()
+				var tip_z := tip_node.global_position.z
+				if tip_z < gate_visual_z:
+					var pushed := Vector3(cleared.x, cleared.y, cleared.z + (gate_visual_z - tip_z) + 0.04)
+					cleared = _slide_sentinel_past_freight(cleared, pushed)
+		if not cleared.is_equal_approx(orig_feet):
+			if enemy.has_method("apply_separation_pos"):
+				enemy.apply_separation_pos(cleared)
+			elif erig is Node3D:
+				(erig as Node3D).global_position = cleared
 
 
 func _clamp_enemy(_enemy) -> void:
@@ -310,14 +400,15 @@ func street_arrival_position() -> Vector3:
 
 
 func _stage_street_sentinels() -> void:
-	for at: Vector3 in StreetAccess.FIRST_WAVE:
-		var actor := Sentinel.new()
-		actor.position = arena.street_origin + at * Market.U
-		add_child(actor)
-		actor.rig.rotation.y = StreetAccess.opening_sentinel_yaw(at)
-		actor.rig.play_anim("idle")
-		actor.rig._process(0.0)
-		_exit_cast.append(actor)
+	_prespawn_exit_sentinels()
+	for i in _exit_cast.size():
+		var actor := _exit_cast[i]
+		if is_instance_valid(actor):
+			if i < StreetAccess.FIRST_WAVE.size():
+				var at: Vector3 = StreetAccess.FIRST_WAVE[i]
+				actor.position = arena.street_origin + at * Market.U
+				actor.rig.rotation.y = StreetAccess.opening_sentinel_yaw(at)
+			actor.show()
 
 
 func _begin_exit_reveal() -> void:
@@ -383,6 +474,7 @@ func step(dt: float, ctx: Dictionary) -> void:
 	_keep_sentinels_clear()
 	ctx["projectile_geometry"] = geometry
 	super.step(dt, ctx)
+	_keep_sentinels_clear()
 	if state != "egress":
 		return
 	_move_gate(_ease(0.26, 1.58, state_t))
@@ -396,7 +488,6 @@ func step(dt: float, ctx: Dictionary) -> void:
 func _move_gate(amount: float) -> void:
 	if is_equal_approx(_gate_open, amount):
 		return
-	var was_open := _gate_open > 0.95
 	var gate: Node3D = arena["gate"]
 	var delta := Vector3.UP * (amount - _gate_open) * Market.GATE_TRAVEL * Market.U
 	var index: int = arena["gate_solid"]
@@ -406,8 +497,13 @@ func _move_gate(amount: float) -> void:
 	if not geometry.translate_box(prev, delta):
 		_refresh_geometry()
 	_gate_open = amount
-	if was_open != (_gate_open > 0.95):
-		nav = NavField.build(arena, Market.nav_spec(arena))
+	if state != "intro":
+		if _gate_open >= 0.95 and _nav_gate_blocked:
+			nav = NavField.build(arena, Market.nav_spec(arena))
+			_nav_gate_blocked = false
+		elif _gate_open <= 0.05 and not _nav_gate_blocked:
+			nav = NavField.build(arena, Market.nav_spec(arena))
+			_nav_gate_blocked = true
 
 
 func _update_traffic(dt: float) -> void:
@@ -513,6 +609,7 @@ func _reset_interactions() -> void:
 	if changed:
 		_refresh_geometry()
 		nav = NavField.build(arena, Market.nav_spec(arena))
+		_nav_gate_blocked = _gate_open < 0.95
 
 
 func _step_interactions(dt: float) -> void:
@@ -582,6 +679,7 @@ func _apply_freight_hit(hit: Dictionary, direction: Vector3) -> bool:
 			entry["remnant"].show()
 			entry["remnant_body"].set_deferred("collision_layer", LevelDeath.WORLD_LAYER)
 			nav = NavField.build(arena, Market.nav_spec(arena))
+			_nav_gate_blocked = _gate_open < 0.95
 		if _ride_solid == id:
 			_ride_solid = -1
 			var rig = player.rig
@@ -709,3 +807,29 @@ func constrain_player(previous: Vector3) -> void:
 	_move_rig(rig, resolved)
 	_capture_deck(rig)
 	_aim_floor_chop()
+
+
+func setup_random_monster_collision_test(seed_override := -1) -> void:
+	if state == "intro":
+		skip_cinematic()
+	_clear_enemies()
+	var p_pos := Vector3(0.0, 0.0, 0.8) * Market.U
+	player.reset(Transform3D(Basis.IDENTITY, p_pos))
+	player.rig.ground_height = 0.0
+	P.set_value("rules.god_mode", true)
+	var s_val := seed_override if seed_override >= 0 else MonsterAudit.seed_for_level(3)
+	var arng := RandomNumberGenerator.new()
+	arng.seed = s_val
+	_monster_audit = MonsterAudit.begin_audit("warehouse", 3, s_val, false)
+	var center_p := Vector3(0.0, 0.0, -8.6) * Market.U
+	var roster := MonsterAudit.build_mixed_roster(arng, 7)
+	for i in roster.size():
+		var rad := arng.randf_range(0.15, 0.65) if i < 3 else arng.randf_range(1.2, 4.6)
+		var ang := arng.randf_range(0.0, TAU)
+		var sp := MonsterAudit.snap_to_walkable(nav, center_p + Vector3(cos(ang) * rad, 0.0, sin(ang) * rad), center_p, i, 1.32)
+		sp.y = sentinel_support_floor(sp)
+		_spawn_audit_ground_mob(roster[i], sp, i, PI)
+	total_enemies = _count_countable_enemies()
+	state = "fight"
+	state_t = 0.0
+	ActorSep.resolve_live_enemies_xz(enemies)

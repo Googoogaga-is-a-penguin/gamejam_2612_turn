@@ -268,6 +268,35 @@ func sync_params() -> void:
 	fg_volume = _param_volume("audio.fg_volume", fg_volume)
 	bg_volume = _param_volume("audio.bg_volume", bg_volume)
 	muted = master <= 0.001
+	if muted or (fg_volume <= 0.0001 and bg_volume <= 0.0001):
+		_silence_generator()
+	else:
+		_ensure_generator_playing()
+
+
+func _silence_generator() -> void:
+	_cb1.fill(0.0)
+	_cb2.fill(0.0)
+	_ap1.fill(0.0)
+	for v in _voices:
+		if v.loop:
+			v.dormant = true
+			v.atend = 0.0
+			v.g_l = 0.0
+			v.g_r = 0.0
+		else:
+			v.alive = false
+	if _player != null and _player.playing:
+		_player.stop()
+		if _pb != null:
+			_pb.clear_buffer()
+	last_peak = 0.0
+
+
+func _ensure_generator_playing() -> void:
+	if _player != null and not _player.playing:
+		_player.play()
+		_pb = _player.get_stream_playback()
 
 
 ## 读 0..1 的音量参数；参数表里没有这一项时（旧存档 / 旧运行时）退回默认值。
@@ -333,11 +362,14 @@ func _pick_variant() -> int:
 func play_at(kind: String, pos: Vector3, opts := {}) -> int:
 	if muted:
 		return 0
+	var kg_check := _kind_gain(kind)
+	var opt_gain := float(opts.get("gain", 1.0))
+	if kg_check <= 0.0001 or opt_gain <= 0.0001:
+		return 0
 	# 听阈剔除：远到（乘上增益后）已经听不见的单发音根本不该占声部。
-	# global=true（UI / 环境底噪 / 过场演出）不受距离影响，也永远不会被剔除。
 	var is_global := bool(opts.get("global", false))
 	if not is_global:
-		var amp := _distance_atten(pos) * float(opts.get("gain", 1.0)) * _kind_gain(kind)
+		var amp := _distance_atten(pos) * opt_gain * kg_check
 		if amp < AUDIBLE_MIN_GAIN:
 			return 0
 	var v := _alloc(kind, opts)
@@ -483,7 +515,11 @@ func _process(delta: float) -> void:
 	# 两条音量滑块要能实时生效：每帧重新读（两次字典查表，成本可忽略）。
 	fg_volume = _param_volume("audio.fg_volume", fg_volume)
 	bg_volume = _param_volume("audio.bg_volume", bg_volume)
-	if _pb == null or muted:
+	if muted or (fg_volume <= 0.0001 and bg_volume <= 0.0001):
+		_silence_generator()
+		return
+	_ensure_generator_playing()
+	if _pb == null:
 		return
 	var t0 := Time.get_ticks_usec()
 	_update_listener(delta)
@@ -496,8 +532,13 @@ func _process(delta: float) -> void:
 		_tmp_r.resize(avail)
 	if _out.size() != avail:
 		_out.resize(avail)
-	# 没有任何声部时直接推静音（省掉整条混音链与混响）
-	if _voices.is_empty():
+	var has_audible_voice := false
+	for qv in _voices:
+		if qv.alive and _kind_gain(qv.kind) * qv.gain > 0.0001 and not qv.dormant:
+			has_audible_voice = true
+			break
+	# 没有任何可听声部时等待混响自然衰减后清空缓冲并直接推静音
+	if _voices.is_empty() or not has_audible_voice:
 		_silent_frames += 1
 		if _silent_frames > 45:
 			_cb1.fill(0.0)
@@ -597,7 +638,18 @@ func _update_spatial(v: V, dt: float) -> void:
 	v.vel = (p - v.prev_pos) / maxf(dt, 1e-4)
 	v.prev_pos = p
 	v.pos = p
-	# 2D / UI / 环境底噪：固定以听者为参照，永不衰减、永不被听阈剔除
+	if muted or _kind_gain(v.kind) <= 0.0001 or v.gain <= 0.0001:
+		v.dormant = true
+		v.atend = 0.0
+		v.g_l = 0.0
+		v.g_r = 0.0
+		v.d_l = 0.0
+		v.d_r = 0.0
+		v.rate = v.base_rate
+		if not v.loop:
+			v.alive = false
+		return
+	# 2D / UI / 环境底噪：固定以听者为参照，不受距离衰减（但遵守通道零音量剔除）
 	if v.global_sound:
 		v.dormant = false
 		v.atend = 1.0
