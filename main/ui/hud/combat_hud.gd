@@ -110,8 +110,8 @@ func _process(delta: float) -> void:
 		int(_level_left * 30.0), int(_toast_left * 30.0), int(_tutorial_left * 20.0),
 		int(_objective_reveal * 60.0), int(minf(_objective_text_t, 0.3) * 60.0),
 		int(_checkpoint_reveal * 60.0), int(_guard_fill * 64.0), int(_dash_fill * 64.0),
-		_alive, _total, _first_person, _state, _hint, _boss, int(_boss_hp * 10.0),
-		int(_phase_fill * 64.0), _threats.size()
+		_alive, _total, _first_person, _state, _hint, _boss, int(_boss_hp * 100.0),
+		int(_boss_max * 100.0), _phase, _phase_active, int(_phase_fill * 64.0), _threats.size()
 	])
 	if sig != _last_hud_sig or _threats.size() > 0:
 		_last_hud_sig = sig
@@ -135,6 +135,12 @@ func set_level(index: int) -> void:
 	_checkpoint_left = 0.0
 	_checkpoint_reveal = 0.0
 	_checkpoint_target = 0.0
+	_boss = ""
+	_boss_hp = 0.0
+	_boss_max = 0.0
+	_phase = ""
+	_phase_fill = 0.0
+	_phase_active = false
 	if _visor != null and is_instance_valid(_visor):
 		_visor.hide_immediate()
 	_threats.clear()
@@ -393,7 +399,7 @@ func _draw_hud() -> void:
 		_draw_chamfer_plate(rect, Color(Style.INK, 0.24 * fade), Color(Style.FOCUS, 0.34 * fade))
 		_canvas.draw_rect(Rect2(rect.position.x, rect.position.y, 2.5, rect.size.y), Color(Style.FOCUS, 0.78 * fade))
 		_text(_level_name, origin, 34, Color(Style.TEXT, 0.88 * fade))
-	elif _total > 0 and _boss_max <= 0.0 and _alive > 0:
+	elif _total > 0 and (_boss_max <= 0.0 or _total > 1) and _alive > 0:
 		var count_rect := Rect2(36, 34, 126, 42)
 		_draw_chamfer_plate(count_rect, Color(Style.INK, 0.22), Color(Style.FOCUS, 0.28))
 		_text("剩余 %d" % _alive, Vector2(52, 62), 22, Color(Style.MUTED, 0.86))

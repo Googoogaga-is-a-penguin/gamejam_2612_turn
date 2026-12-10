@@ -102,6 +102,7 @@ func _reset_roof_state() -> void:
 	state = "fight"
 	if not _arrival_started:
 		arrive_from_street()
+	_sync_duelist_hud()
 
 
 func arrive_from_street() -> void:
@@ -125,6 +126,7 @@ func arrive_from_street() -> void:
 	var hud = get_parent().get("hud")
 	hud.show_cinematic_dialogue_only(true)
 	hud.show()
+	_sync_duelist_hud()
 
 
 func is_in_cinematic() -> bool:
@@ -156,6 +158,7 @@ func skip_cinematic() -> void:
 		cam.camera.fov = P.getf("cam.first_fov")
 		state = "finished"
 		state_t = 0.0
+		_sync_duelist_hud()
 
 
 func step_cinematic(dt: float) -> bool:
@@ -251,6 +254,7 @@ func _finish_arrival() -> void:
 	hud.clear_message()
 	hud.show_cinematic_dialogue_only(false)
 	hud.show()
+	_sync_duelist_hud()
 
 
 func _step_egress(dt: float) -> void:
@@ -284,6 +288,7 @@ func _begin_departure() -> void:
 		var route: Array = nav.path(feet, Vector3.ZERO, 1.2, DEPARTURE_STEP)
 		if not route.is_empty() and route[-1].distance_to(Vector3.ZERO) < 0.08:
 			_departure_route = route.duplicate()
+	_sync_duelist_hud()
 	get_parent().get("hud").hide()
 
 
@@ -476,6 +481,21 @@ func player_can_act() -> bool:
 	return state == "fight"
 
 
+func _sync_duelist_hud() -> void:
+	var host := get_parent()
+	if host == null:
+		return
+	var hud = host.get("hud")
+	if hud == null or not hud.has_method("set_boss_health"):
+		return
+	if hud.has_method("set_boss_phase"):
+		hud.set_boss_phase("", "", 0.0, false)
+	if state == "fight" and _duelist != null and is_instance_valid(_duelist) and _duelist.alive and _duelist.hp > 0.0:
+		hud.set_boss_health(_duelist.display_name, _duelist.hp, _duelist.max_hp)
+	else:
+		hud.set_boss_health("", 0.0, 0.0)
+
+
 func on_enemy_died(_enemy) -> void:
 	if state == "fight" and alive_count() == 0:
 		state = "roof_egress"
@@ -483,6 +503,7 @@ func on_enemy_died(_enemy) -> void:
 		projectiles.clear_all.call_deferred()
 		if _dialogue_step < 4:
 			_say(3, 2.30)
+	_sync_duelist_hud()
 
 
 func step(dt: float, ctx: Dictionary) -> void:
@@ -495,6 +516,7 @@ func step(dt: float, ctx: Dictionary) -> void:
 		elif _dialogue_step == 2 and _speech_for <= 0.0 and _duelist.hp <= _duelist.max_hp * 0.67:
 			_say(2, 2.40)
 	super.step(dt, ctx)
+	_sync_duelist_hud()
 
 
 func _tick_speech(dt: float) -> void:

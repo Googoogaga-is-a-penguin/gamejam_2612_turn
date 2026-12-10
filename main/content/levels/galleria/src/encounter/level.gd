@@ -350,8 +350,13 @@ func _set_lab_lift(height: float) -> void:
 	if geometry != null and not geometry.translate_box(before, after.position - before.position):
 		geometry = LevelGeometry.build(arena)
 	var open := height >= 4.65
-	if open != (_lab_lift >= 4.65):
+	var closed := is_zero_approx(height)
+	var was_open := _lab_lift >= 4.65
+	var was_closed := is_zero_approx(_lab_lift)
+	if open != was_open or (closed and not was_closed):
 		nav = NavField.build(arena, SceneArena.nav_spec(arena))
+		nav.phys_clear = _nav_phys_clear
+		nav.clear_graphs()
 		var route: Node3D = lab["route"]
 		route.visible = open
 		var lamp: StandardMaterial3D = lab["lamp"]

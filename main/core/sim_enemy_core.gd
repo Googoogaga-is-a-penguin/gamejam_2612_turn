@@ -1739,7 +1739,7 @@ static func step_shard_phantom(state: Dictionary, env: Dictionary, dt: float) ->
 
 		if clip != "attack":
 			var dist_p := to_p.length()
-			var too_far := dist_p > (110.0 if zg else 26.0)
+			var too_far := dist_p > (110.0 if zg else 24.0)
 			if ped <= 0.0:
 				var pv_cb := _cb(env, "phase_visible_cb")
 				var pvis: bool = too_far or (bool(pv_cb.call()) if pv_cb.is_valid() else _b(env.get("phase_visible"), false))
@@ -1757,7 +1757,7 @@ static func step_shard_phantom(state: Dictionary, env: Dictionary, dt: float) ->
 						_push_event(events, "sfx", {"cue": "ping", "pos": ctr_pt, "gain": 0.45})
 					else:
 						state["phase_evade_cd"] = 0.45
-			if not _b(state.get("has_target"), false) and cd <= 0.0 and dist_p < (180.0 if zg else 24.0):
+			if not _b(state.get("has_target"), false) and cd <= 0.0 and dist_p < (180.0 if zg else 26.0):
 				var ctr_pt2 := _v3(env.get("center_world"), pos + Vector3.UP * 2.4)
 				if shard_has_clear_shot(ctr_pt2, aim, env):
 					clip = "attack"

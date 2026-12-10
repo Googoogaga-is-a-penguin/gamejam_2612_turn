@@ -13,16 +13,19 @@ const Opening := preload("res://warehouse/src/arena/warehouse_intro.gd")
 const BODY_RADIUS := 1.10
 const BODY_HEIGHT := 3.80
 const SENTINEL_BODY_HEIGHT := 2.8
+const GATE_SENTINEL_RADIUS := 1.78
+const GATE_LOUVER_CLEAR_Z := 0.14
 const DOOR_OPEN := 8.86
 const DOOR_FULLY_OPEN := 9.77
 const ARRIVAL_START := 9.92
 const DOOR_CLOSE := 12.90
-const GATE_STAGING := [Vector3(-1.95, 0, -17.25), Vector3(2.18, 0, -17.40), Vector3(0, 0, -19.22)]
+const GATE_STAGING := [Vector3(-1.95, 0, -18.10), Vector3(2.18, 0, -18.25), Vector3(0, 0, -19.75)]
 
 var _opening: Node
 var _scene_clock := 0.0
 var _ride_solid := -1
 var _gate_open := 0.0
+var _nav_gate_blocked := true
 var _rng := RandomNumberGenerator.new()
 var _spilled: Node3D
 var _floor_chop: Variant = null
@@ -146,6 +149,10 @@ func step_cinematic(dt: float) -> bool:
 
 func _begin_combat() -> void:
 	_opening.finish()
+	_move_gate(0.0)
+	if not _nav_gate_blocked:
+		nav = NavField.build(arena, Market.nav_spec(arena))
+		_nav_gate_blocked = true
 	for lamp: MeshInstance3D in arena["gate_lamps"]:
 		lamp.hide()
 	player.reset(arena["player_spawn"])
@@ -156,6 +163,7 @@ func _begin_combat() -> void:
 		enemy.show()
 	state = "fight"
 	state_t = 0.0
+	_keep_sentinels_clear()
 
 
 func _ease(start: float, end: float, t: float) -> float:
@@ -224,29 +232,53 @@ func sentinel_ground_move(from: Vector3, goal: Vector3) -> Vector3:
 
 
 func _slide_sentinel_past_freight(from: Vector3, goal: Vector3) -> Vector3:
+	var resolved := goal
+	if _gate_open < 0.65 and arena.has("gate_solid"):
+		var gate_box: AABB = arena["solids"][arena["gate_solid"]]
+		if gate_box.has_volume() and gate_box.position.y < resolved.y + SENTINEL_BODY_HEIGHT and gate_box.end.y > resolved.y:
+			if MoveSolver.foot_overlaps(gate_box, resolved, GATE_SENTINEL_RADIUS, arena["solid_orientations"]):
+				var safe_from := Vector3(from.x, resolved.y, maxf(from.z, gate_box.end.z + GATE_SENTINEL_RADIUS))
+				resolved = MoveSolver.solve(safe_from, resolved, {"solids": [gate_box],
+					"solid_orientations": arena["solid_orientations"],
+					"radius": GATE_SENTINEL_RADIUS, "height": SENTINEL_BODY_HEIGHT,
+					"step_up": 0.0, "clamp_y": Vector2(resolved.y, resolved.y)})
 	for flow: Dictionary in arena["cargo_traffic"]:
 		for flight: Dictionary in flow["lanes"]:
 			var box: AABB = arena["solids"][flight["solid"]]
-			if not box.has_volume() or box.position.y >= goal.y + SENTINEL_BODY_HEIGHT or box.end.y <= goal.y:
+			if not box.has_volume() or box.position.y >= resolved.y + SENTINEL_BODY_HEIGHT or box.end.y <= resolved.y:
 				continue
-			if not MoveSolver.foot_overlaps(box, goal, NAV_SENTINEL_RADIUS, arena["solid_orientations"]):
+			if not MoveSolver.foot_overlaps(box, resolved, NAV_SENTINEL_RADIUS, arena["solid_orientations"]):
 				continue
 			# Moving freight can force a sidestep. The navigation surface still owns the foot height.
-			from.y = goal.y
-			return MoveSolver.solve(from, goal, {"solids": arena["solids"],
+			from.y = resolved.y
+			return MoveSolver.solve(from, resolved, {"solids": arena["solids"],
 				"solid_orientations": arena["solid_orientations"],
 				"radius": NAV_SENTINEL_RADIUS, "height": SENTINEL_BODY_HEIGHT,
-				"step_up": 0.0, "clamp_y": Vector2(goal.y, goal.y)})
-	return goal
+				"step_up": 0.0, "clamp_y": Vector2(resolved.y, resolved.y)})
+	return resolved
 
 
 func _keep_sentinels_clear() -> void:
+	var gate_closed := state == "fight" and _gate_open < 0.65 and arena.has("gate_solid")
+	var gate_box: AABB = arena["solids"][arena["gate_solid"]] if gate_closed else AABB()
+	var gate_visual_z := gate_box.end.z + GATE_LOUVER_CLEAR_Z
 	for enemy in enemies:
 		if not enemy is Sentinel or not enemy.alive:
 			continue
 		var feet: Vector3 = enemy.rig.global_position
 		feet.y = maxf(feet.y, sentinel_support_floor(feet))
-		enemy.rig.global_position = _slide_sentinel_past_freight(feet, feet)
+		feet = _slide_sentinel_past_freight(feet, feet)
+		if gate_closed and gate_box.has_volume() and feet.z >= gate_box.position.z 				and absf(feet.x - gate_box.get_center().x) <= gate_box.size.x * 0.5 + GATE_SENTINEL_RADIUS:
+			enemy.rig.global_position = feet
+			var inner_rig: Variant = enemy.rig.get("rig")
+			var tip_node: Node3D = inner_rig.get("marker_tip") if inner_rig != null else null
+			if tip_node != null:
+				tip_node.force_update_transform()
+				var tip_z := tip_node.global_position.z
+				if tip_z < gate_visual_z:
+					var pushed := Vector3(feet.x, feet.y, feet.z + (gate_visual_z - tip_z) + 0.04)
+					feet = _slide_sentinel_past_freight(feet, pushed)
+		enemy.rig.global_position = feet
 
 
 func _clamp_enemy(_enemy) -> void:
@@ -383,6 +415,7 @@ func step(dt: float, ctx: Dictionary) -> void:
 	_keep_sentinels_clear()
 	ctx["projectile_geometry"] = geometry
 	super.step(dt, ctx)
+	_keep_sentinels_clear()
 	if state != "egress":
 		return
 	_move_gate(_ease(0.26, 1.58, state_t))
@@ -396,7 +429,6 @@ func step(dt: float, ctx: Dictionary) -> void:
 func _move_gate(amount: float) -> void:
 	if is_equal_approx(_gate_open, amount):
 		return
-	var was_open := _gate_open > 0.95
 	var gate: Node3D = arena["gate"]
 	var delta := Vector3.UP * (amount - _gate_open) * Market.GATE_TRAVEL * Market.U
 	var index: int = arena["gate_solid"]
@@ -406,8 +438,13 @@ func _move_gate(amount: float) -> void:
 	if not geometry.translate_box(prev, delta):
 		_refresh_geometry()
 	_gate_open = amount
-	if was_open != (_gate_open > 0.95):
-		nav = NavField.build(arena, Market.nav_spec(arena))
+	if state != "intro":
+		if _gate_open >= 0.95 and _nav_gate_blocked:
+			nav = NavField.build(arena, Market.nav_spec(arena))
+			_nav_gate_blocked = false
+		elif _gate_open <= 0.05 and not _nav_gate_blocked:
+			nav = NavField.build(arena, Market.nav_spec(arena))
+			_nav_gate_blocked = true
 
 
 func _update_traffic(dt: float) -> void:
@@ -513,6 +550,7 @@ func _reset_interactions() -> void:
 	if changed:
 		_refresh_geometry()
 		nav = NavField.build(arena, Market.nav_spec(arena))
+		_nav_gate_blocked = _gate_open < 0.95
 
 
 func _step_interactions(dt: float) -> void:
@@ -582,6 +620,7 @@ func _apply_freight_hit(hit: Dictionary, direction: Vector3) -> bool:
 			entry["remnant"].show()
 			entry["remnant_body"].set_deferred("collision_layer", LevelDeath.WORLD_LAYER)
 			nav = NavField.build(arena, Market.nav_spec(arena))
+			_nav_gate_blocked = _gate_open < 0.95
 		if _ride_solid == id:
 			_ride_solid = -1
 			var rig = player.rig
