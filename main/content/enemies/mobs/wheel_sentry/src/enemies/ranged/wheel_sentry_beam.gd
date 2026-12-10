@@ -26,38 +26,38 @@ var _sheath_material: ShaderMaterial
 var _glow_material: ShaderMaterial
 var _lane_material: ShaderMaterial
 var _ring_material: StandardMaterial3D
+var _preallocated := false
+static var _warmup_lane_mesh: ArrayMesh = null
 
 
-func configure(origin: Vector3, forward: Vector3, width: float, arena: Dictionary) -> void:
-	start = origin
-	direction = forward.normalized()
+static func _get_warmup_lane_mesh() -> ArrayMesh:
+	if _warmup_lane_mesh == null:
+		var st := SurfaceTool.new()
+		st.begin(Mesh.PRIMITIVE_TRIANGLES)
+		st.set_uv(Vector2(0.0, 0.0)); st.add_vertex(Vector3(0.0, 0.0, 0.0))
+		st.set_uv(Vector2(1.0, 0.0)); st.add_vertex(Vector3(0.01, 0.0, 0.0))
+		st.set_uv(Vector2(0.5, 1.0)); st.add_vertex(Vector3(0.0, 0.0, 0.01))
+		_warmup_lane_mesh = st.commit()
+	return _warmup_lane_mesh
+
+
+func preallocate(width := 0.55) -> void:
+	if _preallocated:
+		return
+	_preallocated = true
 	radius = width
-	obstruction_distance = trace_obstruction(start, direction, arena)
-	var camera := get_viewport().get_camera_3d()
-	var camera_far := camera.far if camera != null else 500.0
-	var bounds: AABB = arena.get("bounds", AABB())
-	# With an open ray, draw past the camera's far plane from anywhere in the arena.
-	var visible_distance := camera_far * 2.0 + bounds.size.length()
-	end = start + direction * (obstruction_distance if is_finite(obstruction_distance) else visible_distance)
-	var distance := maxf(start.distance_to(end), 0.01)
-	global_position = start
-	var up := Vector3.FORWARD if absf(direction.y) > 0.999 else Vector3.UP
-	look_at(start + direction, up)
-
 	_core_material = _tube_material(Color("fff5cb"), 0.0)
 	_sheath_material = _tube_material(Color("ffae3e"), 0.58)
 	_glow_material = _tube_material(Color("ff611e"), 1.0)
-	_aim_line = _tube(radius * 0.09, distance, _tube_material(Color("ff6931"), 0.0))
-	_core = _tube(radius * 0.43, distance, _core_material)
-	_sheath = _tube(radius * 0.69, distance, _sheath_material)
-	_glow = _tube(radius, distance, _glow_material)
+	_aim_line = _tube(radius * 0.09, 1.0, _tube_material(Color("ff6931"), 0.0))
+	_core = _tube(radius * 0.43, 1.0, _core_material)
+	_sheath = _tube(radius * 0.69, 1.0, _sheath_material)
+	_glow = _tube(radius, 1.0, _glow_material)
 
-	var flat := Vector2(end.x - start.x, end.z - start.z)
-	var floor_strip := _warning_mesh(arena, flat)
 	_lane_material = ShaderMaterial.new()
 	_lane_material.shader = LaneShader
-	_lane_material.set_shader_parameter("length_world", flat.length())
-	_lane = _mesh(floor_strip, _lane_material)
+	_lane_material.set_shader_parameter("length_world", 1.0)
+	_lane = _mesh(_get_warmup_lane_mesh(), _lane_material)
 	_lane.top_level = true
 	_lane.global_transform = Transform3D.IDENTITY
 
@@ -76,13 +76,10 @@ func configure(origin: Vector3, forward: Vector3, width: float, arena: Dictionar
 	hit_ball.radius = maxf(radius * 0.65, 0.28)
 	hit_ball.height = hit_ball.radius * 2.0
 	_impact_ball = _mesh(hit_ball, _emission(Color("ffb85c"), 5.5))
-	_impact_ball.hide()
 	_impact_light = OmniLight3D.new()
 	_impact_light.light_color = Color("ff7834")
 	_impact_light.omni_range = 14.0
-	_impact_light.visible = false
 	add_child(_impact_light)
-	_apply_beam_length(distance)
 
 	var ring := TorusMesh.new()
 	ring.inner_radius = radius * 0.84
@@ -90,10 +87,65 @@ func configure(origin: Vector3, forward: Vector3, width: float, arena: Dictionar
 	ring.rings = 32
 	ring.ring_segments = 6
 	_ring_material = _emission(Color("ff973d"), 2.8)
+	_rings.clear()
 	for i in 5:
 		var rim := _mesh(ring, _ring_material)
 		rim.rotation.x = PI * 0.5
 		_rings.append(rim)
+	deactivate()
+
+
+func deactivate() -> void:
+	visible = false
+	if _lane != null:
+		_lane.visible = false
+	if _muzzle != null:
+		_muzzle.visible = false
+	if _muzzle_light != null:
+		_muzzle_light.visible = false
+		_muzzle_light.light_energy = 0.0
+	if _impact_ball != null:
+		_impact_ball.visible = false
+	if _impact_light != null:
+		_impact_light.visible = false
+		_impact_light.light_energy = 0.0
+	for n: MeshInstance3D in [_aim_line, _core, _sheath, _glow]:
+		if n != null:
+			n.visible = false
+	for rim: MeshInstance3D in _rings:
+		if rim != null:
+			rim.visible = false
+
+
+func configure(origin: Vector3, forward: Vector3, width: float, arena: Dictionary) -> void:
+	if not _preallocated:
+		preallocate(width)
+	start = origin
+	direction = forward.normalized()
+	radius = width
+	obstruction_distance = trace_obstruction(start, direction, arena)
+	var camera := get_viewport().get_camera_3d()
+	var camera_far := camera.far if camera != null else 500.0
+	var bounds: AABB = arena.get("bounds", AABB())
+	var visible_distance := camera_far * 2.0 + bounds.size.length()
+	end = start + direction * (obstruction_distance if is_finite(obstruction_distance) else visible_distance)
+	var distance := maxf(start.distance_to(end), 0.01)
+	visible = true
+	global_position = start
+	var up := Vector3.FORWARD if absf(direction.y) > 0.999 else Vector3.UP
+	look_at(start + direction, up)
+
+	var flat := Vector2(end.x - start.x, end.z - start.z)
+	_lane.mesh = _warning_mesh(arena, flat)
+	_lane.global_transform = Transform3D.IDENTITY
+	_lane_material.set_shader_parameter("length_world", flat.length())
+	_muzzle.visible = true
+	_muzzle_light.visible = true
+	_impact_ball.hide()
+	_impact_light.visible = false
+	_apply_beam_length(distance)
+	for rim: MeshInstance3D in _rings:
+		rim.visible = true
 	show_warning(0.0)
 
 

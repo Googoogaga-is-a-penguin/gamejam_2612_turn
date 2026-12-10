@@ -1151,10 +1151,13 @@ func _switch(index: int, extra_arguments := PackedStringArray()) -> void:
 		# A separate material showcase would hold the middle of the shot in black.
 		if not airlock_cut:
 			await _warmup_shaders_sliced(current, to_id)
-		_loading.set_stage("准备就绪", 1.0)
-		await RenderingServer.frame_post_draw
 		if hide_during_init and is_instance_valid(current):
 			(current as Node3D).visible = prev_current_visible
+		var cp_node: Variant = current.get("_combat_predictor") if is_instance_valid(current) else null
+		if cp_node is Object and (cp_node as Object).has_method("warm_level"):
+			(cp_node as Object).call("warm_level", current)
+		_loading.set_stage("准备就绪", 1.0)
+		await RenderingServer.frame_post_draw
 		_end_loading()
 		current.process_mode = current_mode
 	if index >= 0:
@@ -1175,7 +1178,22 @@ func _switch(index: int, extra_arguments := PackedStringArray()) -> void:
 		_film.record_level(current)
 
 
-## 仅对 Tier 2 运行期缓存中尚未预编译的材质做分帧预热，完成后写回本地缓存。
+static var _warm_stub_mesh: ArrayMesh = null
+static var _warm_session_variants: Dictionary = {}
+
+
+static func _get_default_warmup_mesh() -> ArrayMesh:
+	if _warm_stub_mesh != null:
+		return _warm_stub_mesh
+	var q := QuadMesh.new()
+	q.size = Vector2(0.01, 0.01)
+	var am := ArrayMesh.new()
+	am.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, q.get_mesh_arrays())
+	_warm_stub_mesh = am
+	return am
+
+
+## 对本进程尚未编译的材质及本关全部 (精确顶点压缩格式 / 骨骼蒙皮 / 阴影 / 透明度 / material_overlay / MultiMesh / 点光源特化) 管线变体做分帧预热。
 func _warmup_shaders_sliced(scene: Node, level_id := "") -> void:
 	if scene != null and scene.has_meta(&"skip_shader_warmup"):
 		print("[load] shader warmup skipped by level meta")
@@ -1187,81 +1205,226 @@ func _warmup_shaders_sliced(scene: Node, level_id := "") -> void:
 	var cam := get_viewport().get_camera_3d()
 	if cam == null:
 		return
-	var mats := {}
-	var add_if_cold := func(mat: Material) -> void:
-		if mat == null:
+	var specs := {}
+	var add_spec := func(mat: Material, mesh_obj: Mesh, surf_idx: int, skin_obj: Skin, shadow: bool, transp: float, overlay: Material, is_mm: bool, mm_custom: bool) -> void:
+		if mat == null and overlay == null:
 			return
-		if shader_prewarmer != null and shader_prewarmer.is_material_warm(mat):
+		var mk := ShaderPrewarmer.material_key(mat) if mat != null else "null"
+		var ok := ShaderPrewarmer.material_key(overlay) if overlay != null else ""
+		if mk.is_empty() and ok.is_empty():
 			return
-		var k := ShaderPrewarmer.material_key(mat)
-		if not k.is_empty() and not mats.has(k):
-			mats[k] = mat
+		var use_mesh: Mesh = mesh_obj if (mesh_obj != null and mesh_obj.get_surface_count() > 0) else _get_default_warmup_mesh()
+		var si := clampi(surf_idx, 0, maxi(0, use_mesh.get_surface_count() - 1))
+		var rs_fmt: int = ((use_mesh as ArrayMesh).surface_get_format(si) if use_mesh is ArrayMesh else int(RenderingServer.mesh_get_surface(use_mesh.get_rid(), si).get("format", 0)))
+		var mcls := use_mesh.get_class()
+		var tr_flag := 1 if transp > 0.001 else 0
+		var sh_flag := 1 if shadow else 0
+		var mm_flag := (2 if mm_custom else 1) if is_mm else 0
+		var sk_flag := 1 if skin_obj != null else 0
+		var vkey := "%s|c=%s|f=%d|s=%d|t=%d|m=%d|k=%d|o=%s" % [mk, mcls, rs_fmt, sh_flag, tr_flag, mm_flag, sk_flag, ok]
+		if _warm_session_variants.has(vkey) or specs.has(vkey):
+			return
+		specs[vkey] = {
+			"vkey": vkey,
+			"mat": mat,
+			"mesh": use_mesh,
+			"surf_idx": si,
+			"skin": skin_obj,
+			"shadow": shadow,
+			"transparency": transp,
+			"overlay": overlay,
+			"is_mm": is_mm,
+			"mm_custom": mm_custom,
+		}
 	var collect := func(root: Node) -> void:
 		if root == null:
 			return
 		for mi in root.find_children("*", "MeshInstance3D", true, false):
 			var m3 := mi as MeshInstance3D
-			add_if_cold.call(m3.material_override)
-			if m3.mesh != null:
+			var sh := m3.cast_shadow != GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			var tr := m3.transparency
+			var ov := m3.material_overlay
+			var sk: Skin = m3.skin
+			if m3.mesh != null and m3.mesh.get_surface_count() > 0:
 				for si in m3.mesh.get_surface_count():
-					add_if_cold.call(m3.get_surface_override_material(si))
-					add_if_cold.call(m3.mesh.surface_get_material(si))
+					var active_m: Material = m3.material_override
+					if active_m == null:
+						active_m = m3.get_surface_override_material(si)
+					if active_m == null:
+						active_m = m3.mesh.surface_get_material(si)
+					add_spec.call(active_m, m3.mesh, si, sk, sh, tr, ov, false, false)
+			elif m3.material_override != null or ov != null:
+				add_spec.call(m3.material_override, null, 0, sk, sh, tr, ov, false, false)
 		for mmi in root.find_children("*", "MultiMeshInstance3D", true, false):
 			var m3i := mmi as MultiMeshInstance3D
-			add_if_cold.call(m3i.material_override)
-			if m3i.multimesh != null and m3i.multimesh.mesh != null:
+			if m3i.multimesh != null and m3i.multimesh.mesh != null and m3i.multimesh.mesh.get_surface_count() > 0:
+				var use_cd := m3i.multimesh.use_custom_data
+				var sh2 := m3i.cast_shadow != GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 				for si2 in m3i.multimesh.mesh.get_surface_count():
-					add_if_cold.call(m3i.multimesh.mesh.surface_get_material(si2))
+					var mm_mat: Material = m3i.material_override
+					if mm_mat == null:
+						mm_mat = m3i.multimesh.mesh.surface_get_material(si2)
+					add_spec.call(mm_mat, m3i.multimesh.mesh, si2, null, sh2, m3i.transparency, m3i.material_overlay, true, use_cd)
+		for n in root.find_children("*", "Node", true, false):
+			if n.has_method("get_extra_warmup_specs"):
+				var exs: Variant = n.call("get_extra_warmup_specs")
+				if exs is Array:
+					for item in (exs as Array):
+						if item is Dictionary:
+							var d := item as Dictionary
+							add_spec.call(
+								d.get("mat") as Material,
+								d.get("mesh") as Mesh,
+								int(d.get("surf_idx", 0)),
+								d.get("skin") as Skin,
+								bool(d.get("shadow", false)),
+								float(d.get("transparency", 0.0)),
+								d.get("overlay") as Material,
+								bool(d.get("is_mm", false)),
+								bool(d.get("mm_custom", false))
+							)
+			if n.has_method("get_warmup_materials"):
+				var wms: Variant = n.call("get_warmup_materials")
+				if wms is Array:
+					for wm in (wms as Array):
+						if wm is Material:
+							add_spec.call(wm as Material, null, 0, null, false, 0.0, null, false, false)
 	collect.call(scene)
 	var fx_node: Node = _services.get("fx") if _services != null else null
 	collect.call(fx_node)
 	var df_script = load("res://core/death_fracture.gd")
 	if df_script != null:
-		add_if_cold.call(df_script.call("_cap_material"))
+		var st_df := SurfaceTool.new()
+		st_df.begin(Mesh.PRIMITIVE_TRIANGLES)
+		st_df.set_normal(Vector3.UP); st_df.set_uv(Vector2.ZERO); st_df.add_vertex(Vector3.ZERO)
+		st_df.set_normal(Vector3.UP); st_df.set_uv(Vector2.RIGHT); st_df.add_vertex(Vector3(0.01, 0.0, 0.0))
+		st_df.set_normal(Vector3.UP); st_df.set_uv(Vector2.DOWN); st_df.add_vertex(Vector3(0.0, 0.0, 0.01))
+		var df_mesh := st_df.commit()
+		add_spec.call(df_script.call("_cap_material"), df_mesh, 0, null, true, 0.0, null, false, false)
+		add_spec.call(df_script.call("_cap_material"), df_mesh, 0, null, false, 0.0, null, false, false)
 	var bs_script = load("res://core/blade_scorch.gd")
 	if bs_script != null:
-		add_if_cold.call(bs_script.call("ensure_material"))
-	if mats.is_empty():
-		print("[load] shader warmup HIT for %s (0 cold materials)" % level_id)
+		add_spec.call(bs_script.call("ensure_material"), null, 0, null, false, 0.0, null, false, false)
+	if specs.is_empty():
+		print("[load] shader warmup HIT for %s (0 cold pipeline variants)" % level_id)
 		return
 
 	var t_w0 := Time.get_ticks_usec()
-	var cold_list: Array = mats.values()
+	var cold_list: Array = specs.values()
 	var total := cold_list.size()
 	var holder := Node3D.new()
 	holder.name = "ShaderWarmup"
 	get_tree().root.add_child(holder)
-	holder.global_transform = cam.global_transform * Transform3D(Basis.IDENTITY, Vector3(0.0, 0.0, -2.5))
-	var quad := QuadMesh.new()
-	quad.size = Vector2(0.02, 0.02)
-	var slice_size := 2 if "d3d12" in ShaderPrewarmer._current_driver_lower() else 4
+	holder.global_transform = cam.global_transform * Transform3D(Basis.IDENTITY, Vector3(0.0, 0.0, -2.2))
+	var warm_dir: DirectionalLight3D = null
+	for dl in scene.find_children("*", "DirectionalLight3D", true, false):
+		var d3 := dl as DirectionalLight3D
+		if not d3.visible or d3.light_energy <= 0.0:
+			continue
+		var anc_ok := true
+		var cur_anc: Node = d3.get_parent()
+		while cur_anc != null and cur_anc != scene:
+			if cur_anc is Node3D and not (cur_anc as Node3D).visible:
+				anc_ok = false
+				break
+			cur_anc = cur_anc.get_parent()
+		if anc_ok:
+			warm_dir = DirectionalLight3D.new()
+			warm_dir.name = "WarmupDirLight"
+			warm_dir.light_color = d3.light_color
+			warm_dir.light_energy = maxf(0.01, d3.light_energy)
+			warm_dir.shadow_enabled = d3.shadow_enabled
+			warm_dir.directional_shadow_mode = d3.directional_shadow_mode
+			warm_dir.directional_shadow_blend_splits = d3.directional_shadow_blend_splits
+			warm_dir.sky_mode = d3.sky_mode
+			holder.add_child(warm_dir)
+			break
+	var warm_omni := OmniLight3D.new()
+	warm_omni.name = "WarmupOmni"
+	warm_omni.omni_range = 1.5
+	warm_omni.light_energy = 0.002
+	warm_omni.shadow_enabled = false
+	warm_omni.visible = false
+	holder.add_child(warm_omni)
+	var slice_size := 2 if "d3d12" in ShaderPrewarmer._current_driver_lower() else 24
 	var idx := 0
 	while idx < total:
 		for c in holder.get_children():
-			c.queue_free()
+			if c != warm_omni and c != warm_dir:
+				c.queue_free()
 		var end := mini(idx + slice_size, total)
 		for j in range(idx, end):
-			var m: Material = cold_list[j]
-			var mi := MeshInstance3D.new()
-			mi.mesh = quad
-			mi.material_override = m
-			mi.position = Vector3(float(j - idx) * 0.03, 0.0, 0.0)
-			mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-			holder.add_child(mi)
-			if shader_prewarmer != null:
+			var sp: Dictionary = cold_list[j]
+			var m: Material = sp["mat"]
+			var ov_m: Material = sp["overlay"]
+			var use_m: Mesh = sp["mesh"]
+			var sk_obj: Skin = sp["skin"]
+			var sc := 0.0005
+			var ab: AABB = use_m.get_aabb()
+			var ab_center := (ab.position + ab.size * 0.5) * sc if ab.size.length_squared() > 1e-8 else Vector3.ZERO
+			var slot_pos := Vector3(float(j - idx) * 0.008 - 0.09, 0.0, 0.0) - ab_center
+			if bool(sp["is_mm"]):
+				var mmi := MultiMeshInstance3D.new()
+				var mm := MultiMesh.new()
+				mm.transform_format = MultiMesh.TRANSFORM_3D
+				mm.use_custom_data = bool(sp["mm_custom"])
+				mm.mesh = use_m
+				mm.instance_count = 1
+				mm.set_instance_transform(0, Transform3D.IDENTITY)
+				if mm.use_custom_data:
+					mm.set_instance_custom_data(0, Color(0.5, 0.5, 0.5, 1.0))
+				mmi.multimesh = mm
+				mmi.material_override = m
+				mmi.material_overlay = ov_m
+				mmi.transparency = float(sp["transparency"])
+				mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON if bool(sp["shadow"]) else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+				mmi.scale = Vector3(sc, sc, sc)
+				mmi.position = slot_pos
+				holder.add_child(mmi)
+			else:
+				var mi := MeshInstance3D.new()
+				mi.mesh = use_m
+				var s_idx := int(sp.get("surf_idx", 0))
+				if use_m != null and use_m.get_surface_count() > 1 and s_idx >= 0 and s_idx < use_m.get_surface_count():
+					mi.set_surface_override_material(s_idx, m)
+				else:
+					mi.material_override = m
+				mi.material_overlay = ov_m
+				mi.transparency = float(sp["transparency"])
+				mi.scale = Vector3(sc, sc, sc)
+				mi.position = slot_pos
+				mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON if bool(sp["shadow"]) else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+				if sk_obj != null:
+					var skel := Skeleton3D.new()
+					skel.name = "WarmSkel"
+					var bcnt := maxi(1, sk_obj.get_bind_count())
+					for bi in bcnt:
+						skel.add_bone("b%d" % bi)
+					mi.add_child(skel)
+					mi.skin = sk_obj
+					mi.skeleton = NodePath("WarmSkel")
+				holder.add_child(mi)
+			_warm_session_variants[String(sp["vkey"])] = true
+			if m != null and shader_prewarmer != null:
 				shader_prewarmer.mark_material_warm(m)
+			if ov_m != null and shader_prewarmer != null:
+				shader_prewarmer.mark_material_warm(ov_m)
 		idx = end
 		if is_instance_valid(_loading):
 			_loading.set_stage("正在编译着色器 %d/%d" % [idx, total], 0.80 + 0.18 * (float(idx) / float(total)))
+		warm_omni.visible = false
+		await RenderingServer.frame_post_draw
+		warm_omni.visible = true
 		var ft0 := Time.get_ticks_usec()
 		await RenderingServer.frame_post_draw
+		warm_omni.visible = false
 		if (Time.get_ticks_usec() - ft0) > 40000 and is_instance_valid(_loading):
 			await get_tree().process_frame
 	if is_instance_valid(holder):
 		holder.queue_free()
 	await RenderingServer.frame_post_draw
 	RuntimeCache.mark_level_warmed(level_id, total)
-	print("[load] shader warmup compiled %d cold materials for %s in %.0f ms (saved to Tier 2 cache)" % [
+	print("[load] shader warmup compiled %d cold pipeline variants for %s in %.0f ms (saved to Tier 2 cache)" % [
 		total, level_id, (Time.get_ticks_usec() - t_w0) / 1000.0])
 
 

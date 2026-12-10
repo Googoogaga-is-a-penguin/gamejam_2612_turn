@@ -181,15 +181,30 @@ def adapt_host(episode, relative, text, enemies):
     if relative.as_posix() == "src/game/projectiles.gd" and episode in {"cargo", "city", "room_shared"}:
         text += """
 
+static var _cached_shuriken_mesh: Mesh = null
+
+
+func _ensure_shuriken_assets() -> Dictionary:
+    if _cached_shuriken_mesh == null:
+        _cached_shuriken_mesh = preload("res://team/shard/scripts/phantom/phantom_kit.gd").shuriken_mesh(4, 0.48, 0.21, 0.06)
+    var cache: Dictionary = get_meta(&"_proj_materials", {})
+    var material: StandardMaterial3D = cache.get("shuriken_mat")
+    if material == null:
+        material = StandardMaterial3D.new()
+        material.albedo_color = Color("#ffae62")
+        material.emission = Color("#ff751f")
+        material.emission_enabled = true
+        material.emission_energy_multiplier = 3.0
+        cache["shuriken_mat"] = material
+        set_meta(&"_proj_materials", cache)
+    return {"mesh": _cached_shuriken_mesh, "mat": material}
+
+
 func spawn_shard(pos: Vector3, direction: Vector3, speed: float, damage: float, shooter = null) -> Dictionary:
+    var assets := _ensure_shuriken_assets()
     var node := MeshInstance3D.new()
-    node.mesh = preload("res://team/shard/scripts/phantom/phantom_kit.gd").shuriken_mesh(4, 0.48, 0.21, 0.06)
-    var material := StandardMaterial3D.new()
-    material.albedo_color = Color("#ffae62")
-    material.emission = Color("#ff751f")
-    material.emission_enabled = true
-    material.emission_energy_multiplier = 3.0
-    node.material_override = material
+    node.mesh = assets["mesh"]
+    node.material_override = assets["mat"]
     var it := _add(node, pos, direction * speed, 0.32, damage, "qi", "enemy")
     var d := direction.normalized() if direction.length_squared() > 1e-6 else Vector3.FORWARD
     var az := randf_range(0.0, TAU)

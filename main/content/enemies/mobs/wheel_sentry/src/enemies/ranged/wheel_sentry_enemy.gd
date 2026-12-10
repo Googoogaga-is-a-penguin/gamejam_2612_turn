@@ -70,6 +70,7 @@ var zero_g_vel := Vector3.ZERO
 var _zg_strafe_axis := Vector3.UP
 var _zg_orbit_dir := 1.0
 var space_thruster: Node3D = null
+var _beam_node: Node3D = null
 var slot_idx: int = -1
 var rng_state: int = 0x24E15E77
 var zero_g_bob_t: float = 0.0
@@ -103,6 +104,11 @@ func setup_sentry(yaw: float, first_shot_delay := 0.95) -> void:
 		rig = Model.instantiate()
 		add_child(rig)
 		_spawn_model_pose = rig.transform
+	if _beam_node == null or not is_instance_valid(_beam_node):
+		_beam_node = Beam.new()
+		_beam_node.name = "PrewarmedSentryBeam"
+		add_child(_beam_node)
+		_beam_node.preallocate(BEAM_RADIUS)
 	rig.turret.rotation.y = yaw
 	rig.wheel_frame.rotation.y = yaw
 	if not zero_g_mode and level != null and level.has_method("sentry_ground_move"):
@@ -443,8 +449,7 @@ func step(dt: float, ctx: Dictionary) -> void:
 					_locked_turret_local = rig.turret.transform
 					var b_start := fire_origin()
 					var b_dir: Vector3 = -rig.turret.global_basis.z.normalized()
-					beam = Beam.new()
-					add_child(beam)
+					beam = _acquire_beam()
 					beam.configure(b_start, b_dir, BEAM_RADIUS, arena)
 					_beam_hit = false
 					_beam_hull_spark_cd = 0.0
@@ -861,8 +866,7 @@ func _begin_beam() -> void:
 	_locked_turret_local = rig.turret.transform
 	var start := fire_origin()
 	var direction: Vector3 = -rig.turret.global_basis.z.normalized()
-	beam = Beam.new()
-	add_child(beam)
+	beam = _acquire_beam()
 	beam.configure(start, direction, BEAM_RADIUS, arena)
 	_beam_hit = false
 	_beam_hull_spark_cd = 0.0
@@ -1015,11 +1019,23 @@ func stop_charge_sound() -> void:
 		_charge_sound = 0
 
 
+func _acquire_beam() -> Node3D:
+	if _beam_node == null or not is_instance_valid(_beam_node):
+		_beam_node = Beam.new()
+		_beam_node.name = "PrewarmedSentryBeam"
+		add_child(_beam_node)
+		_beam_node.preallocate(BEAM_RADIUS)
+	return _beam_node
+
+
 func _clear_beam() -> void:
 	stop_charge_sound()
 	if is_instance_valid(beam):
-		beam.hide()
-		beam.queue_free()
+		if beam == _beam_node and beam.has_method("deactivate"):
+			beam.deactivate()
+		else:
+			beam.hide()
+			beam.queue_free()
 	beam = null
 
 
