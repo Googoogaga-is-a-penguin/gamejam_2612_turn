@@ -775,12 +775,12 @@ func step(dt: float, ctx: Dictionary) -> void:
 		if not _wave_activated[wi]:
 			continue
 		for e in _wave_units[wi]:
-			if is_instance_valid(e) and not ActorSep.is_live_enemy_dormant(e):
+			if is_instance_valid(e) and (not (e is Node) or (e as Node).process_mode != Node.PROCESS_MODE_DISABLED):
 				stepped_ids[e.get_instance_id()] = true
 				e.step(dt, ctx)
 				_clamp_enemy(e)
 	for e_extra in enemies:
-		if is_instance_valid(e_extra) and not stepped_ids.has(e_extra.get_instance_id()) and not ActorSep.is_live_enemy_dormant(e_extra):
+		if is_instance_valid(e_extra) and not stepped_ids.has(e_extra.get_instance_id()) and (not (e_extra is Node) or (e_extra as Node).process_mode != Node.PROCESS_MODE_DISABLED):
 			e_extra.step(dt, ctx)
 			_clamp_enemy(e_extra)
 	ActorSep.resolve_live_enemies_3d(enemies, Callable(self, "_clamp_enemy"))
